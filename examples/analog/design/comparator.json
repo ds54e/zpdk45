@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "name": "comparator",
+  "units": "nm",
+  "pins": [
+    "VDD",
+    "VSS",
+    "VRAMP",
+    "VIN",
+    "IBIAS",
+    "CMP"
+  ],
+  "nets": [
+    "LOAD",
+    "VRAMP",
+    "TAIL",
+    "VSS",
+    "AMP",
+    "VIN",
+    "VDD",
+    "IBIAS",
+    "RESTORE",
+    "CMP"
+  ],
+  "devices": [
+    {
+      "name": "MINP",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "LOAD",
+        "G": "VRAMP",
+        "S": "TAIL",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: keeps the dimensions of the five-transistor OTA and its bias device."
+    },
+    {
+      "name": "MINN",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "AMP",
+        "G": "VIN",
+        "S": "TAIL",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: keeps the dimensions of the five-transistor OTA and its bias device."
+    },
+    {
+      "name": "MLOAD1",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 2000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "LOAD",
+        "G": "LOAD",
+        "S": "VDD",
+        "B": "VDD"
+      },
+      "size_reason": "PROJECT design choice: keeps the dimensions of the five-transistor OTA and its bias device."
+    },
+    {
+      "name": "MLOAD2",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 2000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "AMP",
+        "G": "LOAD",
+        "S": "VDD",
+        "B": "VDD"
+      },
+      "size_reason": "PROJECT design choice: keeps the dimensions of the five-transistor OTA and its bias device."
+    },
+    {
+      "name": "MTAIL",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "TAIL",
+        "G": "IBIAS",
+        "S": "VSS",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: keeps the dimensions of the five-transistor OTA and its bias device."
+    },
+    {
+      "name": "MBIAS",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "IBIAS",
+        "G": "IBIAS",
+        "S": "VSS",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: keeps the dimensions of the five-transistor OTA and its bias device."
+    },
+    {
+      "name": "MN1",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 200,
+        "L": 50,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "RESTORE",
+        "G": "AMP",
+        "S": "VSS",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: short channels and narrow gates reduce the capacitive load on the OTA output while retaining the example inverter width ratio."
+    },
+    {
+      "name": "MP1",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 400,
+        "L": 50,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "RESTORE",
+        "G": "AMP",
+        "S": "VDD",
+        "B": "VDD"
+      },
+      "size_reason": "PROJECT design choice: short channels and narrow gates reduce the capacitive load on the OTA output while retaining the example inverter width ratio."
+    },
+    {
+      "name": "MN2",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 300,
+        "L": 50,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "CMP",
+        "G": "RESTORE",
+        "S": "VSS",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: short channels and wider gates than the first stage drive the 6.2 fF output load while retaining the example inverter width ratio."
+    },
+    {
+      "name": "MP2",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 600,
+        "L": 50,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "CMP",
+        "G": "RESTORE",
+        "S": "VDD",
+        "B": "VDD"
+      },
+      "size_reason": "PROJECT design choice: short channels and wider gates than the first stage drive the 6.2 fF output load while retaining the example inverter width ratio."
+    }
+  ],
+  "scope": "Project topology and dimensions for the predictive single-slope converter example.",
+  "count_note": "Five-transistor OTA core, one diode-connected NMOS bias device and two CMOS inverters: ten total."
+}

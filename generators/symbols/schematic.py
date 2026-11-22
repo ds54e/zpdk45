@@ -1,0 +1,225 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Generate portable Xschem schematics from contracts and generated symbols.
+
+Range guards apply here, before any output is written. Interactive editing of
+the generated .sym/.sch files does not enforce those guards.
+"""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from env.python_requirement import require_python
+if __name__ == '__main__':
+    require_python()
+
+import argparse
+from decimal import Decimal
+import json
+import re
+
+from . import generate as symbols
+from . import testbench
+
+ROOT = symbols.ROOT
+HEADER = 'v {xschem version=3.4.7 file_version=1.2}\nG {}\nK {}\nV {}\nS {}\nE {}\n'
+
+
+def label_symbol():
+    return (HEADER.replace('K {}', 'K {type=label\nformat="@lab"\n'
+                           'template="name=l1 lab=net"}') +
+            'B 5 -2.5 -2.5 2.5 2.5 {name=p dir=inout}\n'
+            'T {@lab} 5 -5 0 0 0.2 0.2 {}\n')
+
+
+def commands_symbol(lines):
+    """Generated deck commands, never system symbols or compact-model text."""
+    text = '\n'.join(lines)
+    if any(c in text for c in '{}"\\'):
+        raise ValueError('unsupported command syntax')
+    return HEADER.replace('K {}', 'K {type=netlist_commands\nformat="' + text +
+                          '"\ntemplate="name=COMMANDS"\nonly_toplevel=true}')
+
+
+def validated_values(contract, values, root=ROOT):
+    connection = ((values.get('bottom'), values.get('top'))
+                  if 'connections' in contract else None)
+    specs = symbols.resolved_specifications(contract, root, connection)
+    if set(values) != set(specs):
+        raise ValueError('parameter mismatch')
+    for key, spec in specs.items():
+        value = values[key]
+        if spec['type'] == 'enum':
+            if not isinstance(value, str) or value not in spec['values']:
+                raise ValueError('invalid enum')
+        else:
+            if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+                raise ValueError('non-numeric parameter')
+            value = Decimal(str(value))
+            if (not value.is_finite() or not spec['min'] <= value <= spec['max']
+                    or value % spec['grid'] or (spec['type'] == 'integer'
+                    and value != value.to_integral_value())):
+                raise ValueError('out-of-range, off-grid or fractional parameter')
+    return specs
+
+
+def instance(contract, values, nets, symbol_text, symbol_name, name, x=200, y=0, root=ROOT):
+    validated_values(contract, values, root)
+    if (set(nets) != {t['name'] for t in contract['terminals']}
+            or not all(symbols.IDENT.fullmatch(v) for v in nets.values())
+            or not symbols.IDENT.fullmatch(name)
+            or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*\.sym', symbol_name)):
+        raise ValueError('invalid instance, symbol or nets')
+    attributes = ['name=' + name]
+    for key, value in values.items():
+        if key == 'bottom' and 'connections' in contract:
+            value = symbols.metal_indices(contract)[value]
+        attributes.append(key + '=' + (value if isinstance(value, str) else symbols.number(value)))
+    lines = [f'C {{{symbol_name}}} {x} {y} 0 0 {{' + ' '.join(attributes) + '}']
+    pins = {}
+    for line in symbol_text.splitlines():
+        match = re.fullmatch(r'B 5 ([\d.\-]+) ([\d.\-]+) ([\d.\-]+) ([\d.\-]+) '
+                             r'\{name=(\w+) dir=inout\}', line)
+        if match:
+            a, b, c, d = map(Decimal, match.groups()[:4])
+            pin = match[5]
+            if pin in pins:
+                raise ValueError('duplicate symbol pin')
+            pins[pin] = (symbols.number(x + (a+c)/2), symbols.number(y + (b+d)/2))
+    if pins.keys() != nets.keys():
+        raise ValueError('symbol terminal mismatch')
+    for index, (pin, (px, py)) in enumerate(pins.items()):
+        lines.append(f'C {{net_label.sym}} {px} {py} 0 0 '
+                     f'{{name=l_{name}_{index} lab={nets[pin]}}}')
+    return '\n'.join(lines) + '\n'
+
+
+def cases(root=ROOT):
+    """Section inventory comes from library interfaces; parameters from devices/."""
+    cs = symbols.all_contracts(root)
+    result = []
+    for library, sections in symbols.discover(root).items():
+        for section, info in sections.items():
+            records = []
+            flavor = ('M' if info['family'] == 'M-form' else
+                      'X' if info['family'] == 'X-form MOS' else 'passive')
+            names = ([c['name'] for c in symbols.contracts(root)] if flavor != 'passive'
+                     else sorted(info['subckts'].keys() & cs.keys()))
+            for device in names:
+                contract = cs[device]
+                if flavor == 'passive':
+                    specs = symbols.resolved_specifications(contract, root)
+                    defaults = {k: s['values'][0] if s['type'] == 'enum' else s['min']
+                                for k, s in specs.items()}
+                    maximum = {k: s['values'][-1] if s['type'] == 'enum' else s['max']
+                               for k, s in specs.items()}
+                    if 'connections' in contract:
+                        # The bench fixes the default connection at both geometries.
+                        maximum.update({k: defaults[k] for k in ('bottom', 'top')})
+                    geometries = {'default': defaults, 'maximum': maximum}
+                else:
+                    geometries = testbench.geometries(contract, root)
+                for label, values in geometries.items():
+                    name = ('M' if flavor == 'M' else 'X') + str(len(records)+1)
+                    records.append(dict(contract=device, geometry_label=label, values=values,
+                                        flavor=flavor, name=name,
+                                        symbol=device + ('_unchecked' if flavor == 'M' else '') + '.sym',
+                                        nets={t['name']: 'n_' + name + '_' + t['name']
+                                              for t in contract['terminals']}))
+            # Exercise the explicit guarded aliases as well as the defaults.
+            if flavor == 'X':
+                for record in list(records):
+                    record = dict(record, name='X' + str(len(records)+1),
+                                  symbol=record['contract'] + '_x.sym')
+                    record['nets'] = {t: 'n_' + record['name'] + '_' + t for t in record['nets']}
+                    records.append(record)
+            result.append(dict(file=Path(library).stem + '_' + section + '.sch',
+                               library=library, section=section, instances=records))
+    return result
+
+
+def schematic(case, symbol_dir, root=ROOT, commands=None):
+    cs = symbols.all_contracts(root)
+    text = HEADER
+    for i, record in enumerate(case['instances']):
+        text += instance(cs[record['contract']], record['values'], record['nets'],
+                         (Path(symbol_dir)/record['symbol']).read_text(), record['symbol'],
+                         record['name'], y=i*200, root=root)
+    selector = 'model_selector_' + Path(case['library']).stem + '_' + case['section'] + '.sym'
+    text += f'C {{{selector}}} 500 0 0 0 {{name=MODEL_SELECTOR}}\n'
+    if commands:
+        text += f'C {{{commands}}} 500 200 0 0 {{name=COMMANDS}}\n'
+    return text
+
+
+def bench_cases(symbol_dir, root=ROOT):
+    """Use the device symbol for each bench; keep only stimuli in commands."""
+    result = []
+    for deck, meta in testbench.all_benches(root):
+        stem = '__'.join(meta[k] for k in ('contract', 'section', 'geometry_label', 'bench'))
+        commands = [line for line in deck.splitlines() if line and not line.startswith('*')
+                    and not line.startswith('.lib ') and line != meta['instance_line'] and line != '.end']
+        command = 'commands_' + stem + '.sym'
+        (Path(symbol_dir)/command).write_text(commands_symbol(commands))
+        record = dict(contract=meta['contract'], values=meta['values'], nets=meta['nets'],
+                      flavor=meta['flavor'], name='X1', symbol=meta['contract'] + '.sym')
+        case = dict(file=stem + '.sch', library=meta['library'], section=meta['section'], instances=[record])
+        result.append((case, dict(meta, file=stem + '.cir'), command))
+    return result
+
+
+def install(out, root=ROOT):
+    """Package relocatable symbols, library files, decks and schematic benches."""
+    import shutil
+    out = Path(out)
+    symbol_dir = symbols.generate(out, root)
+    (symbol_dir/'net_label.sym').write_text(label_symbol())
+    library_dir = out/'libs.tech/ngspice'
+    library_dir.mkdir(parents=True, exist_ok=True)
+    for source in (Path(root)/'models/lib').glob('*.lib'):
+        shutil.copyfile(source, library_dir/source.name)
+    benches = library_dir/'testbench/zpdk45'
+    benches.mkdir(parents=True, exist_ok=True)
+    cases = bench_cases(symbol_dir, root)
+    for case, meta, command in cases:
+        (benches/case['file']).write_text(schematic(case, symbol_dir, root, command))
+    manifest = []
+    for (deck, meta), (_, saved, _) in zip(testbench.all_benches(root), cases):
+        deck = deck.replace('.lib ' + meta['library'] + ' ', '.lib libs.tech/ngspice/' + meta['library'] + ' ')
+        (benches/saved['file']).write_text(deck)
+        manifest.append(saved)
+    (benches/'manifest.json').write_text(json.dumps(manifest, indent=2, default=str) + '\n')
+    return symbol_dir
+
+
+def generate(out, root=ROOT, overrides=None):
+    """Validate the entire request before creating any .sch (including CLI controls)."""
+    records = cases(root)
+    cs = symbols.all_contracts(root)
+    if overrides:
+        for case in records:
+            for record in case['instances']:
+                record['values'] = dict(record['values'], **overrides.get(record['contract'], {}))
+    for case in records:
+        for record in case['instances']:
+            validated_values(cs[record['contract']], record['values'], root)
+    dest = Path(out)
+    symbol_dir = symbols.generate(dest/'symbols', root)
+    contents = {case['file']: schematic(case, symbol_dir, root) for case in records}
+    (symbol_dir/'net_label.sym').write_text(label_symbol())
+    for name, text in contents.items():
+        (dest/name).write_text(text)
+    (dest/'manifest.json').write_text(json.dumps(records, indent=2, default=str) + '\n')
+    return records, symbol_dir
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--nfet-width', type=Decimal)
+    args = parser.parse_args()
+    overrides = {'nfet_core': {'W': args.nfet_width}} if args.nfet_width is not None else None
+    generate(args.out, overrides=overrides)
+
+
+if __name__ == '__main__':
+    main()

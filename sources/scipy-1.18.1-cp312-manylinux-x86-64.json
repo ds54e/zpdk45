@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "scipy-1.18.1-cp312-manylinux-x86-64",
+  "status": "ADMITTED",
+  "admitted": "2026-10-31",
+  "decision": "Install the hash-pinned wheel in the external tool environment; retain the recorded bundled-runtime licence declarations.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://files.pythonhosted.org/packages/df/64/ff35eb9e54894cf471ff4716abd3c81eb0a0626869217ce3e6ba4ccf17d7/scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "retrieved_utc": "2026-10-31",
+  "bytes": 35344199,
+  "license": "BSD-3-Clause (SciPy license text; PyPI publishes no license_expression); the binary wheel also bundles OpenBLAS/LAPACK (BSD-3-Clause variants), the GCC runtime (GPL-3.0-or-later WITH GCC-exception-3.1) and libquadmath (LGPL-2.1-or-later), per the PyPI license text",
+  "attribution": "SciPy Developers, https://scipy.org",
+  "redistributed": false,
+  "sha256": "f55fa87b6c612ecd6b058f167c53231b1d14e412efe361d3d6e38b3631c73218",
+  "metadata_url": "https://pypi.org/pypi/scipy/1.18.1/json",
+  "provides": [
+    "SciPy 1.18.1 wheel for least_squares in the fit driver, imported by the external Python 3.12 command."
+  ]
+}

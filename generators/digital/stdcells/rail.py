@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Follow-pin width from the emitted metal1-to-metal4 fixed VIA rectangles."""
+from fractions import Fraction
+from pathlib import Path
+import re
+
+from generators.digital.techlef.generate import generate
+from generators.pcells.tapvia import Inputs, ROOT
+
+
+def via_rectangles(lef):
+    """Read all aliases and all conductor/cut RECTs; reject incomplete input."""
+    result = []
+    names = set()
+    for name, body in re.findall(r'^VIA (VIA[1-3]_[HV])\n(.*?)^END \1$', lef, re.M | re.S):
+        if name in names:
+            raise ValueError('Duplicate stack VIA')
+        names.add(name)
+        k = int(name[3])
+        layers = set()
+        for layer, coords in re.findall(r'LAYER (\S+) ;\s+RECT ([^;]+) ;', body):
+            box = tuple(Fraction(v) for v in coords.split())
+            if (layer in layers or len(box) != 4 or box[0] >= box[2] or box[1] >= box[3]
+                    or box[0] != -box[2] or box[1] != -box[3]):
+                raise ValueError('Invalid centred stack VIA RECT')
+            layers.add(layer)
+            result.append((name, layer, box))
+        if layers != {f'metal{k}', f'via{k}', f'metal{k+1}'}:
+            raise ValueError('Incomplete stack VIA layers')
+    if any(not any(n.startswith(f'VIA{k}_') for n in names) for k in range(1, 4)):
+        raise ValueError('Missing stack VIA')
+    return tuple(result)
+
+
+def rail_width(*, root=ROOT, lef=None):
+    """Return width in integer dbu, rounded up to GRID.1, from LEF bytes."""
+    i = Inputs(root)
+    lef = generate(Path(root)/'tech') if lef is None else lef
+    rects = via_rectangles(lef)
+    if any(v * 1000 / i.dbu_nm % i.grid for _, _, box in rects for v in box):
+        raise ValueError('Stack VIA RECT off GRID.1')
+    extent = max((box[3]-box[1])*1000/i.dbu_nm for _, _, box in rects)
+    return int(-(-extent // i.grid)*i.grid)
+
+
+def check_rail(width, *, root=ROOT, lef=None):
+    """Generator's own refusal, also used for deliberately undersized rails."""
+    i = Inputs(root)
+    if isinstance(width, bool) or width % i.grid or width < rail_width(root=root, lef=lef):
+        raise ValueError('Rail does not contain generated stack VIA RECTs on GRID.1')
+    return width
+
+
+def check_crossing(width, strap_width, lef, *, root=ROOT):
+    """Both centred axes of every emitted RECT fit the transverse crossing."""
+    check_rail(width, root=root, lef=lef)
+    i = Inputs(root)
+    for name, layer, box in via_rectangles(lef):
+        if ((box[2]-box[0])*1000/i.dbu_nm > strap_width
+                or (box[3]-box[1])*1000/i.dbu_nm > width):
+            raise ValueError('Crossing does not contain '+name+'/'+layer)

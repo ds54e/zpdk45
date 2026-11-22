@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[blocks.comparator]
+cell = "COMPARATOR"
+nets = { VDD = "vdd", VSS = "vss", VIN = "input", VRAMP = "ramp", IBIAS = "bias", CMP = "cmp" }
+
+[blocks.controller]
+cell = "ramp_ctrl"
+nets = { VDD = "vdd", VSS = "vss", clk = "clk", rst_n = "rst_n", start = "start", cmp = "cmp", ramp_en = "ramp_en", done = "done", "data[0]" = "data0", "data[1]" = "data1", "data[2]" = "data2", "data[3]" = "data3" }
+
+[pins.vdd]
+instance = "pad_vdd"
+cell = "IO_VDD"
+plate = "VDD"
+nets = { VDD = "vdd", VSS = "vss" }
+
+[pins.vss]
+instance = "pad_vss"
+cell = "IO_VSS"
+plate = "VSS"
+nets = { VDD = "vdd", VSS = "vss" }
+
+[pins.vin]
+instance = "pad_vin"
+cell = "IO_ANA"
+plate = "ANA"
+nets = { VDD = "vdd", VSS = "vss", ANA = "input" }
+
+[pins.vramp]
+instance = "pad_vramp"
+cell = "IO_ANA"
+plate = "ANA"
+nets = { VDD = "vdd", VSS = "vss", ANA = "ramp" }
+
+[pins.ibias]
+instance = "pad_ibias"
+cell = "IO_ANA"
+plate = "ANA"
+nets = { VDD = "vdd", VSS = "vss", ANA = "bias" }
+
+[pins.clk]
+instance = "pad_clk"
+cell = "IO_IN"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", PAD = "pad_clk", Y = "clk" }
+
+[pins.rst_n]
+instance = "pad_rst_n"
+cell = "IO_IN"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", PAD = "pad_rst_n", Y = "rst_n" }
+
+[pins.start]
+instance = "pad_start"
+cell = "IO_IN"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", PAD = "pad_start", Y = "start" }
+
+[pins.ramp_en]
+instance = "pad_ramp_en"
+cell = "IO_OUT"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", A = "ramp_en", PAD = "pad_ramp_en" }
+
+[pins.done]
+instance = "pad_done"
+cell = "IO_OUT"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", A = "done", PAD = "pad_done" }
+
+[pins.data0]
+instance = "pad_data0"
+cell = "IO_OUT"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", A = "data0", PAD = "pad_data0" }
+
+[pins.data1]
+instance = "pad_data1"
+cell = "IO_OUT"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", A = "data1", PAD = "pad_data1" }
+
+[pins.data2]
+instance = "pad_data2"
+cell = "IO_OUT"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", A = "data2", PAD = "pad_data2" }
+
+[pins.data3]
+instance = "pad_data3"
+cell = "IO_OUT"
+plate = "PAD"
+nets = { VDD = "vdd", VSS = "vss", A = "data3", PAD = "pad_data3" }

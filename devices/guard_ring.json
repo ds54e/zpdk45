@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "guard_ring",
+  "description": "Layout-only closed substrate ptap or nwell ntap ring, contacted to metal1.",
+  "terminals": [{"name": "B", "role": "body connection on the metal1 annulus", "layer": "metal1"}],
+  "parameters": {
+    "kind": {"type": "enum", "unit": null, "values": ["ptap", "ntap"]},
+    "inner_W": {"type": "number", "unit": "nm", "min": {"rule": "WELL.4"}, "max": 20000, "grid": {"rule": "GRID.1"}},
+    "inner_L": {"type": "number", "unit": "nm", "min": {"rule": "WELL.4"}, "max": 20000, "grid": {"rule": "GRID.1"}},
+    "ring_width": {"type": "number", "unit": "nm", "min": {"tap_minimum": true}, "max": 2000, "grid": {"rule": "GRID.1"}}
+  },
+  "layers": ["active", "pwell", "nwell", "pimplant", "nimplant", "contact", "metal1"],
+  "range_policy": "Project layout-only implementation limits: inner dimensions start at WELL.4 and extend to 20000 nm; ring width starts at the rule-derived one-contact tap minimum and extends to 2000 nm. No electrical model or symbol. The ring supplies no guarantee about interior device clearance or circuit-wide well-tap reach."
+}

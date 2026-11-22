@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "id": "hart-2020-subthreshold-mismatch",
+  "status": "ADMITTED",
+  "admitted": "2026-11-04",
+  "decision": "Source admission and mismatch target selection, 2026-11-04; see docs/decisions.md",
+  "class": "PEER_REVIEWED",
+  "doi": "10.1109/JEDS.2020.2988730",
+  "url": "https://doi.org/10.1109/JEDS.2020.2988730",
+  "sha256": "0f1a691225d51db40440d5e71081bda819a34fda8bda4b08099f5830418e7f5a",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/legalcode",
+  "attribution": "P. A. 't Hart, M. Babaie, Edoardo Charbon, Andrei Vladimirescu, Fabio Sebastiano, \"Subthreshold Mismatch in Nanometer CMOS at Cryogenic Temperatures,\" IEEE Journal of the Electron Devices Society, vol. 8, pp. 797-806, 2020, DOI 10.1109/JEDS.2020.2988730, CC BY 4.0.",
+  "bibliography": {
+    "title": "Subthreshold Mismatch in Nanometer CMOS at Cryogenic Temperatures",
+    "authors": [
+      "P. A. 't Hart",
+      "M. Babaie",
+      "Edoardo Charbon",
+      "Andrei Vladimirescu",
+      "Fabio Sebastiano"
+    ],
+    "journal": "IEEE Journal of the Electron Devices Society",
+    "volume": "8",
+    "pages": "797-806",
+    "year": 2020
+  },
+  "bibliographic_verification": {
+    "method": "Publisher-deposited Crossref bibliographic and version-of-record licence metadata",
+    "verified_by": "independent check",
+    "checked_UTC_date": "2026-11-04",
+    "metadata_url": "https://api.crossref.org/works/10.1109/JEDS.2020.2988730",
+    "license_content_version": "vor",
+    "author_normalization": "Publisher deposit P. A. T Hart normalized to P. A. 't Hart using the supplied citation; initials not expanded.",
+    "scope": "The metadata check covered bibliographic and licence fields only. Preparation of this record did not include a PDF, abstract or PDF licence-page check."
+  },
+  "verification": "Independently verified on 2026-11-04. The record was prepared without reading the PDF or recomputing its hash.",
+  "verification_scope": "SHA-256 match for the PDF supplied by the project. The independent check recorded the qualitative temperature findings and the conflicting length labels.",
+  "provides": [
+    "Qualitative temperature limits at or below 300 K only; no numeric calibration."
+  ],
+  "numeric_use": "NONE",
+  "redistributed": false,
+  "pdf_in_git": false,
+  "temperature_policy": {
+    "PDK_temperature_range_C": [
+      -40,
+      125
+    ],
+    "A_temperature_dependence_evaluation": "EXCLUDED_UNTIL_SOURCE_ADMITTED",
+    "MOD_MC_verdict_reason": "INCONCLUSIVE",
+    "above_room_temperature_source_support": "NONE",
+    "reason": "No admitted source supports A-coefficient temperature dependence over the full PDK range, especially above room temperature."
+  },
+  "process_policy": {
+    "cross_paper_process_threshold_difference": true,
+    "numeric_pooling_permitted": false,
+    "note": "The two papers use different 40 nm processes and threshold options; no cross-paper numeric calibration or pooling."
+  },
+  "metadata_gaps": [
+    "Journal issue absent from publisher-deposited metadata; unspecified.",
+    "Byte count of the PDF supplied by the project not recorded.",
+    "PDF supplied by the project; download origin not recorded.",
+    "UTC download date and time of the PDF not recorded.",
+    "Preparation of this record did not include locating the licence in the PDF."
+  ],
+  "temperature_evidence": {
+    "measured_temperature_max_K": 300,
+    "short_L_nm": 40,
+    "short_A_VT_temperature_change": "NO_SIGNIFICANT_CHANGE_IN_MEASURED_DATASET",
+    "blanket_temperature_invariance": false,
+    "long_device": {
+      "body_printed_page": 802,
+      "body_L_nm": 400,
+      "corresponding_figure_legend_L_nm": 1200,
+      "internal_length_inconsistency": true,
+      "actual_long_length": "UNRESOLVED",
+      "A_VT_ratio_4_2K_to_300K_approx": 1.5,
+      "note": "The body labels the longer device 400 nm and describes about 1.5 times A_VT at 4.2 K relative to 300 K; the corresponding figure legend labels it 1.2 µm. Neither longer length is unambiguously established."
+    }
+  }
+}

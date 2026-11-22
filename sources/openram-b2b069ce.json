@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "openram-b2b069ce",
+  "status": "ADMITTED",
+  "admitted": "2026-10-30",
+  "decision": "docs/decisions.md: pinned technology files are implementation references; NCSU rule tables are primary",
+  "url": "https://github.com/VLSIDA/openram",
+  "commit": "b2b069ce119d1488cbe6883b2240bceb5c7ce29a",
+  "retrieved_utc": "2026-10-30",
+  "files": [
+    {"path": "LICENSE", "git_blob": "6fdf3ae073610a72eaffc5774c97d092b26a125c", "sha256": "c69f58c01ba06780d2f90ada5d199b61482724723f1ee2f036e19fc14db1f3f9"},
+    {"path": "technology/freepdk45/layers.map", "git_blob": "8c0c18d2e14812006f5f620887d6b8b9886f0bc3", "sha256": "879df782e505613d50bfce768108389988d20499ca06481f6c1f55bf54dc81e7"},
+    {"path": "technology/freepdk45/tech/tech.py", "git_blob": "283f6fafcb3ce774d882d582630ba0adafbe7814", "sha256": "b65f7a9d7a00c1c96d6f1d3662fcf16729651b3b8debdbff71f4842d749367dc"},
+    {"path": "technology/freepdk45/tech/freepdk45.lydrc", "git_blob": "0c380c5009147185659da417f9103ac84293c2f3", "sha256": "fa7edcc47d92eee4195693796c5e35b913ca476f8457965029d12372aa187db0"},
+    {"path": "technology/freepdk45/tech/freepdk45.lylvs", "git_blob": "5500d9e3d6435c12c4d95271fca1536948d14297", "sha256": "42c3e4ea22e2924b1e9cabffc8fe5606df88b702c4e97c3dd4af3f17aa09f8e2"},
+    {"path": "technology/freepdk45/tech/freepdk45.lyt", "git_blob": "98e934a38b5a38b386121b646a1cfad871ca13c7", "sha256": "ce06052906479e3c98a22571a45dc4218d93ea3d15ab56d1795cef63c27912c9"},
+    {"path": "technology/freepdk45/tech/freepdk45.lyp", "git_blob": "4823c15a1a2f69c86e29bbe2ce001076a56748ad", "sha256": "60fb1ef97900edb1f5978a437d0b4068caa46d9adbb6b122b70a440ff633b51a"},
+    {"path": "technology/freepdk45/tf/README.txt", "git_blob": "662dbb7c4b114b02e49ae2fa1c0ec73ae682f828", "sha256": "a7ac02aa19ee36e1c627c71be88434c0d83db52c08c6521d03d6bf0b19e6dc94"}
+  ],
+  "license": "BSD-3-Clause",
+  "license_statement": "Copyright (c) 2019, Regents of the University of California and The Board of Regents for the Oklahoma Agricultural and Mechanical College (acting for and on behalf of Oklahoma State University). All rights reserved. (LICENSE:3-4). FreePDK45 kit facts carried by these files are Apache-2.0 per technology/freepdk45/tf/README.txt:15-17.",
+  "attribution": "OpenRAM (VLSIDA), copyright Regents of the University of California and Oklahoma State University, https://github.com/VLSIDA/openram, commit b2b069ce119d1488cbe6883b2240bceb5c7ce29a",
+  "provides": [
+    "layers.map: GDS layer/datatype numbers of the FreePDK45 drawing layers (tech/layers.json)",
+    "freepdk45.lylvs and freepdk45.lyt: label (1) and pin (2) datatypes, derived-layer and device-recognition definitions",
+    "freepdk45.lydrc and tech.py: implementation reference for rules (openram_ref in tech/rules.json); NCSU tables stay primary (docs/decisions.md)",
+    "technology/freepdk45/tech/freepdk45.lyp:1054: text.drawing is 230/0 in the display properties; ZPDK45 follows technology/freepdk45/layers.map:30 instead (tech/layers.json, text layer).",
+    "technology/freepdk45/tech/freepdk45.lyp and technology/freepdk45/layers.map: whole-file cross-check for the unused 30/0 and 31/0 pairs (tech/layers.json, polyres and pad project markers).",
+    "tf/README.txt: FreePDK45 kit identity (v1.4, 2011-04-07), copyright holders and Apache-2.0 statement"
+  ],
+  "excluded": "Model files (technology/freepdk45/models/ and any SPICE card) were never opened; no SVRF content; tech.py device/SPICE lines are not used.",
+  "redistributed": true,
+  "redistribution_scope": "NOTICE retains the OpenRAM BSD-3-Clause notice from LICENSE and the FreePDK45 copyright lines from technology/freepdk45/tf/README.txt. The pinned technology and display files and README are excluded.",
+  "notes": "Technology facts are transcribed with attribution. ZPDK45 generates its own display properties."
+}

@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+# Project values: clock period, transition and external output loading.
+create_clock -name clk -period 2.0 [get_ports clk]
+set_clock_transition 0.04 [get_clocks clk]
+set_load 0.004 [all_outputs]
+set_output_delay 0.0 -clock clk [all_outputs]

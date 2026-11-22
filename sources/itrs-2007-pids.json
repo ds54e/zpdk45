@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "itrs-2007-pids",
+  "status": "ADMITTED",
+  "admitted": "2026-10-30",
+  "decision": "docs/decisions.md",
+  "url": "https://www.semiconductors.org/wp-content/uploads/2018/08/2007PIDS.pdf",
+  "retrieved_utc": "2026-10-30",
+  "bytes": 1334860,
+  "sha256": "13330561c59c38b783beb99dfc034425fb2fc968a87b8bb4d23b8ab3d6ce8175",
+  "license": "Copyrighted roadmap document (Semiconductor Industry Association); cited facts only, no text or tables reproduced",
+  "attribution": "International Technology Roadmap for Semiconductors, 2007 Edition: Process Integration, Devices, and Structures. Semiconductor Industry Association, 2007.",
+  "provides": [
+    "Tables PIDS2a, PIDS3a, PIDS3c and notes [2], [5], [7], [8], [9]: EOT and device requirements (the transistor targets)"
+  ],
+  "redistributed": false
+}

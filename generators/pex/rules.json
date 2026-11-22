@@ -1,0 +1,2111 @@
+{
+  "schema_version": 1,
+  "source": "tech/stack.json",
+  "z_reference": "z = 0 at the silicon surface; gate oxide, barriers and etch-stop layers are neglected.",
+  "rows": [
+    {
+      "layer": "poly",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 7.8,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Poly', column 'Resistivity (ohm/sq)'",
+          "note": "Silicided or not is not stated by the source."
+        }
+      },
+      "thickness_nm": {
+        "value": 85,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Poly', column 'Thickness (nm) (1)'"
+        }
+      },
+      "bottom_nm": {
+        "value": 0,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 85,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Poly', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "sti_field_oxide",
+        "quantities": "depth, eps_r",
+        "value": null,
+        "provenance": {
+          "class": "MISSING",
+          "reason": "No allowed source; needed for poly/metal1-to-substrate capacitance in PEX. PROJECT_VALUE when parasitic extraction needs it (docs/decisions.md)."
+        }
+      },
+      "dielectric_above": {
+        "name": "poly_dielectric",
+        "thickness_nm": {
+          "value": 85,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 85,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 170,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "contact",
+      "type": "via",
+      "dielectric": "poly_dielectric",
+      "via_size_nm": {
+        "value": 65,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 170,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Contact spans poly + poly-dielectric (85 + 85 nm), from z = 0 to metal1 bottom",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 85,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 170,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 8,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 8.04733727810651,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/1/via_length_nm",
+            "rows/1/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 8,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal1",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.38,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Metal 1', column 'Resistivity (ohm/sq)'"
+        }
+      },
+      "thickness_nm": {
+        "value": 130,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Metal 1', column 'Thickness (nm) (1)'"
+        }
+      },
+      "bottom_nm": {
+        "value": 170,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 300,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Metal 1', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "poly_dielectric",
+        "thickness_nm": {
+          "value": 85,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 85,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 170,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'Poly-Dielectric', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild1",
+        "thickness_nm": {
+          "value": 120,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'Thickness (nm) (1)'"
+          }
+        },
+        "bottom_nm": {
+          "value": 300,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 420,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via1",
+      "type": "via",
+      "dielectric": "ild1",
+      "via_size_nm": {
+        "value": 65,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 120,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 300,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 420,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 6,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 5.680473372781065,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/3/via_length_nm",
+            "rows/3/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 6,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal2",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.25,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Intermediate (2-3)', column 'Resistivity (ohm/sq)'"
+        }
+      },
+      "thickness_nm": {
+        "value": 140,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Intermediate (2-3)', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 420,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 560,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Intermediate (2-3)', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild1",
+        "thickness_nm": {
+          "value": 120,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'Thickness (nm) (1)'"
+          }
+        },
+        "bottom_nm": {
+          "value": 300,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 420,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 1', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild2",
+        "thickness_nm": {
+          "value": 120,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 560,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 680,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via2",
+      "type": "via",
+      "dielectric": "ild2",
+      "via_size_nm": {
+        "value": 70,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "via_length_nm": {
+        "value": 120,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 560,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 680,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'via resistance (ohm) (2)'",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 4.8979591836734695,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/5/via_length_nm",
+            "rows/5/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'via resistance (ohm) (2)'",
+          "decision": "docs/decisions.md"
+        }
+      }
+    },
+    {
+      "layer": "metal3",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.25,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Intermediate (2-3)', column 'Resistivity (ohm/sq)'"
+        }
+      },
+      "thickness_nm": {
+        "value": 140,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Intermediate (2-3)', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 680,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 820,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Intermediate (2-3)', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild2",
+        "thickness_nm": {
+          "value": 120,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 560,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 680,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild3",
+        "thickness_nm": {
+          "value": 120,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 820,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 940,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via3",
+      "type": "via",
+      "dielectric": "ild3",
+      "via_size_nm": {
+        "value": 70,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 120,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 820,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 940,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 4.8979591836734695,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/7/via_length_nm",
+            "rows/7/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal4",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.21,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Resistivity (ohm/sq)'"
+        }
+      },
+      "thickness_nm": {
+        "value": 280,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 940,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 1220,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild3",
+        "thickness_nm": {
+          "value": 120,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 820,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 940,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 2-3', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild4",
+        "thickness_nm": {
+          "value": 290,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 1220,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 1510,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via4",
+      "type": "via",
+      "dielectric": "ild4",
+      "via_size_nm": {
+        "value": 140,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 290,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 1220,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 1510,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 3,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 2.9591836734693877,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/9/via_length_nm",
+            "rows/9/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 3,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal5",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.21,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Resistivity (ohm/sq)'"
+        }
+      },
+      "thickness_nm": {
+        "value": 280,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 1510,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 1790,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild4",
+        "thickness_nm": {
+          "value": 290,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 1220,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 1510,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild5",
+        "thickness_nm": {
+          "value": 290,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 1790,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 2080,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via5",
+      "type": "via",
+      "dielectric": "ild5",
+      "via_size_nm": {
+        "value": 140,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 290,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 1790,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 2080,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 3,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 2.9591836734693877,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/11/via_length_nm",
+            "rows/11/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 3,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal6",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.21,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Resistivity (ohm/sq)'"
+        }
+      },
+      "thickness_nm": {
+        "value": 280,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 2080,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 2360,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Semi-global', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild5",
+        "thickness_nm": {
+          "value": 290,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 1790,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 2080,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild6",
+        "thickness_nm": {
+          "value": 290,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 2360,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 2650,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via6",
+      "type": "via",
+      "dielectric": "ild6",
+      "via_size_nm": {
+        "value": 140,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 290,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 2360,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 2650,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 3,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 2.9591836734693877,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/13/via_length_nm",
+            "rows/13/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 3,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal7",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.075,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ThinGlobal (7-8)', column 'Resistivity (ohm/sq)'",
+          "note": "Extrapolated by the source, note (3)."
+        }
+      },
+      "thickness_nm": {
+        "value": 800,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ThinGlobal (7-8)', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 2650,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 3450,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ThinGlobal (7-8)', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild6",
+        "thickness_nm": {
+          "value": 290,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 2360,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 2650,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 4-6', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild7",
+        "thickness_nm": {
+          "value": 820,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 3450,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 4270,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via7",
+      "type": "via",
+      "dielectric": "ild7",
+      "via_size_nm": {
+        "value": 400,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 820,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 3450,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 4270,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 1,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 1.025,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/15/via_length_nm",
+            "rows/15/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 1,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal8",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.075,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ThinGlobal (7-8)', column 'Resistivity (ohm/sq)'",
+          "note": "Extrapolated by the source, note (3)."
+        }
+      },
+      "thickness_nm": {
+        "value": 800,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ThinGlobal (7-8)', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 4270,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 5070,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ThinGlobal (7-8)', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild7",
+        "thickness_nm": {
+          "value": 820,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 3450,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 4270,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild8",
+        "thickness_nm": {
+          "value": 820,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 5070,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 5890,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via8",
+      "type": "via",
+      "dielectric": "ild8",
+      "via_size_nm": {
+        "value": 400,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact"
+        }
+      },
+      "via_length_nm": {
+        "value": 820,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 5070,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 5890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 1,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'via resistance (ohm) (2)'"
+        }
+      },
+      "formula_res_ohm": {
+        "value": 1.025,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/17/via_length_nm",
+            "rows/17/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "res_per_cut_ohm": {
+        "value": 1,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'via resistance (ohm) (2)'"
+        }
+      }
+    },
+    {
+      "layer": "metal9",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.03,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Global(9-10)', column 'Resistivity (ohm/sq)'",
+          "note": "Extrapolated by the source, note (3)."
+        }
+      },
+      "thickness_nm": {
+        "value": 2000,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Global(9-10)', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 5890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 7890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Global(9-10)', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild8",
+        "thickness_nm": {
+          "value": 820,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Thickness (nm) (1)'",
+            "interpretation": "Grouped source row applies to each named layer"
+          }
+        },
+        "bottom_nm": {
+          "value": 5070,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 5890,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 7-8', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "ild9",
+        "thickness_nm": {
+          "value": 2000,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'Thickness (nm) (1)'"
+          }
+        },
+        "bottom_nm": {
+          "value": 7890,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 9890,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'Permittivity'"
+          }
+        }
+      }
+    },
+    {
+      "layer": "via9",
+      "type": "via",
+      "dielectric": "ild9",
+      "via_size_nm": {
+        "value": 800,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'Via dimension (nm)'",
+          "interpretation": "Each interlayer dielectric contains the via to the next metal layer; the poly dielectric contains contact",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "via_length_nm": {
+        "value": 2000,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Equal to the thickness of this dielectric",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_bottom_nm": {
+        "value": 7890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "dielectric_top_nm": {
+        "value": 9890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "stated_res_ohm": {
+        "value": 0.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'via resistance (ohm) (2)'",
+          "decision": "docs/decisions.md",
+          "note": "Stated 0.5 ohm kept; note (2) gives 0.625 ohm (sensitivity bound)."
+        }
+      },
+      "formula_res_ohm": {
+        "value": 0.625,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/19/via_length_nm",
+            "rows/19/via_size_nm"
+          ]
+        }
+      },
+      "via_resistivity_ohm_nm": {
+        "value": 200,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers notes, note (2): 'CVD tungsten ... 20 uOhm-cm (200 Ohm-nm)'"
+        }
+      },
+      "sensitivity_bound_ohm": {
+        "value": 0.625,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "R = via_resistivity_ohm_nm * via_length_nm / via_size_nm**2 (source note (2))",
+          "decision": "docs/decisions.md",
+          "inputs": [
+            "via_resistivity_ohm_nm",
+            "rows/19/via_length_nm",
+            "rows/19/via_size_nm"
+          ]
+        }
+      },
+      "exception": {
+        "via_layer": "via9",
+        "stated_ohm": 0.5,
+        "note2_ohm": 0.625,
+        "reason": "Source states 0.5 ohm; note (2) with the ILD 9 thickness gives 0.625 ohm. Stated value used, 0.625 ohm kept as a sensitivity bound.",
+        "decision": "docs/decisions.md"
+      },
+      "res_per_cut_ohm": {
+        "value": 0.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'via resistance (ohm) (2)'",
+          "decision": "docs/decisions.md",
+          "note": "Stated 0.5 ohm kept; note (2) gives 0.625 ohm (sensitivity bound)."
+        }
+      }
+    },
+    {
+      "layer": "metal10",
+      "type": "conductor",
+      "sheet_res_ohm_sq": {
+        "value": 0.03,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Global(9-10)', column 'Resistivity (ohm/sq)'",
+          "note": "Extrapolated by the source, note (3)."
+        }
+      },
+      "thickness_nm": {
+        "value": 2000,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Global(9-10)', column 'Thickness (nm) (1)'",
+          "interpretation": "Grouped source row applies to each named layer"
+        }
+      },
+      "bottom_nm": {
+        "value": 9890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "top_nm": {
+        "value": 11890,
+        "provenance": {
+          "class": "DERIVED",
+          "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+          "decision": "docs/decisions.md"
+        }
+      },
+      "intra_level_eps_r": {
+        "value": 2.5,
+        "provenance": {
+          "class": "SOURCE",
+          "source": "ncsu-freepdk45-page",
+          "locator": "User Guide > Metal Layers table, row 'Global(9-10)', column 'Permittivity'",
+          "interpretation": "Intra-level dielectric between lines of this layer"
+        }
+      },
+      "dielectric_below": {
+        "name": "ild9",
+        "thickness_nm": {
+          "value": 2000,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'Thickness (nm) (1)'"
+          }
+        },
+        "bottom_nm": {
+          "value": 7890,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "top_nm": {
+          "value": 9890,
+          "provenance": {
+            "class": "DERIVED",
+            "method": "Cumulative sum of thicknesses from z = 0 at the silicon surface, stacking poly, poly-dielectric, metal1, ILD1, ... metal10 without gaps",
+            "decision": "docs/decisions.md"
+          }
+        },
+        "eps_r": {
+          "value": 2.5,
+          "provenance": {
+            "class": "SOURCE",
+            "source": "ncsu-freepdk45-page",
+            "locator": "User Guide > Metal Layers table, row 'ILD 9', column 'Permittivity'"
+          }
+        }
+      },
+      "dielectric_above": {
+        "name": "passivation_above_metal10",
+        "quantities": "thickness, eps_r",
+        "value": null,
+        "provenance": {
+          "class": "MISSING",
+          "reason": "No allowed source. PROJECT_VALUE when parasitic extraction or pads need it (docs/decisions.md)."
+        }
+      }
+    }
+  ],
+  "missing": [
+    {
+      "name": "gate_oxide",
+      "quantities": "thickness, eps_r",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "Device parameter owned by the models, not by the BEOL table."
+      }
+    },
+    {
+      "name": "sti_field_oxide",
+      "quantities": "depth, eps_r",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source; needed for poly/metal1-to-substrate capacitance in PEX. PROJECT_VALUE when parasitic extraction needs it (docs/decisions.md)."
+      }
+    },
+    {
+      "name": "passivation_above_metal10",
+      "quantities": "thickness, eps_r",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source. PROJECT_VALUE when parasitic extraction or pads need it (docs/decisions.md)."
+      }
+    },
+    {
+      "name": "etch_stop_barrier_cap_layers",
+      "quantities": "thickness, eps_r",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "The source assumes one homogeneous eps_r = 2.5."
+      }
+    },
+    {
+      "name": "diffusion_sheet_res_silicided",
+      "quantities": "sheet_res_ohm_sq (n+, p+)",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source. PROJECT_VALUE when a device needs it (docs/decisions.md)."
+      }
+    },
+    {
+      "name": "poly_sheet_res_unsilicided",
+      "quantities": "sheet_res_ohm_sq (polyres body)",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source; becomes a PROJECT_VALUE after a literature search (docs/decisions.md). Blocks res_poly."
+      }
+    },
+    {
+      "name": "well_sheet_res",
+      "quantities": "sheet_res_ohm_sq (nwell, pwell)",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source; needed only for res_nwell."
+      }
+    },
+    {
+      "name": "contact_res_per_landing",
+      "quantities": "via_res_ohm (contact to diffusion vs to poly)",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "The source gives one contact value (8 ohm) for both."
+      }
+    },
+    {
+      "name": "temperature_coefficients",
+      "quantities": "R and C temperature coefficients and corners",
+      "value": null,
+      "provenance": {
+        "class": "MISSING",
+        "reason": "Manual section IV: 'there is no variation information in the PEX rules'."
+      }
+    }
+  ]
+}

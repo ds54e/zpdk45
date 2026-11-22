@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "almalinux-9-container",
+  "status": "ADMITTED",
+  "admitted": "2026-11-13",
+  "decision": "Use the pinned base image for the tool build recipe; distribution packages retain their individual licences.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://hub.docker.com/_/almalinux",
+  "license": "Build repository recorded under the legacy label GPL-3.0. The applicable version option is unknown. Individual RPM declarations apply to image packages.",
+  "attribution": "The AlmaLinux OS Foundation and AlmaLinux contributors; individual distribution-package copyright holders.",
+  "redistributed": false,
+  "image": "docker.io/library/almalinux@sha256:465a5007813f19b5ac8a88cd161f3d8dcc6b1958e0c03c31f7c9a1b079d0a7da",
+  "sha256": "465a5007813f19b5ac8a88cd161f3d8dcc6b1958e0c03c31f7c9a1b079d0a7da",
+  "origin": "https://github.com/AlmaLinux/container-images",
+  "commit": "c3fdeb7bfb4ea4c13aede43b6ca17259c97fa475",
+  "build_repository_license_file": {
+    "url": "https://github.com/AlmaLinux/container-images/blob/c3fdeb7bfb4ea4c13aede43b6ca17259c97fa475/LICENSE",
+    "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+    "version_option": "Unknown from the captured metadata."
+  },
+  "platform": {
+    "architecture": "amd64",
+    "os": "linux"
+  },
+  "index_digest": "sha256:245f8aab832fe800aa42bdab5fad75ebbd8e0b4c9f24820a83c638b177857ae2",
+  "package_license_evidence": {
+    "selection": "env/packages-build.txt and env/packages-run.txt list requested RPM names. DNF resolves unpinned versions and dependencies from the configured repositories.",
+    "pinned_base": "Use the RPM database in the pinned base image for the base's package versions and licence declarations.",
+    "provisioned_environment": "Query each installed RPM's name, version, release, architecture and LICENSE tag in the installed RPM database to record what a particular build selected."
+  },
+  "provides": [
+    "Pinned AlmaLinux 9 linux/amd64 base image for the external tool commands."
+  ]
+}

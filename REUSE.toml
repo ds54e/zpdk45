@@ -1,0 +1,146 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+
+# These sources have recorded identities. Add their headers when their
+# qualification, characterization or observation records are next regenerated.
+[[annotations]]
+path = [
+    "checks/liberty/*.py",
+    "generators/digital/liberty/*.py",
+    "generators/pex/closed_form.py",
+    "generators/pex/coefficients.py",
+    "generators/pex/field_solver.py",
+    "generators/pex/section_store.py",
+    "models/passive/moscap.py",
+    "models/passive/moscap_alignment.py",
+    "models/passive/varactor.py",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# These source files are copied verbatim. Headers would change the installed kit's bytes.
+[[annotations]]
+path = [
+    "examples/analog/README.md",
+    "generators/pcells/*.py",
+    "generators/symbols/selector.tcl",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Generated libraries and their record are installed as shipped.
+[[annotations]]
+path = ["liberty/*", "models/lib/*"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# JSON, the compressed record, plain text and the report fixture.
+# The package lists are passed verbatim as arguments to the package manager.
+[[annotations]]
+path = [
+    "checks/examples/expected.json",
+    "checks/top/fixture.json",
+    "checks/models/grid/*.json",
+    "checks/models/junction/facts.json",
+    "checks/models/tt_targets.expected.json",
+    "checks/pex/*.json",
+    "checks/pex/complete_reference.json.gz",
+    "checks/pex/complete_memory_trials.json.gz",
+    "devices/*.json",
+    "env/packages-build.txt",
+    "env/packages-run.txt",
+    "env/tools.lock.json",
+    "examples/analog/design/*.json",
+    "generators/digital/stdcells/architecture.json",
+    "generators/pex/*.json",
+    # complete_qualification.json.gz contains the run and stage start times, load averages, processor feature flags and Python build banner.
+    "generators/pex/*qualification.json.gz",
+    "models/corner/calibration.json",
+    "models/fit/log/shipped/provenance.json",
+    "models/mc/*.json",
+    "models/passive/*.json",
+    "models/targets/*.json",
+    "sources/almalinux-9-container.json",
+    "sources/arxiv-2405-17685.json",
+    "sources/bsd-3-clause-license.json",
+    "sources/hart-2020-cryo-mismatch.json",
+    "sources/hart-2020-subthreshold-mismatch.json",
+    "sources/hu-msdic-ch6.json",
+    "sources/ihp-sg13g2-packaging.json",
+    "sources/itrs-2005-pids.json",
+    "sources/itrs-2007-pids.json",
+    "sources/klayout-0.30.7.json",
+    "sources/ncsu-freepdk45-page.json",
+    "sources/netgen-1.5.328.json",
+    "sources/ngspice-44.2-bin-selection.json",
+    "sources/ngspice-44.2-mc-interface.json",
+    "sources/ngspice-44.2.json",
+    "sources/numpy-2.5.4-cp312-manylinux-x86-64.json",
+    "sources/open-pdks-packaging.json",
+    "sources/openram-b2b069ce.json",
+    "sources/openroad-orfs-26Q2.json",
+    "sources/orfs-nangate45-platform.json",
+    "sources/python-3.12-distribution.json",
+    "sources/sakurai-spn-20000471-capacitance.json",
+    "sources/scipy-1.18.1-cp312-manylinux-x86-64.json",
+    "sources/xschem-3.4.7.json",
+    "tests/cell_physical_bytes.json",
+    "tests/fixtures/netgen-counter-removed.rpt",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# These files hold facts transcribed from the sources in NOTICE (rule values, layer numbers, stack values).
+# No text or code was copied, so the files carry the project’s statement.
+[[annotations]]
+path = "tech/*.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The source record quotes four BSIM4 parameter descriptions.
+[[annotations]]
+path = "sources/ngspice-44.2-bsim4-oxide.json"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "2026 The ZPDK45 contributors",
+    "Copyright (c) 2020 University of California",
+]
+SPDX-License-Identifier = "Apache-2.0 AND ECL-2.0"
+
+# The ngspice banner is transcribed in NOTICE. The source record is
+# sources/ngspice-44.2.json.
+[[annotations]]
+path = [
+    "models/fit/log/shipped/n-S2.json",
+    "models/fit/log/shipped/p-S2.json",
+    "models/fit/log/shipped/starts.json",
+]
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "2026 The ZPDK45 contributors",
+    "Copyright 1985-1994, Regents of the University of California.",
+    "Copyright 2001-2024, The ngspice team.",
+]
+SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause"
+
+# NOTICE includes the FreePDK45 Apache credits, the OpenRAM BSD notice and
+# the BSD-licensed ngspice banner credits. See the corresponding source records.
+[[annotations]]
+path = "NOTICE"
+precedence = "override"
+SPDX-FileCopyrightText = [
+    "2026 The ZPDK45 contributors",
+    "Copyright 2007 - W. Rhett Davis, Paul Franzon, Michael Bucher, and Sunil Basavarajaiah, North Carolina State University",
+    "Copyright 2008 - W. Rhett Davis, Michael Bucher, and Sunil Basavarajaiah, North Carolina State University; James Stine and Ivan Castellanos, Oklahoma State University",
+    "Copyright 2011 - W. Rhett Davis and Harun Demircioglu, North Carolina State University",
+    "Copyright (c) 2019, Regents of the University of California and The Board of Regents for the Oklahoma Agricultural and Mechanical College (acting for and on behalf of Oklahoma State University)",
+    "Copyright 1985-1994, Regents of the University of California.",
+    "Copyright 2001-2024, The ngspice team.",
+]
+SPDX-License-Identifier = "Apache-2.0 AND BSD-3-Clause"

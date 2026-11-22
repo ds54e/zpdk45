@@ -1,0 +1,22 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* The rising ramp drives VRAMP. The held voltage drives VIN.
+.subckt CONVERTER VDD VSS vin vramp ibias clk rst_n start
++ ramp_en done data0 data1 data2 data3
+Xpower VSS VDD IO_VDD
+Xground VSS VDD IO_VSS
+Xheld VSS VDD vin IO_ANA
+Xrising VSS VDD vramp IO_ANA
+Xbias VSS VDD ibias IO_ANA
+Xclock VSS VDD clk core_clk IO_IN
+Xreset VSS VDD rst_n core_rst_n IO_IN
+Xrequest VSS VDD start core_start IO_IN
+Xenable VSS VDD ramp_en core_ramp_en IO_OUT
+Xcomplete VSS VDD done core_done IO_OUT
+Xbit0 VSS VDD data0 core_data0 IO_OUT
+Xbit1 VSS VDD data1 core_data1 IO_OUT
+Xbit2 VSS VDD data2 core_data2 IO_OUT
+Xbit3 VSS VDD data3 core_data3 IO_OUT
+Xcompare VDD VSS vramp vin ibias cmp COMPARATOR
+Xcount VDD VSS core_clk cmp core_data0 core_data1 core_data2 core_data3 core_done core_ramp_en core_rst_n core_start ramp_ctrl
+.ends CONVERTER

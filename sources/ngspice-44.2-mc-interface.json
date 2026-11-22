@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "id": "ngspice-44.2-mc-interface",
+  "status": "ADMITTED",
+  "admitted": "2026-11-05",
+  "decision": "Monte Carlo library source admission; usage/interface facts only, not a source of process model parameters.",
+  "kind": "TOOL_IMPLEMENTATION_REFERENCE",
+  "parent_source": "ngspice-44.2",
+  "url": "https://sourceforge.net/projects/ngspice/files/ng-spice-rework/old-releases/44.2/ngspice-44.2.tar.gz/download",
+  "sha256": "e7dadfb7bd5474fd22409c1e5a67acdec19f77e597df68e17c5549bc1390d7fd",
+  "license": "ECL-2.0 on named BSIM4 files (their own headers); LGPL-2.0-or-later on Numparam (readme.txt and COPYING); modified BSD on remaining named frontend/parser/random-source references per COPYING. No source text redistributed.",
+  "attribution": "ngspice team and contributors; University of California (BSIM4,2020), Georg Post (Numparam,2002), Holger Vogt (random source,2008); https://ngspice.sourceforge.io",
+  "provides": [
+    "BSIM4 w,l,m,nf,delvto,mulu0 are scalar instance inputs; m is a parallel multiplier. The id instance output exists. A multiplier alone does not instantiate separate random parameter objects.",
+    "An X-call m is automatically added/propagated only if its subcircuit lacks a formal m. Explicit formal m avoids that automatic addition; native wrapper behavior remains to be tested.",
+    "Subcircuit expansion and numparam evaluation precede conditional card removal. Conditions are evaluated on expanded per-instance parameter values. Brace expressions in subsequently discarded branches can already consume random values.",
+    "Parameterized subcircuit instances use distinct local parameter dictionaries.",
+    "agauss adds (absolute variation/sigma) times a Gaussian draw to nominal. exp, sqrt, min, max, abs, int, nint and floor are supported; ln and log use the natural logarithm, log10 base10. Comparison and logical operations are implemented; the library may use individual <,>,>=,<= and <> refusal checks without requiring compound conditions.",
+    "Startup sets rndseed1. The explicit setseed positive-integer command immediately seeds the generators. The stochastic driver must setseed before sourcing the stochastic payload, not after parsing it. Native checks must still verify reproducibility and the effect of changing the seed.",
+    "Library sections are recursively expanded, passing the referenced library habitat for nested references. Relative resolution tries the working directory before the including library directory. Controlled jobs therefore pin the expected base file in the owned working directory; designers must avoid shadowing zpdk45.lib with another copy in their working directory.",
+    "Unresolved MOS models try model binning, then report no valid model name and return a parser error. A same-version regular batch negative control exited with status 1 and an unknown-model error. Conditional refusal constructs and driver exit behavior require native checks; refusal tests use regular batch input so a control-script quit cannot hide parse failure."
+  ],
+  "members": [
+    {
+      "path": "COPYING",
+      "sha256": "df9e98a686fad462feeff23d780d733bce3d615e351938ac86ef8119d707da20",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    },
+    {
+      "path": "src/spicelib/devices/bsim4/b4.c",
+      "sha256": "7a93fa0ad354f048cbc002d579bfafff78d57b25d06be1b5580918356cb2eb01",
+      "license": "ECL-2.0"
+    },
+    {
+      "path": "src/spicelib/devices/bsim4/b4par.c",
+      "sha256": "48593cf67d9db61e4101465620c9632068e58504d2d3326dffb12362fe026029",
+      "license": "ECL-2.0"
+    },
+    {
+      "path": "src/spicelib/devices/bsim4/b4ld.c",
+      "sha256": "2019220c7141bc698d0c472d7ac4605dbeb861552513387018f7c98aa7129582",
+      "license": "ECL-2.0"
+    },
+    {
+      "path": "src/frontend/inpcom.c",
+      "sha256": "a012eb4093302cdbec9924a23408b0204475c210ba9e8218ba619f4c566a353f",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    },
+    {
+      "path": "src/frontend/inp.c",
+      "sha256": "fc007b04c4452bd0d662e1bea38322ac9b1d0a2fc5e204cbb5d9c72d0b547f1a",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    },
+    {
+      "path": "src/frontend/subckt.c",
+      "sha256": "f9c9bdbb498db91c1bbfea04512fcee75342871d3cb3f4021082359cccc20df5",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    },
+    {
+      "path": "src/frontend/numparam/xpressn.c",
+      "sha256": "ff4c7c79ad0cd2323d3d653ea8b3d92814e9709e1153d049d1d157065c7eed55",
+      "license": "LGPL-2.0-or-later"
+    },
+    {
+      "path": "src/frontend/numparam/spicenum.c",
+      "sha256": "e76217afab1f82b3bf1204f8100260bbc98992d9e511956a7a87ed638e5dbcdc",
+      "license": "LGPL-2.0-or-later"
+    },
+    {
+      "path": "src/frontend/numparam/readme.txt",
+      "sha256": "30a710c26c4d5c336a5551385a18336234a817d31ce0e7bf1766e2deccb31dde",
+      "license": "LGPL-2.0-or-later"
+    },
+    {
+      "path": "src/maths/misc/randnumb.c",
+      "sha256": "c06ea3b77ba1483f86459d12374960e396c2d26e57f43baa2d5c1cefd585fde3",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    },
+    {
+      "path": "src/spicelib/parser/inp2m.c",
+      "sha256": "c1c2bd3c18a48f802d153f0a3f44f4ce665cebd88e2c8a374175e4acebce8c9b",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    },
+    {
+      "path": "src/main.c",
+      "sha256": "de29fc8ec7dcaba34f91ec4c24f487d9a21115226688ed05a65e8514593a4039",
+      "license": "BSD-3-Clause (ngspice modified BSD umbrella; see COPYING)"
+    }
+  ],
+  "fact_locations": [
+    {
+      "id": "M-instance-api",
+      "members": [
+        "src/spicelib/devices/bsim4/b4.c",
+        "src/spicelib/devices/bsim4/b4par.c",
+        "src/spicelib/devices/bsim4/b4ld.c"
+      ],
+      "lines": [
+        "35-61,78",
+        "57-67,148-154",
+        "4972"
+      ],
+      "fact": "BSIM4 w,l,m,nf,delvto,mulu0 are scalar instance inputs; m is a parallel multiplier. The id instance output exists. A multiplier alone does not instantiate separate random parameter objects."
+    },
+    {
+      "id": "formal-m",
+      "members": [
+        "src/frontend/inpcom.c"
+      ],
+      "lines": [
+        "4069-4152,4181-4196"
+      ],
+      "fact": "An X-call m is automatically added/propagated only if its subcircuit lacks a formal m. Explicit formal m avoids that automatic addition; native wrapper behavior remains to be tested."
+    },
+    {
+      "id": "conditional-order",
+      "members": [
+        "src/frontend/inp.c",
+        "src/frontend/subckt.c"
+      ],
+      "lines": [
+        "932-934,993-994,2096-2098",
+        "389-406"
+      ],
+      "fact": "Subcircuit expansion and numparam evaluation precede conditional card removal. Conditions are evaluated on expanded per-instance parameter values. Brace expressions in subsequently discarded branches can already consume random values."
+    },
+    {
+      "id": "local-param-scope",
+      "members": [
+        "src/frontend/numparam/spicenum.c"
+      ],
+      "lines": [
+        "460-466"
+      ],
+      "fact": "Parameterized subcircuit instances use distinct local parameter dictionaries."
+    },
+    {
+      "id": "math-functions",
+      "members": [
+        "src/frontend/numparam/xpressn.c"
+      ],
+      "lines": [
+        "45-51,87-96,110-180,806-852"
+      ],
+      "fact": "agauss adds (absolute variation/sigma) times a Gaussian draw to nominal. exp, sqrt, min, max, abs, int, nint and floor are supported; ln and log use the natural logarithm, log10 base10. Comparison and logical operations are implemented; the library may use individual <,>,>=,<= and <> refusal checks without requiring compound conditions."
+    },
+    {
+      "id": "seed-command",
+      "members": [
+        "src/maths/misc/randnumb.c",
+        "src/main.c"
+      ],
+      "lines": [
+        "71-89,286-329",
+        "943-946"
+      ],
+      "fact": "Startup sets rndseed1. The explicit setseed positive-integer command immediately seeds the generators. The stochastic driver must setseed before sourcing the stochastic payload, not after parsing it. Native checks must still verify reproducibility and the effect of changing the seed."
+    },
+    {
+      "id": "nested-library-path",
+      "members": [
+        "src/frontend/inpcom.c"
+      ],
+      "lines": [
+        "549-592,2054-2176,3827-3916"
+      ],
+      "fact": "Library sections are recursively expanded, passing the referenced library habitat for nested references. Relative resolution tries the working directory before the including library directory. Controlled jobs therefore pin the expected base file in the owned working directory; designers must avoid shadowing zpdk45.lib with another copy in their working directory."
+    },
+    {
+      "id": "unknown-model-refusal",
+      "members": [
+        "src/spicelib/parser/inp2m.c"
+      ],
+      "lines": [
+        "85-101"
+      ],
+      "fact": "Unresolved MOS models try model binning, then report no valid model name and return a parser error. A same-version regular batch negative control exited with status 1 and an unknown-model error. Conditional refusal constructs and driver exit behavior require native checks; refusal tests use regular batch input so a control-script quit cannot hide parse failure."
+    }
+  ],
+  "verification_details": [
+    "An independent check verified the archive SHA-256 against the admitted distribution and reviewed only the named API locations, licence headers and licence lines in the readme",
+    "No example/test/card file or predecessor model artifact was opened or used"
+  ],
+  "still_unverified": [
+    "Installed44.2 interpretation of the generated conditional wrappers and individual M-copy randomness",
+    "per-copy current vector addressing for the final generated names",
+    "seed driver before-source behavior and reproduction of electrical observations",
+    "new named refusal branches stopping analysis/nonzero status",
+    "actual cost and peak memory of the generated100-branch MC library",
+    "actual electrical mismatch at prescribed3L points; all other geometry behavior unassessed"
+  ],
+  "verification": "Previously acquired official archive only; no new download. Archive and member hashes checked locally. Interface facts paraphrased; no source implementation bodies copied. Native checks are required before large Monte Carlo runs.",
+  "redistributed": false,
+  "limits": [
+    "Reference facts do not prove native stochastic independence or model accuracy.",
+    "Parent tool distribution license summary is not used to infer the BSIM4 file licenses; their ECL-2.0 headers control this record.",
+    "The current-directory-first library search may shadow the intended base file.",
+    "Local mismatch only; global process variation is described by the corner library."
+  ]
+}

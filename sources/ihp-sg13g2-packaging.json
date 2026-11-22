@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "ihp-sg13g2-packaging",
+  "status": "RECORDED",
+  "recorded": "2026-11-22",
+  "decision": "Credit the historical packaging convention used by the project.",
+  "url": "https://github.com/IHP-GmbH/IHP-Open-PDK/tree/5e6d592e4002946a4616f798c357f0f3c06cf3b6/ihp-sg13g2",
+  "commit": "5e6d592e4002946a4616f798c357f0f3c06cf3b6",
+  "license": "Unknown for the historical reference at this revision. Only directory conventions are cited.",
+  "attribution": "IHP and IHP Open PDK contributors, SG13G2 installation layout.",
+  "redistributed": false,
+  "provides": [
+    "Directory layout under ihp-sg13g2, a second precedent for the libs.tech and libs.ref installation paths in ZPDK45."
+  ]
+}

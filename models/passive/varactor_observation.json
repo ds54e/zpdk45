@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "library_sha256": {
+    "zpdk45.lib": "9e7e16aa58d81e2e14ff000e51615f347fa624a06d95f40aa2ea86f0966955b7",
+    "zpdk45_mc.lib": "392017e9c5a91ba840278e10c5f7ddb772063557be90c0c8566f748333ba504a",
+    "zpdk45_corner.lib": "66561b3310b2614dd2b59b9dc47b86abcacaf80d116e5f6c4c9b7f3258d9b261"
+  },
+  "physics_sha256": {
+    "models/passive/varactor.py": "51a065933123eb5376346957535d374297004c266865250fa50cd4d0b30c473a",
+    "models/passive/moscap.py": "1e0db0245e22f5a16741d3aecc0a8915a4504537908b7ee86c604a9c28af5176",
+    "models/passive/moscap_alignment.py": "ddd0bbeb4f09a1b52cd28f4b59685cec4d3ca9a299e2fea7151edcfb5dc3f4af"
+  },
+  "temperature_c": 27,
+  "probe_hz": 1000000.0,
+  "gate_work_function_difference_v": 1.1536221503370245,
+  "corners": {
+    "tt": {
+      "points": 138,
+      "worst": {
+        "corner": "tt",
+        "pmos_gate_v": 0.7700000000000012,
+        "varactor_gate_v": -0.3836221503370233,
+        "pmos_cgg_f_m2": 0.01783064003365066,
+        "solution_f_m2": 0.006576287339809998,
+        "relative_error": 1.711353551374144
+      },
+      "pmos_inversion_threshold_v": -0.37542323639666
+    },
+    "ff": {
+      "points": 135,
+      "worst": {
+        "corner": "ff",
+        "pmos_gate_v": 0.8000000000000013,
+        "varactor_gate_v": -0.35362215033702327,
+        "pmos_cgg_f_m2": 0.017823784138933697,
+        "solution_f_m2": 0.006603938050935399,
+        "relative_error": 1.6989629523264664
+      },
+      "pmos_inversion_threshold_v": -0.34792323639665995
+    },
+    "ss": {
+      "points": 141,
+      "worst": {
+        "corner": "ss",
+        "pmos_gate_v": 0.7400000000000012,
+        "varactor_gate_v": -0.4136221503370233,
+        "pmos_cgg_f_m2": 0.01784088110795848,
+        "solution_f_m2": 0.006548962987994127,
+        "relative_error": 1.7242299491790134
+      },
+      "pmos_inversion_threshold_v": -0.40292323639666
+    }
+  },
+  "denominator": "one-dimensional n+ varactor solution",
+  "statement": "The transistor card's depletion capacitance is not consistent with its own doping parameter; the varactor follows the doping."
+}

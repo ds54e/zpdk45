@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "var_nmos",
+  "description": "Accumulation-mode MOS varactor: n+ gate and joined n+ diffusions in nwell.",
+  "terminals": [
+    {
+      "name": "G",
+      "role": "gate",
+      "layer": "metal1"
+    },
+    {
+      "name": "NW",
+      "role": "connected source/drain; connect nwell using caller-placed ntap",
+      "layer": "metal1"
+    }
+  ],
+  "parameters": {
+    "W": {
+      "reference": {
+        "device": "nfet_core",
+        "parameter": "W"
+      }
+    },
+    "L": {
+      "reference": {
+        "device": "nfet_core",
+        "parameter": "L"
+      }
+    },
+    "NF": {
+      "reference": {
+        "device": "nfet_core",
+        "parameter": "NF"
+      }
+    }
+  },
+  "layers": [
+    "active",
+    "poly",
+    "contact",
+    "metal1",
+    "nwell",
+    "nimplant",
+    "vtg"
+  ],
+  "range_policy": "W/L/NF reference nfet_core symbolically. Reuses core MOS geometry with n+ diffusions in nwell and joined source/drain metal1. Caller supplies ntap and routes it to NW; the electrical library uses the same W/L/NF interface without M."
+}

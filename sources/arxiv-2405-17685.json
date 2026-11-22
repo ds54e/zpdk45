@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "arxiv-2405-17685",
+  "status": "ADMITTED",
+  "admitted": "2026-10-30",
+  "decision": "docs/decisions.md",
+  "url": "https://arxiv.org/pdf/2405.17685v1",
+  "retrieved_utc": "2026-10-30",
+  "bytes": 3809589,
+  "sha256": "c27af0a5bb88a5d9cb4776da46694bc2b3f3bbaae282d671b96d3c208e6f5c47",
+  "license": "CC BY 4.0",
+  "license_url": "http://creativecommons.org/licenses/by/4.0/",
+  "bibliographic_verification": {
+    "method": "Licence link of the version 1 listing, read by the project on 2026-11-18 (UTC).",
+    "verified_by": "the project",
+    "checked_UTC_date": "2026-11-18",
+    "metadata_url": "https://arxiv.org/abs/2405.17685v1",
+    "license_content_version": "v1",
+    "scope": "Licence link in the version 1 listing"
+  },
+  "attribution": "G. Kiene, S. Ilik, L. Mastrodomenico, M. Babaie, F. Sebastiano, \"Cryogenic Characterization of Low-Frequency Noise in 40-nm CMOS,\" arXiv:2405.17685v1, 2024.",
+  "provides": [
+    "Room-temperature measured flicker-noise data (Fig. 7, Eq. (3)): flat-band noise times area and mobility-fluctuation coefficient (the preprint-based transistor targets). Measured data only; foundry-model statements are not used."
+  ],
+  "redistributed": false
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "hu-msdic-ch6",
+  "status": "ADMITTED",
+  "admitted": "2026-10-30",
+  "decision": "docs/decisions.md",
+  "url": "https://www.chu.berkeley.edu/wp-content/uploads/2020/01/Chenming-Hu_ch6-1.pdf",
+  "retrieved_utc": "2026-10-30",
+  "bytes": 1939966,
+  "sha256": "0aaf4ceecfc9f17d2e0d3162a4061472a949e83f65feedaebab3e0fc16c1c226",
+  "license": "Copyrighted textbook chapter (author-hosted, all rights reserved); cited facts and relations only, no text or figures reproduced",
+  "attribution": "C. C. Hu, Modern Semiconductor Devices for Integrated Circuits, Pearson/Prentice Hall, 2010, ch. 6 \"MOS Transistor\".",
+  "provides": [
+    "Universal surface mobility, velocity saturation, thermal injection velocity, series-resistance extraction and bulk-charge relations used in the transistor mobility and transport targets"
+  ],
+  "redistributed": false
+}

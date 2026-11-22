@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "open-pdks-packaging",
+  "status": "RECORDED",
+  "recorded": "2026-11-22",
+  "decision": "Credit the historical packaging convention used by the project.",
+  "url": "https://github.com/RTimothyEdwards/open_pdks/blob/f55b79336b96b4d0a90abec0bdebdee4f4c34ab3/sky130/README",
+  "commit": "f55b79336b96b4d0a90abec0bdebdee4f4c34ab3",
+  "license": "Unknown for the historical file at this revision. Only directory conventions are cited.",
+  "attribution": "open_pdks contributors, SKY130 installation layout.",
+  "redistributed": false,
+  "provides": [
+    "Directory tree in sky130/README, a precedent for the libs.tech and libs.ref installation paths in ZPDK45."
+  ]
+}

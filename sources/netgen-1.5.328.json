@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "netgen-1.5.328",
+  "status": "ADMITTED",
+  "admitted": "2026-11-08",
+  "decision": "Build the pinned source for command execution only; no tool source or binary is redistributed.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://github.com/RTimothyEdwards/netgen",
+  "license": "GPL-1.0-or-later",
+  "attribution": "Netgen, Massimo A. Sivilotti and R. Timothy Edwards and contributors; Copyright (C) 1989, 1990 Massimo A. Sivilotti (base/netgen.c); https://github.com/RTimothyEdwards/netgen",
+  "redistributed": false,
+  "version": "1.5.328",
+  "tag": "1.5.328",
+  "commit": "9a0fb6faec499be5489fd0d429cd3fdc8a16d4c1",
+  "source_url": "https://codeload.github.com/RTimothyEdwards/netgen/tar.gz/9a0fb6faec499be5489fd0d429cd3fdc8a16d4c1",
+  "source_sha256": "05881817bcfbfc6304d353753a50d1b1492a789cdf8302d9da2ce08848fb75a8",
+  "license_statement": "Pinned Copying contains GPL version 1; base/netgen.c and tcltk/tclnetgen.c grant GNU GPL any version.",
+  "report_excerpt": {
+    "path": "tests/fixtures/netgen-counter-removed.rpt",
+    "source": "Netgen 1.5.328 report for the project's counter4 negative control.",
+    "retained_lines": "Subcircuit summary, circuit names, mismatched device totals, final non-match result and the port-symmetry diagnostic.",
+    "counts": "The device totals (132 and 114) are circuit facts from the project's test inputs.",
+    "output_text_license": "Unknown. No separate grant for report wording is recorded."
+  },
+  "provides": [
+    "Netgen 1.5.328 external command for layout-versus-schematic comparison, built from the pinned upstream source."
+  ]
+}

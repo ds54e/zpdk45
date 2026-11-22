@@ -1,0 +1,255 @@
+<!--
+SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Tool environment
+
+ZPDK45 publishes the tool image recipe and distributes no built image or tool
+binaries. If you build and redistribute an image, you are responsible for
+meeting the licences of the tools and dependencies in it.
+Fetch the downloads with `make fetch` before building the image locally with
+`make image`. The recipe is for AlmaLinux 9 on x86_64. Tool versions and
+download identities come from `tools.lock.json`. Python follows the distribution's 3.12 patch
+updates; the simulator, schematic editor, LVS tool, layout application and
+three wheels have exact versions. OpenROAD, OpenSTA and Yosys are installed
+from the pinned upstream OpenROAD image as native commands, without a
+container runtime.
+
+Getting the tools (`make fetch`, `make tools`, `make image`, `make tools-check`
+and `make check-in-container`, and the scripts under `env/` that they run)
+uses the host's `python3` from `PATH`, version 3.9 or later. These commands
+ignore `PYTHON` and do not apply the kit's interpreter requirement, so a host
+with only Python 3.9 can install the pinned tools or use the container.
+
+The kit's generators, checks, tests, model scripts, examples and user commands
+require Python 3.12 or later.
+`make pdk`, `make check`, `make check-fast` and `make check-full-tests` use
+`TOOLS_PREFIX/bin/python` when it exists, otherwise `python3` from `PATH`.
+Set `TOOLS_PREFIX` to the installed tool prefix, or set `PYTHON` to choose an
+interpreter explicitly. An older Python is refused before work starts.
+Without a native tool installation, use the container below.
+
+First install the OS prerequisites, explicitly as root:
+
+```sh
+sudo ./env/install-tools.sh --system-packages
+```
+
+This uses DNF with signature checking and the two package lists. It can access
+the configured distribution repositories. The script does not change repository
+configuration. Package names are distribution dependencies, not a frozen copy
+of one machine's RPM database. `qt5-qttools-devel` is required by the signed
+KLayout RPM even for runtime use.
+
+Fetch on a connected machine, then copy the cache to the build machine:
+
+```sh
+make fetch TOOLS_CACHE=build/cache
+```
+
+The fetch host needs Python 3.9 or later, Bash, curl and, for images, skopeo.
+Skopeo preserves the registry manifest and blob bytes; the fetch helper packs
+those into an OCI archive without converting Docker manifests. Verification
+checks the digest, every referenced blob and its size. These utilities are not
+redistributed.
+Distribution Python is supplied by the explicit package step rather than
+downloaded separately. `fetch.sh` is the network boundary for downloads and
+explicit system provisioning. Native installation never invokes it.
+
+For a native-only cache, omit the two large image downloads:
+
+```sh
+./env/fetch.sh build/cache --files-only
+make tools TOOLS_CACHE=build/cache TOOLS_PREFIX=build/tools TOOLS_DIGITAL=omit
+make tools-check TOOLS_PREFIX=build/tools TOOLS_DIGITAL=omit
+```
+
+`TOOLS_DIGITAL=omit` explicitly selects an analog-only prefix and reports the
+digital tools as absent while still checking every analog tool. Use a separate
+prefix if digital tools are already installed. The default, `required`, requires
+the digital archive and all four digital executables; a missing program or
+wrong version is an error. Direct installer and version-checker calls accept
+`--digital omit` or `--digital required`. `make image` always requires them.
+
+`make tools` uses no network. It verifies all cached file hashes before making
+any installation changes, verifies the KLayout RPM signature using only the
+hash-pinned key in a private database, installs wheels with pip hash checking
+and no index, and builds ngspice, Xschem and netgen. The digital archive
+manifest digest and every blob are verified before the prefix is touched.
+Build scratch is under `build/`; `JOBS` defaults to two. Repeating installation verifies inputs and
+rebuilds the tools. Partial builds remain available for diagnosis.
+Xschem's documentation tree is removed after installation, including its example
+circuits and any copies left by an earlier installation into the same prefix.
+The version checker rejects a prefix that still contains that tree.
+
+KLayout's signed RPM payload is extracted into the prefix; no root RPM install
+or host key import is needed. Its launcher supplies the private library path.
+Every RPM verification command runs under `setpriv --no-new-privs` (from the
+declared util-linux prerequisite). This prevents RPM's SELinux domain
+transition from denying access to the private database in a working copy or
+home directory. It also works in processes that already disable privilege
+transitions. Signature checking still requires the hash-pinned key and a valid
+RPM signature; neither host trust settings nor SELinux policy are changed.
+The system packages provide Qt, Ruby and the Python 3.9 runtime required by
+the RPM. The separate wheel uses Python 3.12. All tools are selected from
+`TOOLS_PREFIX/bin`, including the Python virtual environment. A missing tool
+is an error; the version check never falls back to a different tool on `PATH`.
+`make check-fast` needs no EDA tools and can run before they are installed,
+using Python 3.12 or later. The check runner uses its own interpreter for
+every check and the pure Python suite; the result table records that suite's
+Python version. With the pinned tool prefix, the whole run uses Python 3.12.
+In the result table, "pass" means the kit meets the check; "fail" means the
+kit does not meet it. "Could not run" means the check did not complete,
+whatever the cause: a missing tool, a time limit, or a tool or script that
+stopped with an error. "Not run" means a check was never started. `make check`
+fails for all three unsuccessful outcomes. A failure reason shows the first
+error and the number of further errors, with the full list in the named log.
+Version probes run with temporary per-process configuration under `build/`;
+Xschem does not initialize the caller's real user configuration.
+
+The digital installer applies OCI layers in order in private build scratch,
+including whiteouts, without ownership or device nodes. It rejects absolute
+member names, parent traversal and installed links outside the selected runtime.
+Only these image paths are selected (full details are in
+`sources/openroad-orfs-26Q2.json`):
+
+- `OpenROAD-flow-scripts/tools/install/OpenROAD/bin`: `openroad` and `sta`.
+- `OpenROAD-flow-scripts/tools/install/yosys/bin`: `yosys` and `yosys-abc`.
+- `OpenROAD-flow-scripts/tools/install/yosys/share/yosys`: tool runtime data.
+- `usr/lib/x86_64-linux-gnu`, `usr/local/lib`, `opt/or-tools/lib`: top-level
+  `.so` and `.so.*` files, whether or not a program loads them, including
+  LLVM, clang and WebKit libraries. Only these aliases into trees that are
+  not installed are excluded:
+  `libclang-cpp.so.14`, `libiomp5.so`, `libomp.so.5` and `libomp5.so`.
+- `usr/share/tcltk`: Tcl runtime data. The optional Tcl readline script package
+  under `usr/lib/tcltk/x86_64-linux-gnu/tclreadline2.3.8` is omitted.
+  `libtclreadline-2.3.8.so` and its alias remain in the library directory:
+  OpenROAD and OpenSTA link that unmodified library even in batch use.
+
+Bundled platforms, PDKs, cell libraries, designs, examples and ORFS flow scripts
+are never extracted or installed. Headers, static archives, Python packages,
+package metadata and development tools are omitted too. Tool runtime data in
+Yosys's own share tree is retained. The kit distributes none of these tools or
+dependencies. The recorded component licences are OpenROAD BSD-3-Clause,
+OpenSTA GPL-3.0-or-later and Yosys ISC; ORFS scripts are BSD-3-Clause but are
+excluded. Runtime dependencies retain their own licences; no blanket licence
+is asserted for the image. See the source record and `NOTICE`.
+
+Digital launchers in `bin/` resolve symlinks and locate `libexec/digital/`
+relative to themselves. They work from any working directory and after the
+prefix is moved or copied as a whole. Image library links are made relative.
+The image loader is copied beside the programs so Yosys can find its share
+files and its wrapped ABC helper. All programs and data files taken from the
+image are unmodified. `libexec/digital/image-files.json` records every installed
+image file's archive path and SHA-256 from the verified extraction, including
+loader copies and the contents of recreated symbolic links. It also records
+the pinned image digest. Project launchers and the inventory itself are not
+image files. `make tools-check` checks all four programs and every loader copy
+against that inventory before running digital version probes; a changed or
+missing file is an error. This detects file changes against the installation
+record; the record is not an independent signature.
+
+The pinned OpenSTA has no advertised batch option to disable its Tcl readline
+initialization. Without that optional script package it prints exactly this line:
+
+```text
+Failed to load tclreadline.tcl
+```
+
+The readline lookup uses an absolute path compiled into the program. If that
+path exists on the host, OpenSTA reads the host file instead. Batch commands
+still run. OpenROAD batch use does not print this notice.
+Interactive OpenROAD and OpenSTA use without line editing is acceptable;
+line editing is not provided by this installation.
+
+The launchers clear `LD_LIBRARY_PATH`, `LD_PRELOAD`, `LD_AUDIT` and Tcl library
+variables, select the image's Tcl 8.6, disable OpenROAD and
+OpenSTA initialization files and ABC's startup file, and check ELF dependencies
+before execution. Missing library directories or dependencies resolving outside
+the runtime are errors, rather than a fallback to host libraries. They disable
+the host loader cache. Explicit scripts, plugins and user-supplied command
+options can still request external files; this is environment isolation, not a
+security sandbox. Tcl retains its compiled default package search directories
+after the selected Tcl runtime path, and optional GUI/Python modes are not covered
+by the smoke check. The launchers do not neutralize shell startup variables
+(such as `BASH_ENV` for non-interactive Bash), Python path variables
+(`PYTHONPATH` and `PYTHONHOME`), or loader tuning variables (such as
+`GLIBC_TUNABLES` and `LD_HWCAP_MASK`). Host kernel services and external
+utilities invoked by tools remain host services. These wrappers cover the four digital commands; the
+analog tools retain their existing launch behavior.
+
+The registered digital smoke check generates technology and cell LEF, maps a
+small counter, reads timing and links the netlist in OpenROAD. Its six-cell
+Liberty file is a project fixture with invented timing. ABC emits
+informational warnings for scalar tables and its
+combinational partition. The check allows one exact OpenSTA readline notice
+as shown above; every other warning or error from OpenSTA or OpenROAD fails
+the check.
+The check uses a relative temporary directory under its build output because
+long absolute command paths can stall the pinned Yosys/ABC interactive link.
+It also checks deliberately invalid inputs and a missing runtime
+library directory. It makes no timing-accuracy claim.
+
+For the container, provide a full fetched cache and a working podman setup:
+
+```sh
+make image TOOLS_CACHE=build/cache TOOLS_PREFIX=/opt/zpdk45/tools
+podman run --pull=never --rm zpdk45-tools make tools-check
+```
+
+Run `make check-in-container` from a Git working tree to run `make pdk` and
+`make check` without a native tool installation. The runner archives the current
+contents of tracked files only, streams them into the container without a bind
+mount, and runs as an unprivileged user with networking disabled and the image's
+tool prefix. Reports are copied to `build/container/checks/`,
+`build/container/status.md` and `build/container/limits.md`, including after a
+check failure; that directory is cleared before each attempt, including a
+refusal. The script `python3 env/check_in_container.py` returns 0 for passing
+checks, 1 when the build or checks ran and failed, and 2 when it could not run
+or collect passing results. It writes `pass`, `fail` or `could-not-run` to
+`build/container/outcome`; a missing outcome means there is no result. GNU make
+returns 2 for any failed recipe, so automation should call the script directly
+or read that outcome file to
+distinguish a check failure from a run error. The image
+tag `zpdk45-tools` must carry the SHA-256 of this tree's `env/tools.lock.json`
+in its `org.zpdk45.tools-lock-sha256` label; missing or stale images require
+`make image` with that lock. New source files must be added to Git before use.
+Optional `ZPDK45_PODMAN_ARGS` supplies shell-quoted arguments to `podman run`
+before the image, for example `ZPDK45_PODMAN_ARGS='--memory=8g'`; no shell
+expansion is performed. The host needs Python 3.9 or later, Git and Podman.
+Source files and the reports in `docs/` on the host are left untouched.
+The runner disables pulling and networking before these extra arguments and
+checks that the container used the inspected image. A stray unquoted word
+that selects another local image is a run error. On termination the runner
+removes its named container.
+
+The image target verifies the file inputs and both OCI archives, loads the base,
+then builds with `--pull=never`. OS provisioning can access distribution
+repositories; the tool installer uses only the local cache. A temporary build
+context and a read-only build volume keep tool archives out of image layers.
+The cache files and digital OCI archive are copied into that disposable
+context, then mounted with Podman's `:ro,Z` options. SELinux privately relabels only these temporary copies;
+the user's original cache keeps its labels and permissions. Successful installs
+use the installer's `--clean-build` option to remove only that installation's
+extracted sources and build scratch in the same image layer, preserving the
+prefix even when it is under `build/`. Native builds and failed installations
+retain their scratch for diagnosis.
+The Containerfile calls the native installer; it has no separate tool recipe.
+An absolute `TOOLS_PREFIX` is used as given inside the container. A relative
+one is resolved below `/opt/zpdk45`.
+
+The default cache and prefix live under `build/` and are ignored by Git. Never
+add downloaded tool sources, binaries, wheels or images to a release archive.
+Versions describe predictive design tooling only.
+
+`make check` and `make check-fast` share the `ZPDK45_JOBS` process budget.
+Set it to a whole number from 1 to 64, for example `ZPDK45_JOBS=6 make check`.
+Leading zeros are read as decimal (`007` is 7). When unset, it uses the
+processors available to the process, capped at 12; empty or invalid values
+are errors. The complete run divides this budget among up to four checks,
+with at least two processes per check when the budget permits. A budget of
+6 runs three checks with two processes each, and a budget of 8 runs four
+with two each. A check run alone can use the whole budget.
+The Python test suite uses at most four processes within its share. The
+result table records the process budget beside the total wall time.

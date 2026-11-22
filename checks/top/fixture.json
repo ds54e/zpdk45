@@ -1,0 +1,56 @@
+{
+  "name": "CHIP",
+  "die_dbu": [840000, 480000],
+  "pads": [
+    {"instance": "power", "cell": "IO_VDD", "side": "west", "slot": 0, "port": "VDD"},
+    {"instance": "analog", "cell": "IO_ANA", "side": "west", "slot": 1, "port": "sense"},
+    {"instance": "ground", "cell": "IO_VSS", "side": "north", "slot": 0},
+    {"instance": "input", "cell": "IO_IN", "side": "north", "slot": 1, "port": "CLK_IN"},
+    {"instance": "output", "cell": "IO_OUT", "side": "north", "slot": 2, "port": "DATA_OUT"},
+    {"instance": "bidir", "cell": "IO_BIDIR", "side": "east", "slot": 0, "port": "BIDIR_IO"}
+  ],
+  "blocks": [
+    {"instance": "counter", "cell": "counter4", "gds": "counter/merged.gds", "netlist": "counter/routed.cdl", "origin": [150000, 240000], "orientation": "R0"},
+    {"instance": "ota", "cell": "OTA5T", "gds": "ota.gds", "netlist": "ota.cdl", "origin": [275000, 240000], "orientation": "R0"}
+  ],
+  "open_pins": {
+    "counter.q[1]": "Only bit zero drives the OTA.",
+    "counter.q[2]": "Only bit zero drives the OTA.",
+    "counter.q[3]": "Only bit zero drives the OTA.",
+    "ota.OUT": "The fixture has no analog output load.",
+    "ota.IBIAS": "The fixture checks wiring and has no bias current source.",
+    "output.A": "The output pad has no driver in this fixture.",
+    "bidir.A": "The bidirectional pad has no driver in this fixture.",
+    "bidir.OE": "The bidirectional pad has no enable source in this fixture.",
+    "bidir.Y": "The bidirectional pad has no receiver in this fixture."
+  },
+  "nets": [
+    {
+      "name": "drive", "pins": ["counter.q[0]", "ota.INP"], "layers": ["metal3", "metal2"],
+      "paths": [{"from": "counter.q[0]", "to": "ota.INP", "points": [[186685, 240070], [186685, 230005], [275005, 230005]]}]
+    },
+    {
+      "name": "VDD", "width_multiple": 2, "via_cuts": 2, "pins": ["power.VDD", "counter.VDD", "ota.VDD"], "layers": ["metal1", "metal5"],
+      "paths": [
+        {"from": "power.VDD", "to": "counter.VDD", "points": [[119000, 192065], [163760, 192065], [163760, 273600]]},
+        {"from": "power.VDD", "to": "ota.VDD", "points": [[119000, 192065], [275005, 192065], [275005, 220005]]}
+      ]
+    },
+    {
+      "name": "sense", "pins": ["analog.ANA", "ota.INN"], "layers": ["metal1", "metal4"],
+      "paths": [{"from": "analog.ANA", "to": "ota.INN", "points": [[119000, 300065], [260000, 300065], [260000, 222005], [275005, 222005]]}]
+    },
+    {
+      "name": "VSS", "width_multiple": 2, "via_cuts": 2,
+      "pins": ["ground.VSS", "counter.VSS", "ota.VSS"], "layers": ["metal1", "metal5"],
+      "paths": [
+        {"from": "ground.VSS", "to": "counter.VSS", "points": [[168065, 361000], [168065, 340000], [160400, 340000], [160400, 273600]]},
+        {"from": "ground.VSS", "to": "ota.VSS", "points": [[168065, 361000], [168065, 340000], [268000, 340000], [268000, 226005], [275005, 226005]]}
+      ]
+    },
+    {
+      "name": "clock", "pins": ["input.Y", "counter.clk"], "layers": ["metal6", "metal1"],
+      "paths": [{"from": "input.Y", "to": "counter.clk", "points": [[306000, 361000], [306000, 325000], [265000, 325000], [265000, 235000], [171005, 235000], [171005, 240070]]}]
+    }
+  ]
+}

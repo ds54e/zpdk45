@@ -1,0 +1,111 @@
+{
+  "description": "Project measurements: maximum direct-instance relative junction-capacitance shortfall over both terminals and NF=1,2,3,4,8,64, and checked-instance source/drain capacitance ratios at W=1000 nm per finger and NF=2. Zero bias, 27 C, 1 MHz; ngspice 44.2.",
+  "relative_shortfall_rounding": 1e-08,
+  "rows": [
+    {
+      "polarity": "n",
+      "width_nm": 90,
+      "maximum_relative_shortfall": 0.0969192244
+    },
+    {
+      "polarity": "n",
+      "width_nm": 100,
+      "maximum_relative_shortfall": 0.056821113
+    },
+    {
+      "polarity": "n",
+      "width_nm": 112.5,
+      "maximum_relative_shortfall": 0.0092068855
+    },
+    {
+      "polarity": "n",
+      "width_nm": 115,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "n",
+      "width_nm": 117.5,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "n",
+      "width_nm": 200,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "n",
+      "width_nm": 1000,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "n",
+      "width_nm": 5000,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "n",
+      "width_nm": 20000,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "p",
+      "width_nm": 90,
+      "maximum_relative_shortfall": 0.0953858414
+    },
+    {
+      "polarity": "p",
+      "width_nm": 100,
+      "maximum_relative_shortfall": 0.0559285384
+    },
+    {
+      "polarity": "p",
+      "width_nm": 112.5,
+      "maximum_relative_shortfall": 0.009063492
+    },
+    {
+      "polarity": "p",
+      "width_nm": 115,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "p",
+      "width_nm": 117.5,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "p",
+      "width_nm": 200,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "p",
+      "width_nm": 1000,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "p",
+      "width_nm": 5000,
+      "maximum_relative_shortfall": 0.0
+    },
+    {
+      "polarity": "p",
+      "width_nm": 20000,
+      "maximum_relative_shortfall": 0.0
+    }
+  ],
+  "contact_lobe_width_nm": 115.0,
+  "two_finger_ratios": [
+    {
+      "polarity": "n",
+      "width_nm": 1000,
+      "nf": 2,
+      "source_drain_ratio": 1.456986764857934
+    },
+    {
+      "polarity": "p",
+      "width_nm": 1000,
+      "nf": 2,
+      "source_drain_ratio": 1.4545498552929361
+    }
+  ]
+}

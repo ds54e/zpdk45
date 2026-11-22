@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Build route rectangles and reject same-layer contact between different nets."""
+from collections import defaultdict
+
+
+class Routing:
+    def __init__(self, inputs, die):
+        self.inputs = inputs
+        self.die = die
+        self.geometry = defaultdict(list)
+        self.occupied = defaultdict(list)
+
+    def occupy(self, net, layer, box):
+        left, bottom, right, top = box
+        if left < 0 or bottom < 0 or right > self.die[0] or top > self.die[1]:
+            raise ValueError(f'{net}: route outside die on {layer} at {box}')
+        for other, (x1, y1, x2, y2) in self.occupied[layer]:
+            if other != net and left <= x2 and right >= x1 and bottom <= y2 and top >= y1:
+                raise ValueError(f'Two nets {net} and {other} on one point of {layer} '
+                                 f'at {(max(left, x1), max(bottom, y1))}')
+        self.occupied[layer].append((net, box))
+
+    def add(self, net, layer, box):
+        self.occupy(net, layer, box)
+        self.geometry[net].append((layer, box))
+
+    def path(self, net, points, segments, ends, width_multiple=1, via_cuts=1):
+        grid = int(self.inputs.grid)
+        for p, q, metal in zip(points[:-1], points[1:], segments, strict=True):
+            width = int(self.inputs.value('width', metal)) * width_multiple
+            low = width // (2 * grid) * grid
+            high = width - low
+            self.add(net, metal, (min(p[0], q[0])-low, min(p[1], q[1])-low,
+                                  max(p[0], q[0])+high, max(p[1], q[1])+high))
+        sequence = [ends[0], *segments, ends[1]]
+        for (x, y), a, b in zip(points, sequence[:-1], sequence[1:], strict=True):
+            if a != b:
+                low, high = sorted((int(a[5:]), int(b[5:])))
+                for layer, (x1, y1, x2, y2) in self.stack(low, high, via_cuts):
+                    self.add(net, layer, (x+x1, y+y1, x+x2, y+y2))
+
+    def stack(self, low, high, via_cuts=1):
+        # Center each row separately so a narrow landing also reaches the
+        # waypoint when the next level needs a wider cut.
+        landings = defaultdict(list)
+        cuts = []
+        grid = int(self.inputs.grid)
+        stack = self.inputs.stack
+        start = next(i for i, row in enumerate(stack) if row.get('layer') == f'metal{low}')
+        end = next(i for i, row in enumerate(stack) if row.get('layer') == f'metal{high}')
+        for i in range(start + 1, end, 2):
+            cut = stack[i]['via_layer']
+            width = int(self.inputs.value('cut_size', cut))
+            offset = width // (2*grid) * grid
+            pitch = width + int(self.inputs.value('space', cut))
+            span = width + (via_cuts - 1) * pitch
+            if span > self.die[0]:
+                raise ValueError(f'{cut}: row of {via_cuts} cuts exceeds die width')
+            left = -(span // (2*grid) * grid)
+            for column in range(via_cuts):
+                x = left + column * pitch
+                box = (x, -offset, x + width, width - offset)
+                cuts.append((cut, box))
+                for neighbor in (stack[i-1], stack[i+1]):
+                    landings[neighbor['layer']].append((cut, box))
+        return cuts + [(metal, tuple(map(int, self.inputs.landing(metal, boxes))))
+                       for metal, boxes in landings.items()]

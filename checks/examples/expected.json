@@ -1,0 +1,271 @@
+{
+  "conditions": {
+    "corner": "tt",
+    "temperature_c": 27
+  },
+  "attribution": "Bench bounds are project values and apply only at the typical corner and 27 \u00b0C; measurements are descriptive, not targets.",
+  "outcomes": {
+    "inv_dc": [
+      "inv_not_nonincreasing"
+    ],
+    "inv_tran": [],
+    "mirror_dc": [],
+    "ota5t_op": [],
+    "ota5t_ac": [],
+    "ota5t_dc": [],
+    "comparator_low": [],
+    "comparator_mid": [],
+    "comparator_high": [],
+    "comparator_static_low": [],
+    "comparator_static_mid": [],
+    "comparator_static_high": []
+  },
+  "measured": {
+    "inv_dc": {
+      "vm_v": 0.5132569773614211,
+      "maximum_upturn_v": 4.336975134035328e-07,
+      "low_input_output_v": 0.9999817773381888,
+      "high_input_output_v": 2.5063595664045856e-05
+    },
+    "inv_tran": {
+      "tphl_s": [
+        1.2100291084455382e-10,
+        1.2100141652535589e-10,
+        1.2100141652535671e-10,
+        1.2100141652535589e-10
+      ],
+      "tphl_s_mean": 1.2100179010515558e-10,
+      "tplh_s": [
+        1.4043426099795934e-10,
+        1.4043426099796658e-10,
+        1.40434260997967e-10,
+        1.404342609979885e-10
+      ],
+      "tplh_s_mean": 1.4043426099797035e-10
+    },
+    "mirror_dc": {
+      "iout_at_0p5_a": 9.900518372647971e-06,
+      "ratio_at_0p5_v": 0.9900518372647971
+    },
+    "ota5t_op": {
+      "node_voltages_v": {
+        "VDD": 1.0,
+        "VSS": 0.0,
+        "INP": 0.6000000000000001,
+        "INN": 0.59876942528763,
+        "OUT": 0.59876942528763,
+        "IBIAS": 0.5850140982662507,
+        "LOAD": 0.5252588601916838,
+        "TAIL": 0.09206856313393096,
+        "CM": 0.6000000000000001
+      }
+    },
+    "ota5t_ac": {
+      "low_frequency_gain_v_v": 60.89214673879835,
+      "low_frequency_gain_db": 35.691225705554146,
+      "unity_gain_hz": 535449289.6771496,
+      "phase_margin_deg": 58.398042614969384
+    },
+    "ota5t_dc": {},
+    "comparator_low": {
+      "vin_v": 0.55,
+      "rising_edges": 1,
+      "falling_edges": 0,
+      "offset_v": 0.020155848202543212,
+      "delay_s": 1.6124678562034568e-09,
+      "low_v": 1.0749334535765302e-05,
+      "high_v": 0.9999959350412185,
+      "mean_supply_a": 1.464538577339184e-05,
+      "peak_supply_a": 9.66604495587413e-05
+    },
+    "comparator_mid": {
+      "vin_v": 0.75,
+      "rising_edges": 1,
+      "falling_edges": 0,
+      "offset_v": 0.012105532089057566,
+      "delay_s": 9.684425671245979e-10,
+      "low_v": 1.0749335360419503e-05,
+      "high_v": 0.9999959349169322,
+      "mean_supply_a": 1.4903181607728445e-05,
+      "peak_supply_a": 9.48905234786461e-05
+    },
+    "comparator_high": {
+      "vin_v": 0.95,
+      "rising_edges": 1,
+      "falling_edges": 0,
+      "offset_v": 0.007702812096350848,
+      "delay_s": 6.162249677080659e-10,
+      "low_v": 1.074933793955541e-05,
+      "high_v": 0.999995919309332,
+      "mean_supply_a": 1.6357122461355458e-05,
+      "peak_supply_a": 7.243199713026591e-05
+    },
+    "comparator_static_low": {
+      "vin_v": 0.55,
+      "static_trip_v": 0.5493942970127291,
+      "static_offset_v": -0.0006057029872709174,
+      "rising_edges": 1,
+      "falling_edges": 0,
+      "low_v": 1.0749334535765302e-05,
+      "high_v": 0.9999959350412191
+    },
+    "comparator_static_mid": {
+      "vin_v": 0.75,
+      "static_trip_v": 0.7501260614905141,
+      "static_offset_v": 0.00012606149051408444,
+      "rising_edges": 1,
+      "falling_edges": 0,
+      "low_v": 1.0749335360419503e-05,
+      "high_v": 0.9999959349169323
+    },
+    "comparator_static_high": {
+      "vin_v": 0.95,
+      "static_trip_v": 0.9530494183832918,
+      "static_offset_v": 0.0030494183832918687,
+      "rising_edges": 1,
+      "falling_edges": 0,
+      "low_v": 1.074933793955541e-05,
+      "high_v": 0.9999959193093321
+    }
+  },
+  "measurement_note": "Measured with the current guarded model library in pinned ngspice 44.2. These are descriptive project measurements at the typical corner and 27 \u00b0C, with no added performance bounds.",
+  "comparator_range": {
+    "offset_spread_v": 0.013120353825277636,
+    "offset_v": [
+      0.007035494377265577,
+      0.020155848202543212
+    ],
+    "delay_s": [
+      5.628395501812394e-10,
+      1.6124678562034568e-09
+    ]
+  },
+  "comparator_measurement_note": "Measured in pinned ngspice 44.2. The comparator project limits apply at the typical corner and 27 \u00b0C. Ramp trip error includes static offset and lag.",
+  "comparator_edges": {
+    "low": {
+      "passing": {
+        "vin_v": 0.494,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": 0.024981726273730288,
+        "delay_s": 1.9985381018984294e-09,
+        "low_v": 1.0749334500237298e-05,
+        "high_v": 0.9999959350418898,
+        "mean_supply_a": 1.4577242602745277e-05,
+        "peak_supply_a": 9.307176647779998e-05
+      },
+      "failing": {
+        "vin_v": 0.493,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": 0.02509657530883477,
+        "delay_s": 2.007726024706779e-09,
+        "low_v": 1.0749334500522714e-05,
+        "high_v": 0.9999959350418947,
+        "mean_supply_a": 1.4576145705445367e-05,
+        "peak_supply_a": 9.295616765015477e-05
+      }
+    },
+    "high": {
+      "passing": {
+        "vin_v": 0.987,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": 0.011137519178754364,
+        "delay_s": 8.910015343003444e-10,
+        "low_v": 1.074933717833056e-05,
+        "high_v": 0.9130256062262443,
+        "mean_supply_a": 1.994455706858428e-05,
+        "peak_supply_a": 6.877666893416803e-05
+      },
+      "failing": {
+        "vin_v": 0.988,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": 0.011272102713176352,
+        "delay_s": 9.017682170541077e-10,
+        "low_v": 1.0749338776554337e-05,
+        "high_v": 0.8808555787129883,
+        "mean_supply_a": 2.0141490456963646e-05,
+        "peak_supply_a": 6.869389848650166e-05
+      }
+    }
+  },
+  "comparator_corner_observations": [
+    {
+      "corner": "ss",
+      "temperature_c": -40,
+      "measured": {
+        "vin_v": 0.55,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": 0.027181524421690487,
+        "delay_s": 2.174521953735237e-09,
+        "low_v": 4.491333470737948e-07,
+        "high_v": 0.9999998196393542,
+        "mean_supply_a": 1.3869168099235375e-05,
+        "peak_supply_a": 8.603818641048848e-05
+      }
+    },
+    {
+      "corner": "ff",
+      "temperature_c": 125,
+      "measured": {
+        "vin_v": 0.95,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": -0.0385823712337786,
+        "delay_s": -3.0865896987022823e-09,
+        "low_v": 0.00023233287904491154,
+        "high_v": 0.9998777812402085,
+        "mean_supply_a": 2.0626011170720584e-05,
+        "peak_supply_a": 8.639178607651584e-05
+      }
+    },
+    {
+      "corner": "fs",
+      "temperature_c": -40,
+      "measured": {
+        "vin_v": 0.95,
+        "rising_edges": 0,
+        "falling_edges": 0,
+        "offset_v": null,
+        "delay_s": null,
+        "low_v": 4.7334472542501034e-07,
+        "high_v": 0.022992095268914527,
+        "mean_supply_a": 1.787844816786435e-05,
+        "peak_supply_a": 4.396416711664741e-05
+      }
+    },
+    {
+      "corner": "fs",
+      "temperature_c": 125,
+      "measured": {
+        "vin_v": 0.95,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": -0.039076859649070185,
+        "delay_s": -3.1261487719256145e-09,
+        "low_v": 7.644600785685122e-05,
+        "high_v": 0.9992614285146181,
+        "mean_supply_a": 2.1634294234808667e-05,
+        "peak_supply_a": 7.3318579874318e-05
+      }
+    },
+    {
+      "corner": "sf",
+      "temperature_c": -40,
+      "measured": {
+        "vin_v": 0.55,
+        "rising_edges": 1,
+        "falling_edges": 0,
+        "offset_v": 0.026906485372770777,
+        "delay_s": 2.1525188298216527e-09,
+        "low_v": 1.6941932937179874e-06,
+        "high_v": 0.9999998202694593,
+        "mean_supply_a": 1.3931549763171884e-05,
+        "peak_supply_a": 9.507129827793009e-05
+      }
+    }
+  ]
+}

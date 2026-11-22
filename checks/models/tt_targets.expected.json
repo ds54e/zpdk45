@@ -1,0 +1,385 @@
+{
+  "relative_tolerance": 1e-06,
+  "pass_count": 52,
+  "fail_count": 4,
+  "rows": [
+    {
+      "id": "G-01",
+      "unit": "nm",
+      "value": {
+        "n": 1.5,
+        "p": 1.5
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "G-02",
+      "unit": "nm",
+      "value": {
+        "n": 2.149969078813231,
+        "p": 2.1482684565228127
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "G-03",
+      "unit": "fF/\u00b5m\u00b2",
+      "value": {
+        "n": 23.020888313280004,
+        "p": 23.020888313280004
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "G-04",
+      "unit": "fF/\u00b5m\u00b2",
+      "value": {
+        "n": 16.061315862729092,
+        "p": 16.074030396467496
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-01",
+      "unit": "V",
+      "value": 0.3542826753278354,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-02",
+      "unit": "V",
+      "value": 0.33948669940470677,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-03",
+      "unit": "\u00b5A/\u00b5m",
+      "value": 50.43348610453742,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-04",
+      "unit": "nA/\u00b5m",
+      "value": 0.010196523024341554,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-05",
+      "unit": "mV/V",
+      "value": 15.574711498030155,
+      "verdict": "FAIL"
+    },
+    {
+      "id": "N-L-06",
+      "unit": "mV/dec",
+      "value": 79.95089664126111,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-07",
+      "unit": "cm\u00b2/(V\u00b7s)",
+      "value": 249.30744387361332,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-08",
+      "unit": "\u2014",
+      "value": 1.4971090201087607,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-09",
+      "unit": "mV/K",
+      "value": -0.8006664877921961,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-10",
+      "unit": "V\u00b2\u00b7\u00b5m\u00b2/Hz at 10 Hz",
+      "value": {
+        "S_fb": 4.3025746929337884e-12,
+        "omega": 1.0615168791199718
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-11",
+      "unit": "\u2014",
+      "value": 1.0030000000000001,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-L-12",
+      "unit": "GHz",
+      "value": 1.8714125337284417,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-P-01",
+      "unit": "A/cm\u00b2",
+      "value": 3.7000777913293383,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-P-02",
+      "unit": "fF/\u00b5m per edge",
+      "value": {
+        "drain": 0.11570165338227617,
+        "source": 0.11583825334279542
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-P-03",
+      "unit": "fF/\u00b5m\u00b2",
+      "value": {
+        "drain": 1.2000005266286384,
+        "source": 1.2000005266286389
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-P-04",
+      "unit": "fF/\u00b5m",
+      "value": {
+        "drain": 0.07999920195204438,
+        "source": 0.07999920195204438
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-P-05",
+      "unit": "fF/\u00b5m",
+      "value": {
+        "drain": 0.20000309965461932,
+        "source": 0.19983505539566343
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-01",
+      "unit": "V",
+      "value": 0.3108900055830585,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-02",
+      "unit": "V",
+      "value": 0.2111596580872719,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-03",
+      "unit": "\u00b5A/\u00b5m",
+      "value": 772.2407718285987,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-04",
+      "unit": "nA/\u00b5m",
+      "value": 14.110696250376755,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-05",
+      "unit": "mV/V",
+      "value": 104.97931315345959,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-06",
+      "unit": "mV/dec",
+      "value": 95.5347609344551,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-07",
+      "unit": "mV/K",
+      "value": -0.5994582174335182,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-08",
+      "unit": "GHz",
+      "value": 358.7628483347467,
+      "verdict": "PASS"
+    },
+    {
+      "id": "N-S-09",
+      "unit": "\u03a9\u00b7\u00b5m",
+      "value": 156.7985208691282,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-01",
+      "unit": "V",
+      "value": 0.35792407751989175,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-02",
+      "unit": "V",
+      "value": 0.33717394598383954,
+      "verdict": "FAIL"
+    },
+    {
+      "id": "P-L-03",
+      "unit": "\u00b5A/\u00b5m",
+      "value": 18.633341882196188,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-04",
+      "unit": "nA/\u00b5m",
+      "value": 0.030238941860543656,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-05",
+      "unit": "mV/V",
+      "value": 21.842243722160223,
+      "verdict": "FAIL"
+    },
+    {
+      "id": "P-L-06",
+      "unit": "mV/dec",
+      "value": 85.49630616412195,
+      "verdict": "FAIL"
+    },
+    {
+      "id": "P-L-07",
+      "unit": "cm\u00b2/(V\u00b7s)",
+      "value": 82.26099459012929,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-08",
+      "unit": "\u2014",
+      "value": 1.1992921572732709,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-09",
+      "unit": "mV/K",
+      "value": -0.8057192582703454,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-10",
+      "unit": "V\u00b2\u00b7\u00b5m\u00b2/Hz at 10 Hz",
+      "value": {
+        "S_fb": 3.793273902418533e-12,
+        "omega": 9.769514406489039
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-11",
+      "unit": "\u2014",
+      "value": 0.9630000000000001,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-L-12",
+      "unit": "GHz",
+      "value": 0.6143550103760586,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-P-01",
+      "unit": "A/cm\u00b2",
+      "value": 0.9606807367873175,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-P-02",
+      "unit": "fF/\u00b5m per edge",
+      "value": {
+        "drain": 0.12476645266812265,
+        "source": 0.12488747666632327
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-P-03",
+      "unit": "fF/\u00b5m\u00b2",
+      "value": {
+        "drain": 1.1000344895321599,
+        "source": 1.1000344895321599
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-P-04",
+      "unit": "fF/\u00b5m",
+      "value": {
+        "drain": 0.0799886037307305,
+        "source": 0.07998860373073054
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-P-05",
+      "unit": "fF/\u00b5m",
+      "value": {
+        "drain": 0.1999397721373533,
+        "source": 0.19978573065099942
+      },
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-01",
+      "unit": "V",
+      "value": 0.30397922043384107,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-02",
+      "unit": "V",
+      "value": 0.20791143422739675,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-03",
+      "unit": "\u00b5A/\u00b5m",
+      "value": 359.7190909971696,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-04",
+      "unit": "nA/\u00b5m",
+      "value": 15.274896291686673,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-05",
+      "unit": "mV/V",
+      "value": 101.12398548046771,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-06",
+      "unit": "mV/dec",
+      "value": 90.23517176416294,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-07",
+      "unit": "mV/K",
+      "value": -0.6055715656892598,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-08",
+      "unit": "GHz",
+      "value": 108.17518803120417,
+      "verdict": "PASS"
+    },
+    {
+      "id": "P-S-09",
+      "unit": "\u03a9\u00b7\u00b5m",
+      "value": 157.68680218762208,
+      "verdict": "PASS"
+    }
+  ]
+}

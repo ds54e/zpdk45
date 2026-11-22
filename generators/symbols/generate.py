@@ -1,0 +1,421 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Contract-derived Xschem views; no native Xschem execution.
+
+For W in nm with NF in counts, BSIM total width is W*NF*1e-9 metres.
+Other nm-valued parameters become metres via single-quoted expressions *1e-9.
+Four serialized backslashes preserve each token delimiter through Xschem's
+symbol/attribute decoding in the pinned Xschem.
+Counts (including M, the netlist multiplier) pass through unchanged.
+"""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from env.python_requirement import require_python
+if __name__ == '__main__':
+    require_python()
+
+import argparse
+import json
+import re
+from decimal import Decimal
+
+ROOT = Path(__file__).resolve().parents[2]
+IDENT = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
+
+
+def number(value):
+    return format(Decimal(str(value)).normalize(), 'f')
+
+
+def contracts(root=ROOT):
+    result = []
+    for path in sorted((Path(root) / 'devices').glob('*.json')):
+        contract = json.loads(path.read_text())
+        if contract.get('spice_model'):
+            result.append(contract)
+    return result
+
+
+def library_interfaces(path):
+    """Retain section-level names/interfaces only, never card values."""
+    sections = {}
+    current = None
+    subckt_stack = []
+    with Path(path).open() as source:
+        for line in source:
+            words = line.split()
+            if not words:
+                continue
+            tag = words[0].lower()
+            if tag == '.lib':
+                if len(words) == 3:  # .lib <file> <section> is an include.
+                    continue
+                if (len(words) != 2 or current is not None or words[1] in sections
+                        or not IDENT.fullmatch(words[1])):
+                    raise ValueError('unsupported or duplicate library section')
+                current = words[1]
+                sections[current] = {'models': set(), 'subckts': {}}
+            elif tag == '.endl':
+                if subckt_stack:
+                    raise ValueError('unterminated subckt at library section end')
+                if (current is None or len(words) > 2
+                        or (len(words) == 2 and words[1] != current)):
+                    raise ValueError('unmatched library section end')
+                current = None
+            elif tag == '.ends':
+                if (not subckt_stack or len(words) > 2
+                        or (len(words) == 2 and words[1].lower() != subckt_stack[-1])):
+                    raise ValueError('unmatched subckt end')
+                subckt_stack.pop()
+            elif tag in ('.model', '.subckt'):
+                if current is None or len(words) < 3:
+                    raise ValueError('model or subckt outside section')
+                name = re.sub(r'\.[0-9]+$', '', words[1]).lower()
+                if not IDENT.fullmatch(name):
+                    raise ValueError('invalid model or subckt name')
+                if subckt_stack:
+                    # Local cells/models are private to their enclosing wrapper.
+                    if tag == '.subckt':
+                        subckt_stack.append(name)
+                    continue
+                if tag == '.model':
+                    sections[current]['models'].add(name)
+                    continue
+                pins, parameters = [], []
+                in_parameters = False
+                for word in words[2:]:
+                    if word.lower() == 'params:':
+                        in_parameters = True
+                        continue
+                    if '=' in word:
+                        in_parameters = True
+                        word = word.split('=', 1)[0]
+                        parameters.append(word.lower())
+                    elif not in_parameters:
+                        pins.append(word.lower())
+                    else:
+                        raise ValueError('unsupported subckt parameter syntax')
+                    if not IDENT.fullmatch(word):
+                        raise ValueError('invalid subckt identifier')
+                subckts = sections[current]['subckts']
+                if name in subckts or len(set(parameters)) != len(parameters):
+                    raise ValueError('duplicate subckt or parameter')
+                subckts[name] = {'pins': pins, 'parameters': parameters}
+                subckt_stack.append(name)
+    if subckt_stack:
+        raise ValueError('unterminated subckt')
+    if current is not None or not sections:
+        raise ValueError('missing or unterminated library section')
+    return sections
+
+
+def library_names(path):
+    """Return public model names only, without subcircuit interfaces."""
+    return {name: info['models'] for name, info in library_interfaces(path).items()}
+
+
+def specifications(contract, root=ROOT):
+    rules = {r['id']: r for r in json.loads((Path(root) / 'tech/rules.json').read_text())['rules']}
+    result = {}
+    for name, original in contract['parameters'].items():
+        if not IDENT.fullmatch(name):
+            raise ValueError('invalid parameter name')
+        spec = dict(original)
+        if spec['type'] == 'enum':
+            if not spec['values'] or any(not IDENT.fullmatch(v) for v in spec['values']):
+                raise ValueError('invalid enum')
+        else:
+            if spec['type'] not in ('number', 'integer') or spec['unit'] not in ('nm', 'count'):
+                raise ValueError('unsupported numeric parameter')
+            for key in ('min', 'max', 'grid'):
+                value = spec[key]
+                if isinstance(value, dict):
+                    rule = rules[value['rule']]
+                    if rule['unit'] != 'pm':
+                        raise ValueError('unsupported rule unit')
+                    value = Decimal(str(rule['value'])) / 1000
+                spec[key] = Decimal(str(value))
+            if (not all(spec[k].is_finite() for k in ('min', 'max', 'grid'))
+                    or spec['grid'] <= 0 or not 0 < spec['min'] <= spec['max']
+                    or any(spec[k] % spec['grid'] for k in ('min', 'max'))
+                    or (spec['type'] == 'integer' and any(
+                        spec[k] != spec[k].to_integral_value() for k in ('min', 'max', 'grid')))):
+                raise ValueError('invalid range')
+        result[name] = spec
+    if 'NF' in result and ('W' not in result or result['W']['unit'] != 'nm'
+                           or result['NF']['unit'] != 'count'
+                           or result['NF']['type'] == 'enum'):
+        raise ValueError('NF requires W in nm and NF in counts')
+    return result
+
+
+def unchecked_symbol(contract, root=ROOT):
+    for value in [contract['name'], contract['spice_model']] + [t['name'] for t in contract['terminals']]:
+        if not IDENT.fullmatch(value):
+            raise ValueError('invalid contract identifier')
+    specs = specifications(contract, root)
+    fmt = '@name @pinlist ' + contract['spice_model']
+    defaults = ['name=M1']
+    for name, spec in specs.items():
+        expression = '@' + name
+        if spec['unit'] == 'nm':
+            # Preserve one token-terminating backslash after both decoding layers.
+            # One or two serialized backslashes truncate W/L in native 3.4.7.
+            fingers = r'\\\\*@NF' if name == 'W' and 'NF' in specs else ''
+            expression = "'@" + name + fingers + r"\\\\*1e-9'"
+        fmt += ' ' + name + '=' + expression
+        defaults.append(name + '=' + (spec['values'][0] if spec['type'] == 'enum' else number(spec['min'])))
+    lines = ['v {xschem version=3.4.7 file_version=1.2}', 'G {}',
+             'K {type=primitive', 'format="' + fmt + '"',
+             'template="' + ' '.join(defaults) + '"}', 'V {}', 'S {}', 'E {}']
+    height = 20 * (len(contract['terminals']) + 1)
+    lines += [f'B 4 0 0 100 {height} {{}}', 'T {@name} 10 -20 0 0 0.2 0.2 {}',
+              'T {' + contract['name'] + '} 10 ' + str(height + 10) + ' 0 0 0.2 0.2 {}']
+    # Contracts describe electrical roles, not digital directions: all are inout.
+    for i, terminal in enumerate(contract['terminals']):
+        y = 20 * (i + 1)
+        lines += [f'L 4 -20 {y} 0 {y} {{}}',
+                  f'B 5 -22.5 {y-2.5} -17.5 {y+2.5} {{name={terminal["name"]} dir=inout}}',
+                  f'T {{{terminal["name"]}}} 5 {y-5} 0 0 0.2 0.2 {{}}']
+    text = '\n'.join(lines) + '\n'
+    text = text.replace('T {' + contract['name'] + '}',
+                        'T {' + contract['name'] + ' unchecked}')
+    return with_ranges(text, specs)
+
+
+def with_ranges(text, specs):
+    """Expose resolved contract bounds for inspection, not editable limits."""
+    fields = []
+    for name, spec in specs.items():
+        for key in ('values',) if spec['type'] == 'enum' else ('min', 'max', 'grid'):
+            value = ','.join(spec[key]) if key == 'values' else number(spec[key])
+            fields.append('zpdk45_' + name + '_' + key + '=' + value)
+    return text.replace('K {type=primitive\n', 'K {type=primitive\n' + '\n'.join(fields) + '\n')
+
+
+def all_contracts(root=ROOT):
+    return {c['name']: c for c in (json.loads(p.read_text())
+            for p in sorted((Path(root) / 'devices').glob('*.json')))}
+
+
+def metal_indices(contract):
+    """The contract enum, rather than a second layer list, defines the mapping."""
+    values = contract['parameters']['bottom']['values']
+    if any(not re.fullmatch(r'metal[1-9][0-9]*', v) for v in values):
+        raise ValueError('bottom must name a metal index')
+    result = {v: int(v[5:]) for v in values}
+    if len(result) != len(values) or len(set(result.values())) != len(values):
+        raise ValueError('bottom mapping is not bijective')
+    return result
+
+
+def resolved_specifications(contract, root=ROOT, connection=None):
+    """Resolve passive/reference bounds through the geometry generators, in nm."""
+    # Only geometry resolution needs the passive and tap input classes.
+    from generators.pcells.passive import DiodeInputs, PassiveInputs
+    from generators.pcells.tapvia import Inputs
+    cs = all_contracts(root)
+    if 'connections' in contract:
+        metal_indices(contract)
+        bottom = contract['parameters']['bottom']['values'][0]
+        top = contract['parameters']['top']['min']
+        bottom, top = connection or (bottom, top)
+        if top not in contract['connections'].get(bottom, []):
+            raise ValueError('illegal default or requested connection')
+        inputs = PassiveInputs(root, bottom, int(top))
+    else:
+        inputs = DiodeInputs(root) if any(
+            s.get('max') == {'tap_reach_maximum': True}
+            for s in contract['parameters'].values()) else Inputs(root)
+    resolved = dict(contract, parameters={})
+    for name, original in contract['parameters'].items():
+        spec = dict(original)
+        if 'reference' in spec:
+            ref = spec['reference']
+            spec = dict(cs[ref['device']]['parameters'][ref['parameter']])
+        if spec['type'] != 'enum':
+            for key in ('min', 'max', 'grid'):
+                value = inputs.resolve(spec[key])
+                spec[key] = Decimal(value.numerator) / Decimal(value.denominator)
+            if spec['unit'] == 'metal_index':
+                spec['unit'] = 'count'  # same integer/grid validation
+        resolved['parameters'][name] = spec
+    return specifications(resolved, root)
+
+
+def check_interface(contract, interface, optional_parameters=()):
+    if interface['pins'] != [t['name'].lower() for t in contract['terminals']]:
+        raise ValueError('subckt pin order disagrees with contract: ' + contract['name'])
+    parameters = set(interface['parameters'])
+    optional = set(optional_parameters)
+    if (parameters - optional != {n.lower() for n in contract['parameters']}
+            or parameters & optional not in (set(), optional)):
+        raise ValueError('subckt parameters disagree with contract: ' + contract['name'])
+
+
+def discover(root=ROOT):
+    """Classify from declared names; section lists are never hard-coded."""
+    from models.fit.junction_geometry import PARAMETERS
+    cs = all_contracts(root)
+    mos = contracts(root)
+    m_names = {c['spice_model'] for c in mos}
+    x_names = {c['spice_model'] + '_x' for c in mos}
+    libraries = {p.name: library_interfaces(p)
+                 for p in sorted((Path(root) / 'models/lib').glob('*.lib'))}
+    if not libraries:
+        raise ValueError('no libraries')
+    for sections in libraries.values():
+        # Every section in a library must serve that library's whole family.
+        passive_names = set().union(*(set(s['subckts']) & (cs.keys() - m_names)
+                                      for s in sections.values()))
+        for info in sections.values():
+            models, subckts = info['models'], info['subckts']
+            families = []
+            if models & m_names:
+                if not m_names <= models:
+                    raise ValueError('section lacks contract models')
+                families.append('M-form')
+            if subckts.keys() & x_names:
+                if not x_names <= subckts.keys():
+                    raise ValueError('section lacks MOS wrappers')
+                for c in mos:
+                    check_interface(c, subckts[c['spice_model'] + '_x'], PARAMETERS)
+                families.append('X-form MOS')
+            if passive_names:
+                if not passive_names <= subckts.keys():
+                    raise ValueError('section lacks passive subckts')
+                for name in sorted(passive_names):
+                    check_interface(cs[name], subckts[name])
+                families.append('passive: ' + ', '.join(sorted(passive_names)))
+            if len(families) != 1:
+                raise ValueError('empty, unsupported or mixed section family')
+            info['family'] = families[0]
+    return libraries
+
+
+def primitive(contract, fmt, defaults):
+    for value in [contract['name']] + [t['name'] for t in contract['terminals']]:
+        if not IDENT.fullmatch(value):
+            raise ValueError('invalid contract identifier')
+    lines = ['v {xschem version=3.4.7 file_version=1.2}', 'G {}',
+             'K {type=primitive', 'format="' + fmt + '"',
+             'template="' + ' '.join(defaults) + '"}', 'V {}', 'S {}', 'E {}']
+    height = 20 * (len(contract['terminals']) + 1)
+    lines += [f'B 4 0 0 100 {height} {{}}', 'T {@name} 10 -20 0 0 0.2 0.2 {}',
+              'T {' + contract['name'] + '} 10 ' + str(height + 10) + ' 0 0 0.2 0.2 {}']
+    for i, terminal in enumerate(contract['terminals']):
+        y = 20 * (i + 1)
+        lines += [f'L 4 -20 {y} 0 {y} {{}}',
+                  f'B 5 -22.5 {y-2.5} -17.5 {y+2.5} {{name={terminal["name"]} dir=inout}}',
+                  f'T {{{terminal["name"]}}} 5 {y-5} 0 0 0.2 0.2 {{}}']
+    return '\n'.join(lines) + '\n'
+
+
+def x_symbol(contract, root=ROOT):
+    text = unchecked_symbol(contract, root)
+    text = text.replace('@pinlist ' + contract['spice_model'],
+                        '@pinlist ' + contract['spice_model'] + '_x')
+    text = text.replace('name=M1', 'name=X1')
+    lines = text.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        if line.startswith('format='):
+            for name in contract['parameters']:
+                line = line.replace(' ' + name + '=', ' ' + name.lower() + '=')
+            lines[i] = line
+    text = ''.join(lines)
+    return text.replace('T {' + contract['name'] + ' unchecked}',
+                        'T {' + contract['name'] + '}')
+
+
+def symbol(contract, root=ROOT):
+    """The public default always uses the guarded subcircuit."""
+    return x_symbol(contract, root)
+
+
+def passive_symbol(contract, libraries, root=ROOT):
+    name = contract['name']
+    found = [s['subckts'][name] for sections in libraries.values()
+             for s in sections.values() if name in s['subckts']]
+    if not found:
+        raise ValueError('no library subckt for contract: ' + name)
+    for interface in found:
+        check_interface(contract, interface)
+    specs = resolved_specifications(contract, root)
+    fmt, defaults = '@name @pinlist ' + name, ['name=X1']
+    for key, spec in specs.items():
+        default = spec['values'][0] if spec['type'] == 'enum' else number(spec['min'])
+        expression = '@' + key
+        if key == 'bottom' and 'connections' in contract:
+            indices = metal_indices(contract)
+            default = str(indices[default])
+        fmt += ' ' + key + '=' + expression
+        defaults.append(key + '=' + default)
+    return with_ranges(primitive(contract, fmt, defaults), specs)
+
+
+def selector(sections, section=None, library_path='zpdk45.lib', family='M-form'):
+    if not sections:
+        raise ValueError('empty sections')
+    chosen = section if section is not None else next(iter(sections))
+    if not isinstance(chosen, str) or not IDENT.fullmatch(chosen) or chosen not in sections:
+        raise ValueError('requested library section does not exist')
+    info = sections[chosen]
+    if not info or (isinstance(info, dict) and not (info.get('models') or info.get('subckts'))):
+        raise ValueError('empty section')
+    # A basename only: no absolute, repository, traversal or Tcl-injection path.
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*\.lib', library_path):
+        raise ValueError('library path must be a library basename')
+    if any(c in family for c in '{}"\n\r'):
+        raise ValueError('invalid family label')
+    # Source a relocatable helper on each evaluation. It counts selectors in
+    # the schematic, so repeated netlisting has no persistent counter state.
+    helper = '$env(PDK_ROOT)/$env(PDK)/libs.tech/xschem/zpdk45/selector.tcl'
+    group = 'passive' if family.startswith('passive:') else 'transistor'
+    label = {'X-form MOS': 'guarded transistors',
+             'M-form': 'unchecked transistors (direct model)'}.get(family, family)
+    expression = '[source ' + helper + '][zpdk45_select ' + library_path + ' ' + chosen + ']'
+    return '\n'.join(['v {xschem version=3.4.7 file_version=1.2}', 'G {}',
+        'K {type=netlist_commands', 'zpdk45_selector=' + group,
+        f'format="tcleval({expression})"',
+        'template="name=MODEL_SELECTOR"', 'only_toplevel=true}', 'V {}', 'S {}', 'E {}',
+        'B 4 0 0 300 80 {}', 'T {' + library_path + ' ' + chosen + '} 5 10 0 0 0.2 0.2 {}',
+        'T {' + label + '} 5 35 0 0 0.2 0.2 {}', ''])
+
+
+def generate(out, root=ROOT):
+    libraries = discover(root)
+    cs = all_contracts(root)
+    contents = {c['name'] + '_unchecked.sym': unchecked_symbol(c, root) for c in contracts(root)}
+    for library, sections in libraries.items():
+        for section, info in sections.items():
+            name = 'model_selector_' + library[:-4] + '_' + section + '.sym'
+            if name in contents:
+                raise ValueError('symbol filename collision')
+            contents[name] = selector(sections, section, library, info['family'])
+            if info['family'] == 'X-form MOS':
+                for c in contracts(root):
+                    contents[c['name'] + '.sym'] = symbol(c, root)
+                    contents[c['name'] + '_x.sym'] = x_symbol(c, root)
+            elif info['family'].startswith('passive:'):
+                for device in sorted(info['subckts'].keys() & cs.keys()):
+                    contents[device + '.sym'] = passive_symbol(cs[device], libraries, root)
+    dest = Path(out) / 'libs.tech/xschem/zpdk45'
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, data in sorted(contents.items()):
+        (dest / name).write_text(data)
+    (dest / 'selector.tcl').write_text((Path(__file__).with_name('selector.tcl')).read_text())
+    return dest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', type=Path, required=True)
+    args = parser.parse_args()
+    generate(args.out)
+
+
+if __name__ == '__main__':
+    import sys
+    sys.path.insert(0, str(ROOT))
+    main()

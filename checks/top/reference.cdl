@@ -1,0 +1,23 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Counter Q0 drives the positive OTA input. The analog pad feeds its negative input.
+.subckt CHIP drive sense clock VDD VSS ota_IBIAS ota_OUT
++ counter_q[1] counter_q[2] counter_q[3] CLK_IN DATA_OUT output_A
++ BIDIR_IO bidir_A bidir_OE bidir_Y
+Xdigital VDD VSS clock drive counter_q[1] counter_q[2] counter_q[3] counter4
+Xamplifier VDD VSS drive sense ota_OUT ota_IBIAS OTA5T
+Xvss VSS VDD IO_VSS
+Xvdd VSS VDD IO_VDD
+Xprobe VSS VDD sense IO_ANA
+Xclock_input VSS VDD CLK_IN clock IO_IN
+Xdriver VSS VDD DATA_OUT output_A IO_OUT
+Xtransceiver VSS VDD BIDIR_IO bidir_A bidir_OE bidir_Y IO_BIDIR
+Xnw VSS VDD IO_CORNER
+Xne VSS VDD IO_CORNER
+Xsw VSS VDD IO_CORNER
+Xse VSS VDD IO_CORNER
+Xnorth_a VSS VDD IO_FILL_1
+Xnorth_b VSS VDD IO_FILL_1
+Xeast VSS VDD IO_FILL_1
+Xsouth VSS VDD IO_FILL_5
+.ends CHIP

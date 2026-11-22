@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Check installed IO views, closed rails, pad rules and clamp behavior."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from env.python_requirement import require_python
+require_python()
+
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from importlib.metadata import version
+from math import isfinite
+import os
+import re
+import subprocess
+
+from checks.common import ROOT, CheckFailure, command, job_budget, main, write_json
+from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules,
+                                plate_label, rail_pair, ring, single_supply_core_cut, wrong_core_pin)
+from checks.io.spice import characterize
+from checks.io.verilog import check_verilog
+from checks.io.views import check_installed_gds, check_views, rail_paths
+from env.lock import load_lock
+from generators.io.cells import Diode, SPECS, build
+from generators.io.frame import SUPPLIES, Frame
+from generators.io.resistance import SUPPLY_PATH_LIMIT_OHM, supply_resistances
+from generators.io.views import LIBRARY, write_gds
+from generators.klayout import generate, netlist_ref
+from generators.klayout.manifest import check_python, check_version, executable, validate_manifest
+from tools.zpdk45_drc import report_complete, report_counts
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    layout: Path
+    violations: dict | None = None
+    netlist: Path | None = None
+    top: str | None = None
+    reference: Path | None = None
+    mismatch: bool = False
+
+    @property
+    def kind(self):
+        return 'lvs' if self.netlist or self.reference else 'drc'
+
+    @property
+    def control(self):
+        return bool(self.violations) or self.mismatch
+
+
+def fixtures(out, library, cells):
+    check_installed_gds(out, library, cells)
+
+    def layout(name, cell):
+        path = out / (name + '.gds')
+        write_gds(cell, path)
+        return path
+
+    frame = Frame()
+    ana = cells['IO_ANA']
+    ana_cdl = library/'cdl/IO_ANA.cdl'
+    installed = library/'cdl'/f'{LIBRARY}.cdl'
+    cases = []
+    for name, cell in cells.items():
+        gds = library/'gds'/f'{name}.gds'
+        for turns in range(4):
+            identity = f'{name}-R{turns*90}'
+            cases.append(Case(identity, layout(identity, oriented(cell, turns)) if turns else gds))
+        cases.append(Case(name, gds, netlist=library/'cdl'/f'{name}.cdl', top=name))
+
+    counts = {}
+    for identity, logic in (('ring', False), ('logic-ring', True)):
+        design, circuit, placements = ring(cells, logic=logic)
+        ring_gds = layout(identity, design)
+        ring_cdl = out/f'{identity}.cdl'
+        ring_cdl.write_text(installed.read_text()+circuit)
+        cases += [Case(identity, ring_gds),
+                  Case(identity, ring_gds, netlist=ring_cdl, top=design.name)]
+        paths = rail_paths(ring_gds, design.name, frame)
+        assert paths.keys() >= {'VSS', 'VDD'}, 'Missing ring rail'
+        if not logic:
+            assert paths.keys() == {'VSS', 'VDD'}, 'Unexpected rail label in the plain ring'
+        ground, power = paths['VSS'], paths['VDD']
+        assert ground[1] == power[1] == 1 and ground != power, (
+            'Ring rails must form two independent closed loops')
+        prefix = identity.replace('-', '_')
+        counts.update({f'{prefix}_{key}': value for key, value in dict(
+            width_um=design.width*float(frame.inputs.dbu_nm)/1000,
+            height_um=design.height*float(frame.inputs.dbu_nm)/1000, cells=len(placements),
+            pads=len(drawn(design, 'pad', frame)),
+            diodes=sum(isinstance(d, Diode) for _, name in placements for d in cells[name].devices),
+            closed_rails=2).items()})
+    for identity, cell, rule in pad_rules(ana):
+        cases.append(Case(identity, layout(identity, cell), {rule: 1} if rule else None))
+
+    rail = cells['IO_FILL_1']
+    intact = layout('rails-abutted', rail_pair(rail))
+    broken = layout('rail-broken', rail_pair(rail, broken=True))
+    for path in (intact, broken):
+        ends = rail_paths(path, rail.name, frame)
+        assert ends['VSS_0'] == ends['VSS_1'], 'Abutted ground rail is open'
+        assert (ends['VDD_0'] == ends['VDD_1']) == (path == intact), (
+            'Rail-break fixture did not separate the two power rail ends')
+        assert ends['VSS_0'] not in (ends['VDD_0'], ends['VDD_1']), 'Abutted rails are shorted'
+    cases += [Case('rails-abutted', intact),
+              Case('rail-broken', broken, {'METAL3.2': 1, 'METAL3.5': 2,
+                                           'METAL3.6': 2, 'METAL3.7': 2})]
+
+    # CDL has one logical ANA pin. A temporary second label tests that the
+    # exposed plate and the core access are on that same extracted net.
+    spec, ignored = netlist_ref.parse(ana_cdl.read_text(), ana.name)
+    assert not ignored
+    next(net for net in spec['expected_nets'] if net == ['ANA']).append('PAD')
+    reference = out/'plate-reference.json'
+    reference.write_text(netlist_ref.dumps(spec))
+    tapped = plate_label(ana)
+    cut_layer = next(row['via_layer'] for row, upper in
+                     zip(frame.inputs.stack, frame.inputs.stack[1:]) if upper.get('layer') == 'metal10')
+    via, = drawn(tapped, cut_layer, frame)
+    missing = replace(tapped, rectangles=tuple(r for r in tapped.rectangles if r != via))
+    cases += [
+        Case('plate-via-connected', layout('plate-via-connected', tapped), reference=reference),
+        Case('missing-pad-via', layout('missing-pad-via', missing), reference=reference, mismatch=True),
+    ]
+    for identity, cell in (
+        ('missing-diode', diode_fault(ana, remove=('VSS',))),
+        ('diodes-exchanged', diode_fault(ana, exchange=True)),
+        ('wrong-core-pin', wrong_core_pin(ana)),
+    ):
+        cases.append(Case(identity, layout(identity, cell), netlist=ana_cdl, top=ana.name, mismatch=True))
+
+    for identity, remove in (('gate-with-clamps', ()),
+                             ('gate-with-upper-clamp', ('VSS',)),
+                             ('gate-without-clamps', ('VSS', 'VDD'))):
+        cell = antenna(diode_fault(ana, remove=remove))
+        cases.append(Case(identity, layout(identity, cell), {'METAL10_ANTENNA': 1} if remove else None))
+
+    bidir = cells['IO_BIDIR']
+    bidir_cdl = library/'cdl/IO_BIDIR.cdl'
+    clamp_shapes = set(ana.rectangles) - set(diode_fault(ana, remove=('VSS',)).rectangles)
+    without_clamp = replace(bidir, rectangles=tuple(r for r in bidir.rectangles if r not in clamp_shapes))
+    for identity, cell in (
+        ('logic-enable-cut', build(bidir.name, _logic_fault='enable_cut')),
+        ('logic-output-finger-missing', build(bidir.name, _logic_fault='missing_output_finger')),
+        ('logic-clamp-missing', without_clamp),
+    ):
+        cases.append(Case(identity, layout(identity, cell), netlist=bidir_cdl, top=bidir.name,
+                          mismatch=True))
+    return cases, counts
+
+
+def execute(out, case, deck, rules):
+    kind = case.kind
+    report = out / (case.name + ('.lyrdb' if kind == 'drc' else '.lvsdb'))
+    report.unlink(missing_ok=True)
+    argv = [executable('python'), ROOT/'tools'/f'zpdk45_{kind}.py',
+            '--layout', case.layout, '--report', report]
+    if case.netlist:
+        argv += ['--netlist', case.netlist, '--cell', case.top]
+    if case.reference:
+        argv += ['--reference', case.reference]
+    result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=300,
+                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
+    (out/f'{case.name}-{kind}.log').write_text(result.stdout+'\n'+result.stderr)
+    assert result.returncode == int(case.control), f'{case.name}: unexpected {kind} exit {result.returncode}'
+    assert report.is_file() and report.stat().st_size, f'{case.name}: missing {kind} report'
+    record = dict(name=case.name, kind=kind, control=case.control)
+    if kind == 'lvs':
+        status = 'mismatch' if case.mismatch else 'match'
+        assert f'LVS: {status} (connectivity and drawn device parameters)' in result.stdout.splitlines(), (
+            f'{case.name}: missing LVS result')
+    else:
+        report_complete(report, deck, rules)
+        markers, warnings = report_counts(report, rules)
+        actual = {rule: count for rule, count in markers.items() if rule not in warnings}
+        assert actual == (case.violations or {}), f'{case.name}: unexpected DRC markers {actual}'
+        record.update(violations=actual, density_min_warnings=markers['PRJ.DENSITY.1'],
+                      density_max_warnings=markers['PRJ.DENSITY.2'])
+        if case.name == 'plate-only':
+            assert (record['density_min_warnings'], record['density_max_warnings']) == (9, 1), (
+                'An isolated metal10 plate should have one maximum-density warning')
+    return record
+
+
+def clamp_voltage(out, pdk, library):
+    bench = out/'clamp.cir'
+    model = pdk/'libs.tech/ngspice/zpdk45_passive.lib'
+    cdl = library/'cdl/IO_ANA.cdl'
+    bench.write_text(f'IO clamp current sweep\n.lib "{model}" typ\n.include "{cdl}"\n'
+                     'VDD VDD 0 1\nXANA 0 VDD ANA IO_ANA\nIDRIVE 0 ANA 0\n'
+                     '.temp 27\n.dc IDRIVE -1u 1u 1u\n.print dc v(ANA)\n.end\n')
+    result = command([executable('ngspice'), '-n', '-b', bench], out/'clamp.log', cwd=out, timeout=30)
+    rows = [tuple(map(Decimal, row)) for row in re.findall(
+        r'(?m)^\d+\s+([-+\d.eE]+)\s+([-+\d.eE]+)[ \t]*$', result.stdout)]
+    current, voltage = zip(*rows)
+    assert current == (Decimal('-1e-6'), Decimal(0), Decimal('1e-6')), 'Wrong clamp current sweep'
+    drops = (-voltage[0], voltage[2]-1)
+    # Project bounds for this illustrative forced-current bench only.
+    assert all(Decimal('0.45') <= v <= Decimal('0.9') for v in drops) and 0 <= voltage[1] <= 1, (
+        f'Clamp voltage outside the project bench bounds: {voltage}')
+    return dict(current_a=list(map(float, current)), pad_voltage_v=list(map(float, voltage)))
+
+
+def supply_paths(cells):
+    frame = Frame()
+    measured = {}
+    for net in SUPPLIES:
+        cell = cells[f'IO_{net}']
+        paths = supply_resistances(cell)
+        for port, resistance in paths.items():
+            assert 0 < resistance <= SUPPLY_PATH_LIMIT_OHM, (
+                f'{cell.name}: plate to {port} was {resistance:.3f} ohm')
+        control = supply_resistances(single_supply_core_cut(cell, frame))
+        assert (isfinite(control['core']) and control['core'] > SUPPLY_PATH_LIMIT_OHM
+                and 0 < control['rail'] <= SUPPLY_PATH_LIMIT_OHM), (
+            f'{cell.name}: expected a connected, high-resistance core path with one via1, got {control}')
+        measured[cell.name] = dict(paths, single_core_cut=control['core'])
+    return measured
+
+
+def run(out):
+    manifest = validate_manifest()
+    check_python(manifest)
+    versions = {'klayout': version('klayout')}
+    check_version(versions['klayout'], manifest['tools']['klayout']['version'])
+    pins = {pin['name']: pin for pin in load_lock()}
+    versions['openroad'] = command([executable('openroad'), '-version'], out/'openroad-version.log',
+                                   timeout=30).stdout.strip()
+    check_version(versions['openroad'], pins['openroad']['components']['openroad']['version'])
+    spice = command([executable('ngspice'), '--version'], out/'ngspice-version.log', timeout=30)
+    versions['ngspice'], = re.findall(r'\bngspice-(\d+\.\d+(?:\.\d+)?)\b', spice.stdout+spice.stderr)
+    check_version(versions['ngspice'], pins['ngspice']['version'])
+    yosys = command([executable('yosys'), '-V'], out/'yosys-version.log', timeout=30)
+    versions['yosys'], = re.findall(r'\bYosys (\S+)', yosys.stdout)
+    check_version(versions['yosys'], pins['openroad']['components']['yosys']['version'])
+    pdk = ROOT/'build/pdk'
+    library = pdk/'libs.ref'/LIBRARY
+    cells = {name: build(name) for name in SPECS}
+
+    cases, counts = fixtures(out, library, cells)
+    deck = pdk/'libs.tech/klayout/drc/zpdk45.drc'
+    rules = generate.load_tech()
+
+    def attempt(case):
+        try:
+            return execute(out, case, deck, rules)
+        except Exception as exc:
+            return dict(name=case.name, kind=case.kind, error=str(exc) or type(exc).__name__)
+
+    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+        records = list(pool.map(attempt, cases))
+    write_json(out/'cases.json', records)
+    errors = [record['error'] for record in records if 'error' in record]
+    complete = [record for record in records if 'error' not in record]
+    clean = [record for record in complete if not record['control']]
+    checks = Counter(record['kind'] for record in clean)
+    counts.update(drc_clean_cases=checks['drc'], lvs_matches=checks['lvs'],
+                  controls_detected=sum(record['control'] for record in complete),
+                  density_min_warnings=sum(record.get('density_min_warnings', 0) for record in clean),
+                  density_max_warnings=sum(record.get('density_max_warnings', 0) for record in clean))
+    measured = {}
+    try:
+        measured['supply_paths_ohm'] = supply_paths(cells)
+        counts['controls_detected'] += len(measured['supply_paths_ohm'])
+    except (AssertionError, ValueError) as error:
+        errors.append(str(error) or 'Supply pad resistance check failed')
+    try:
+        counts['views_matched'] = check_views(out, library, pdk/'libs.tech/lef/zpdk45.tech.lef')
+        counts['controls_detected'] += 1
+    except (AssertionError, RuntimeError, ValueError, OSError) as error:
+        errors.append(str(error) or 'LEF view check failed')
+    try:
+        measured['clamp_dc'] = clamp_voltage(out, pdk, library)
+    except (AssertionError, RuntimeError, ValueError, OSError) as error:
+        errors.append(str(error) or 'Clamp voltage check failed')
+    try:
+        measured['logic_pads'] = characterize(out/'logic-spice', pdk, library)
+        counts['logic_spice_corners'] = len(measured['logic_pads']['corners'])
+        counts['controls_detected'] += len(measured['logic_pads']['controls'])
+    except (AssertionError, RuntimeError, ValueError, OSError) as error:
+        errors.append(str(error) or 'Logic pad transistor simulation failed')
+    try:
+        counts['verilog_samples'] = check_verilog(out, library)
+        counts['controls_detected'] += 1
+    except (AssertionError, RuntimeError, ValueError, OSError) as error:
+        errors.append(str(error) or 'Logic pad Verilog simulation failed')
+    if errors:
+        raise CheckFailure(errors, counts, versions, measurements=measured)
+    return dict(counts=counts, tool_versions=versions, measurements=measured, limits=[
+        'The pad dimensions are project values. The cells are for 1.0 V core circuits. '
+        'The LEF was read in KLayout and OpenROAD. No placement flow was exercised. '
+        'The circuit simulations use predictive models at 27 °C with drawn MOS '
+        'junction dimensions and ideal wiring. The supply resistance estimates use '
+        'nominal sheet and cut values with ideal contacts. They establish no current rating.'])
+
+
+if __name__ == '__main__':
+    raise SystemExit(main('io', run))

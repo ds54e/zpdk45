@@ -1,0 +1,736 @@
+{
+  "schema_version": 1,
+  "description": "GDS layers of zpdk45. Layer numbers follow OpenRAM's FreePDK45 layers.map; polyres, pad and momcap are project additions. See tech/README.md.",
+  "database_unit_nm": {
+    "value": 0.5,
+    "provenance": {
+      "class": "PROJECT_VALUE",
+      "justification": "Smallest database unit in which the 2.5 nm manufacturing grid (GRID.1) and every integer-nm value are whole counts; at 1 nm (OpenRAM freepdk45.lyt:6) vertices at odd multiples of 2.5 nm cannot be drawn. No rule value changes.",
+      "decision": "docs/decisions.md"
+    }
+  },
+  "datatypes": {
+    "0": {
+      "purpose": "drawing",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:1-30"
+      }
+    },
+    "1": {
+      "purpose": "label",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:77",
+        "decision": "docs/decisions.md",
+        "note": "lyt:53 labels-datatype 1 agrees; lyp calls 11/1 'blockage', not adopted"
+      }
+    },
+    "2": {
+      "purpose": "pin",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:78",
+        "decision": "docs/decisions.md",
+        "note": "lyt:44 pins-datatype 2 agrees"
+      }
+    },
+    "3": {
+      "purpose": "fill",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Separate metal fill from drawn conductors so fill can be removed or regenerated without changing nets. Datatype 3 is a project choice.",
+        "decision": "docs/decisions.md"
+      }
+    }
+  },
+  "layers": [
+    {
+      "name": "active",
+      "gds_layer": 1,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Diffusion (active area)",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:1"
+      }
+    },
+    {
+      "name": "pwell",
+      "gds_layer": 2,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "p-well (drawn; nMOS body)",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:2"
+      }
+    },
+    {
+      "name": "nwell",
+      "gds_layer": 3,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "n-well",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:3"
+      }
+    },
+    {
+      "name": "nimplant",
+      "gds_layer": 4,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "n+ source/drain implant",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:4"
+      }
+    },
+    {
+      "name": "pimplant",
+      "gds_layer": 5,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "p+ source/drain implant",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:5"
+      }
+    },
+    {
+      "name": "vtg",
+      "gds_layer": 6,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "General-purpose Vt marker; required on the core standard-Vt device (docs/decisions.md)",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:6"
+      }
+    },
+    {
+      "name": "vth",
+      "gds_layer": 7,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "High-Vt marker (multi-Vt is v1.x, docs/decisions.md)",
+      "origin": "FreePDK45",
+      "release": "v1.x",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:7"
+      }
+    },
+    {
+      "name": "thkox",
+      "gds_layer": 8,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Thick-oxide marker (IO devices are v1.x, docs/decisions.md)",
+      "origin": "FreePDK45",
+      "release": "v1.x",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:8"
+      }
+    },
+    {
+      "name": "poly",
+      "gds_layer": 9,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Gate poly, poly routing, poly resistor body",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:9"
+      }
+    },
+    {
+      "name": "contact",
+      "gds_layer": 10,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Contact from active or poly to metal1",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:10"
+      }
+    },
+    {
+      "name": "metal1",
+      "gds_layer": 11,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 1",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:11"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:77-78",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via1",
+      "gds_layer": 12,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal1 to metal2",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:12"
+      }
+    },
+    {
+      "name": "metal2",
+      "gds_layer": 13,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 2",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:13"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:81-82",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via2",
+      "gds_layer": 14,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal2 to metal3",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:14"
+      }
+    },
+    {
+      "name": "metal3",
+      "gds_layer": 15,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 3",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:15"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:85-86",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via3",
+      "gds_layer": 16,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal3 to metal4",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:16"
+      }
+    },
+    {
+      "name": "metal4",
+      "gds_layer": 17,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 4",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:17"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:89-90",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via4",
+      "gds_layer": 18,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal4 to metal5",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:18"
+      }
+    },
+    {
+      "name": "metal5",
+      "gds_layer": 19,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 5",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:19"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:93-94",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via5",
+      "gds_layer": 20,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal5 to metal6",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:20"
+      }
+    },
+    {
+      "name": "metal6",
+      "gds_layer": 21,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 6",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:21"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:97-98",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via6",
+      "gds_layer": 22,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal6 to metal7",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:22"
+      }
+    },
+    {
+      "name": "metal7",
+      "gds_layer": 23,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 7",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:23"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:101-102",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via7",
+      "gds_layer": 24,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal7 to metal8",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:24"
+      }
+    },
+    {
+      "name": "metal8",
+      "gds_layer": 25,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 8",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:25"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:105-106",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via8",
+      "gds_layer": 26,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal8 to metal9",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:26"
+      }
+    },
+    {
+      "name": "metal9",
+      "gds_layer": 27,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 9",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:27"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:109-110",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "via9",
+      "gds_layer": 28,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Via metal9 to metal10",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:28"
+      }
+    },
+    {
+      "name": "metal10",
+      "gds_layer": 29,
+      "purposes": {
+        "drawing": 0,
+        "label": 1,
+        "pin": 2,
+        "fill": 3
+      },
+      "role": "Metal 10",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:29"
+      },
+      "purposes_provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:113-114",
+        "decision": "docs/decisions.md",
+        "note": "Applies to drawing, label and pin only; fill is the project value recorded in datatypes."
+      }
+    },
+    {
+      "name": "text",
+      "gds_layer": 239,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Text labels (not a drawn shape layer)",
+      "origin": "FreePDK45",
+      "release": "v0.5",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/layers.map:30",
+        "decision": "docs/decisions.md"
+      },
+      "note": "lyp names 230/0 text.drawing (lyp:1054); not adopted (docs/decisions.md). tech.py:139 also maps boundary to 239/0; no separate boundary layer is defined here."
+    },
+    {
+      "name": "polyres",
+      "gds_layer": 30,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Poly resistor marker and silicide block",
+      "origin": "PROJECT_ADDITION",
+      "release": "v0.5",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "FreePDK45 layer map has no resistor or silicide-block layer; 30/0 is unused in layers.map and freepdk45.lyp.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "name": "pad",
+      "gds_layer": 31,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Pad (passivation) opening",
+      "origin": "PROJECT_ADDITION",
+      "release": "v1.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "FreePDK45 has no pad or passivation layer; 31/0 is unused in layers.map and freepdk45.lyp.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "name": "momcap",
+      "gds_layer": 32,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Nonphysical MOM capacitor identification marker; covers fingers with shared bus edges only",
+      "origin": "PROJECT_ADDITION",
+      "release": "v0.5",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Project-only nonmanufacturing MOM ID marker for project contract recognition, absent from FreePDK45. The project assigns momcap 32/0 after polyres 30/0 and pad 31/0 (docs/decisions.md); current tech layer names and GDS layer numbers are collision-checked.",
+        "decision": "docs/decisions.md"
+      }
+    }
+  ],
+  "derived": [
+    {
+      "name": "well",
+      "expression": "nwell OR pwell",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lydrc:95"
+      }
+    },
+    {
+      "name": "implant",
+      "expression": "nimplant OR pimplant",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lydrc:97"
+      }
+    },
+    {
+      "name": "gate",
+      "expression": "poly AND active",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lydrc:96"
+      }
+    },
+    {
+      "name": "field_poly",
+      "expression": "poly NOT active",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lydrc:129"
+      }
+    },
+    {
+      "name": "sd_active",
+      "expression": "active NOT gate",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:124,133",
+        "note": "lylvs psd/nsd = active region minus gate"
+      }
+    },
+    {
+      "name": "poly_contact",
+      "expression": "contact AND poly",
+      "provenance": {
+        "class": "DERIVED",
+        "method": "Contact landing on poly, the subject of CONTACT.7 (tech.py:280-281 poly_contact_to_gate)",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "name": "ntap",
+      "expression": "active AND nwell AND nimplant",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:120,122"
+      }
+    },
+    {
+      "name": "ptap",
+      "expression": "active AND pwell AND pimplant",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "openram-b2b069ce",
+        "locator": "technology/freepdk45/tech/freepdk45.lylvs:129,131"
+      }
+    }
+  ],
+  "missing": [
+    {
+      "name": "device ID markers (diode)",
+      "provenance": {
+        "class": "MISSING",
+        "reason": "FreePDK45 defines no device-ID layers (lyp has only stipple names capID/resID/diodeID, lyp:2311-2355); needed for LVS of passives. polyres covers the resistor. Diode recognition uses geometry without a separate marker."
+      }
+    }
+  ],
+  "notes": [
+    "The NCSU page 'User Guide > Physical Layers' table numbers nwell 2 and pwell 3 and lists sblock and vthl/vthg/vthh, which differ from layers.map (pwell 2, nwell 3; vtg/vth; no sblock). GDS numbers here follow layers.map, which tech.py, freepdk45.lydrc and freepdk45.lylvs all use; reported to the reviewer."
+  ]
+}

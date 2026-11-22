@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "name": "pfet_core",
+  "description": "Core standard-Vt MOS with shared alternating source/drain diffusions.",
+  "terminals": [
+    {
+      "name": "D",
+      "role": "drain",
+      "layer": "metal1"
+    },
+    {
+      "name": "G",
+      "role": "gate",
+      "layer": "metal1"
+    },
+    {
+      "name": "S",
+      "role": "source",
+      "layer": "metal1"
+    },
+    {
+      "name": "B",
+      "role": "body; connect through an external tap",
+      "layer": "nwell"
+    }
+  ],
+  "parameters": {
+    "W": {
+      "type": "number",
+      "unit": "nm",
+      "min": 90,
+      "max": 20000,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    },
+    "L": {
+      "type": "number",
+      "unit": "nm",
+      "min": 50,
+      "max": 20000,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    },
+    "NF": {
+      "type": "integer",
+      "unit": "count",
+      "min": 1,
+      "max": 64,
+      "grid": 1
+    },
+    "M": {
+      "type": "integer",
+      "unit": "count",
+      "min": 1,
+      "max": 100,
+      "grid": 1
+    }
+  },
+  "layers": [
+    "active",
+    "poly",
+    "contact",
+    "metal1",
+    "nwell",
+    "pimplant",
+    "vtg"
+  ],
+  "width_semantics": "per_finger",
+  "spice_model": "pfet_core",
+  "range_policy": "project contract range; W is per-finger channel width. M is a netlist multiplier and does not change geometry. Body taps and placement rules are caller obligations."
+}

@@ -1,0 +1,5 @@
+Subcircuit summary:
+Circuit 1: counter4                        |Circuit 2: counter4
+Number of devices: 132 **Mismatch**        |Number of devices: 114 **Mismatch**
+Final result: Netlists do not match.
+Port matching may fail to disambiguate symmetries.

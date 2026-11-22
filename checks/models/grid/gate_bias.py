@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Zero-drain gate sweep and equal channel currents under common excitation."""
+import math
+from pathlib import Path
+
+from checks.common import write_json
+from . import capacitance as cap, decks
+
+GATES = tuple(i/10 for i in range(12))  # Project descriptive probe grid, volts.
+EXCITATIONS = {'gate': 'g', 'body': 'b', 'source and drain together': 'ds'}
+
+
+def sweep(simulator, directory, library):
+    rows = []
+    for point in cap.points():
+        for gate in GATES:
+            row = cap.sample(simulator, directory/cap.point_id(point)/f'vg{gate:g}',
+                             library, point, gate)
+            values = row['capacitances']['normal']
+            # Signed larger/smaller ratio, matching the existing 1 V table.
+            # Keep both shares so opposite signs remain visible in the record.
+            shares = [values['cgd_f'], values['cgs_f']]
+            rows.append(dict(point=decks.point_id(point), gate_magnitude_v=gate,
+                gate_drain_f=shares[0], gate_source_f=shares[1],
+                gate_ratio=max(shares)/min(shares),
+                terminal_total_ratio=values['terminal_larger_smaller_ratio']))
+    validate_sweep(rows)
+    write_json(directory/'measurements.json', rows)
+    return rows
+
+
+def validate_sweep(rows):
+    wanted = {(decks.point_id(p), g) for p in cap.points() for g in GATES}
+    actual = [(r['point'], r['gate_magnitude_v']) for r in rows]
+    if len(actual) != len(wanted) or set(actual) != wanted:
+        raise ValueError('incomplete gate-voltage sweep')
+    for row in rows:
+        if not all(math.isfinite(row[k]) for k in
+                   ('gate_drain_f', 'gate_source_f', 'gate_ratio', 'terminal_total_ratio')):
+            raise ValueError('nonfinite gate-voltage fact')
+
+
+def excitation_deck(point, gate, excitation, library):
+    text = cap.deck(point, gate, EXCITATIONS[excitation], library)
+    original = next(line for line in text.splitlines() if line.startswith('wrdata '))
+    vectors = ' '.join(f'{part}(i(v{t}{tag}))' for tag in ('n', 's')
+                       for t in ('d', 's') for part in ('real', 'imag'))
+    return text.replace(original, 'wrdata ac.dat '+vectors)
+
+
+def read_currents(path):
+    """Complex probe currents in amperes, encoded as [real, imaginary]."""
+    lines = Path(path).read_text().splitlines()
+    header = ['frequency']+[f'{part}(i(v{t}{tag}))' for tag in ('n', 's')
+                           for t in ('d', 's') for part in ('real', 'imag')]
+    if len(lines) != 2 or lines[0].lower().split() != header:
+        raise ValueError('unexpected channel-current table')
+    values = list(map(float, lines[1].split()))
+    if len(values) != 9 or values[0] != cap.FREQUENCY or not all(map(math.isfinite, values)):
+        raise ValueError('invalid channel-current sample')
+    return {side: dict(drain_a=values[i:i+2], source_a=values[i+2:i+4])
+            for side, i in (('normal', 1), ('swapped', 5))}
+
+
+def equal_currents(rows):
+    wanted = {(decks.point_id(p), g, ex) for p in cap.points()
+              for g in (0, 1) for ex in EXCITATIONS}
+    actual = [(r['point'], r['gate_magnitude_v'], r['excitation']) for r in rows]
+    if len(actual) != len(wanted) or set(actual) != wanted:
+        raise ValueError('incomplete common-excitation coverage')
+    differences = []
+    for row in rows:
+        if set(row['currents']) != {'normal', 'swapped'}:
+            raise ValueError('incomplete common-excitation orientations')
+        for side, pair in row['currents'].items():
+            for v in pair.values():
+                if len(v) != 2 or not all(map(math.isfinite, v)):
+                    raise ValueError('invalid complex channel current')
+            d, s = complex(*pair['drain_a']), complex(*pair['source_a'])
+            scale = max(abs(d), abs(s))
+            relative = abs(d-s)/scale if scale else 0.
+            differences.append(dict(point=row['point'], gate_magnitude_v=row['gate_magnitude_v'],
+                                    excitation=row['excitation'], orientation=side, relative=relative))
+    return dict(passed=all(r['relative'] <= cap.SYMMETRY_RELATIVE for r in differences),
+                relative_tolerance=cap.SYMMETRY_RELATIVE, comparisons=len(differences),
+                worst=max(differences, key=lambda r:r['relative']),
+                failures=[r for r in differences if r['relative'] > cap.SYMMETRY_RELATIVE])
+
+
+def measure_excitations(simulator, directory, library):
+    rows = []
+    for point in cap.points():
+        for gate in (0, 1):
+            for excitation in EXCITATIONS:
+                work = directory/cap.point_id(point)/f'vg{gate}'/EXCITATIONS[excitation]
+                receipt = simulator.execute(work, excitation_deck(point, gate, excitation, library))
+                log = (work/'ngspice.log').read_text().lower()
+                if receipt['exit_status'] or any(w in log for w in ('error', 'fatal', 'failed', 'singular', 'not converg')):
+                    raise ValueError('common-excitation analysis failed')
+                rows.append(dict(point=decks.point_id(point), gate_magnitude_v=gate,
+                                 excitation=excitation, currents=read_currents(work/'ac.dat')))
+    criterion = equal_currents(rows)
+    write_json(directory/'measurements.json', dict(observations=rows, criterion=criterion))
+    return rows, criterion
+
+
+def previous_values_control(simulator, directory, library):
+    from models.fit.shipped import previous_source_values
+    control = directory/'lib'
+    control.mkdir(parents=True, exist_ok=True)
+    (control/'zpdk45_mc.lib').write_text(previous_source_values((library/'zpdk45_mc.lib').read_text()))
+    _, result = measure_excitations(simulator, directory/'points', control)
+    return all(any(r['point'].startswith(p+'-') for r in result['failures']) for p in 'np')

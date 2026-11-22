@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "units": "nm",
+  "grid_nm": 2.5,
+  "gate_length_nm": 50.0,
+  "gate_pitch_nm": 190.0,
+  "site_pitch_nm": 190.0,
+  "gate_pitch_grid_steps": 76,
+  "contact_to_gate_nm": 37.5,
+  "row_height_nm": 1400.0,
+  "sd_metal_width_nm": 65.0,
+  "sd_metal_end_enclosure_nm": 35.0,
+  "well_gap_nm": 225.0,
+  "opposite_active_gap_nm": 335.0,
+  "tap_distance_nm": 20000.0,
+  "routing_layers": [
+    "metal1"
+  ],
+  "pin_grid_nm": 2.5,
+  "policy": "Fixed X1 geometry; W/L are checked against devices/ and the template envelope. No characterization."
+}

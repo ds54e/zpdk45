@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "name": "inv",
+  "units": "nm",
+  "pins": [
+    "VDD",
+    "VSS",
+    "IN",
+    "OUT"
+  ],
+  "nets": [
+    "OUT",
+    "IN",
+    "VSS",
+    "VDD"
+  ],
+  "devices": [
+    {
+      "name": "MN",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "OUT",
+        "G": "IN",
+        "S": "VSS",
+        "B": "VSS"
+      },
+      "size_reason": "PROJECT design choice: 500 nm channel and moderate per-finger width simplify geometry inspection; no electrical specification."
+    },
+    {
+      "name": "MP",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 2000,
+        "L": 500,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "OUT",
+        "G": "IN",
+        "S": "VDD",
+        "B": "VDD"
+      },
+      "size_reason": "PROJECT design choice: 500 nm channel and moderate per-finger width simplify geometry inspection; no electrical specification."
+    }
+  ],
+  "scope": "Project topology and dimensions for predictive examples; no performance specification."
+}

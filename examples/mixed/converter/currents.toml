@@ -1,0 +1,140 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+ngspice = "44.2"
+corner = "tt"
+temperature_c = 27
+duration_ps = 60500
+step_ps = 10
+values_sha256 = "6c77a5f727cdbada77dfd238b9fd03e96ab210c1b184b1f887c0b8767cae928e"
+
+[[runs]]
+input_v = 0.55
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 7.038947, "peak_ua" = 120.2351 }
+"comparator.VSS" = { "average_ua" = 16.80379, "peak_ua" = 45.63399 }
+"controller.VDD" = { "average_ua" = 14.07437, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 13.03856, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 135.398, "peak_ua" = 6306.666 }
+"io.VSS" = { "average_ua" = 36.38399, "peak_ua" = 4742.648 }
+
+[[runs]]
+input_v = 0.625
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 7.874419, "peak_ua" = 122.3393 }
+"comparator.VSS" = { "average_ua" = 17.63552, "peak_ua" = 47.56262 }
+"controller.VDD" = { "average_ua" = 14.53112, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 13.41765, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 135.4109, "peak_ua" = 6328.263 }
+"io.VSS" = { "average_ua" = 36.40146, "peak_ua" = 4731.912 }
+
+[[runs]]
+input_v = 0.7
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 8.27507, "peak_ua" = 116.8169 }
+"comparator.VSS" = { "average_ua" = 18.02861, "peak_ua" = 49.41217 }
+"controller.VDD" = { "average_ua" = 15.09926, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 14.10161, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 102.1519, "peak_ua" = 4292.953 }
+"io.VSS" = { "average_ua" = 36.18624, "peak_ua" = 4571.906 }
+
+[[runs]]
+input_v = 0.775
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 8.540724, "peak_ua" = 110.3874 }
+"comparator.VSS" = { "average_ua" = 18.2868, "peak_ua" = 50.59328 }
+"controller.VDD" = { "average_ua" = 15.84203, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 14.57662, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 135.4358, "peak_ua" = 6382.643 }
+"io.VSS" = { "average_ua" = 36.43769, "peak_ua" = 4614.351 }
+
+[[runs]]
+input_v = 0.85
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 9.020861, "peak_ua" = 101.5801 }
+"comparator.VSS" = { "average_ua" = 18.75956, "peak_ua" = 51.99898 }
+"controller.VDD" = { "average_ua" = 16.37523, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 15.03214, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 135.4486, "peak_ua" = 6407.654 }
+"io.VSS" = { "average_ua" = 36.45504, "peak_ua" = 4606.949 }
+
+[[runs]]
+input_v = 0.8577
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 9.098372, "peak_ua" = 98.43421 }
+"comparator.VSS" = { "average_ua" = 18.83319, "peak_ua" = 52.19247 }
+"controller.VDD" = { "average_ua" = 16.77023, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 15.24218, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 168.7234, "peak_ua" = 8467.502 }
+"io.VSS" = { "average_ua" = 36.69471, "peak_ua" = 4756.385 }
+
+[[runs]]
+input_v = 0.875
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 9.27556, "peak_ua" = 96.1118 }
+"comparator.VSS" = { "average_ua" = 19.01232, "peak_ua" = 52.98961 }
+"controller.VDD" = { "average_ua" = 16.78094, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 15.24895, "peak_ua" = 751.3952 }
+"io.VDD" = { "average_ua" = 168.7234, "peak_ua" = 8467.502 }
+"io.VSS" = { "average_ua" = 36.69471, "peak_ua" = 4756.385 }
+
+[[runs]]
+input_v = 0.91
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 9.772833, "peak_ua" = 85.88236 }
+"comparator.VSS" = { "average_ua" = 19.50694, "peak_ua" = 54.33791 }
+"controller.VDD" = { "average_ua" = 17.13031, "peak_ua" = 748.9869 }
+"controller.VSS" = { "average_ua" = 15.52053, "peak_ua" = 753.5479 }
+"io.VDD" = { "average_ua" = 168.7358, "peak_ua" = 8497.343 }
+"io.VSS" = { "average_ua" = 36.70938, "peak_ua" = 4656.48 }
+
+[[runs]]
+input_v = 0.93
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 10.18477, "peak_ua" = 77.52418 }
+"comparator.VSS" = { "average_ua" = 19.91529, "peak_ua" = 55.65973 }
+"controller.VDD" = { "average_ua" = 17.44962, "peak_ua" = 753.7029 }
+"controller.VSS" = { "average_ua" = 15.65164, "peak_ua" = 861.8385 }
+"io.VDD" = { "average_ua" = 202.0113, "peak_ua" = 10559.59 }
+"io.VSS" = { "average_ua" = 36.94747, "peak_ua" = 4806.557 }
+
+[[runs]]
+input_v = 0.95
+[runs.currents]
+"comparator.VDD" = { "average_ua" = 10.74409, "peak_ua" = 71.47602 }
+"comparator.VSS" = { "average_ua" = 20.4794, "peak_ua" = 56.67092 }
+"controller.VDD" = { "average_ua" = 17.47703, "peak_ua" = 753.7019 }
+"controller.VSS" = { "average_ua" = 15.67219, "peak_ua" = 861.8376 }
+"io.VDD" = { "average_ua" = 202.0113, "peak_ua" = 10559.59 }
+"io.VSS" = { "average_ua" = 36.94747, "peak_ua" = 4806.556 }
+
+[input_hashes]
+"routed_cdl" = "8702d8b717b34d06d0ba7e8ad836b1517d17afe10a7c551524635e65cb297e34"
+"comparator_cdl" = "c592c4cc8764a40edd68ad3b5172d2c32a875cf845c41696cc13a03364279025"
+"io_cdl" = "f72f743a0940b6f14bcd2bfcc57cbcae7c42aa14ae03d0bb105274f3b7f9699d"
+"converter_deck" = "a900d4d19f203da2e182924769762d31e18690961096c9100d403df37a1e9a5f"
+"connections" = "8178d850e40f5871167373901cf7ba97bc2c575872b62b9d456191caf4587648"
+"measurement_code" = "5b781db9a499e1a765d3211a61ecd0c1fde83d4dd8ffd5d98426a2d81da71de5"
+"supply_budget" = "4a201e426d3dbb6618910a349245c1d9ef5fd67a7cfdc40f807d78ab43070b93"
+"wire_loads" = "0917ddaaf3b4a542ef44a2a1503b249b74ef4897f439fb8a1377b768c2972e27"
+"pad_resistance" = "c8dc6a4345c46998949c8b8d37700daa457e7c244ce88b49e40bba59c65c828a"
+"io_resistance" = "46abe0f38115387376c7b86f711702e13bd85783dc98fbae2162f85f4cd4b69b"
+
+[top_paths]
+"comparator.VDD" = { "length_um" = { "metal1" = 16.302500000000002, "metal7" = 99.53 }, "width_multiple" = 8, "via_cuts" = 6, "wire_ohm" = 14.246099759615387, "via_ohm" = 9.333333333333334 }
+"controller.VDD" = { "length_um" = { "metal1" = 14.38, "metal7" = 34.5675 }, "width_multiple" = 8, "via_cuts" = 6, "wire_ohm" = 11.31863731971154, "via_ohm" = 14.0 }
+"comparator.VSS" = { "length_um" = { "metal1" = 18.03, "metal7" = 120.9975 }, "width_multiple" = 4, "via_cuts" = 4, "wire_ohm" = 32.02329627403846, "via_ohm" = 11.0 }
+"controller.VSS" = { "length_um" = { "metal7" = 43.1, "metal1" = 10.5675 }, "width_multiple" = 4, "via_cuts" = 4, "wire_ohm" = 17.465120192307694, "via_ohm" = 21.0 }
+
+[pad_paths]
+"VDD" = { "core_ohm" = 3.240357059007515, "rail_ohm" = 1.8849407122856312, "landing_ohm" = { "comparator" = 3.4261452766223464, "controller" = 3.4544653854780014 } }
+"VSS" = { "core_ohm" = 3.140290379948793, "rail_ohm" = 1.9144830287899721, "landing_ohm" = { "comparator" = 3.35865120604497, "controller" = 3.598223565547111 } }
+
+[output_wires]
+"data0" = { "length_um" = { "metal1" = 42.3975, "metal3" = 83.795 }, "wire_ff" = 10.255783366024742 }
+"data1" = { "length_um" = { "metal1" = 42.9575, "metal3" = 143.79500000000002 }, "wire_ff" = 14.99719553580867 }
+"data2" = { "length_um" = { "metal1" = 43.7975, "metal3" = 203.79500000000002 }, "wire_ff" = 19.7630583031334 }
+"data3" = { "length_um" = { "metal1" = 43.237500000000004, "metal3" = 263.795 }, "wire_ff" = 24.406668082754127 }
+"done" = { "length_um" = { "metal1" = 137.48250000000002, "metal3" = 269.795 }, "wire_ff" = 33.1057283417698 }
+"ramp_en" = { "length_um" = { "metal1" = 138.3225, "metal3" = 89.795 }, "wire_ff" = 19.10154721028522 }
+"cmp" = { "length_um" = { "metal3" = 71.7975, "metal4" = 84.88 }, "wire_ff" = 14.516823522024051 }

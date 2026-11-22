@@ -1,0 +1,1339 @@
+{
+  "schema_version": 1,
+  "frozen_before_extraction": true,
+  "epsilon_0_f_per_m": 8.8541878128e-12,
+  "constant_note": "SI electrostatic normalization for analytic equations, not process data.",
+  "source": "tech/stack.json",
+  "coupons": [
+    {
+      "id": "wire_poly",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "poly",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 390.0
+    },
+    {
+      "id": "chain_contact",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "contact",
+        "cuts_in_series": 20,
+        "cut_size_nm": 65,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 160
+    },
+    {
+      "id": "wire_metal1",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal1",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 19.0
+    },
+    {
+      "id": "chain_via1",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via1",
+        "cuts_in_series": 20,
+        "cut_size_nm": 65,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 120
+    },
+    {
+      "id": "wire_metal2",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal2",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 12.5
+    },
+    {
+      "id": "chain_via2",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via2",
+        "cuts_in_series": 20,
+        "cut_size_nm": 70,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 100
+    },
+    {
+      "id": "wire_metal3",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal3",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 12.5
+    },
+    {
+      "id": "chain_via3",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via3",
+        "cuts_in_series": 20,
+        "cut_size_nm": 70,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 100
+    },
+    {
+      "id": "wire_metal4",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal4",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 10.5
+    },
+    {
+      "id": "chain_via4",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via4",
+        "cuts_in_series": 20,
+        "cut_size_nm": 140,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 60
+    },
+    {
+      "id": "wire_metal5",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal5",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 10.5
+    },
+    {
+      "id": "chain_via5",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via5",
+        "cuts_in_series": 20,
+        "cut_size_nm": 140,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 60
+    },
+    {
+      "id": "wire_metal6",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal6",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 10.5
+    },
+    {
+      "id": "chain_via6",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via6",
+        "cuts_in_series": 20,
+        "cut_size_nm": 140,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 60
+    },
+    {
+      "id": "wire_metal7",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal7",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 3.75
+    },
+    {
+      "id": "chain_via7",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via7",
+        "cuts_in_series": 20,
+        "cut_size_nm": 400,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 20
+    },
+    {
+      "id": "wire_metal8",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal8",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 3.75
+    },
+    {
+      "id": "chain_via8",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via8",
+        "cuts_in_series": 20,
+        "cut_size_nm": 400,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 20
+    },
+    {
+      "id": "wire_metal9",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal9",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.5
+    },
+    {
+      "id": "chain_via9",
+      "kind": "via_chain_resistance",
+      "geometry": {
+        "layer": "via9",
+        "cuts_in_series": 20,
+        "cut_size_nm": 800,
+        "term": "cut resistance only; exclude landing wires and contact interfaces"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 10.0
+    },
+    {
+      "id": "wire_metal10",
+      "kind": "wire_resistance",
+      "geometry": {
+        "layer": "metal10",
+        "length_nm": 100000,
+        "width_nm": 2000,
+        "term": "uniform body only; exclude contacts, bends and end effects"
+      },
+      "unit": "ohm",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.5
+    },
+    {
+      "id": "area_metal1_metal2",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal2",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.8446224609999997e-12
+    },
+    {
+      "id": "area_metal1_metal3",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal3",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 5.825123561052631e-13
+    },
+    {
+      "id": "area_metal1_metal4",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal4",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 3.458667114375e-13
+    },
+    {
+      "id": "area_metal1_metal5",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal5",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.8293776472727273e-13
+    },
+    {
+      "id": "area_metal1_metal6",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal6",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.2435657040449439e-13
+    },
+    {
+      "id": "area_metal1_metal7",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal7",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 9.419348737021276e-14
+    },
+    {
+      "id": "area_metal1_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 5.575685020654912e-14
+    },
+    {
+      "id": "area_metal1_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 3.9598335477638636e-14
+    },
+    {
+      "id": "area_metal1_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal1",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.3081824329509905e-14
+    },
+    {
+      "id": "area_metal2_metal3",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal3",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.8446224609999997e-12
+    },
+    {
+      "id": "area_metal2_metal4",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal4",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 5.825123561052631e-13
+    },
+    {
+      "id": "area_metal2_metal5",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal5",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.3300494244210527e-13
+    },
+    {
+      "id": "area_metal2_metal6",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal6",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.4562808902631578e-13
+    },
+    {
+      "id": "area_metal2_metal7",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal7",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.0591133747368422e-13
+    },
+    {
+      "id": "area_metal2_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 5.966433836118598e-14
+    },
+    {
+      "id": "area_metal2_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 4.1529961598499064e-14
+    },
+    {
+      "id": "area_metal2_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal2",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.3725047729903535e-14
+    },
+    {
+      "id": "area_metal3_metal4",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal4",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.8446224609999997e-12
+    },
+    {
+      "id": "area_metal3_metal5",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal5",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 3.2080390626086956e-13
+    },
+    {
+      "id": "area_metal3_metal6",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal6",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.756783296190476e-13
+    },
+    {
+      "id": "area_metal3_metal7",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal7",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.2095884990163936e-13
+    },
+    {
+      "id": "area_metal3_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 6.416078125217391e-14
+    },
+    {
+      "id": "area_metal3_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 4.3659703218934905e-14
+    },
+    {
+      "id": "area_metal3_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal3",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.4405148326350604e-14
+    },
+    {
+      "id": "area_metal4_metal5",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal4",
+        "upper": "metal5",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 7.632920528275862e-13
+    },
+    {
+      "id": "area_metal4_metal6",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal4",
+        "upper": "metal6",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.5738918060465115e-13
+    },
+    {
+      "id": "area_metal4_metal7",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal4",
+        "upper": "metal7",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.5479349323076924e-13
+    },
+    {
+      "id": "area_metal4_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal4",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 7.25753099409836e-14
+    },
+    {
+      "id": "area_metal4_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal4",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 4.739929235974304e-14
+    },
+    {
+      "id": "area_metal4_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal4",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.5531106726643596e-14
+    },
+    {
+      "id": "area_metal5_metal6",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal5",
+        "upper": "metal6",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 7.632920528275862e-13
+    },
+    {
+      "id": "area_metal5_metal7",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal5",
+        "upper": "metal7",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.5738918060465115e-13
+    },
+    {
+      "id": "area_metal5_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal5",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 8.925592553225807e-14
+    },
+    {
+      "id": "area_metal5_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal5",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 5.398895007804878e-14
+    },
+    {
+      "id": "area_metal5_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal5",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.7327740162962963e-14
+    },
+    {
+      "id": "area_metal6_metal7",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal6",
+        "upper": "metal7",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 7.632920528275862e-13
+    },
+    {
+      "id": "area_metal6_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal6",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.1589251063874347e-13
+    },
+    {
+      "id": "area_metal6_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal6",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 6.27067125552408e-14
+    },
+    {
+      "id": "area_metal6_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal6",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.9396373880478084e-14
+    },
+    {
+      "id": "area_metal7_metal8",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal7",
+        "upper": "metal8",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.699447503902439e-13
+    },
+    {
+      "id": "area_metal7_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal7",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 9.071913742622951e-14
+    },
+    {
+      "id": "area_metal7_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal7",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 3.437184709937888e-14
+    },
+    {
+      "id": "area_metal8_metal9",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal8",
+        "upper": "metal9",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 2.699447503902439e-13
+    },
+    {
+      "id": "area_metal8_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal8",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 4.5924210647302896e-14
+    },
+    {
+      "id": "area_metal9_metal10",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "metal9",
+        "upper": "metal10",
+        "length_nm": 100000,
+        "width_nm": 100000,
+        "intermediate_metals": "absent throughout overlap",
+        "term": "parallel-plate area only; no fringe or lateral coupling"
+      },
+      "unit": "F",
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Fixed 1% budget for later numeric/discretization error in this analytic term; excludes fringe/lateral terms and process variation."
+      },
+      "status": "EVALUABLE",
+      "expected": 1.1067734765999999e-13
+    },
+    {
+      "id": "area_poly_substrate",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "substrate",
+        "upper": "poly",
+        "length_nm": 100000,
+        "width_nm": 100000
+      },
+      "unit": "F",
+      "status": "NOT_EVALUABLE",
+      "expected": null,
+      "missing": [
+        "sti_field_oxide.depth",
+        "sti_field_oxide.eps_r"
+      ],
+      "missing_provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source; needed for poly/metal1-to-substrate capacitance in PEX. PROJECT_VALUE when parasitic extraction needs it (docs/decisions.md)."
+      },
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Reserved 1% numeric budget; cannot evaluate without missing STI/field-oxide inputs."
+      }
+    },
+    {
+      "id": "area_metal1_substrate",
+      "kind": "plate_capacitance",
+      "geometry": {
+        "lower": "substrate",
+        "upper": "metal1",
+        "length_nm": 100000,
+        "width_nm": 100000
+      },
+      "unit": "F",
+      "status": "NOT_EVALUABLE",
+      "expected": null,
+      "missing": [
+        "sti_field_oxide.depth",
+        "sti_field_oxide.eps_r"
+      ],
+      "missing_provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source; needed for poly/metal1-to-substrate capacitance in PEX. PROJECT_VALUE when parasitic extraction needs it (docs/decisions.md)."
+      },
+      "tolerance": {
+        "relative": 0.01,
+        "absolute": 0.0,
+        "reason": "Reserved 1% numeric budget; cannot evaluate without missing STI/field-oxide inputs."
+      }
+    }
+  ]
+}

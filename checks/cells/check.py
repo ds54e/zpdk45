@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Native standard-cell DRC, command LVS and persisted-view agreement."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from env.python_requirement import require_python
+require_python()
+
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+import importlib.metadata
+import os
+import re
+import subprocess
+from env.lock import load_lock
+from checks.common import ROOT, main, CheckFailure, write_json, job_budget
+from generators.digital.stdcells.generate import ALL_NAMES, abut, build, negative, topology
+from generators.digital.stdcells.gds import write_gds
+from generators.klayout import generate
+from generators.klayout.manifest import executable, validate_manifest, check_python, check_version
+from tools.zpdk45_drc import report_counts, report_complete
+from checks.cells.candidates.routing import route
+from checks.cells.fixtures import row, swapped_input, three_fingers, moved_pin
+from checks.cells.oracle import check_lef
+from checks.cells.views import check_views
+from checks.cells.verilog import run as check_verilog
+
+
+def lvs_count_key(cell):
+    """Rail-only matching proves no transistor connectivity or parameters."""
+    return 'LVS_cells_with_devices_matched' if cell.devices else 'LVS_rail_only_cells_matched'
+
+
+def count_completed(counts, record, cells):
+    """Count successful clean fixtures separately from deliberate faults."""
+    if record['control']:
+        counts['controls_detected'] += 1
+    elif record['kind']=='lvs':
+        key = lvs_count_key(cells[record['identity']])
+        counts[key] += 1
+    elif record['identity'].startswith('ROW_'):
+        counts['rows_DRC_clean'] += 1
+    else:
+        counts['DRC_clean'] += 1
+    if not record['control']:
+        counts['density_warnings'] += record['density_warnings']
+
+
+def run(out):
+    manifest = validate_manifest()
+    check_python(manifest)
+    version = importlib.metadata.version('klayout')
+    check_version(version, manifest['tools']['klayout']['version'])
+    pins = next(pin for pin in load_lock() if pin['name'] == 'openroad')
+    road = subprocess.check_output([executable('openroad'), '-version'], text=True, timeout=30).strip()
+    check_version(road, pins['components']['openroad']['version'])
+    versions = {'klayout': version, 'openroad': road}
+    counts = dict(cells=len(ALL_NAMES), DRC_clean=0, rows_DRC_clean=0,
+                  LVS_cells_with_devices_matched=0, LVS_rail_only_cells_matched=0, views_matched=0, controls_detected=0, density_warnings=0)
+    errors = []
+    library = ROOT/'build/pdk/libs.ref/zpdk45_std'
+    try:
+        verilog_counts, versions['yosys'] = check_verilog(out/'verilog', library)
+        counts.update(verilog_counts)
+    except (AssertionError, ValueError, subprocess.TimeoutExpired) as exc:
+        errors.append(str(exc) or type(exc).__name__)
+    cells = {name:build(name) for name in ALL_NAMES}
+    check_lef((library/'lef/zpdk45_std.lef').read_text(), tuple(cells.values()))
+    for name, cell in cells.items():
+        check_views(library/'gds'/(name+'.gds'), (library/'lef'/(name+'.lef')).read_text(),
+                    (library/'cdl'/(name+'.cdl')).read_text(), cell)
+        counts['views_matched'] += 1
+        write_gds(abut(cell) if name != 'TAPCELL_X1' else cell, out/(name+'.gds'))
+    inv = (library/'lef/INV_X1.lef').read_text()
+    tiehi = (library/'lef/TIEHI.lef').read_text()
+    mux = (library/'lef/MUX2_X1.lef').read_text()
+    gate_pins = (r'(?m)(^  PIN (?:A|S)\n    DIRECTION INPUT ;\n    USE SIGNAL ;\n'
+                 r'    ANTENNAGATEAREA )(\S+)')
+    first, second = (match[2] for match in re.finditer(gate_pins, mux))
+    swapped_areas = {first: second, second: first}
+    swapped = re.sub(gate_pins, lambda m: m[1]+swapped_areas[m[2]], mux)
+    false_diffusion = tiehi.replace('    USE SIGNAL ;\n', '    USE SIGNAL ;\n    ANTENNADIFFAREA 0.01 ;\n')
+    for name, master, original, broken, reason in (
+        ('moved-pin', 'INV_X1', inv, moved_pin(inv), 'geometry mismatch'),
+        ('missing-gate-area', 'INV_X1', inv,
+         re.sub(r'^    ANTENNAGATEAREA .*\n', '', inv, flags=re.M), 'ANTENNAGATEAREA mismatch'),
+        ('halved-diffusion-area', 'INV_X1', inv, re.sub(r'(?<=ANTENNADIFFAREA )\S+',
+            lambda m: str(Decimal(m[0])/2), inv), 'ANTENNADIFFAREA mismatch'),
+        ('tie-high-diffusion-area', 'TIEHI', tiehi, false_diffusion, 'TIEHI.Y ANTENNADIFFAREA mismatch'),
+        ('swapped-gate-areas', 'MUX2_X1', mux, swapped, 'ANTENNAGATEAREA mismatch'),
+    ):
+        assert broken != original, 'LEF control did not change bytes: '+name
+        (out/(name+'.lef')).write_text(broken)
+        try:
+            check_views(library/'gds'/(master+'.gds'), broken,
+                        (library/'cdl'/(master+'.cdl')).read_text(), cells[master])
+        except AssertionError as exc:
+            if reason not in str(exc):
+                errors.append(f'Unexpected LEF control failure for {name}: {exc}')
+                continue
+            counts['controls_detected'] += 1
+        else:
+            errors.append('LEF control escaped: '+name)
+    jobs = []
+    for name in ALL_NAMES:
+        jobs.append(('drc',name,name,out/(name+'.gds'),None,False))
+        jobs.append(('lvs',name,name,out/(name+'.gds'),library/'cdl'/(name+'.cdl'),False))
+    for orientation in ('normal','mirrored'):
+        cell = row(orientation)
+        path = out/(cell.name+'.gds')
+        write_gds(cell,path)
+        jobs.append(('drc',cell.name,cell.name,path,None,False))
+    controls = [('missing-drain',negative(abut(cells['NAND2_X1']),'missing_drain'),'NAND2_X1'),
+                ('finger-count',three_fingers(),'INV_X4')]
+    for identity, cell, master in controls:
+        path = out/(identity+'.gds');write_gds(cell,path)
+        jobs.append(('lvs',identity,master,path,library/'cdl'/(master+'.cdl'),True))
+    swapped = out/'swapped-input.cdl';swapped.write_text(swapped_input())
+    jobs.append(('lvs','swapped-input','AOI211_X1',out/'AOI211_X1.gds',swapped,True))
+    # DRC must also demonstrate failure on this library, not only clean runs.
+    broken = out/'poly-spacing.gds'
+    write_gds(negative(abut(cells['NAND2_X1']),'poly_spacing'),broken)
+    jobs.append(('drc','poly-spacing','NAND2_X1',broken,None,True))
+    doc = generate.load_tech()
+    deck = ROOT/'build/pdk/libs.tech/klayout/drc/zpdk45.drc'
+
+    def execute(job):
+        kind, identity, master, layout, netlist, control = job
+        report = out/(identity+('.lyrdb' if kind=='drc' else '.lvsdb'))
+        report.unlink(missing_ok=True)
+        argv = [executable('python'),ROOT/'tools'/('zpdk45_'+kind+'.py'),
+                '--layout',layout,'--report',report]
+        if kind == 'lvs':
+            argv += ['--netlist',netlist,'--cell',master]
+        result = subprocess.run(list(map(str,argv)), capture_output=True, text=True,
+                                timeout=300, env={**os.environ,'QT_QPA_PLATFORM':'offscreen'})
+        (out/(identity+'-'+kind+'.log')).write_text(result.stdout+'\n'+result.stderr)
+        assert result.returncode == int(control), identity+': unexpected '+kind+' exit'
+        assert report.is_file() and report.stat().st_size, identity+': missing report'
+        warnings = 0
+        if kind == 'drc':
+            report_complete(report,deck,doc)
+            markers, density = report_counts(report,doc)
+            violations = {k:v for k,v in markers.items() if v and k not in density}
+            assert (set(violations)=={'POLY.2'} if control else not violations), (identity,violations)
+            warnings = sum(v for k,v in markers.items() if k in density)
+        else:
+            expected = 'LVS: mismatch' if control else 'LVS: match'
+            assert expected in result.stdout, identity+': missing LVS result'
+        return dict(kind=kind, identity=identity, control=control, density_warnings=warnings)
+
+    records = []
+    # Each command owns its temporary deck and report. Errors do not suppress
+    # the rest of the library, and only completed checks enter the counts.
+    def attempt(job):
+        try:
+            return execute(job)
+        except Exception as exc:
+            return dict(kind=job[0],identity=job[1],error=str(exc))
+    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+        for record in pool.map(attempt,jobs):
+            records.append(record)
+            if 'error' in record:
+                errors.append(record['error']);continue
+            count_completed(counts, record, cells)
+    write_json(out/'cases.json',records)
+    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+        names = [name for name in ALL_NAMES if len(topology(name)[0]) > 2]
+        results = dict(zip(names, pool.map(lambda name: route(name, out/'pin-access'/name), names),
+                           strict=True))
+    write_json(out/'pin-access.json', results)
+    counts.update(routed_cell_fixtures=len(results),
+                  routed_cell_pins=sum(len(result['pins']) for result in results.values()),
+                  disconnected_route_controls=len(results))
+    from checks.cells.junction import run as junction_check
+    counts.update(junction_check(cells,library/'cdl',out/'junction'))
+    versions['ngspice'] = '44.2'
+    if errors:
+        raise CheckFailure(errors,counts,versions)
+    return dict(counts=counts,tool_versions=versions,
+                limits=['Cell native geometry checks use default widths and length; '
+                        'sequential logic is checked at switch level only. '
+                        'Routing uses individual cells and their inverter neighbours. '
+                        'Verilog simulation checks logic without timing or power behavior.'])
+
+
+if __name__=='__main__':
+    raise SystemExit(main('cells',run))

@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "orfs-nangate45-platform",
+  "status": "RECORDED",
+  "recorded": "2026-11-22",
+  "decision": "Record the historical dimensional and interface references used in the project. No upstream cell data or scripts are included.",
+  "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/75cd896b6d1ea33d2e8cdc3046b55cfd34ed963b/flow/platforms/nangate45",
+  "commit": "75cd896b6d1ea33d2e8cdc3046b55cfd34ed963b",
+  "license": "Nangate45 data reported as Apache-2.0 by the predecessor's research. The original data grant at this revision is unverified. ORFS build/run scripts are declared BSD-3-Clause.",
+  "attribution": "Nangate Inc. and Nangate library contributors. ORFS build/run scripts, The Regents of the University of California, Copyright (c) 2018-2023.",
+  "redistributed": false,
+  "provides": [
+    "Nangate45 v1.3 (PDKv1.3_v2010_12.Apache.CCL) dimensional precedent. The SITE in the technology LEF under flow/platforms/nangate45/lef/ records a 0.19 µm site pitch and 1.4 µm row height.",
+    "ORFS interface checklist. The flow/platforms/nangate45/config.mk variable names and platform hook files show where a platform supplies technology and cell views, placement, tapcells, tracks, PDN, layer RC, synthesis and routing settings."
+  ],
+  "project_use": [
+    "generators/digital/stdcells/architecture.py derives site pitch from POLY.1, POLY.2, CONTACT.1 and CONTACT.6 and row height from ten METAL2 tracks (METAL2.1 and METAL2.2), using tech/rules.json. The historical site dimensions serve as precedent.",
+    "generators/digital/platform/ and generators/digital/flow/ implement the platform and hooks from project inputs."
+  ],
+  "cross_check": "The separately pinned 26Q2 tool image also has this SITE in flow/platforms/nangate45/lef/NangateOpenCellLibrary.tech.lef. That image has an Apache-2.0 text in flow/platforms/nangate45/LICENSE and the LEF header refers to a restrictive agreement. The image comes from a different revision and does not verify the grant at the historical pin.",
+  "installation_scope": "This historical checklist is separate from the pinned 26Q2 tool image. The recipe excludes ORFS scripts and bundled platforms from installation (sources/openroad-orfs-26Q2.json)."
+}

@@ -1,0 +1,13 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* The north plate is VIN and connects to INP. The west plate is VRAMP and connects to INN.
+.subckt POWER_PAD VSS VDD
+Xpower VSS VDD IO_VDD
+.ends POWER_PAD
+.subckt PADPAIR VDD VSS VIN VRAMP ota_OUT ota_IBIAS
+Xota VDD VSS VIN VRAMP ota_OUT ota_IBIAS OTA5T
+Xpower VSS VDD POWER_PAD
+Xground VSS VDD IO_VSS
+Xnorth VSS VDD VIN IO_ANA
+Xwest VSS VDD VRAMP IO_ANA
+.ends PADPAIR

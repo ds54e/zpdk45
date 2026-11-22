@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "name": "cap_mom",
+  "description": "Geometry-only cap_mom; no electrical value or model.",
+  "parameters": {
+    "bottom": {
+      "type": "enum",
+      "unit": null,
+      "values": [
+        "metal1",
+        "metal2",
+        "metal3",
+        "metal4"
+      ]
+    },
+    "top": {
+      "type": "integer",
+      "unit": "metal_index",
+      "min": 2,
+      "max": 5,
+      "grid": 1
+    },
+    "fingers": {
+      "type": "integer",
+      "unit": "count",
+      "min": 2,
+      "max": 128,
+      "grid": 1
+    },
+    "L": {
+      "type": "number",
+      "unit": "nm",
+      "min": {
+        "mom_minimum": true
+      },
+      "max": 50000,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    }
+  },
+  "layers": [
+    "metal1",
+    "metal2",
+    "metal3",
+    "metal4",
+    "metal5",
+    "via1",
+    "via2",
+    "via3",
+    "via4",
+    "momcap"
+  ],
+  "terminals": [
+    {
+      "name": "A",
+      "role": "first interdigitated bus",
+      "layer_parameter": "bottom"
+    },
+    {
+      "name": "B",
+      "role": "second interdigitated bus",
+      "layer_parameter": "bottom"
+    }
+  ],
+  "range_policy": "Project value: 2\u20135 contiguous layers within metal1\u2013metal5, expressed by connections. Finger width/space use each metal rule. L minimum is the selected stack bus clearance plus its largest metal minimum width, providing positive rule-width interdigitation. PROJECT_VALUE, project-defined 2026-11-02: 128 fingers by 50 um is a size intended to cover a commonly used analog capacitor in one instance; larger sizes use parallel instances. The initial coarse estimate was approximately 2 pF from M1\u2013M5 sidewalls assuming 70 nm spacing and epsilon_r 2.5, ignoring fringe fields; this is design rationale only, not an electrical target, assigned value, measurement or validated capacitance. Actual per-metal tech width/space remain authoritative. The project-defined momcap ID marker (docs/decisions.md) covers x=[0,X_f], y=[0,L+g], enclosing all fingers with zero-area bus intersections at shared edges. L remains drawn finger length; recognition and electrical extraction are separate work.",
+  "connections": {
+    "metal1": [
+      2,
+      3,
+      4,
+      5
+    ],
+    "metal2": [
+      3,
+      4,
+      5
+    ],
+    "metal3": [
+      4,
+      5
+    ],
+    "metal4": [
+      5
+    ]
+  }
+}

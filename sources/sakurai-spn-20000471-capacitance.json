@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "id": "sakurai-spn-20000471-capacitance",
+  "status": "ADMITTED",
+  "admitted": "2026-11-14",
+  "decision": "Capacitance formula source admission, 2026-11-14; restricted to the pages recorded below",
+  "url": "https://lowpower.sakura.ne.jp/sakurai-lab/SPN/2000/20000471.pdf",
+  "origin": "T. Sakurai's author-hosted SPN lecture archive, document 20000471 (2000)",
+  "retrieved_utc": "2026-11-14T02:26:43Z",
+  "bytes": 3441874,
+  "sha256": "7850e5f03a3be10cb86d3740f7724ca442fe05facf202a7b3482e76fdc5e5b1f",
+  "license": "Copyrighted author-hosted lecture; no open redistribution grant asserted. Formula facts only; no text, figures or document redistributed.",
+  "attribution": "T. Sakurai, SPN lecture archive document 20000471 (2000), PDF pages 44-45, single-wire and two-wire capacitance formulas.",
+  "redistributed": false,
+  "pdf_in_git": false,
+  "use_restriction": {
+    "allowed_pdf_pages": [44, 45],
+    "excluded_pages": "ALL_OTHER_PAGES",
+    "allowed_expressions": ["C1", "C2", "C12"],
+    "policy": "Inspect and use only PDF pages 44-45. All remaining pages, including the teaching compact-model example, are excluded from inspection and use. Only formula facts are used; no document text or figures are copied."
+  },
+  "provides": [
+    "Single rectangular wire over an ideal ground plane in a homogeneous dielectric: total C1, split into plate and fringe terms",
+    "Two equal parallel rectangular wires at the same height over an ideal ground plane: per-wire total C2 and mutual C12",
+    "Open geometric validity intervals, source-stated accuracy, one in-bounds worked example and one out-of-bounds example to refuse"
+  ],
+  "units": "Each capacitance is per unit length: C/epsilon has no dimensions; epsilon = epsilon_0 * eps_r, yielding F/m.",
+  "geometry": "W is wire width, T thickness, H bottom-of-wire to plane gap, S edge-to-edge spacing. Equal wires, ideal infinite ground plane, homogeneous dielectric, longitudinal end effects excluded.",
+  "expressions": {
+    "single": {
+      "symbol": "C1",
+      "pdf_page": 44,
+      "normalized_formula": "1.15*(W/H) + 2.8*(T/H)**0.222",
+      "coefficients": {"width": 1.15, "thickness": 2.8, "thickness_power": 0.222},
+      "open_bounds": {"w_over_h": [0.3, 30.0], "t_over_h": [0.3, 30.0]},
+      "relative_accuracy": 0.06
+    },
+    "pair_total": {
+      "symbol": "C2",
+      "pdf_page": 44,
+      "normalized_formula": "C1/epsilon + (0.03*(W/H) + 0.83*(T/H) - 0.07*(T/H)**0.222)*(S/H)**(-1.34)",
+      "coefficients": {"width": 0.03, "thickness": 0.83, "thickness_power_term": -0.07, "thickness_power": 0.222, "spacing_power": -1.34},
+      "open_bounds": {"w_over_h": [0.3, 10.0], "t_over_h": [0.3, 10.0], "s_over_h": [0.5, 10.0]},
+      "relative_accuracy": 0.1
+    },
+    "pair_mutual": {
+      "symbol": "C12",
+      "pdf_page": 45,
+      "normalized_formula": "(1.82*(T/H)**1.08 + (W/H)**0.32)*(S/H + 0.43)**(-1.38)",
+      "coefficients": {"thickness": 1.82, "thickness_power": 1.08, "width_power": 0.32, "spacing_offset": 0.43, "spacing_power": -1.38},
+      "open_bounds": {"w_over_h": [0.3, 3.0], "t_over_h": [0.3, 3.0], "s_over_h": [0.3, 3.0]},
+      "relative_accuracy": 0.15
+    }
+  },
+  "component_convention": "Plate = epsilon*W/H. Fringe = C1 - plate. Lateral = C12. Pair total = C2 per wire with the other wire and plane grounded. C2-(plate+fringe+C12) is reported as a diagnostic, with no acceptance threshold; C10 = C2-C12 is not identified with isolated C1.",
+  "printed_examples": [
+    {
+      "pdf_page": 44,
+      "geometry_nm": {"width": 1000, "thickness": 1000, "height": 1000},
+      "eps_r": 3.9,
+      "normalized_total": 3.95,
+      "printed_epsilon_0_F_per_m": 8.854e-12,
+      "total_fF_per_um": 0.14,
+      "relative_accuracy": 0.06,
+      "policy": "REPRODUCE"
+    },
+    {
+      "pdf_page": 44,
+      "geometry_nm": {"width": 500, "thickness": 500, "height": 10},
+      "total_fF_per_um": 2.2,
+      "policy": "REFUSE_OUTSIDE_BOUNDS"
+    }
+  ],
+  "limits": [
+    "The capture hash identifies the complete downloaded bytes; it does not authorize opening any page other than 44-45.",
+    "Three-wire expressions on the admitted pages are not used for capacitance extraction.",
+    "A previous broad text search incidentally exposed synthetic teaching-model lines elsewhere; they were excluded from use, and the full-text extraction was removed. No model values enter this implementation.",
+    "The lines were displayed only in that search's output. They were not opened further, and nothing from them was copied into the code, the tests or this record. The capacitance code was written from C1, C2 and C12 on pages 44–45 of the lecture note alone.",
+    "Source approximation errors and component-sum differences are not field-solver or silicon accuracy claims. The project comparison criterion is 15 percent."
+  ]
+}

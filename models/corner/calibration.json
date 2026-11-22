@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "card_sha256": "b192697cbc1f9d81ca171c43616c99572a9b605ef29de6a57d082562383a225d",
+  "geometry": {
+    "wf_nm": 1000,
+    "l_nm": 200,
+    "nf": 1,
+    "m": 1
+  },
+  "k": {
+    "n": "1.055593268980115000000000000",
+    "p": "1.091847172329346750000000000"
+  },
+  "receipt": {
+    "phase": "CAL",
+    "execution": "RUN",
+    "evidence": "NATIVE_TOOL",
+    "source_commit": "[historical revision redacted]",
+    "started_at_utc": "2026-11-08T16:25:46Z",
+    "ended_at_utc": "2026-11-08T16:25:48Z",
+    "native_decks": [
+      {
+        "label": "n_0_0.05",
+        "deck_sha256": "622258c1b295f2c3d3ba8dea7feb0d5170151979bf17314424785ad41508a96e",
+        "library_sha256": "64ed3bd54c216c01074a2da4fb410ade1b38e5dd80a77ddbfc17b1a13a4a8ed4",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "fc567d81d41b41c891fd9fc1a27ec506351ff8af2d75e498336e93f5e1e7c71e"
+      },
+      {
+        "label": "n_0_1",
+        "deck_sha256": "8d2678d46ba28908392c950f70f8518bc2ee200f8066708edb8536859c935478",
+        "library_sha256": "64ed3bd54c216c01074a2da4fb410ade1b38e5dd80a77ddbfc17b1a13a4a8ed4",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "272e77a440dc682b414d3c4bc5fb90293cb000719c4fa92a706b39d45e77108a"
+      },
+      {
+        "label": "n_-1_0.05",
+        "deck_sha256": "edcbdb8964932efc459447e5e99a16cc490e5e6debf327bd8c319f90e72e46f6",
+        "library_sha256": "865cac925ee4df2686e42aa148644424a920c222a2216be66358ee2ff010557a",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "892cbc44c8bb4e0a79b20a359ac92f2d81e61aef7cd1c5794fd6818fcf7fdf30"
+      },
+      {
+        "label": "n_-1_1",
+        "deck_sha256": "a94549106a4e181597c4eb424c616ce9eb9dc4ee8a9bb0d3bd895900d1148fd3",
+        "library_sha256": "865cac925ee4df2686e42aa148644424a920c222a2216be66358ee2ff010557a",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "b0647879fa6d43b63b723c54c49e268327d0daa5d4be0a69fe3c17b6a333df4c"
+      },
+      {
+        "label": "n_1_0.05",
+        "deck_sha256": "a419ca07539d73efc55a0933da0372231f23d8bb63111dd5b150fae1aba38d63",
+        "library_sha256": "3060b828c3f8911900a844aa73be72cc86863e676856aa2df4b4c553102748af",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "32fb4be1e1a83b8f216b38b4e51c2a40a6e80215ea5a9f3aa637209ef437bc54"
+      },
+      {
+        "label": "n_1_1",
+        "deck_sha256": "347a269747f28095fe93da306497556a129247c0f435200cbc3c20e1d7f2726d",
+        "library_sha256": "3060b828c3f8911900a844aa73be72cc86863e676856aa2df4b4c553102748af",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "6b932b5e0f5f7de1495b321fcbc42a14e7d03eb6e14f436a2357f2bf5a601b0f"
+      },
+      {
+        "label": "p_0_0.05",
+        "deck_sha256": "a37685aa48e65b0638923f16892faf89cc7f1fcbf012e631ece1bf94f22b4be0",
+        "library_sha256": "4b5af6e24c3fd90e0bdd20943225c54ff59932de27b72df929b4990f75c98d98",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "afd241de747f1d6dc3e1694bb4cc29e279c5762ebc426b10f93e2708d60dea89"
+      },
+      {
+        "label": "p_0_1",
+        "deck_sha256": "c601d3bda7a1042e27a4465c62d4c9f5ca5c44c1f32e9055594f0f14fabb321c",
+        "library_sha256": "4b5af6e24c3fd90e0bdd20943225c54ff59932de27b72df929b4990f75c98d98",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "22c9ba3e7e3488846993ec8edeaeb1bf4a6a3ce18eb83049fbd8df2271b17f9c"
+      },
+      {
+        "label": "p_-1_0.05",
+        "deck_sha256": "5f9012c8350e89278a9647429a288b0cfb4d38564553cfad411ad68b2721353c",
+        "library_sha256": "d0eaef256856c04a267d3c68e51cf731671d463f654284a203871edd60c40a2e",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "cb06b2293fed41f574e2d46ddc85d76f3ab8b58ada98fb86b18ce2fe3130a522"
+      },
+      {
+        "label": "p_-1_1",
+        "deck_sha256": "df5501521fc12227a6e802ae30bfc0404583a0be309859d08070cea5cb57a164",
+        "library_sha256": "d0eaef256856c04a267d3c68e51cf731671d463f654284a203871edd60c40a2e",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "52700b90d558f7ad3344deebb0446b22e79040cded54518df11b4847b1157370"
+      },
+      {
+        "label": "p_1_0.05",
+        "deck_sha256": "3ffc05113e82cb84c3aa04caa6fae78c03a6c967c083f6fb473212f41c3756ac",
+        "library_sha256": "73eb66e6b3a1424f66fc10911a61ddd513a8dadb98cbfc8f29f8e6302310686b",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "39a6656f8e1319654d0f4615ef4cc77512444eeeedec6e88ff9bfe96ba22dc6e"
+      },
+      {
+        "label": "p_1_1",
+        "deck_sha256": "bf04132109fd5db14e40d9d789058450e20adb34f2193e00b537f57daecd5368",
+        "library_sha256": "73eb66e6b3a1424f66fc10911a61ddd513a8dadb98cbfc8f29f8e6302310686b",
+        "exit_status": 0,
+        "scan": [],
+        "passed": true,
+        "waveform_sha256": "4f046d408401d15408886c107ed0bea7423fe10ff0fe9d9f536898d644a823e5"
+      }
+    ],
+    "errors": [],
+    "tool_versions": {
+      "ngspice": "44.2",
+      "python": "3.12.14"
+    },
+    "shifts": [
+      {
+        "polarity": "n",
+        "sign": -1,
+        "quantity": "vth_lin",
+        "applied_v": "-0.03",
+        "realised_v": "-0.0317025939084941"
+      },
+      {
+        "polarity": "n",
+        "sign": -1,
+        "quantity": "vth_sat",
+        "applied_v": "-0.03",
+        "realised_v": "-0.0316846393164614"
+      },
+      {
+        "polarity": "n",
+        "sign": 1,
+        "quantity": "vth_lin",
+        "applied_v": "0.03",
+        "realised_v": "0.0316508718118654"
+      },
+      {
+        "polarity": "n",
+        "sign": 1,
+        "quantity": "vth_sat",
+        "applied_v": "0.03",
+        "realised_v": "0.0316330872407929"
+      },
+      {
+        "polarity": "p",
+        "sign": -1,
+        "quantity": "vth_lin",
+        "applied_v": "-0.03",
+        "realised_v": "-0.03290065237548856"
+      },
+      {
+        "polarity": "p",
+        "sign": -1,
+        "quantity": "vth_sat",
+        "applied_v": "-0.03",
+        "realised_v": "-0.03263500644926075"
+      },
+      {
+        "polarity": "p",
+        "sign": 1,
+        "quantity": "vth_lin",
+        "applied_v": "0.03",
+        "realised_v": "0.03287949715104705"
+      },
+      {
+        "polarity": "p",
+        "sign": 1,
+        "quantity": "vth_sat",
+        "applied_v": "0.03",
+        "realised_v": "0.03260650470372525"
+      }
+    ],
+    "verdict": "PASS"
+  },
+  "card_revision": {
+    "previous_card_sha256": "5205befb0b5fc394da6e08704b4906f32e2e1e8a2d75e3b0e1c44a2bfc4abedd",
+    "rule": "symmetric_channel_capacitances",
+    "note": "Only capacitances change; the original DC calibration receipt is retained."
+  }
+}

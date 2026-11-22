@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "id": "ncsu-freepdk45-page",
+  "status": "ADMITTED",
+  "admitted": "2026-10-30",
+  "decision": "docs/decisions.md",
+  "url": "https://eda.ncsu.edu/freepdk/freepdk45/",
+  "retrieved_utc": "2026-10-30T13:15:27Z",
+  "bytes": 264431,
+  "sha256": "e9739c2c3ddcd7ac2abc423ab6f7b762538460e426bc07bccbb7de42e0d87f06",
+  "license": "Apache-2.0",
+  "license_statement": "This information may be freely used, modified, and distributed under the open-source Apache License (see the file APACHE-LICENSE-2.0.txt in the root install directory for the complete text).",
+  "attribution": "FreePDK45, NC State University (NCSU) design kit documentation",
+  "provides": [
+    "User Guide > Metal Layers table (thickness, resistivity, permittivity, via dimension, via resistance) and notes 1-3",
+    "Design rule tables (cross-check against OpenRAM freepdk45.lydrc)"
+  ],
+  "interpretation": "tech/stack.json (derived heights and interpretations); docs/decisions.md",
+  "redistributed": true,
+  "redistribution_scope": "Only the quoted licence statement in this record. NOTICE paraphrases the statement. The original page, graphics and published tables are excluded.",
+  "notes": "The page bytes contain CMS-generated content; the hash identifies this retrieval only. Values are transcribed with attribution.",
+  "content_sha256": "140359c1ae56f0e90590923b24f16a65e32d7322326d89b62ef02378d78ced91",
+  "content_digest_method": "sha256 of sources/fetch_sources.py table_text(): every table row, cells whitespace-collapsed and tab-joined, one row per line. Use this to verify re-acquisitions; the byte sha256 changes between retrievals."
+}

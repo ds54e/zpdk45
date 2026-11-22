@@ -1,0 +1,512 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Fresh-process stage scripts using only installed layout files."""
+import re
+from generators.digital.platform.choices import SYNTH_DONT_USE
+from generators.digital.platform.routing import ROUTED_ANTENNA_CHECK, antenna_repair
+from . import choices
+
+
+def quote(value):
+    value = str(value)
+    if any(c in value for c in '{}\n\r\\'):
+        raise ValueError('Unsupported Tcl path or identifier')
+    return '{'+value+'}'
+
+
+def synthesis(top, sources, liberty):
+    def q(value):
+        value = str(value)
+        if any(c in value for c in '\n\r"\\'):
+            raise ValueError('Unsupported synthesis path')
+        return '"'+value+'"'
+    lib = q(liberty)
+    exclusions = ''.join(f' -dont_use {name}' for name in SYNTH_DONT_USE)
+    return '\n'.join([f'read_liberty -lib {lib}',
+        'read_verilog '+' '.join(q(p) for p in sources),
+        f'synth -top {top} -flatten -noabc', f'dfflibmap -liberty {lib}{exclusions}',
+        f'abc -liberty {lib}{exclusions}', 'clean', 'check -assert', 'rename -enumerate',
+        'write_json synth.json', 'write_verilog -norename -noattr -noexpr synth.v', ''])
+
+
+def read_liberty(libraries):
+    if isinstance(libraries, tuple):
+        if len(libraries) == 2:
+            early, late = libraries
+            return f'read_liberty -min {quote(early)}\nread_liberty -max {quote(late)}\n'
+        libraries, = libraries
+    return f'read_liberty {quote(libraries)}\n'
+
+
+def setup(pdk, liberty, sdc, database=None):
+    platform = pdk/'libs.tech/openroad'
+    text = read_liberty(liberty)
+    if database:
+        text += f'read_db {quote(database)}\n'
+    else:
+        text += f'read_lef {quote(pdk/"libs.tech/lef/zpdk45.tech.lef")}\n'
+        text += f'read_lef {quote(pdk/"libs.ref/zpdk45_std/lef/zpdk45_std.lef")}\n'
+    if sdc:
+        text += f'read_sdc {quote(sdc)}\n'
+    text += f'source {quote(platform/"rc.tcl")}\n'
+    config = (platform/'config.mk').read_text()
+    layer = re.search(r'^export MIN_ROUTING_LAYER = (\w+)$',config,re.M)[1]
+    if database:
+        text += f'set_wire_rc -signal -layer {layer}\nset_wire_rc -clock -layer {layer}\n'
+    return text
+
+
+def floorplan(platform, lef):
+    fixed = (platform/'floorplan.tcl').read_text()
+    geometry = re.search(r'^initialize_floorplan -site (\w+) -die_area \{[^}]+\} '
+                         r'-core_area \{([^}]+)\}', fixed, re.M)
+    site, core = geometry.groups()
+    orient = re.search(r'\[\$row getOrient\] ne "(\w+)"', fixed)[1]
+    x, y, right, top = map(float, core.split())
+    pitch, height = map(float, re.search(
+        rf'^SITE {site}\n.*?\bSIZE ([\d.]+) BY ([\d.]+) ;',
+        lef, re.M | re.S).groups())
+    return f'''
+set block [ord::get_db_block]
+set units [$block getDbUnitsPerMicron]
+set tap [[ord::get_db] findMaster {tap_master(platform)}]
+set occupied 0
+foreach inst [$block getInsts] {{
+ set master [$inst getMaster]
+ set occupied [expr {{$occupied + ([$master getWidth] + [$tap getWidth]) * [$master getHeight]}}]
+}}
+set occupied [expr {{double($occupied) / $units / $units}}]
+set utilization {choices.TAPPED_UTILIZATION}
+if {{$occupied <= {((right-x)*(top-y)/2):.9f} * $utilization}} {{
+ source {quote(platform/'floorplan.tcl')}
+}} else {{
+ set side [expr {{sqrt(2 * $occupied / $utilization)}}]
+ set width [expr {{ceil($side / {pitch}) * {pitch}}}]
+ set height [expr {{ceil($side / (2 * {height})) * (2 * {height})}}]
+ set die [list 0 0 [expr {{$width + 2 * {x}}}] [expr {{$height + 2 * {y}}}]]
+ set core [list {x} {y} [expr {{$width + {x}}}] [expr {{$height + {y}}}]]
+ initialize_floorplan -site {site} -die_area $die -core_area $core
+ foreach row [$block getRows] {{
+  if {{[$row getOrient] ne {quote(orient)}}} {{odb::dbRow_destroy $row}}
+ }}
+ set report [open scaled-floorplan.tsv w]
+ puts $report "$width\t$height\t$occupied\t$utilization"
+ close $report
+}}
+'''
+
+
+def scaled_placement(platform, *, initial=False, refine=False):
+    text = f'''
+set block [ord::get_db_block]
+set tap_master [[ord::get_db] findMaster {tap_master(platform)}]
+set row [lindex [$block getRows] 0]
+set tap_sites [expr {{[$tap_master getWidth] / [[$row getSite] getWidth]}}]
+'''
+    if initial:
+        text += 'global_placement -pad_right $tap_sites\n'
+    text += '''
+# Padding reserves space between movable cells. Reserve the row ends too.
+set row_ends {}
+foreach row [$block getRows] {
+ lassign [$row getOrigin] x y
+ set site_width [[$row getSite] getWidth]
+ set last [expr {$x + ([$row getSiteCount] - $tap_sites) * $site_width}]
+ set guard [odb::dbInst_create $block $tap_master "flow_row_end_[$row getName]"]
+ $guard setOrient [$row getOrient]
+ $guard setLocation $last $y
+ $guard setPlacementStatus FIRM
+ lappend row_ends $guard
+}
+set_placement_padding -global -right $tap_sites
+'''
+    if refine:
+        # Keep the placed solution as the starting point and spread the
+        # repair cells with tap padding before the legalizer assigns sites.
+        text += 'global_placement -skip_initial_place -pad_right $tap_sites\n'
+    text += '''
+detailed_placement
+set_placement_padding -global -right 0
+foreach guard $row_ends {odb::dbInst_destroy $guard}
+'''
+    return text
+
+
+def insert_taps(platform):
+    installed = (platform/'tapcell.tcl').read_text()
+    reach = re.search(r'\$width > (\d+)\b', installed)[1]
+    return f'''
+foreach inst [$block getInsts] {{
+ set width [[$inst getMaster] getWidth]
+ if {{$width > {reach}}} {{error "Cell wider than tap-distance contract"}}
+ lassign [$inst getLocation] x y
+ set tap [odb::dbInst_create $block $tap_master "tap_[$inst getName]"]
+ $tap setOrient [$inst getOrient]
+ $tap setLocation [expr {{$x + $width}}] $y
+ $tap setPlacementStatus FIRM
+}}
+'''
+
+
+def buffer_choices(buffers):
+    return '''
+set excluded {}
+foreach cell [get_lib_cells *] {
+ if {[get_name $cell] ni '''+quote(' '.join(buffers))+'''} {lappend excluded $cell}
+}
+set_dont_use $excluded
+'''
+
+
+def repair_wires(command, report, *, append=False):
+    mode = 'a' if append else 'w'
+    return '''
+ set block [ord::get_db_block]
+ set originals [dict create]
+ foreach inst [$block getInsts] {dict set originals [$inst getName] [$inst getMaster]}
+ estimate_parasitics -placement
+'''+buffer_choices(choices.WIRE_BUFFERS)+command+'\n'+f'''
+ set placement_changed 0
+ set report [open {report} {mode}]
+ foreach inst [$block getInsts] {{
+  set name [$inst getName]
+  if {{![dict exists $originals $name]}} {{
+   puts $report $name
+   set placement_changed 1
+  }} elseif {{[dict get $originals $name] ne [$inst getMaster]}} {{
+   set placement_changed 1
+  }}
+ }}
+ close $report
+'''
+
+
+def repair_design(platform, report, *, after_cts=False):
+    margin = choices.ELECTRICAL_MARGIN_PERCENT
+    command = f'repair_design -slew_margin {margin} -cap_margin {margin}'
+    if not after_cts:
+        command += f' -max_wire_length {choices.WIRE_REPAIR_LENGTH_UM}'
+    return (repair_wires(command, report, append=after_cts)+
+            'if {$placement_changed} {\n'+retap(platform, refine=after_cts)+'}\n')
+
+
+def stages(pdk, top, liberty, sdc, *, slow_liberty=None):
+    platform = pdk/'libs.tech/openroad'
+    def source(name):
+        return f'source {quote(platform/(name+".tcl"))}\n'
+    # Select pin layers from the same installed LEF and routing range as platform.
+    tracks = (platform/'tracks.tcl').read_text()
+    first, last = re.search(r'-signal (\w+)-(\w+)', tracks).groups()
+    lef = (pdk/'libs.tech/lef/zpdk45.tech.lef').read_text()
+    layers = re.findall(r'^LAYER (\w+)\n\s+TYPE ROUTING ;\n\s+DIRECTION (\w+) ;', lef, re.M)
+    names = [n for n, _ in layers]
+    selected = layers[names.index(first):names.index(last)+1]
+    hor, ver = [next(n for n,d in selected if d == direction)
+                for direction in ('HORIZONTAL', 'VERTICAL')]
+    initial = setup(pdk, liberty, None)+f'read_verilog synth.v\nlink_design {quote(top)}\n'+'''
+# Synthesis can preserve a name for an internal alias with no terminals.
+foreach net [[ord::get_db_block] getNets] {
+ if {![llength [$net getITerms]] && ![llength [$net getBTerms]]} {
+  odb::dbNet_destroy $net
+ }
+}
+'''
+    initial += f'read_sdc {quote(sdc)}\n'
+    cell_lef = (pdk/'libs.ref/zpdk45_std/lef/zpdk45_std.lef').read_text()
+    result = [('floorplan', initial+floorplan(platform,cell_lef)+source('tracks')+'write_db floorplan.odb\n')]
+    pin_command = f'place_pins -hor_layers {hor} -ver_layers {ver}\n'
+    placement_report = 'placement-buffers.txt' if slow_liberty is not None else 'design-buffers.txt'
+    result.append(('placement', setup(pdk,slow_liberty or liberty,sdc,'floorplan.odb')+
+        'if {![file exists scaled-floorplan.tsv]} {\n'+source('tapcell')+'}\n'+pin_command+
+        'if {[file exists scaled-floorplan.tsv]} {\n'+
+        scaled_placement(platform,initial=True)+insert_taps(platform)+'}\n'+
+        repair_design(platform, placement_report)+'check_placement -verbose\nwrite_db placed.odb\n'))
+    result.append(('clock-tree', setup(pdk,liberty,sdc,'placed.odb')+
+        'clock_tree_synthesis -root_buf '+choices.CLOCK_ROOT+' -buf_list '+
+        quote(' '.join(choices.CLOCK_BUFFERS))+' '+' '.join(choices.CTS_OPTIONS)+'\n'+
+        'report_cts\nif {[file exists scaled-floorplan.tsv]} {\n'+
+        repair_wires(f'repair_clock_nets -max_wire_length {choices.CLOCK_WIRE_REPAIR_LENGTH_UM}',
+                     'clock-repair-buffers.txt')+'}\n'+retap(platform)+
+        'check_placement -verbose\nwrite_db clock.odb\n'))
+    power_input = 'clock.odb'
+    if slow_liberty is not None:
+        result.append(('post-clock-repair', post_clock_repair(pdk, slow_liberty, sdc)))
+        power_input = 'electrical.odb'
+    result.append(('power-grid', power_grid(pdk,liberty,sdc,power_input)))
+    result.append(('global-route', setup(pdk,liberty,sdc,'power.odb')+source('tracks')+
+        'set_propagated_clock [all_clocks]\n'+
+        f'global_route -guide_file route.guide -critical_nets_percentage {choices.CRITICAL_NETS_PERCENTAGE}\n'+
+        antenna_repair()+
+        'write_db global.odb\n'))
+    # The database preserves jumper guides. Reloading the text guide loses
+    # their jumper flags.
+    result.append(('detailed-route', setup(pdk,liberty,sdc,'global.odb')+
+        'detailed_route -output_drc route.drc -output_guide_coverage guide-coverage.rpt\n'+
+        'puts "ROUTE_DRVS [detailed_route_num_drvs]"\n'+
+        'if {[detailed_route_num_drvs] != 0} {error "Routing violations"}\n'+
+        ROUTED_ANTENNA_CHECK+
+        'write_def routed.def\nwrite_db routed.odb\nwrite_verilog routed.v\n'+INVENTORY))
+    return result
+
+
+def post_clock_repair(pdk, slow_liberty, sdc):
+    # Clock-buffer legalization can lengthen signal nets. Refresh the RC after
+    # each legalization and give a second pass a chance to repair those moves.
+    # Keep the complete signal repair inventory for connectivity and hold checks.
+    return (setup(pdk, slow_liberty, sdc, 'clock.odb')+'''
+set_propagated_clock [all_clocks]
+file copy placement-buffers.txt design-buffers.txt
+for {set pass 0} {$pass < 2} {incr pass} {
+'''+repair_design(pdk/'libs.tech/openroad', 'design-buffers.txt', after_cts=True)+'''
+ if {!$placement_changed} {break}
+}
+check_placement -verbose
+write_db electrical.odb
+''')
+
+
+def tap_master(platform):
+    return re.search(r'^export TAP_CELL_NAME = (\w+)$',
+                     (platform/'config.mk').read_text(), re.M)[1]
+
+
+def retap(platform, *, refine=False):
+    # New buffers need reserved tap space, just as synthesized cells do.
+    return ('set block [ord::get_db_block]\n'
+            'set taps {}\nforeach inst [$block getInsts] {\n'
+            f' if {{[[$inst getMaster] getName] eq {quote(tap_master(platform))}}} {{lappend taps $inst}}\n'
+            '}\nforeach inst $taps {odb::dbInst_destroy $inst}\n'
+            'if {[file exists scaled-floorplan.tsv]} {\n'+scaled_placement(platform, refine=refine)+
+            insert_taps(platform)+'} else {\n'+f'source {quote(platform/"tapcell.tcl")}\n'+'}\n')
+
+
+HOLD_TIMING = '''
+set_propagated_clock [all_clocks]
+estimate_parasitics -placement
+
+# Match each data pin to the sole driver of its net, using Liberty register pins.
+proc direct_hold_pairs {} {
+ set outputs {}
+ foreach q [all_registers -edge_triggered -output_pins] {dict set outputs $q 1}
+ set pairs {}
+ foreach d [all_registers -edge_triggered -data_pins] {
+  set net [$d net]
+  if {$net eq "NULL"} {continue}
+  set drivers [sta::net_driver_pins $net]
+  if {[llength $drivers] != 1} {continue}
+  set q [lindex $drivers 0]
+  if {[dict exists $outputs $q]} {dict set pairs $d $q}
+ }
+ return $pairs
+}
+
+# Work on the exact hold paths, even if the driving net branches to logic.
+proc exclude_direct_hold_paths {pairs} {
+ dict for {d q} $pairs {
+  set_false_path -hold -from [$q instance] -through $q -to $d
+ }
+}
+
+proc worst_direct_hold {pairs} {
+ set worst Inf
+ set connection {}
+ dict for {d q} $pairs {
+  foreach path [find_timing_paths -path_delay min -from [$q instance] -through $q -to $d] {
+   set slack [sta::time_sta_ui [$path slack]]
+   if {$slack < $worst} {
+    set worst $slack
+    set connection [list $q $d]
+   }
+  }
+ }
+ return [list $worst $connection]
+}
+
+proc protected_hold_note {pins protected_names} {
+ set names {}
+ foreach pin $pins {
+  set net [$pin net]
+  if {$net eq "NULL"} {continue}
+  set name [get_full_name $net]
+  if {$name in $protected_names || [[sta::sta_to_db_net $net] isDoNotTouch]} {
+   lappend names $name
+  }
+ }
+ if {[llength $names] == 0} {return ""}
+ return " (protected nets: [join [lsort -unique $names] {, }])"
+}
+
+proc other_hold_error {message protected_names} {
+ set path [lindex [find_timing_paths -path_delay min -sort_by_slack] 0]
+ if {$path eq ""} {error $message}
+ set endpoint [get_full_name [$path pin]]
+ set slack [sta::time_sta_ui [$path slack]]
+ set note [protected_hold_note [[$path path] pins] $protected_names]
+ error "$message: $endpoint ($slack ns)$note"
+}
+'''
+
+
+def hold_repair(pdk, fast_liberty, sdc, dont_touch=(), *, database='clock.odb'):
+    nets = ' '.join(map(quote,dont_touch))
+    return (setup(pdk,fast_liberty,sdc,database)+HOLD_TIMING+
+            f'set margin {choices.HOLD_MARGIN_NS}\nset direct_margin {choices.DIRECT_HOLD_MARGIN_NS}\n'+
+            f'set input_db {quote(database)}\n'+
+            f'set protected_names [list {nets}]\n'+'''
+set protected {}
+foreach name $protected_names {
+ set net [sta::find_net $name]
+ if {$net eq "NULL"} {error "Unknown hold repair net: $name"}
+ if {![[sta::sta_to_db_net $net] isDoNotTouch]} {
+  set_dont_touch $net
+  lappend protected $net
+ }
+ puts "HOLD_PROTECTED_NET $name"
+}
+puts HOLD_BEFORE
+report_worst_slack -min -digits 9
+'''+buffer_choices(choices.HOLD_BUFFERS)+'''
+set block [ord::get_db_block]
+set before [llength [$block getInsts]]
+lassign [worst_direct_hold [direct_hold_pairs]] direct_before
+if {$direct_before < $direct_margin} {
+ puts "HOLD_DIRECT_REPAIR_BEFORE $direct_before"
+ repair_timing -hold -hold_margin $direct_margin
+}
+# A connection that gained a buffer now needs the ordinary hold margin.
+exclude_direct_hold_paths [direct_hold_pairs]
+puts HOLD_REPAIR_BEFORE
+report_worst_slack -min -digits 9
+if {[sta::worst_slack -min] < $margin} {
+ set before_other [llength [$block getInsts]]
+ repair_timing -hold -hold_margin $margin
+ if {[llength [$block getInsts]] <= $before_other} {
+  other_hold_error "Hold repair inserted no buffers below the hold margin" $protected_names
+ }
+}
+set added [expr {[llength [$block getInsts]] - $before}]
+if {$added == 0} {
+ puts "HOLD_BUFFERS 0"
+ file copy $input_db hold.odb
+ exit
+}
+'''+retap(pdk/'libs.tech/openroad')+'''
+check_placement -verbose
+foreach net $protected {unset_dont_touch $net}
+puts "HOLD_BUFFERS $added"
+write_db hold.odb
+''')
+
+
+def hold_check(pdk, fast_liberty, sdc, dont_touch=()):
+    # A fresh STA session checks the resulting topology with the original SDC.
+    nets = ' '.join(map(quote,dont_touch))
+    return (setup(pdk,fast_liberty,sdc,'hold.odb')+HOLD_TIMING+
+            f'set margin {choices.HOLD_MARGIN_NS}\nset direct_margin {choices.DIRECT_HOLD_MARGIN_NS}\n'+
+            f'set protected_names [list {nets}]\n'+'''
+puts HOLD_AFTER
+report_worst_slack -min -digits 9
+set pairs [direct_hold_pairs]
+lassign [worst_direct_hold $pairs] worst connection
+if {$connection eq {}} {
+ puts "HOLD_DIRECT none"
+} else {
+ lassign $connection q d
+ set source [get_full_name $q]
+ set sink [get_full_name $d]
+ puts "HOLD_DIRECT $worst [list $source $sink]"
+ if {$worst < $direct_margin} {
+  set note [protected_hold_note [list $d] $protected_names]
+  error "Direct hold slack below $direct_margin ns after legalization: $source -> $sink ($worst ns)$note"
+ }
+}
+exclude_direct_hold_paths $pairs
+puts HOLD_OTHER
+report_worst_slack -min -digits 9
+if {[sta::worst_slack -min] < $margin} {
+ other_hold_error "Hold slack is below the margin after legalizing hold repair" $protected_names
+}
+''')
+
+
+def power_grid(pdk, liberty, sdc, database):
+    platform = pdk/'libs.tech/openroad'
+    pdn = (platform/'pdn.tcl').read_text()
+    scaled = re.sub(r'(-pitch )([\d.]+)',
+                    lambda match: match[1]+format(float(match[2])*choices.SCALED_STRAP_PITCH_MULTIPLIER, 'g'),
+                    pdn)
+    return setup(pdk,liberty,sdc,database)+'''
+if {[file exists scaled-floorplan.tsv]} {
+'''+scaled+'} else {\n'+f'source {quote(platform/"pdn.tcl")}\n'+'''}
+foreach net {VDD VSS} {
+ check_power_grid -net $net -error_file power-$net.rpt
+ puts "POWER_GRID_OK $net"
+}
+write_db power.odb
+'''
+
+
+INVENTORY = '''
+set block [ord::get_db_block]
+set f [open inventory.tsv w]
+puts $f "UNITS\t[$block getDbUnitsPerMicron]"
+foreach inst [$block getInsts] {
+ puts $f "CELL\t[$inst getName]\t[[$inst getMaster] getName]"
+ foreach pin [$inst getITerms] {
+  set net [$pin getNet]
+  if {$net ne "NULL"} {
+   puts $f "PIN\t[$inst getName]\t[[$pin getMTerm] getName]\t[$net getName]"
+  }
+ }
+}
+foreach term [$block getBTerms] {
+ foreach pin [$term getBPins] {
+  foreach box [$pin getBoxes] {
+   puts $f "PORT\t[$term getName]\t[[$box getTechLayer] getName]\t[$box xMin]\t[$box yMin]\t[$box xMax]\t[$box yMax]"
+  }
+ }
+}
+set unwired 0
+foreach net [$block getNets] {
+ if {[$net getSigType] in {POWER GROUND}} {continue}
+ if {[$net getWire] eq "NULL"} {incr unwired}
+}
+puts $f "NETS\t[llength [$block getNets]]"
+puts $f "UNWIRED\t$unwired"
+close $f
+if {$unwired != 0} {error "Unwired signal nets"}
+'''
+
+
+def parasitics(pdk, liberty, sdc):
+    return setup(pdk,liberty,sdc,'routed.odb')+(
+        'set_propagated_clock [all_clocks]\n'
+        'estimate_parasitics -placement -spef_file nominal.spef\n')
+
+
+def timing_setup(pdk, liberty, sdc, parasitics='nominal.spef'):
+    return (setup(pdk,liberty,sdc,'routed.odb')+'set_propagated_clock [all_clocks]\n'+
+            f'read_spef {quote(parasitics)}\n')
+
+
+def timing(pdk, liberty, sdc, parasitics='nominal.spef'):
+    return timing_setup(pdk,liberty,sdc,parasitics)+'''
+foreach mode {max min} {
+ puts "SUMMARY $mode"
+ report_worst_slack -$mode -digits 9
+ report_tns -$mode -digits 9
+ report_checks -path_delay $mode -format full_clock_expanded -digits 9
+}
+# Include passing checks so the receipts can record the largest measured
+# value even when every check passes. Request at least one row per pin.
+set limit_count [expr {[llength [get_pins -hierarchical *]] + [llength [get_ports *]]}]
+puts LIMIT_SLEW_BEGIN
+report_check_types -max_slew -max_count $limit_count -digits 9 -no_line_splits
+puts LIMIT_SLEW_END
+puts LIMIT_CAPACITANCE_BEGIN
+report_check_types -max_capacitance -max_count $limit_count -digits 9 -no_line_splits
+puts LIMIT_CAPACITANCE_END
+report_clock_skew -setup -digits 9
+report_clock_skew -hold -digits 9
+puts TIMING_COMPLETE
+'''

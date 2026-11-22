@@ -1,0 +1,1447 @@
+<!--
+SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Model limits
+
+The shipped tt transistor models meet 52 of 56 target rows. The four
+misses below are predictive model limits at 27 °C, with W=1 µm and
+long-channel L=1 µm. Every target in this table is a project value.
+The achieved values are recorded project measurements; this table alone
+does not indicate a new simulation run.
+
+| Row | Quantity | Project target and acceptance | Achieved | Meaning for a designer |
+| --- | --- | --- | --- | --- |
+| N-L-05 | nMOS drain-induced barrier lowering | ≤ 15 mV/V | 15.574711498 mV/V | Drain voltage lowers nMOS threshold more than the project bound; allow for extra drain-bias dependence in long devices. |
+| P-L-02 | pMOS saturated threshold magnitude | At least linear threshold magnitude minus 0.015 V (≥ 0.342924078 V) | 0.337173945984 V | The pMOS threshold magnitude drops too far at high drain bias; do not assume the linear-bias threshold is preserved. |
+| P-L-05 | pMOS drain-induced barrier lowering | ≤ 15 mV/V | 21.8422437222 mV/V | The pMOS drain-bias sensitivity exceeds the project bound; account for it in bias and leakage estimates. |
+| P-L-06 | pMOS subthreshold slope | 80 mV/dec; accepted 75–85 mV/dec | 85.4963061641 mV/dec | The pMOS subthreshold current changes more slowly with gate voltage than the accepted band allows; weak-inversion gain and leakage estimates inherit this limitation. |
+
+The pMOS threshold and drain-induced barrier-lowering misses describe related
+drain-bias behaviour. The subthreshold target also gives a descriptive range;
+its acceptance band is the centre plus or minus the target’s stated tolerance.
+The comparison does not widen that tolerance.
+
+These models have no silicon validation or manufacturing or sign-off use.
+Global corners describe threshold shifts, not measured process spread.
+Local mismatch interpolation and passive approximations need separate
+validation for a particular design.
+
+## Simulator multipliers
+
+In ngspice 44.2, using `M` on any instance of a subcircuit causes
+element-line multipliers inside that subcircuit to be dropped for
+all its instances. For example, `C1 a b 1p m=3` gives 3 pF alone,
+but 1 pF when the deck also instantiates that subcircuit with `M=1`.
+This is simulator behaviour, not a kit parameter or model rule.
+Use separate devices or an explicit value expression for an internal
+element multiplier when also using a subcircuit instance multiplier.
+
+## Checked transistor instances
+
+Use `nfet_core_x` and `pfet_core_x` for checks against the declared
+ranges, the geometry grid and whole finger and multiplier counts.
+The typical section is `tt` in `zpdk45_mc.lib`; the four shifted
+corners are in `zpdk45_corner.lib`, and the five Monte Carlo sections
+are in `zpdk45_mc.lib`. Each embeds its own private transistor model.
+A stale `zpdk45.lib` beside a circuit cannot replace that model.
+
+Direct transistor instances in `zpdk45.lib` do not enforce the geometry
+grid, whole finger or multiplier counts, or their maximum counts.
+A width or length up to about 1 nm below the declared minimum or above
+the maximum can be accepted. Use the subcircuits for the checked form.
+Their dimension range comparisons allow a relative numerical difference
+of 1e-12 (a project value) so equivalent `u`, `n` and exponent spellings
+are accepted at the limits. The declared ranges remain unchanged.
+
+Finger and multiplier counts within a relative 1e-9 of the nearest whole
+number are accepted and use that whole number in every expression. This
+is a project numerical allowance; for example `nf={1.17u/90n}` uses 13.
+Values farther from a whole number are refused.
+
+A range or whole-count refusal prints `could not find a valid modelname`.
+The line above names `zpdk45_refuse_<reason>` for the guard that refused
+the value. In a `.control` sweep using `alterparam` and `reset`, a refused
+value prints the error while ngspice keeps the previous circuit and exits
+0. Every later point repeats the last good result because later
+`alterparam` commands are ignored. Source the netlist again to continue.
+Inspect the messages as well as the exit status.
+
+The transistor cards were fitted to current targets. Their gate
+capacitance in depletion and accumulation is not a checked quantity.
+It has been compared with a solution that follows the doping and oxide
+values only for the pMOS card: the
+[varactor comparison table](#comparison-with-pmos-gate-capacitance)
+records differences of well over 100 % at the worst points, most of it
+a flat-band offset. Use the MOS varactor when you need a capacitor.
+
+### Terminal capacitances
+
+The four source and drain capacitance parameter pairs are equal. For
+one finger, the
+two body-junction capacitances agree at zero bias, and exchanging the
+channel terminals preserves capacitances seen by the circuit at nonzero
+drain bias. The check covers |Vds| = 10 mV, 100 mV and 1 V, with
+|Vgs| = 0 and 1 V, within a relative 1e-6 (a project allowance).
+LVS accepts either orientation.
+
+With the channel on, near zero drain bias, the compact model divides
+the gate share, the body share and the capacitance seen looking into
+each channel terminal unequally between the two terminals. A body
+share can be negative. The table gives larger-to-smaller ratios for
+the gate shares and terminal totals at Vds = 0 and |Vgs| = 1 V, with
+the other terminals AC-grounded. It also gives the measured intervals
+of |Vds| where those shares become equal as the drain bias grows.
+
+| Device | W/L (µm) | Gate ratio | Terminal-total ratio | Gate crossing (mV) | Terminal-total crossing (mV) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nMOS | 0.09/0.05 | 1.68 | 1.79 | 50–100 | 100–200 |
+| nMOS | 0.09/20 | 1.7 | 1.44 | 100–200 | 100–200 |
+| nMOS | 20/0.05 | 1.69 | 2.35 | 50–100 | 100–200 |
+| nMOS | 20/20 | 1.68 | 1.44 | 100–200 | 100–200 |
+| nMOS | 1/0.2 | 1.52 | 2.26 | 50–100 | 100–200 |
+| pMOS | 0.09/0.05 | 1.72 | 1.81 | 50–100 | 100–200 |
+| pMOS | 0.09/20 | 1.75 | 1.45 | 100–200 | 100–200 |
+| pMOS | 20/0.05 | 1.73 | 2.4 | 50–100 | 100–200 |
+| pMOS | 20/20 | 1.73 | 1.44 | 100–200 | 100–200 |
+| pMOS | 1/0.2 | 1.55 | 2.29 | 50–100 | 100–200 |
+
+Near zero, the larger gate share and terminal total follow the channel
+node at the higher voltage for nMOS, or the lower voltage for pMOS.
+The shares exchange abruptly when the sign of Vds changes. The drawn
+orientation decides their assignment only at exactly zero drain bias.
+The sign step is resolved between −1 pV and +1 pV, with identical
+results in both sweep directions. The near-zero imbalance fades as
+|Vds| grows towards the crossings above; farther away, the shares
+continue to vary with bias and need not stay equal. The sums over
+both terminals are continuous through zero. A transistor used with
+source and drain tied together is not affected by this split. It
+matters for a switch or pass transistor that is on and simulated
+around Vds = 0. At zero drain bias, separate one-finger measurements
+at |Vgs| = 0 and 1 V excite the gate, the body, and source and drain
+together. The complex currents at the two channel terminals agree
+within the relative 1e-6 allowance for each excitation. In these
+measurements the unequal division acts on source–drain voltage only.
+
+The table is taken at |Vgs| = 1 V. A separate one-finger sweep at zero
+drain bias records |Vgs| = 0 to 1.1 V in 0.1 V steps (project values) for these geometries.
+Both ratios grow at every sampled step within 0.6–1.1 V in every recorded case.
+The largest recorded nMOS terminal-total ratio is 10.1, at W/L = 0.09/20 µm and |Vgs| = 0.4 V.
+The largest recorded pMOS terminal-total ratio is 49.3, at W/L = 20/20 µm and |Vgs| = 0.3 V.
+The two gate shares have opposite signs at some recorded gate voltages.
+
+Changing `xpart` to 0.5 or 1 did not remove the step. Changing `capmod`
+to 0 or 1 retained an on-state step and changed the model's target measurements.
+The shipped `capmod` and `xpart` remain unchanged.
+
+These are project measurements with pinned ngspice 44.2, at the
+typical corner and 27 °C, at the four geometry range corners and
+W=1 µm, L=0.2 µm, using 1 MHz AC excitation (a project value).
+The checked transistor subcircuits compute source and drain diffusion
+area and perimeter from the drawn geometry, including shared diffusions
+and narrow contact lobes. Source gets both outer diffusions for an even
+finger count; each terminal gets one for an odd count. LVS treats source
+and drain as interchangeable: a layout with its outer diffusions on the
+schematic's drain passes LVS while simulation assigns the two unequal
+junction capacitances to the opposite nets.
+For a transistor whose diffusions differ from the stand-alone transistor
+layout, such as one inside a standard cell, give `as`, `ad`, `ps` and `pd`:
+all four or none; the checked subcircuits refuse a partial set. The values are
+totals over all fingers, areas in m² and perimeters in m including the gate edge.
+The kit does not check supplied values against any layout. The LVS netlist reader
+accepts these terms on direct and checked instances, including a partial set
+that the simulator refuses on a checked subcircuit.
+At W=1 µm per finger, NF=2, zero bias and 27 °C, the measured source/drain
+junction-capacitance ratios are 1.46 for nMOS, 1.45 for pMOS.
+
+Unchecked direct model instances without explicit areas and perimeters
+use rectangular diffusion distances. At per-finger widths of 115 nm
+and above they reproduce the transistor layout. Below 115 nm
+they omit the contact lobes: zero-bias junction capacitance is low by
+up to 9.7% at 90 nm (project measurements). Checked subcircuits and
+instances with explicit areas and perimeters do not have this omission.
+An instance that supplies only some of AS, AD, PS and PD gets the other
+terms from the card's distances; give all four or none.
+
+Generated cell netlists carry explicit AS, AD, PS and PD from their drawn
+diffusions. Shared areas and isolation edges are divided between terminals;
+each terminal keeps its gate edge. Exact per-net geometry checks and
+zero-bias junction-capacitance checks at the typical corner and 27 °C cover
+all generated cells. LVS checks connectivity and transistor dimensions,
+but does not compare diffusion areas or perimeters. These areas describe
+the generated cells; hand-edited cell netlists have no such guarantee.
+
+Only zero-bias junction capacitance at 27 °C is checked against the drawing.
+Its dependence on bias, the absence of a temperature dependence, and the
+junction leakage current come from the compact model's defaults and are
+not project values.
+
+## Library section selection
+
+Select one transistor subcircuit section and one passive section per run
+when both are needed. The base `zpdk45.lib` may also supply direct
+instances alongside global-corner or typical subcircuits. Those direct
+instances always simulate the typical corner.
+
+When two transistor sections define the same subcircuit, the pinned
+ngspice exits with status zero and retains the first definition. Look for
+`Warning: redefinition of .subckt …, ignored` in its output. The libraries
+cannot reliably reject this combination. Combining passive sections
+currently causes a parameter error. A zero exit status does not prove
+that the intended corner was selected.
+
+Loading the base library beside a global-corner section produces no
+warning about mixing corners: direct instances stay at the typical
+corner while subcircuits take the selected corner. A netlist mixing
+direct instances, such as digital cells, and subcircuits therefore leaves
+those digital cells at typical conditions during a corner run.
+
+Typical, global-corner and mismatch subcircuits can run beside the base
+library and user `.model` statements before or after the instance.
+MOS, diode, switch and resistor models are covered. Models beside their
+devices inside instantiated user subcircuits and passive devices work.
+A user's nested MOS subcircuit whose model is defined only in an enclosing
+subcircuit fails with `could not find a valid modelname` when a mismatch
+section is loaded. The base library or any top-level model already causes
+the same error. Keep that model beside its MOS device.
+
+## Large circuits
+
+Each transistor subcircuit instance carries its own model copy. Loading
+many instances grows roughly with the square of their count. With pinned
+ngspice 44.2, one project measurement of the `tt` section, nMOS W=1 µm,
+L=200 nm and NF=M=1, took 2.167 s, 44.601 s and 210.216 s to source 1500, 6000 and 12000
+instances respectively, without an operating-point analysis. These are
+elapsed load times on one machine, not performance guarantees.
+
+For the same geometry and pinned tool, sourcing 200 instances in
+`tt_mc` took 3.973 s, compared with 0.124 s in `tt` (the median of
+three typical loads). These serial measurements exclude operating-point
+analysis. A mismatch sample re-reads the circuit, so this load cost recurs
+for every sample. Timings depend on the machine and circuit.
+
+## Layout versus schematic (LVS)
+
+With `--reference` (JSON) or `--netlist` (SPICE), KLayout compares
+connectivity and drawn device parameters. The comparison excludes
+transistor diffusion areas and perimeters and uses no model values.
+
+With `--mixed-netlist` (CDL), label each port and wire of the top in
+the layout top. Internal block nets are matched by connectivity. Device
+connections and drawn parameters must agree under one net mapping.
+Moves within a net, consistent whole-net renames, and exchanges of
+equivalent terminals or identical unlabeled branches are invisible.
+
+Top labels must match the CDL spelling, including case. Mixed LVS
+ignores other top labels, child labels, `--netgen` and `--netgen-setup`.
+A missing or misplaced required top label gives exit 1. The net names
+appear only in the report file.
+
+Mixed LVS counts identical transistors in parallel on the same four
+nets across the whole top. More than 100 in the CDL gives
+`OUT_OF_RANGE: M` (exit 2). KLayout has a 300 s time limit. A timeout
+gives `KLayout application could not run` (exit 2).
+
+All LVS modes treat separately drawn p-wells in two ground domains
+as separate nets unless a conductor joins them. The p-substrate
+provides no electrical connection in LVS.
+
+## Routed LVS
+
+With `--routed-netlist` (CDL), netgen compares MOS connectivity
+and the drawn W, L and NF exactly. It groups parallel devices and
+excludes diffusion areas and perimeters from the comparison.
+
+The published fractional-N layout matched its CDL with 17,846 grouped
+MOS devices per side, or 20,132 transistors counting parallel copies.
+In the v0.5 preview, the controller matched at 18,058 grouped devices
+per side, or 19,982 transistors counting parallel copies. With two separate
+copies of that preview layout (5,870 synthesized cells), LVS matched
+36,116 grouped devices per side.
+With two jobs, this larger LVS run used up to 1.112 GB of resident memory
+per process. These v0.5 preview measurements apply to the
+checked layouts with axis-parallel shapes and the pinned tools.
+
+One slanted shape on a tested layer, such as a well, implant, marker, poly,
+contact or capacitor metal layer, makes each device that uses it test the
+whole drawn layer. On an earlier v0.5 preview route of the fractional-N
+controller using area-only wire capacitance, adding a single 45° triangle
+on the n-well layer caused the public LVS command to hit its KLayout
+time limit. The largest process used 0.590 GB of resident memory with
+two jobs. A timeout ends the command with exit status 2.
+
+## Passive and multiplier checks
+
+The poly resistor loads in all three sections. Its resistance follows
+the formula and project temperature coefficients in the passive library
+header, checked within 0.1 % at -40, 27 and 125 °C. The low, typical
+and high multipliers are project values, not measured process spread.
+
+Monte Carlo multipliers instantiate independent random copies. Their
+individual currents need not be identical. The library check measures
+exact current scaling with instance mismatch offsets neutralized at
+run time, and separately checks finite operating points with the shipped
+random expressions active. Paired seeded currents and nominal currents
+must equal the previous library exactly, at small, large and multi-finger
+geometries as well as the nominal geometry. This
+comparison does not validate the physical mismatch statistics.
+
+## Standard cells and technology LEF
+
+The predictive `zpdk45_std` library contains 53 cells:
+
+`INV_X1`, `NAND2_X1`, `DFF_X1`, `TAPCELL_X1`, `NOR2_X1`, `AOI21_X1`, `OAI21_X1`, `TIEHI`, `TIELO`, `FILL_X1`, `FILL_X2`, `FILL_X4`, `BUF_X1`, `AND2_X1`, `OR2_X1`, `XOR2_X1`, `MUX2_X1`, `NAND3_X1`, `NOR3_X1`, `AOI22_X1`, `OAI22_X1`, `INV_X2`, `INV_X4`, `BUF_X2`, `BUF_X4`, `NAND2_X2`, `NOR2_X2`, `DFFR_X1`, `DLH_X1`, `CLKBUF_X1`, `CLKBUF_X2`, `NAND4_X1`, `NOR4_X1`, `AND3_X1`, `OR3_X1`, `XNOR2_X1`, `AOI211_X1`, `OAI211_X1`, `NAND2B_X1`, `NOR2B_X1`, `AOI31_X1`, `OAI31_X1`, `OAI221_X1`, `AOI221_X1`, `NOR4_X2`, `DFFR_X2`, `DFF_X2`, `DFF_X4`, `INV_X8`, `BUF_X8`, `NAND2_X4`, `NOR2_X4`, `SDFF_X1`.
+
+Rows are 1.4 µm high, with 140 nm supply rails.
+These dimensions are derived from the technology and project architecture.
+Logic cells have no body contacts; place tap cells so every source/drain
+region is within 20 µm of a tap of its well type
+under PRJ.WELL.TAP.1 (a project value).
+Native DRC and LVS cover default cell geometry beside a tap; DRC also
+covers all cells abutted in normal and mirrored rows. Pure Python spacing
+and enclosure checks cover every cell and both rows at default geometry;
+full tests sweep each cell over both width axes, corners and seeded joint
+points in the declared template envelope. Density warnings count clean fixtures.
+LVS matches of cells with devices and rail-only matches of fillers and the
+tap are counted separately; rail-only matches establish supply nets only.
+
+Sequential cell logic is checked at switch level. The Verilog check
+takes expected combinational outputs from the same truth table used to
+generate the Verilog. It simulates the sequential models and compares
+their outputs with the expected sequence. The cells' transistor netlists
+are outside this logic simulation. LVS establishes connectivity and
+device parameters. It does not check timing, races, setup or hold times.
+The [platform](#openroad-platform) and [routed flow](#rtl-to-routed-layout)
+sections describe the checks that use complete designs.
+
+`libs.ref/zpdk45_std/verilog/zpdk45_std.v` contains functional Verilog
+models without delays, timing checks or power-aware behavior. The
+`USE_POWER_PINS` macro adds `VDD` and `VSS` ports for connectivity.
+Combinational outputs are unknown if the known inputs do not
+determine the output. Taps and fillers have no modeled function.
+Storage starts unknown. Flip-flops capture the data value on a
+rising edge, and the latch passes data while its gate is high.
+The scan flip-flop `SDFF_X1` captures `SI` instead of `D` when `SE` is high.
+Use it by explicit instance. Automatic synthesis mapping excludes it.
+The libraries have no `test_cell` group, so tool-driven scan insertion is unsupported.
+An unknown data value is passed or captured like any other value.
+Under Verilog event rules, transitions involving unknowns can count
+as edges. Reset clears only when low, and an unknown latch gate
+holds the previous value. When reset goes from high to unknown without
+a clock edge, event-driven simulators load the resettable flip-flop's
+data value, while the pinned Yosys keeps the state.
+
+Cell CDL uses direct transistor lines; the generator checks their
+geometry against device contracts. These lines do not provide the
+checked analog subcircuit interface described above.
+
+Technology LEF gives a separate antenna ratio limit for each metal
+layer. Connected n-diffusion exempts the net at that layer.
+Technology LEF has no cut or cumulative antenna limits, capacitance
+tables, end-of-line rules or area rules.
+Routing directions are project conventions. Exact parse-back and
+KLayout reading are checked. The digital smoke check reads technology and cell
+LEF in OpenROAD and compares layer, via, library-cell and instance counts.
+It checks no routing or rules in OpenROAD.
+
+## OpenROAD platform
+
+The generated platform uses the kit site, cell GDS and LEF, technology LEF
+and the typical maximum Liberty library for routing. Placement packs cells
+in site order with one abutting tap per logic cell, in separated
+unmirrored rows. Every separate
+well island receives a tap; a cell wider than the tap-distance contract
+or a design exceeding the available rows is refused.
+The default floorplan has 200 sites across and 9 usable rows. These are project choices.
+Power straps use project choices expressed as multiples of the kit row
+height and minimum metal widths in `generators/digital/platform/choices.py`.
+The track offset is a project choice of 1
+manufacturing grid step, keeping tracks off the cell boundary; other
+on-grid offsets can also route. Pitch and pin directions follow technology LEF.
+The signal routing range is a project choice: metal2 through metal10.
+If detailed routing leaves any design-rule violations, the flow stops
+before writing the routed layout and database.
+Two OpenROAD test designs cover the 34 original and 15 added signal cells.
+The platform check covers placement legality,
+power vias, geometric continuity of every supply rail and cell supply pin,
+global and detailed routing, and the merged layout under the full kit DRC
+deck. Density results are reported separately. Both well-tap rules must pass.
+Wrong track alignment, omitted taps, wrong layer resistance, missing RC
+units and omitted via connectivity are deliberate controls. The track
+control tests grid alignment only. This adds routing coverage to
+the separate cell and technology-LEF checks described above.
+The fixture uses metal1 through metal4 and via1 through via3 for routing
+and power; it does not establish routed DRC coverage of upper metals or cuts.
+Supply terminals are declared on the top strap metal. OpenROAD
+`check_power_grid` passes connectivity for VDD and VSS, in addition to
+the geometric check. Removing supply via1 connections fails both checks.
+Voltage drop and current capacity are not analysed: no activity or source
+model is provided.
+Nominal layer resistance comes from the technology stack. The kit field
+solver gives area and fringe capacitance per length for a minimum-width
+isolated wire over a full plane at the next conductor below, open above.
+This geometry is a project choice for estimating wire load.
+All ten metals and ten cuts are read back from OpenROAD within a
+relative allowance of 1e-6.
+Command units are explicitly ohms, picofarads and micrometres, independent
+of the Liberty resistance unit. Explicit coupling between neighbours,
+wire RC variation and an OpenRCX rule file are outside this platform.
+The platform check itself includes no clock tree, timing repair, fill,
+routed LVS or timing closure.
+
+## RTL to routed layout
+
+The kit command synthesizes synchronous designs with the typical maximum
+Liberty library. It then runs floorplan, tapped placement, clock tree, hold
+repair, power-grid connectivity, routing, GDS layout assembly, routed CDL
+and static timing.
+
+The floorplan target is 55% of the unmirrored row area,
+including the area of an abutting tap for each cell. This is a project
+value. Designs that fit this target keep the installed floorplan and
+packing. Larger designs get a roughly square core with the installed
+margins, rounded to whole sites and pairs of rows. OpenROAD places and
+legalizes the cells, reserving space for taps. It repairs slew and
+capacitance using the slow maximum library with kit data buffers and a project
+repair margin of 15% on the electrical limits.
+The placement-based wire-length targets are 75 µm
+for signal nets in all cores and 60 µm for clock nets in larger cores.
+Both are project values in `generators/digital/flow/choices.py`.
+OpenROAD warns that a target below its delay optimum can increase wire delay.
+The flow uses the typical maximum library for the clock tree and repeats
+signal repair with the slow maximum library after clock-buffer legalization
+with a fresh placement estimate. In larger cores, if repair changes cells,
+OpenROAD globally places every movable cell again with tap padding before
+detailed placement. This includes flip-flops and clock buffers. Clock nets
+receive no further electrical repair. A later release may repair
+clock nets after this step.
+
+Across the five fractional-N runs with this placement step, the peak
+clock-buffer load at typical was 12.3 to 14.7 fF (16 fF limit), the peak
+clock slew at slow was 127.0 to 158.3 ps (160 ps limit), and typical setup
+skew was 132.3 to 137.3 ps. At the same nominal 75 µm signal and 60 µm clock
+targets without the step, these were 10.4 fF, 113.8 ps and 126.3 ps.
+Dedicated clock buffers peaked at 9.7 fF in that run.
+In the matched run with the step, they were 14.1 fF, 127.0 ps and 133.0 ps.
+
+OpenROAD can repair violations flagged on the global routing guides by
+moving part of a wire to a higher layer. During repair it suspends the
+n-diffusion exemption and applies a project margin of 20%
+to the per-metal limit of 300:1. The library has no antenna diode cell.
+The routed check uses the full limit and the n-diffusion exemption.
+The detailed router ignores the antenna rules, so if it moves a net to a
+higher layer and causes a violation, the routed check stops the flow.
+The flow writes `antennas.rpt`. To remedy a violation, change a placement
+or routing setting and rerun the flow.
+In the v0.5 preview, the fractional-N controller’s worst checked ratio
+in the kit’s DRC was 231.78:1 on metal2. Nets that reach n-diffusion
+are exempt from that check and can have higher ratios. The example checks
+apply the kit’s DRC to the merged layout.
+The stricter DRC also counts top-level port metal (up to about
+0.25 ratio units in the preview examples) and cell pin metal on metal1, below
+the signal routing layers.
+
+The grid connects each unmirrored row with metal1 rails, metal4 vertical
+straps and metal3 horizontal straps. Larger cores use a project value of
+4 times the installed strap pitch with the
+installed widths, offsets, spacing within each pair and via stack.
+The connectivity checks cover VDD and VSS.
+
+Project clock-buffer choices are CLKBUF_X1, CLKBUF_X2,
+with root CLKBUF_X2 and clock-tree options
+`-sink_clustering_enable -sink_clustering_size 6 -sink_clustering_max_diameter 30 -dont_use_dummy_load`. Hold repair uses propagated clocks, nominal
+placement RC and BUF_X1, BUF_X2, BUF_X4. With the fast minimum library
+it repairs to an estimate of at least +0.014 ns for a flip-flop output wired
+directly to a flip-flop data input and +0.025 ns for other paths.
+The flow checks both margins after legalization.
+Both are project values. Designs can protect named synthesized nets from
+hold repair. The fractional-N controller protects the net between its reset
+flip-flops. Routing and later timing can give different slack.
+Global routing uses 0% critical nets, a project value.
+The project time limits are 240 s per stage and 600 s for detailed
+routing to allow for route search and rerouting in larger cores. The example
+checks give the whole flow another 120 s for its other stages, a project value.
+
+The counter, programmable divider, fractional-N controller and ramp
+controller checks require zero routing and antenna violations, zero
+unwired nets, zero non-density DRC markers and a routed LVS match.
+They require non-negative setup and hold slack and zero total negative
+slack at the typical, slow and fast Liberty corners.
+Timing reports read the minimum library for early paths
+and the maximum library for late paths at each corner.
+OpenROAD propagates the clocks before estimating
+placement-based wire resistance and capacitance, so the same nominal
+SPEF covers clock and signal nets at all corners.
+Typical timing requires zero slew and capacitance violations. Slow and fast
+timing report these violations without enforcing those electrical limits.
+A violation can put a timing lookup outside the characterized grid.
+Each corner result records the violation counts and the largest checked
+slew and capacitance.
+The flow writes timing paths, slacks and skew for each corner.
+After the last placement, the flow reports slew and capacitance without
+repairing or enforcing their limits. Post-routing electrical violations and
+negative setup or hold slack do not cause the flow command to fail.
+The example checks enforce the timing criteria above.
+After each run, review the placement logs and the antenna count in
+`antennas.rpt`. Read the slew and capacitance in each corner timing report,
+including the values on clock nets.
+
+### Routed example measurements
+
+All four examples passed with the published library pairs. The
+fractional-N controller uses a 4 ns clock. The other examples use 2 ns.
+Both periods are project values. The table uses the placement-based wire
+estimates. The flow added four hold buffers to the divider, two to the
+fractional-N controller, one to the ramp controller and none to the
+counter.
+
+| Example | Corner | Worst setup slack (ns) | Worst hold slack (ns) | Slew violations | Peak slew (ps) | Capacitance violations | Peak capacitance (fF) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Counter | Typical | 1.799156 | 0.088580 | 0 | 84.695 | 0 | 7.537 |
+| Counter | Slow | 1.710477 | 0.123558 | 0 | 115.227 | 0 | 7.471 |
+| Counter | Fast | 1.853337 | 0.067400 | 0 | 64.588 | 0 | 7.605 |
+| Divider | Typical | 1.633865 | 0.043452 | 0 | 110.233 | 0 | 6.079 |
+| Divider | Slow | 1.477194 | 0.063219 | 0 | 159.043 | 0 | 6.053 |
+| Divider | Fast | 1.731423 | 0.032268 | 0 | 79.055 | 0 | 6.106 |
+| Fractional-N | Typical | 1.931553 | 0.021485 | 0 | 120.302 | 0 | 14.309 |
+| Fractional-N | Slow | 1.031623 | 0.031600 | 1 | 164.427 | 0 | 14.270 |
+| Fractional-N | Fast | 2.487383 | 0.016433 | 0 | 91.280 | 0 | 14.350 |
+| Ramp controller | Typical | 1.707980 | 0.038786 | 0 | 97.761 | 0 | 11.141 |
+| Ramp controller | Slow | 1.583933 | 0.055684 | 0 | 132.497 | 0 | 10.911 |
+| Ramp controller | Fast | 1.786654 | 0.029587 | 0 | 74.864 | 0 | 11.380 |
+
+The five runs cover one design, the 2,907-cell fractional-N controller,
+in a roughly 227 µm square core. The clock tree and repair buffers raised
+tapped utilization from 55% to about 75%. OpenROAD reported 78.4% to 80.4%
+use of the available placement area during post-clock global placement.
+The floorplan stays fixed as buffers are added. The wire-length and
+utilization targets are flow settings with no command-line options.
+The full fractional-N check passed with the default settings and with
+wire capacitance scaled to 97% and 103% of nominal. It also passed at
+signal wire targets of 70 and 80 µm with the default clock target.
+All five routes had zero antenna violations. They reached 15.50 fF of
+capacitance at typical (16 fF limit), 168.1 ps of slew at slow (160 ps
+limit), and 158.3 ps of clock slew at slow. One slow-corner slew violation
+remained at nominal settings, at 103% capacitance and at the 70 µm
+signal target.
+[Placement and routing trials](../generators/digital/README.md#rtl-to-routed-layout)
+
+The fractional-N check also requires typical setup slack of at
+least 10% of the period and limits peak resident memory to 3 GB per process.
+It caps each process at 4 GiB of address space. These are project values.
+The public DRC and LVS commands give KLayout 300 s per run.
+The registered fractional-N check used up to 1.01 GB of resident memory
+per process with eight jobs. Routed LVS on the v0.5 preview controller
+used up to 0.609 GB per process with two jobs.
+See the [routed LVS limits](#routed-lvs) for the effect of slanted shapes.
+
+The divider's active-low reset `rst_n` asserts asynchronously and uses
+an ideal source with a project input delay of 0.0 ns against `clk`.
+The source has no input transition, driving cell, synchronizer or reset
+tree. The check covers recovery and removal on reset release. The
+resulting slack applies to this ideal source. The flow treats
+`clk_out` as a data output and defines no generated clock for it. Timing
+analysis excludes logic clocked by `clk_out`.
+
+The fractional-N controller samples its reset and serial inputs through two
+flops and emits a synchronous clock enable.
+
+The ramp controller uses a 2 ns clock and samples reset and the
+comparator output through two flip-flops each. Timing excludes the paths
+from those pins to the first stages. The flow protects the two wires
+between sampling stages from hold repair. The controller returns a
+four-bit code and holds it until the next accepted start or reset.
+A comparator transition near a rising edge can shift the result by one
+code away from the range ends. The logic check exercises both capture
+times. Metastability, the analog ramp and comparator, and the accuracy
+of the complete converter need separate analysis.
+
+[Ramp controller](../examples/digital/ramp_ctrl/README.md)
+
+Across 290 timed flip-flop inputs in the v0.5 preview fractional-N controller,
+placement-based slack minus slack using wire RC estimated from routed centerlines
+ranged from −11.1 to +7.4 ps for fast-corner hold, with worst slacks of
+29.2 ps and 29.5 ps respectively. For slow-corner setup the difference
+ranged from −27.7 to +25.7 ps, with worst slacks of 1,130.3 ps and 1,158.1 ps.
+
+The placement estimate uses the resistance and capacitance of the
+lowest permitted signal layer. Routed-geometry extraction, explicit
+coupling between neighbours, wire RC variation, setup optimization, fill,
+voltage drop, current capacity and power analysis are outside this flow. The results are
+predictive and establish no silicon, manufacturing or sign-off validation.
+
+## Liberty characterization
+
+The 53-cell library has two Liberty files at each of three corners.
+Use the minimum library for early paths (hold and removal) and the
+maximum library for late paths (setup and recovery). See the
+[loading commands for OpenSTA and OpenROAD](guide/digital-flow.md#load-the-timing-libraries).
+The two libraries share constraint tables, leakage and one input
+capacitance per pin.
+
+Characterization uses cell netlists with checked transistor subcircuits
+and drawn diffusion geometry. Results are pre-layout and predictive.
+The seven-by-seven characterization grid uses project values. Input slews are
+2, 5, 10, 20, 40, 80, 160 ps. Loads are 0.25, 0.5, 1, 2, 4, 8, 16 fF.
+The project corners are tt at 1 V and 27 °C, ss at 0.9 V and 125 °C, ff at 1.1 V and -40 °C.
+These are timing corners. None is a worst-case leakage corner.
+Fast process at high temperature is not characterized.
+Input slew is the 20% to 80% time of a linear ramp. Output transition
+uses the same thresholds. The load is one capacitor to ground.
+Delay uses input and output 50% crossings. Each sensitizing side-input
+state has its own conditional arc.
+Constraint tables use data and clock slew, with a 4 fF load, a 512 ps
+partner margin and a 20% delay-increase boundary (project values).
+Setup, hold, recovery and removal are bracket midpoints with resolution ±0.5 ps.
+The default limits for output transition (160 ps) and capacitance (16 fF)
+are the upper ends of the measured range. The transition limit can be
+reached before the capacitance limit. For a 10 ps input transition,
+interpolating the maximum-library tables gives a 160 ps output transition
+on the slowest edge of `NAND2_X1` at about 14.5 fF at the typical corner
+and 10.4 fF at the slow corner. For `NOR4_X1` the corresponding loads
+are 4.6 fF and 2.9 fF. At 16 fF, the longest output transitions of
+`INV_X1` are 173 ps at typical and 238 ps at slow. The larger `BUF_X8`
+drives 16 fF with transitions of at most 24 ps at typical and 34 ps at
+slow, rounded to the nearest ps. For a drive like this, 16 fF is the
+end of the measured range even though the output still meets the
+transition limit. Check both slew and capacitance at every corner.
+Behavior outside the grid is uncharacterized.
+The simulator aborted eleven setup probes with a time step too small:
+eight at the slow corner (`DFFR_X1`, `DFFR_X2`, `DLH_X1` and `SDFF_X1`)
+and three at the typical corner (`SDFF_X1`). They completed at half the
+time step.
+
+For each input edge and grid point, the minimum library holds the fastest
+delay and shortest transition. The maximum library holds the slowest delay
+and longest transition. For combinational arcs, the measurements cover
+every reachable earlier input state, including the start from a DC operating
+point. A history launch starts at least 500 ps after the previous
+input edge with the output within 0.5 mV of its DC level.
+The wait grows in 250 ps increments as needed, up to 4000 ps.
+These are project values.
+The resulting entries are measured extremes. Real circuits can fall outside them.
+Sequential arcs use only the DC start. Clock-to-output delays and
+transitions and all constraint tables are identical in both libraries.
+
+The table gives the largest differences from the DC start in each corner,
+with their signs. The minimum delay in the exclusive-or and multiplexer
+group differs most at `XNOR2_X1` input `B` with a 160 ps input transition
+and 1 fF load. The group with no floating node has its largest delay
+difference at `NOR4_X1` input `A`. Where no internal node floats before
+launch, maximum delay equals the DC-start delay. Median delay differences
+in magnitude are below 0.15 ps in each group and corner. The largest
+transition differences are at input `B` of `XOR2_X1` or `XNOR2_X1` with
+a 160 ps input transition.
+
+| Entry minus DC-start value (ps) | Fast | Slow | Typical |
+| --- | ---: | ---: | ---: |
+| Minimum delay, floating node in XOR, XNOR or multiplexer | −7.9 | −11.4 | −10.2 |
+| Minimum delay, floating node in another cell | −0.8 | −0.9 | −1.2 |
+| Minimum delay, no floating node | −1.1 | −1.7 | −1.6 |
+| Maximum delay, all groups | +1.15 | +1.02 | +1.25 |
+| Minimum transition, all groups | −6.9 | −10.5 | −9.0 |
+| Maximum transition, all groups | +3.1 | +5.0 | +4.6 |
+
+At the fast corner, 7.0 ps of the 7.9 ps delay difference on that
+`XNOR2_X1` edge remains 100 ns after the previous edge. At the slow
+corner, the 11.2 ps difference on `XOR2_X1` input `B` at 160 ps slew
+and 0.5 fF falls to 10.4, 8.9, 6.6, 3.4, 0.3 and 0.0 ps after 1, 2, 4,
+8, 16 and 32 ns, respectively. The typical-corner measurements give the
+table gaps above at the characterization dwell. The longer-period sweep
+covered the fast and slow corners.
+
+In a simulated flip-flop–gate–flip-flop path with a 500 ps period and
+nominal loads, analysis with the DC-start table put the arrival through
+`XOR2_X1` input `B` later than the fastest history by 2.9 ps (4.7%) at
+fast, 5.2 ps (4.5%) at slow and 4.0 ps (4.8%) at typical. After removing
+the offset on the same path with a DC start, the fastest histories arrived
+earlier than the minimum-library arrival by the amounts below. The capture
+clock was low throughout the data transition. In the heavy-load NOR4
+fixtures, the next capture edge was 1 ns after launch at fast and slow
+and 1.5 ns at typical.
+
+| Arrival before the minimum-library prediction after DC correction (ps) | Fast | Slow | Typical |
+| --- | ---: | ---: | ---: |
+| `XOR2_X1` input `B`, nominal load | 0.05 | 0.14 | 0.07 |
+| `NOR4_X1` input `A`, nominal load | 0.05 | 0.21 | 0.10 |
+| `NOR4_X1` input `A`, 16 fF fast and typical, 8 fF slow | 0.15 | 1.42 | 1.05 |
+
+The timing tables describe cells whose nets have finished their previous
+transition. Keep each net’s 20% to 80% transition time below one sixth of
+the shortest interval between its edges. For data nets, use one sixth of
+the clock period as the `set_max_transition` limit. With a 160 ps
+transition on the launching flip-flop output, its clock-to-output delay
+was 16.5 ps shorter at the fast corner and 22.7 ps shorter at the slow
+corner than the settled start at 500 ps between edges. At 750 ps the
+differences were 1.5 and 3.2 ps, and at 1000 ps they were 0.1 and 0.4 ps.
+
+The libraries give a flip-flop data pin its capacitance with the clock low
+(about 1.1 to 1.2 fF). With the clock high the pin loads its net with about
+0.23 fF. The flip-flop decides its own hold check while its latch is
+still open, when the low-clock capacitance applies. Other cells on the
+same net can see the edge earlier while that clock is high. With an X1
+driver and about 2 fF of other load, the edge was 5.0 ps earlier at the
+fast corner, 8.2 ps at the slow corner and 6.3 ps at the typical corner
+compared with the clock-low simulation. Allow for this in the hold margin
+of those other cells. On the routed setup slices at the typical corner
+with ideal pin clocks, the final arc was 11.6 ps faster with the capture
+clock high than low on the counter (an `XNOR2_X1` driver) and 10.1 ps
+faster on the fractional-N controller (an `AOI31_X1` driver). The
+controller slice uses one stable assignment per cut side net. Its
+sequential reachability was not established.
+
+Input capacitance is charge into the pin during a 40 ps edge divided
+by the voltage step, with the output switching into 4 fF. This includes
+charge coupled from the output.
+For a pin with sensitizing states, only its first sensitizing state is measured.
+Clock and latch-gate capacitance initializes storage low for rising edges
+and high for falling edges.
+Leakage is supply current times supply voltage only. It covers binary input
+vectors after sampling the data input. Other storage histories at the same
+input vector may give different leakage.
+Fillers and the tap cell have supply pins and areas. Their models give no
+signal timing, capacitance or leakage.
+Internal power is not characterized. Sequential timing has no external
+measured-device or silicon comparison.
+
+`make check` checks file and input identities, structure, sequential state
+and corner ordering, and tests whether it detects deliberate faults.
+OpenSTA reads every library and checks cells, pins and directions. For each
+library it compares 12 grid values from six arc classes covering inverter,
+buffer and NAND delays and flip-flop clock-to-output, setup and hold.
+At each corner the paired conditional-path run uses the minimum library for
+early paths and the maximum for late paths. The minimum library has no
+separate conditional-path run of its own. The check times pins with multiple
+conditions in every sensitizing state using tie cells and case analysis.
+It checks that the possible input edge uses the condition’s table and that
+the other input edge gives no path for that output edge. With free side
+inputs it checks the fastest and slowest conditional path delays.
+Yosys compares combinational truth tables and sequential next states.
+An independent state check requires the exact timing groups for each
+sequential cell kind, including related pins and edges. Removing the latch
+data arc tests that the check detects the fault.
+The scan flip-flop and the cells drawn by the seeded simulation sample
+have their netlist terminal order checked against the library pins.
+The independent simulation sample draws eight entries per corner and
+library view, one of each measurement kind, with a different selection per corner.
+The benches share cell circuits, model libraries, corner voltage and
+temperature, measurement conventions and the Liberty reader. Each bench
+uses its own simulator decks, waveform capture and searches.
+The history replay samples 192 of the 223,440 minimum and maximum delay
+and transition entries across the three corners. It repeats the history
+measurement at 48 seeded combinational grid points and requires the measured
+extremes to agree with the tables within 0.002 ps absolute. When the check’s
+launch error is within 0.001 mV of the settling limit, it allows either that
+dwell or the next one for that start.
+The published files passed the full independent simulation comparison and corner ordering.
+The record shows 569 of 569 independent entries matched.
+Corner ordering exceptions total 0 for the minimum view and 0 for the maximum view.
+
+With the capture clock low, all five routed setup measurements at the
+typical corner arrived later than the maximum-library prediction.
+SPICE was 0.5 to 4.4 ps later on the counter and divider and 21.7 ps
+later on the fractional-N controller. The differences were 0.2% to 1.2%
+of the predicted late arrival. The maximum library gives measured
+extremes, and setup arrivals can exceed its prediction. The project
+guidance is to keep setup slack of at least 2% of the data arrival.
+The standalone comparison allows 10% of each STA arrival at that end
+of the interval.
+
+| Example | Early-to-late interval width (ps) | Early-end allowance (ps) | Late-end allowance (ps) |
+| --- | ---: | ---: | ---: |
+| Counter | 6.5 | 23.0 | 23.7 |
+| Divider | 4.6 | 36.5 | 37.0 |
+| Fractional-N | 142.4 | 215.8 | 230.0 |
+
+The counter and divider measurements cover ideal pin clocks and their
+shared clock trees. The divider uses the worst path with reachable,
+stable side inputs. The fractional-N slice uses one stable assignment
+per cut side net. Its sequential reachability was not established.
+With ideal pin clocks it gave arrivals of 2311.5 ps with the capture
+clock high and 2321.6 ps with it low, against STA arrivals of 2157.6 ps
+(early) and 2299.9 ps (late).
+[Routed setup measurements](../checks/digital/paths/README.md#results-with-the-published-libraries)
+
+Timing arcs are measured with one input switching. In isolated gate
+simulations for the v0.5 preview at the fast corner with 10 ps input
+slew and 1 fF load, the delay was up to 6.5 ps shorter with two inputs
+switching at once and up to 7.6 ps shorter with four, compared with the
+fastest preview table arc. With 5, 10 and 20 ps between two inputs, the
+largest gains were 4.1, 1.9 and 0.0 ps, respectively. The command
+`sh checks/digital/paths/compare.sh --cells` produces the cell table.
+
+The routed hold comparisons use the published libraries, 75 µm signal
+and 60 µm clock wire targets, and post-clock global placement in the
+fractional-N core. With side inputs held, the counter register margins
+in SPICE were 0.5 ps smaller than STA at typical and fast. The
+fractional-N register margin was 20.985 ps in SPICE versus 21.485 ps in
+STA at typical, and 14.933 ps versus 16.433 ps at fast. The divider's
+SPICE margins with side inputs held were 1.5 to 2.5 ps larger than
+STA. In the separate modulus-change sweep, the smallest sampled SPICE
+margins on the divider's input path were 32.024 ps at typical and
+24.183 ps at fast, against overall STA slacks of 43.452 and 32.268 ps.
+The divider expects a modulus held constant between resets.
+[Routed hold comparisons](../checks/digital/paths/README.md#hold-measurements)
+
+In 288 seeded delay and transition comparisons, bilinear interpolation
+of the seven-by-seven DC-start tables was compared with independent
+simulation at slew and load points between adjacent grid indices.
+These descriptive results have no acceptance bound. Relative differences
+use simulation as the denominator.
+The largest relative difference is 3.29636%. The median is 0.157485%.
+The largest absolute difference is 2.24392 ps. The median is 0.0401243 ps.
+In the minimum libraries, the slow corner has higher leakage than typical in 380 of 382 states.
+The fast corner has higher leakage than typical in 10 states.
+The cells with states at or below typical at the slow corner are `TIEHI`, `TIELO`.
+In the maximum libraries, the slow corner has higher leakage than typical in 380 of 382 states.
+The fast corner has higher leakage than typical in 10 states.
+The cells with states at or below typical at the slow corner are `TIEHI`, `TIELO`.
+
+These are descriptive counts, with no leakage ordering criterion.
+All leakage values must be finite and positive.
+
+## Leakage currents
+
+Ngspice's default absolute current tolerance is 1 pA at any current.
+This absolute error matters for currents of the order of 1 pA to tens
+of pA. Set a smaller `abstol` when leakage currents matter, for example:
+
+```spice
+.options reltol=1e-9 abstol=1e-18 vntol=1e-12
+```
+
+In the 1,200-point project run, the two orientations of a transistor
+differed by more than the exchange allowance at 104 points.
+At those points, tighter options changed the default source current by up to **2.9561 %** of the tightened current
+and the largest absolute change was **5.18656e-13 A**.
+The largest relative change occurred on a default current of about 9.6 pA;
+the largest absolute change occurred on about 33 pA.
+Points where the orientations agreed were not compared with tighter options.
+These observed differences are project measurements, not error bounds.
+
+## Analog examples
+
+The inverter, current mirror, five-transistor OTA and comparator have
+11 of 12 passing pre-layout bench outcomes at the typical corner and 27 °C.
+The OTA includes a sixth transistor that supplies its bias.
+
+The inverter fails the strict non-increasing DC transfer criterion near the rails.
+This criterion permits no positive step; its bound is a project value.
+The recorded maximum positive output step is 4.33697513404e-07 V,
+with a 5 mV input step. This small reversal is a known failure.
+The check fails if any recorded typical bench outcome changes class
+in either direction.
+
+All functional bounds are project values and apply only at the typical
+corner and 27 °C. Switching voltage, delays, mirror ratio, OTA gain,
+unity-gain frequency and phase margin are descriptive measurements
+with no performance bounds. A separate set reports the five transistor
+corners at −40, 27 and 125 °C. Finite data and the sampling grids are
+required for these additional measurements; their functional classifications
+are reported separately. These results do not qualify performance across
+corners. Density warnings remain separate from layout rule violations.
+Post-layout simulation is not covered here.
+
+The comparator raises a logic signal as a rising ramp passes the input in a
+4-bit single-slope converter. It has no hysteresis, offset trim or silicon
+comparison.
+
+The chosen input range is 0.55–0.95 V at a 1 V supply. The example is accepted
+at the typical corner and 27 °C only. With a 6.2 fF load, the ramp crossed
+that range in 32 ns. All 41 inputs sampled at 10 mV intervals produced one
+rising transition and reached valid logic levels.
+
+The chosen range leaves margin at both ends. In the same ramp bench with 1 mV
+input steps, the total trip error rose from 24.98 mV at 0.494 V to 25.10 mV at
+0.493 V, beyond the 25 mV bound. At the high end, the output reached 0.913 V
+at 0.987 V. At 0.988 V, the ramp ceiling of 1 V left too little headroom for a
+valid high, and the output reached only 0.881 V.
+
+The DC sweep used 0.1 mV ramp voltage steps and measured static offsets of
+−0.61, +0.13, +3.05 mV at inputs of 0.55, 0.75, 0.95 V, respectively. The
+static offset is the ramp voltage minus the input voltage at the output
+midpoint in the DC sweep.
+
+During the ramp, the voltage difference at the output midpoint includes static
+offset and lag. At this slope of 12.5 mV/ns, the total equals the delay from
+input equality multiplied by the slope. Across the chosen range, the total was
+7.04–20.16 mV with a spread of 13.12 mV. The delay was 0.56–1.61 ns, with the
+longest delay taking most of the controller’s 2 ns timing constraint. Lag
+contributed 4.65–20.76 mV at the three DC test inputs.
+
+The project limits require one rising transition, output levels within 10% of
+each supply rail, and the magnitude and spread of the total trip error (static
+offset plus lag) each within 25 mV (the ramp rise over the controller’s 2 ns
+timing constraint).
+
+The other corner and temperature runs recorded these cases.
+
+- slow-slow (ss), −40 °C, input 0.55 V had total trip error +27.2 mV, beyond
+  the 25 mV bound.
+- fast-fast (ff), 125 °C, input 0.95 V had total trip error −38.6 mV, beyond
+  the 25 mV bound.
+- fast-slow (fs), −40 °C, input 0.95 V had no transition and the output stayed
+  low (0.023 V at the end).
+- fast-slow (fs), 125 °C, input 0.95 V had total trip error −39.1 mV, beyond
+  the 25 mV bound.
+- slow-fast (sf), −40 °C, input 0.55 V had total trip error +26.9 mV, beyond
+  the 25 mV bound.
+
+## Four-bit converter simulation
+
+The pre-layout transistor simulation connects the comparator, mapped ramp
+controller and IO pads with ideal wires. It checks the conversion code and
+completion cycle at selected inputs from 0.55 to 0.95 V at the typical
+corner and 27 °C, with an ideal shared 1.0 V supply.
+Each output pad drives 2 pF. The ramp, bias, input and clock use ideal
+external sources. The bench uses one ramp slope of 12.5 mV/ns and
+one 2.5 ns clock. The controller timing constraint is 2 ns.
+
+With this ramp and clock the converter can return codes 3 through 14
+and timeout code 15 (at or above range). The timeout region starts at about
+0.92 V and includes the 0.95 V end point.
+
+These conversions establish no linearity, noise or speed specification.
+Extracted wiring, other corners and temperatures, and synchronizer
+metastability are outside the simulation.
+
+### Converter die layout
+
+The 480 × 300 µm die has 24 top-level instances, including 14 pads.
+Whole-die DRC found zero violations and 433 density warnings.
+Both LVS comparisons matched 672 MOSFETs and 24 clamp diodes.
+LVS checked the die against the hand-written schematic and the generated CDL.
+In one four-process run on the project’s machine, DRC took 10.687 s and
+439024 KiB peak RSS. Assembly and LVS against the schematic
+took 4.764 s and 436728 KiB. LVS against the generated CDL alone took
+4.595 s and 436532 KiB.
+
+The check verifies pad slots and rejects a missing comparator supply via,
+exchanged comparator inputs and a rotated controller. Exchanging the analog
+pad routes pairs vin with vramp at the named plates and fails LVS against
+the independent schematic. Both exchanged layouts match their generated CDL.
+Replacing the ground pad with a second power pad fails the schematic pad count.
+
+The current sweep adds lumped top-wire loads at the block outputs.
+The comparator output adds 14.517 fF. The six controller outputs add
+10.256–33.106 fF each, before the pad buffers.
+
+The routed controller VDD/VSS current bounds are 18/16 µA average and 754/862 µA peak.
+The top wires meet the 6.25 mV average budget on each rail.
+Comparator VDD/VSS average drops are 0.259/0.903 mV and peaks are
+2.900/2.452 mV. Routed controller averages are 0.456/0.615 mV
+and peaks are 19.090/33.157 mV against a 50 mV peak limit.
+
+The VDD/VSS resistances from plate to the full core contact are 3.240/3.140 Ω,
+and from plate to ring rail they are 1.885/1.914 Ω.
+The smaller route landings give shared resistance bounds of 3.454/3.598 Ω.
+From the plates, average drops are 0.360/1.037 mV at the comparator
+and 0.556/0.749 mV at the controller. Comparator peak drops reach 5.930/5.759 mV
+and controller peaks reach 22.120/36.464 mV when peak currents coincide.
+The supply drop budgets cover the block currents and are project values.
+From the plate to each block, average drops and comparator peak drops stay
+below 20% of a code (6.25 mV). Controller peak drops stay below 50 mV.
+Both top wires land at the centre of the 14.24 µm contacts. The pad estimates
+use the actual overlaps and include both block currents with the routed controller.
+
+Across the ten inputs, the pad cells draw up to
+203/37 µA on average and 10560/4807 µA at peak (VDD/VSS), rounded up to whole µA. The peaks come mostly from the output pads charging
+and discharging their 2 pF loads during the 60.5 ns run.
+These currents apply only to this test bench.
+
+For pad-cell currents, the resistance from each plate to the full core
+contact bounds the transfer from the ring rail. The pad cells add up to
+0.658/0.116 mV on average and 34.218/15.095 mV at peak.
+For the block currents, the larger of the two route-landing resistances
+on each rail bounds the shared drop. Adding both contributions gives
+0.758/0.249 mV on average and 37.248/18.402 mV if the peaks coincide.
+The bounds are shown to the nearest 0.001 mV.
+
+The comparator and controller share the path from each plate to its core
+contact, where their wires branch. Both see the added pad-cell drop at
+their supplies on top of their plate-to-block drops. The budgets
+above cover only the block currents. The pad-cell drops have no budget.
+
+VIN and VRAMP wire estimates are 2.563 and 2.640 fF. These are 1.453
+and 1.376 fF below the 4.016 fF lower bound for each simulated pair of
+clamp junctions. The wire adds to that load. Top wires have no extracted
+parasitics. The cmp wire runs beside the ramp wire, and the bias wire beside
+the input wire. The estimate omits their coupling and via capacitance.
+There is no die-level post-layout simulation, ESD or bonding qualification.
+The [converter example](../examples/mixed/converter/README.md) gives
+wire lengths, currents, route resistances and verification resources.
+
+## Parasitic extraction
+
+The native checks run 66 analytic test structures: 55 pass and 11 have known failures.
+All ten via and contact chains pass. Their resistance per cut comes
+from the same table as the expected number, so these checks verify
+the number of cuts and the geometry, not physical via accuracy.
+Two older substrate test structures remain unevaluable because sourced
+field-oxide depth and permittivity are missing. Wire capacitance instead
+uses the project assumptions described below.
+
+The eleven test wires measure one extra square of resistance. The extraction tool
+uses the centres of the square end ports, making the measured length
+L + W instead of the wire body length L.
+The extra square is a larger share of the resistance on shorter wires.
+For these 50-square test wires the recorded excess is 2%, against the unchanged 1% comparison
+tolerance (a project value). No correction is applied. The check passes
+only when each test structure keeps its recorded pass or failure outcome
+and its measured value within 1e-9 relative (a project value);
+the pinned native extraction is deterministic for these fixed layouts.
+A failure becoming a pass also requires a deliberate update.
+
+The command-line SPICE writer is checked on metal1, metal2 and via1
+in the flat inverter, current mirror and five-transistor OTA layouts.
+It requires the matching design data and rectangular device placements.
+It is not a general layout device recognizer. Higher routing layers are
+mapped but are not covered by these circuit checks. Separate test structures
+exercise poly and metal1–metal10 wires, contact and via1–via9 chains,
+and all 45 metal plate pairs.
+
+Device terminal ports sit at the centres of their metal1 connection pads.
+Resistance from each pad centre to its connecting wire is included,
+adding up to half the pad length divided by its width in squares.
+Nothing below those ports is extracted: no poly, contact,
+active or well resistance. Same-net capacitances are omitted.
+These results are predictive only, with no silicon validation,
+manufacturing or sign-off use.
+
+Wire capacitance includes plate area, edge fringe, nearest same-layer
+neighbours and a field-region substrate plane. Drawn poly connects
+through contacts and shields lower conductors, including on the same net.
+Capacitors connect net pin or label nodes. The substrate endpoint is the
+single net shared by every nMOS body; ambiguous body nets are refused.
+Routed metal over diffusion has neither a substrate nor a junction term.
+Device models retain their capacitances over drawn active regions.
+Device poly remains a conductor and shield.
+
+The kit solves two-dimensional rectangular sections directly with its
+finite-volume solver at 24 mesh divisions and extent 32, with at most six
+processes within the allocated budget (project settings). Excited terminals
+share one sparse factorization. A named section store can reuse
+solved matrices across extractions.
+No coefficient interpolation or precomputed extraction tables are used.
+The default limit is 5,000 distinct sections (project value); raise it
+with `--section-limit`. The report gives solves, time, clamps and width notices.
+Extracting the three analog layouts together took 160 solves and 13.85 seconds
+of solve time in the recorded batch with 6 processes sharing solved sections.
+The command extracts one layout at a time. With 6 processes and no named store,
+the inverter took 106 solves and 8.55 seconds of solve time,
+the current mirror 112 solves and 8.60 seconds, and the OTA 160 solves and 12.86 seconds.
+The three separate commands took 42.09 seconds of wall time in total.
+Cost depends on geometry and hardware.
+
+Conductors on different layers couple only where their projections overlap.
+There is no fringe coupling between non-overlapping projections. Projection
+boundaries divide area and edge intervals. Each visible conductor is treated
+locally as a plane, and uncovered portions see the next conductor.
+
+The listed error figures apply to the qualified geometries for isolated wires
+and same-layer arrays, including those over or under wide planes. Several wires
+on neighbouring layers fall outside those figures, including a bus under a wide
+conductor with another bus below.
+A project comparison against complete finite-section solves covered 272
+two-layer and 412 three-layer layouts. It used three- and five-wire buses,
+one wire over or under a bus, flanked stacks and side-by-side stacked nets,
+with widths of 1 and 4 times the minimum in the two-layer sweep.
+No layout was refused.
+
+Extracted netlists are unreliable for dense multi-layer routing because the
+capacitance errors go in both directions. Most wire totals were too high.
+The largest underestimates were 49% in two-layer layouts and
+56% in three-layer layouts.
+The extraction omits the nearest inter-layer mutual entirely (−100%) wherever
+upper and lower wires have no overlap in projection.
+This affected 547 of the 684 measured layouts.
+
+In the two-layer layouts, a wire total was up to 98% high, a same-layer
+adjacent mutual up to 157% high (390% with a common pitch), the nearest
+inter-layer mutual up to 440% high, and stacked-net substrate capacitance
+up to 63% low. In the three-layer layouts, the corresponding worst errors
+were +154%, +220%, +530% and +116%.
+In the three-layer layouts with a wide upper conductor, wire totals were
+up to 63% high.
+
+The table shows the largest absolute error in each family, with its sign.
+Three-layer rows combine the added single-wire, bus and wide-conductor cases.
+The worst-error figures exclude mutuals below 1% of the smaller wire total
+from the complete-section solve.
+
+| Layers | Layout family | Wire total | Same-layer adjacent mutual | Nearest inter-layer mutual | Stacked-net substrate |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2 | Three-wire buses | +76.9% | +157.3% | +261.9% | — |
+| 2 | Five-wire buses | +76.9% | +157.5% | +262.5% | — |
+| 2 | One wire over three | +98.1% | +146.2% | +419.4% | — |
+| 2 | One wire over five | +97.8% | +149.0% | +440.1% | — |
+| 2 | One wire under three | +81.7% | +53.8% | +350.7% | — |
+| 2 | One wire under five | +80.8% | +62.8% | +370.0% | — |
+| 2 | Flanked stack | +76.9% | +56.7% | +261.9% | — |
+| 2 | Side-by-side stacked nets | +77.0% | +72.9% | +259.9% | -62.6% |
+| 2 | Three-wire buses, common pitch | +46.0% | +389.6% | -100.0% | — |
+| 2 | Five-wire buses, common pitch | +45.8% | +390.1% | -100.0% | — |
+| 3 | Three-wire buses | +122.6% | +184.4% | +511.3% | — |
+| 3 | Five-wire buses | +122.5% | +191.0% | +529.9% | — |
+| 3 | One wire over three | +126.0% | +76.0% | +451.8% | — |
+| 3 | One wire over five | +125.4% | +77.7% | +455.1% | — |
+| 3 | One wire under three | +154.3% | +119.2% | +507.1% | — |
+| 3 | One wire under five | +154.1% | +121.0% | +528.9% | — |
+| 3 | Flanked stack | +122.6% | +105.6% | +511.3% | — |
+| 3 | Side-by-side stacked nets | +76.8% | +127.3% | +295.0% | +116.4% |
+| 3 | Three-wire buses, common pitch | +119.6% | +219.2% | +512.4% | — |
+| 3 | Five-wire buses, common pitch | +119.5% | +219.5% | +530.2% | — |
+| 3 | Centred three-wire stack | +147.5% | — | +217.5% | — |
+
+The field check repeats the following observations at minimum width and spacing.
+Shifted buses move by half the lower bus pitch.
+Each observed error must stay within 2 percentage points of its recorded figure (project setting).
+
+| Observed layout | Wire total | Same-layer adjacent mutual | Nearest inter-layer mutual | Stacked-net substrate |
+| --- | ---: | ---: | ---: | ---: |
+| metal1/metal2, centred buses | +18.9% | +9.4% | +75.7% | — |
+| metal1/metal2, shifted buses | +22.3% | +9.4% | -100.0% | — |
+| metal4/metal5, centred buses | +38.3% | +2.5% | +261.9% | — |
+| metal4/metal5, shifted buses | -11.6% | +17.1% | -100.0% | — |
+| metal4/metal5, one wire over five | +48.4% | +10.4% | +440.1% | — |
+| metal4/metal5, side-by-side stacked nets | +38.5% | -2.6% | +259.9% | -62.6% |
+
+End faces carry no edge term. An end-on neighbour receives half the lateral
+term. Same-layer wires shield more distant neighbours.
+Pair corrections share each edge with its fringe term.
+With neighbours on both sides, negative combined plane charge is clamped
+to zero and counted; lateral terms remain the pair mutuals.
+
+Uniform minimum-pitch arrays of three and five wires on metal1, metal4
+and metal7, with adjacent or poly lower planes and open or adjacent upper
+planes, meet 10% wire-total and 15% adjacent-mutual bounds (project values).
+The worst total error is 3.9434% (metal7 over poly, open above);
+the worst adjacent-mutual error is 11.9069% (metal7 over poly, open above).
+Dense arrays far from the lower conductor overestimate the inner mutual by up to 11.9069%.
+Omitted outer-pair coupling reaches 6.9010% of the outer wire total.
+
+The 10,152 unequal-width flanked sections meet a separate 15% wire-total bound (project value).
+Worst centre error is 9.4330% (metal10 over substrate, open above);
+worst outer error is 2.0082% (metal10 over substrate, open above).
+The largest in-range adjacent-mutual error is 42.5435% (metal3 over substrate, open above).
+There are 545 mutual exceptions among 10,152 cases.
+Of these, 266 exceed the 20% bound within the cut-off. The rest omit a term beyond it.
+There are 13 clamped cases. Omitted outer-pair coupling reaches
+16.2149% of an outer total.
+
+Lateral terms beyond 32 H are omitted, with H the larger of thickness
+and the nearer plane gap (the lower gap for an open top). At that cut-off,
+the largest measured mutual is 0.8574% of the smaller isolated total
+(metal8 / metal7 / open), over one to 64 minimum widths.
+This does not bound the tail for arbitrarily wider wires.
+
+Above 64 minimum widths, edge coefficients continue linearly in log width
+from direct solves at 32 and 64 minimum widths; plate area stays analytic.
+Continuation was verified at two, four and eight times that endpoint for
+isolated and paired metal1 wires over poly, with an open top or metal2 above.
+Other environments are outside that verification.
+Worst edge errors at those multiples are 2.5242%, 6.5533%, 11.9322%.
+The larger pair edge errors are accepted exceptions; every checked total
+stays within 1%. Beyond eight times the endpoint extraction continues
+unverified and reports a notice.
+
+The field oxide is 300 nm deep with relative permittivity 3.9:
+unsourced project values, not measured process data. The plane lies below
+the silicon surface and does not shift the documented metal stack above it.
+Minimum-width isolated totals change as follows when only the named
+field-oxide quantity changes (project sensitivity observations):
+
+| Variation | Poly total (fF/um) | Poly change | Metal1 total (fF/um) | Metal1 change |
+| --- | ---: | ---: | ---: | ---: |
+| nominal | 0.06217265 | +0.0000% | 0.05189456 | +0.0000% |
+| depth_low | 0.07847766 | +26.2254% | 0.05709214 | +10.0157% |
+| depth_high | 0.05508392 | -11.4017% | 0.04852645 | -6.4903% |
+| epsilon_low | 0.04321233 | -30.4962% | 0.04481743 | -13.6375% |
+| epsilon_high | 0.07961497 | +28.0547% | 0.05546289 | +6.8761% |
+
+Above metal10 the medium continues homogeneously with relative permittivity
+2.5; physical passivation remains missing.
+Exact plate and coaxial checks, mesh/domain refinement, charge balance and
+reciprocity verify the solver; all 30 fixed published-formula comparisons
+stay within 15%, with worst difference 10.6104% (project criterion).
+This verifies a predictive calculation, not silicon accuracy.
+The digital flow uses a separate per-length wire estimate described under
+[OpenROAD platform](#openroad-platform). There are no well/junction
+substrate coupling networks, inductance, frequency dependence or additional
+three-dimensional end/corner terms. Non-Manhattan geometry is refused.
+
+## Metal fill
+
+The GDS command adds isolated fill on metal1 through metal10 using
+a greedy geometric method. It preserves drawn shapes and reports
+every remaining deficient or overfull density window. A remaining
+deficit does not prove that a different placement cannot meet density.
+Fill keeps only minimum spacing to wide wires: no generated tile
+reaches a wide-spacing run-length threshold. Wide spacing is judged
+per facing shape pair; a row of separate tiles is not one long neighbour.
+Explicit keepouts can prevent filling a window. DRC counts drawing
+and fill together for width, spacing, grid and density. Density checks
+report warnings. Use metal fill to meet the limits. The rule data still
+lists an unused schedule for errors from v0.8. Fill touching
+drawn metal is a separate error. LVS refuses fill touching drawn metal,
+a contact cut or a via cut, and otherwise excludes fill from conductors.
+Parasitic extraction ignores fill and does not include its capacitance.
+
+The command accepts one flat cell with rectangular geometry and the
+technology database unit. Hierarchy, paths, nonrectangular polygons,
+unknown purposes and existing fill are refused. The density domain
+is the drawing bounding box; undrawn die margins are not included.
+Project resource limits are 100 µm per axis
+(10000 µm²), 10,000 selected input rectangles
+plus keepouts, 100,000 total input shapes and 16 MiB of input.
+A 60-second timeout bounds the command; difficult inputs may be refused
+within these limits. A refusal prints one sentence and publishes no
+partial GDS. The size boundary is measured with all ten layers and
+a six-process budget; the command itself uses one process.
+
+Fill inside place-and-route is not part of this command. Technology
+LEF and the OpenROAD platform need no separate fill purpose.
+
+## Mixed-signal top assembly
+
+The [top assembler](../generators/top/README.md) places blocks in an IO ring
+and draws straight metal segments and vias from explicit waypoints.
+The whole top has DRC and LVS checks. LVS against the generated CDL
+checks the wiring in the description. Analog and logic pads carry explicit
+port names on their plates. LVS against a separately written CDL shows which
+circuit each named port connects to. With `--reference`, the assembler also
+compares power and ground pad counts by cell type throughout the CDL hierarchy.
+Each port's slot comes from the description alone. Compare the pad list in
+`placement.json` with the bonding plan. The assembler refuses a signal net
+on two plates, such as separate force and sense pads.
+DRC counts the density warnings that remain on the example die.
+The fill command accepts only flat layouts within its size limit.
+There is no routing search, timing across blocks, power analysis or
+electromigration check.
+
+## Pad openings
+
+The supply pads, analog pad, corner and fillers are for a 1.0 V core.
+The 40 µm pad opening, 2 µm metal10 enclosure and 10 µm minimum
+opening spacing are placeholder project values. The analog pad uses
+predictive clamp diode models. The voltage drop depends on current.
+The library has no Liberty timing view. It carries no qualification
+for bonding, probing or bumps, electrostatic discharge, or latch-up.
+
+## Supply pad resistance
+
+The plate feeds the matching metal1 core contact and metal3 rail through
+wide metal and via arrays. The resistance estimates use the drawn metal
+and cuts, the nominal stack values and ideal contacts.
+Tiles measure at most 0.5 µm on each side, or 0.15 µm on metal1.
+Halving both sizes changes each estimate by less than 0.01 Ω.
+The rail estimate ends at the rail inside the pad. The pads have no
+current rating or electromigration qualification.
+See the [supply pad resistance table](../generators/io/README.md#supply-path-resistance).
+
+## IO signal pads
+
+These pads share the 60 µm frame and power rails of the other
+`zpdk45_io` cells. Use them for a 1.0 V core and 0–1.0 V logic signals.
+
+| Cell | Connections and behavior |
+| --- | --- |
+| `IO_IN` | Two inverters buffer the signal from the plate `PAD` to the core output `Y`. |
+| `IO_OUT` | A buffered output stage drives the plate `PAD` from the core input `A`. |
+| `IO_BIDIR` | The core input `A` drives the plate `PAD` when `OE` is high. When `OE` is low, the output driver releases the plate. The core output `Y` reads `PAD` in both modes. |
+
+Each plate has the same two clamp diodes and their contacted guard rings
+as the analog pad. Both output devices have 32 fingers, each 0.20 µm wide.
+The nMOS and pMOS wells connect through taps to VSS and VDD respectively.
+
+The library installs GDS, LEF, CDL and functional Verilog for these cells.
+The Verilog models logic and high impedance without timing or power-state
+behavior. The IO library has no Liberty timing data.
+
+### Simulated signal-pad behavior
+
+These are transistor-level observations at 1.0 V and 27 °C with ideal
+wiring and the kit's MOS and typical diode models. The input edges are
+100 ps from rail to rail, and the largest transient time step is 10 ps.
+The 10 fF core load represents a few standard-cell inputs and their wire.
+The 2 pF pad load represents a small external circuit and exercises the
+output stage at a load well above the core load. Both loads, the test
+currents and the resistances are project values.
+
+Typical-corner driver timing uses 2 pF on the pad and, for `IO_BIDIR`,
+10 fF on `Y`. The DC output levels use 100 µA into the pad for low and
+100 µA out of the pad for high. Delays run from the 50% point of the input
+to the 50% point of the output. Pad edge times span 10% to 90% on rising
+edges and 90% to 10% on falling edges.
+
+| Driver | Low / high (V) | Rising / falling delay from A (ns) | Rising / falling edge (ns) |
+| --- | ---: | ---: | ---: |
+| `IO_OUT` | 0.0062 / 0.9881 | 0.519 / 0.285 | 0.970 / 0.500 |
+| `IO_BIDIR`, enabled | 0.0062 / 0.9881 | 0.529 / 0.298 | 0.971 / 0.504 |
+
+At the typical corner, both receivers switch at 0.471 V. The switching
+voltage is the rising DC pad voltage at which `Y` reaches 0.5 V. With a
+10 fF load on `Y`, the rising and falling delays from the pad are 44.3 ps
+and 45.9 ps respectively. The bidirectional driver is disabled in this test.
+
+With `OE` low and either data value on `A`, forcing the bidirectional
+pad to 0 V draws about 70.4 nA out of the pad. Forcing it to 1 V puts
+about 64.8 nA into the pad. With 2 pF on the pad and a 5 kΩ pull to the
+opposite rail, raising `OE` drives high in 0.540 ns or low in 0.297 ns
+at typical, measured at the 50% points of `OE` and the pad. Across
+the five corners, these delays span 0.503–0.582 ns for drive high and
+0.279–0.318 ns for drive low.
+
+To measure driver turn-off, an ideal voltage source holds the pad at
+0 V with `A` high or at 1 V with `A` low. With 10 fF on `Y` and a
+100 ps falling edge on `OE`, the delay from the 50% point of `OE` to
+10% of the enabled pad current is 48.6 ps for the pull-up and 42.6 ps
+for the pull-down at typical. Across the five corners, these times span
+46.7–50.7 ps for the pull-up and 40.5–43.5 ps for the pull-down.
+In the loaded test, the 5 kΩ pull and 2 pF load set the pad's 50%
+return time after `OE` falls, which spans 6.76–6.90 ns.
+
+With a source set to −0.5 V or 1.5 V through 10 kΩ, the following
+values were observed at the typical corner. The output pad drives the
+nearest rail, and the bidirectional output is disabled. Positive
+source current flows into the pad. The diode current is the forward
+current in the clamp for the rail being exceeded.
+
+| Cell | Pad voltage below / above (V) | Source current below / above (µA) | Diode current below / above (nA) |
+| --- | ---: | ---: | ---: |
+| `IO_IN` | −0.4995 / 1.4995 | −0.0493 / +0.0524 | 48.8 / 48.7 |
+| `IO_OUT` | −0.0031 / 1.0058 | −49.69 / +49.42 | <0.00001 / <0.00001 |
+| `IO_BIDIR` | −0.3213 / 1.3407 | −17.87 / +15.93 | 0.0500 / 0.105 |
+
+In `IO_IN`, the forward-biased clamp diode carries about 49 nA at either
+rail with this setup. The typical-corner bench checks each diode against a
+project band of 40–60 nA. In disabled `IO_BIDIR`, the clamp diodes carry
+0.050 nA below the low rail and 0.105 nA above the high rail. The rest of the
+pad current flows through the output transistors. That remainder includes
+any channel and junction currents together.
+
+At the four other MOS process corners (ss, ff, fs and sf) at the same voltage and temperature,
+the receiver switching voltages spanned 0.443–0.498 V and the receiver
+delays spanned 40.9–49.0 ps. Data-to-pad delays spanned 0.269–0.569 ns,
+and the magnitude of disabled pad current was below 149 nA in these runs.
+
+The drive, delay, switching voltage and clamp results are observations with
+predictive models. The cells carry no qualification for electrostatic
+discharge, latch-up, bonding, probing or bumps.
+
+## MOS varactor
+
+`zpdk45_varactor.lib` provides `var_nmos G NW` in tt, ff, ss, fs and sf.
+W and L are per-finger dimensions in nm; NF is a whole finger count. All three
+are required and checked against the referenced core-transistor contract.
+The library defines no M parameter of its own. ngspice's instance multiplier
+M=n gives n parallel devices. LVS compares separate drawn instances and does
+not merge them into M. The
+unchanged layout has n+ diffusions in an n-well, joined at NW, and an n+ gate.
+Place the caller-owned well tap and connect it to NW.
+
+The model uses the integrated one-dimensional Poisson solution for a uniform,
+fully ionized well. Oxide capacitance is pMOS EPSROX times epsilon0 divided
+by physical TOXP; well density is pMOS NDEP; n+ gate density is nMOS NGATE.
+With u=psi/(kT/q), the integrated well charge is
+Qg=sign(u)*sqrt(2*epsilonSi*q*Nd*(kT/q)*(exp(u)-u-1)). Gate voltage obeys
+V=Vfb+psi+Qg/Cox+Vpoly; the pre-inversion capacitance is dQg/dV.
+The gate depletes for positive gate charge. Its uniform depletion layer adds
+Qg*abs(Qg)/(2*epsilonSi*q*NGATE) to the gate voltage; the accumulating gate is
+ideal. The silicon permittivity is 11.7 epsilon0, a project value. The
+nondegenerate work-function approximation gives Vfb=-kT/q*ln(NGATE/NDEP),
+with common electron affinity and zero fixed/interface charge as project assumptions. There is no
+alignment to the transistor capacitance curve.
+
+The pMOS global-corner DELVTO adds directly to Vfb, shifting the curve in the
+same gate-voltage direction. Oxide, well density and gate density are unchanged
+by corner. Temperature enters kT/q and the Fermi levels through ni(T). The
+accepted project values are ni(27 C)=1e10 /cm³ and constant Eg=1.12 eV, with
+ni proportional to T^1.5 exp(-Eg/(2kT)); complete ionization is assumed.
+
+The project validation interval is -2 to +1 V, chosen to include
+strong-inversion onset. Temperatures outside -40 to 125 C are refused, with native
+checks at -40, 27 and 125 C. The 1 MHz probe is a project setting, not a
+validated operating-frequency band: majority carriers follow the signal and
+minority carriers do not. There is no p+ hole reservoir, but thermal minority
+carriers can form during a long hold. At psi=-2*phiF the equilibrium
+high-frequency curve clamps to Cmin instead of continuing into deep depletion.
+
+Transient checks use second-order Gear integration. The subcircuit integrates
+that capacitance using one internal charge state
+and copies its current between G and NW with a behavioral current source.
+The sensed storage current already includes ngspice's instance multiplier;
+the behavioral copy adds no further multiplier. Its charge is not the physical gate
+charge in inversion; a slow drive at negative bias can see more capacitance
+than this model gives. The well series resistance is zero, a project value.
+No noise, mismatch, gate leakage, breakdown, quality factor, distributed
+resistance, quantum centroid, degenerate statistics, nonuniform doping or
+validated minimum-geometry accuracy is supplied. C/A uses drawn W*L*NF;
+effective-area corrections and gate-end fringe are omitted.
+No substrate terminal or well-to-substrate capacitance is supplied.
+
+Each diffusion-facing edge contributes its nMOS CGSO or CGDO and resolved CF,
+for total edge capacitance (CGSO+CGDO+2*CF)*W*NF. The simulator readback and
+library identities are recorded in models/passive/varactor_cf.json before
+library generation. It is not a fitted fringe parameter. No p+/well junction
+capacitance is assigned to the n+/n-well contact.
+
+| Electrical input | Value | Source |
+| --- | ---: | --- |
+| Physical oxide | 1.5 nm | pMOS TOXP |
+| Oxide relative permittivity | 3.9 | pMOS EPSROX |
+| Well donors | 1.540323687e+18 /cm³ | pMOS NDEP |
+| Gate donors | 4.415358304e+19 /cm³ | nMOS NGATE |
+| Overlap, each edge | 1.562349643e-12, 1.562349643e-12 F/m | nMOS CGSO, CGDO |
+| Fringe, each edge | 1.14125725739e-10 F/m | Pinned ngspice resolved nMOS CF |
+
+The sampled capacitance extrema below are per drawn gate area, without
+the edge contribution. They come from the one-dimensional solution on
+a 10 mV voltage grid, also including flat band and inversion onset.
+The electrical check compares native C(V) against this solution within
+1e-5 relative and requires each sine cycle to return its delivered charge within
+4e-6 of absolute transferred charge. These are project numerical
+allowances, not physical model accuracy claims.
+
+| Corner | Temperature (°C) | Cmin (fF/µm²) | Cmax (fF/µm²) | Cmax/Cmin |
+| --- | ---: | ---: | ---: | ---: |
+| tt | -40 | 3.091083 | 17.460549 | 5.648683 |
+| tt | 27 | 3.164917 | 16.910749 | 5.343189 |
+| tt | 125 | 3.294787 | 16.256365 | 4.933965 |
+| ff | -40 | 3.091083 | 17.460770 | 5.648755 |
+| ff | 27 | 3.164917 | 16.911043 | 5.343282 |
+| ff | 125 | 3.294787 | 16.256451 | 4.933992 |
+| ss | -40 | 3.091083 | 17.460887 | 5.648793 |
+| ss | 27 | 3.164917 | 16.911003 | 5.343270 |
+| ss | 125 | 3.294787 | 16.256167 | 4.933905 |
+| fs | -40 | 3.091083 | 17.460887 | 5.648793 |
+| fs | 27 | 3.164917 | 16.911003 | 5.343270 |
+| fs | 125 | 3.294787 | 16.256167 | 4.933905 |
+| sf | -40 | 3.091083 | 17.460770 | 5.648755 |
+| sf | 27 | 3.164917 | 16.911043 | 5.343282 |
+| sf | 125 | 3.294787 | 16.256451 | 4.933992 |
+
+Gate depletion makes the capacitance peak and then decrease on the
+positive-bias side; strong accumulation need not reach the oxide limit.
+
+### Comparison with pMOS gate capacitance
+
+The transistor card's depletion capacitance is not consistent with its own doping parameter; the varactor follows the doping.
+The following observation compares the varactor with the pMOS gate
+capacitance after shifting the latter by the nondegenerate p+ minus n+
+gate work-function difference (1.15362215 V at 27 °C).
+Only pMOS samples above its reported inversion threshold are included.
+Relative difference uses the one-dimensional varactor as denominator.
+This comparison is an observation, not an acceptance requirement or fit.
+
+| Corner | Worst difference | pMOS bias (V) | Shifted varactor bias (V) |
+| --- | ---: | ---: | ---: |
+| tt | 171.135355% | 0.770 | -0.383622150 |
+| ff | 169.896295% | 0.800 | -0.353622150 |
+| ss | 172.422995% | 0.740 | -0.413622150 |
+
+At the worst points (pMOS +0.74 to +0.80 V), the card is close to
+accumulation while the shifted varactor is still depleted. Most of that
+difference is a flat-band offset between the card and the work-function
+estimate, rather than a difference in the depletion level.

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "python-3.12-distribution",
+  "status": "ADMITTED",
+  "admitted": "2026-11-15",
+  "decision": "Use distribution Python 3.12 with patch updates, identified by its admitted base-image record; no interpreter binary hash is asserted.",
+  "kind": "DISTRIBUTION_PACKAGE",
+  "url": "https://hub.docker.com/_/almalinux",
+  "version": "3.12",
+  "version_match": "major_minor",
+  "license": "Python-2.0.1 (AlmaLinux package declaration)",
+  "attribution": "Python Software Foundation and contributors",
+  "origin_record": "sources/almalinux-9-container.json",
+  "identity_note": "Python 3.12 from AlmaLinux 9. Patch updates follow the distribution; no machine-specific interpreter or binary hash is pinned.",
+  "redistributed": false,
+  "base_image": "docker.io/library/almalinux@sha256:465a5007813f19b5ac8a88cd161f3d8dcc6b1958e0c03c31f7c9a1b079d0a7da",
+  "provides": [
+    "Python 3.12 external interpreter command for generators, fits and checks, supplied by the AlmaLinux python3.12 package."
+  ],
+  "package": "python3.12"
+}

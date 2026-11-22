@@ -1,0 +1,235 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Compare the guide table with command source and stubbed outcomes."""
+import ast
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import re
+from subprocess import CompletedProcess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from generators.klayout.manifest import validate_manifest
+from tools import zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = 'KLayout ' + validate_manifest()['tools']['klayout']['version'] + '\n'
+COMMANDS = (zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top)
+
+
+def literal_codes(value):
+    match value:
+        case ast.Constant(value=code) if type(code) is int:
+            return {code}
+        case ast.UnaryOp(op=ast.UAdd(), operand=ast.Constant(value=code)) if type(code) is int:
+            return {code}
+        case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=code)) if type(code) is int:
+            return {-code}
+        case ast.IfExp(body=body, orelse=orelse):
+            return literal_codes(body) | literal_codes(orelse)
+    return set()
+
+
+def source_exit_codes(source, filename):
+    codes = set()
+    for node in ast.walk(ast.parse(source, filename=filename)):
+        match node:
+            case ast.Return(value=value):
+                codes.update(literal_codes(value))
+            case ast.Call(func=(ast.Attribute(value=ast.Name(id='sys'), attr='exit')
+                               | ast.Name(id='SystemExit')), args=[value]):
+                codes.update(literal_codes(value))
+    return codes
+
+
+class GuideExitCodes(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        self.layout = self.work/'input.gds'
+        self.layout.touch()
+        self.app = self.work/'klayout'
+        self.app.touch()
+        self.report = self.work/'report'
+        self.args = ['--layout', str(self.layout), '--report', str(self.report)]
+        self.native_args = self.args + ['--klayout', str(self.app)]
+        self.reference = self.work/'ref.json'
+        self.reference.write_text('{"schema_version":1,"circuit":"TOP","expected_nets":[["A"]]}')
+        self.output = self.work/'output.gds'
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(redirect_stderr(io.StringIO()))
+
+    def table_rows(self):
+        guide = (ROOT/'docs/guide/exit-codes.md').read_text()
+        header = re.search(r'^\| Command \| (.+) \|$', guide, re.M)
+        self.assertIsNotNone(header, 'Missing exit-code table header')
+        codes = [int(field) for field in header[1].split(' | ')]
+        self.assertEqual(len(codes), len(set(codes)), 'Duplicate exit-code column')
+        rows = {}
+        for name, meanings in re.findall(r'^\| `(zpdk45_\w+\.py)` \| (.+) \|$', guide, re.M):
+            self.assertNotIn(name, rows)
+            rows[name] = {code: meaning for code, meaning in zip(codes, meanings.split(' | '), strict=True)
+                          if meaning != '—'}
+        return rows
+
+    def assert_source_codes_documented(self, name, source, documented):
+        collected = source_exit_codes(source, name)
+        unexpected = collected - documented.keys()
+        if unexpected:
+            self.fail(f'{name}: undocumented exit codes {sorted(unexpected)}')
+        return collected
+
+    def test_table_matches_all_public_commands(self):
+        rows = self.table_rows()
+        self.assertEqual(list(rows),
+                         sorted(p.name for p in (ROOT/'tools').glob('zpdk45_*.py')))
+        self.assertIn('](exit-codes.md)', (ROOT/'docs/guide/README.md').read_text())
+        for command, (name, documented) in zip(COMMANDS, rows.items(), strict=True):
+            with self.subTest(command=name):
+                source = Path(command.__file__)
+                self.assertEqual(name, source.name)
+                collected = self.assert_source_codes_documented(name, source.read_text(), documented)
+
+                # The static pass misses statuses computed or stored in a variable.
+                # cases_fill covers computed 0 and 1 with passing and residual
+                # density windows. cases_top covers 0, 1 and 2 from LVS.
+                cases = getattr(self, 'cases_' + Path(name).stem.removeprefix('zpdk45_'))
+                seen = set()
+                for meaning, status in cases():
+                    self.assertNotIn(status, seen)
+                    self.assertIn(status, documented, f'Undocumented exit code {status}')
+                    self.assertEqual(documented[status], meaning)
+                    seen.add(status)
+                unverified = documented.keys() - (collected | seen)
+                self.assertEqual(unverified, set(), 'Documented exit codes missing from source and stubs')
+                with self.assertRaises(SystemExit) as help_exit:
+                    command.main(['--help'])
+                self.assertEqual(help_exit.exception.code, 0)
+                try:
+                    status = command.main([])
+                except SystemExit as exc:
+                    status = exc.code
+                self.assertEqual(status, 2)
+
+    def test_source_collects_literal_codes_and_both_conditional_arms(self):
+        source = ('def main(flag):\n'
+                  '    if flag:\n'
+                  '        sys.exit(3 if flag else -4)\n'
+                  '    return 5 if flag else 6 if flag else +7\n'
+                  'raise SystemExit(8 if flag else 9)\n')
+        self.assertEqual(source_exit_codes(source, 'example.py'), {3, -4, 5, 6, 7, 8, 9})
+
+    def test_source_rejects_undocumented_timeout_and_value_error_codes(self):
+        rows = self.table_rows()
+        timeout = '            except subprocess.TimeoutExpired as exc:\n'
+        flow_error = '    except (CLIError,StageFailure,ValueError,OSError) as error:\n'
+        mutations = (
+            (zpdk45_pex, timeout,
+             timeout + '                if exc.timeout is not None:\n                    return 3\n', 3),
+            (zpdk45_flow, flow_error, '    except ValueError:\n        return 1\n' + flow_error, 1),
+        )
+        for command, original, replacement, code in mutations:
+            path = Path(command.__file__)
+            with self.subTest(command=path.name):
+                source = path.read_text()
+                self.assertEqual(source.count(original), 1)
+                changed = source.replace(original, replacement, 1)
+                message = re.escape(f'{path.name}: undocumented exit codes [{code}]')
+                with self.assertRaisesRegex(AssertionError, rf'^{message}$'):
+                    self.assert_source_codes_documented(path.name, changed, rows[path.name])
+
+    def cases_drc(self):
+        def invoke(argv, timeout=300):
+            if '-v' in argv:
+                return CompletedProcess(argv, 0, VERSION, '')
+            self.report.touch()
+
+        with (patch.object(zpdk45_drc, 'invoke', side_effect=invoke),
+              patch.object(zpdk45_drc, 'report_complete'),
+              patch.object(zpdk45_drc, 'report_counts') as counts):
+            counts.return_value = Counter({'PRJ.DENSITY.1': 2}), {'PRJ.DENSITY.1'}
+            yield 'No violations, possibly with density warnings', zpdk45_drc.main(self.native_args)
+            counts.return_value = Counter({'METAL1.1': 1}), set()
+            yield 'Rule violations', zpdk45_drc.main(self.native_args)
+            counts.side_effect = zpdk45_drc.CLIError('Invalid DRC report structure')
+            yield 'Invalid input or tool or report error', zpdk45_drc.main(self.native_args)
+
+    def cases_fill(self):
+        args = self.args + ['--output', str(self.output), '--layers', 'metal1']
+        residual = False
+
+        def produce(argv, **kwargs):
+            job = json.loads(Path(argv[-1]).read_text())
+            Path(job['output']).touch()
+            Path(job['report']).write_text(json.dumps({'layers': [
+                {'after': [{'below_minimum': residual, 'above_maximum': False}], 'fill_shapes': 1}
+            ]}))
+            return CompletedProcess(argv, 0, b'', b'')
+
+        with patch.object(zpdk45_fill.subprocess, 'run', side_effect=produce):
+            yield 'All selected density windows meet the limits', zpdk45_fill.main(args)
+            residual = True
+            yield 'Output written with density windows still outside the limits', zpdk45_fill.main(args)
+            self.assertTrue(self.output.is_file() and self.report.is_file())
+        yield 'Input refused or resource or tool failure', zpdk45_fill.main([*args, 'poly'])
+
+    def cases_flow(self):
+        args = ['--top', 'TOP', '--verilog', 'design.v', '--sdc', 'timing.sdc',
+                '--out', str(self.work/'flow')]
+        with patch.object(zpdk45_flow, 'run') as run:
+            yield 'Flow completed', zpdk45_flow.main(args)
+            run.side_effect = zpdk45_flow.StageFailure('Routing failed')
+            yield 'Invalid input or flow failure', zpdk45_flow.main(args)
+
+    def cases_lvs(self):
+        args = self.native_args + ['--reference', str(self.reference)]
+        result = 'MATCH'
+
+        def invoke(stage, argv, timeout=300):
+            if '-v' in argv:
+                return CompletedProcess(argv, 0, VERSION, '')
+            self.report.write_text('report')
+            tokens = f'ZPDK45_LVS_COMPARE {result}\nZPDK45_LVS_PORTS COMPLETE\nZPDK45_LVS_{result}\n'
+            return CompletedProcess(argv, 0, tokens, '')
+
+        with (patch.object(zpdk45_lvs, 'lvs_invoke', side_effect=invoke),
+              patch.object(zpdk45_lvs, 'prepare_reference')):
+            yield 'Layout matches the reference', zpdk45_lvs.main(args)
+            result = 'MISMATCH'
+            yield 'Comparison found a mismatch', zpdk45_lvs.main(args)
+            result = 'INVALID'
+            yield 'Invalid input or tool error', zpdk45_lvs.main(args)
+
+    def cases_pex(self):
+        args = ['--layout', str(self.layout), '--design', str(ROOT/'examples/analog/design/inv.json'),
+                '--output', str(self.work/'extracted.spice'), '--klayout', str(self.app)]
+
+        def extract(argv, **kwargs):
+            if '-v' in argv:
+                return CompletedProcess(argv, 0, VERSION, '')
+            job = json.loads(Path(argv[-1].removeprefix('request=')).read_text())
+            Path(job['output']).write_text('* extracted\n')
+            return CompletedProcess(argv, 0, '', '')
+
+        with patch.object(zpdk45_pex.subprocess, 'run', side_effect=extract):
+            yield 'Extracted SPICE written', zpdk45_pex.main(args)
+            yield 'Input refused or tool or output error', zpdk45_pex.main([*args, '--section-limit', '0'])
+
+    def cases_top(self):
+        self.reference.write_text('.subckt TOP VDD VSS\n.ends TOP\n')
+        (self.work/'placement.json').write_text('{"placements": []}')
+        args = ['chip.json', '--out', str(self.work)]
+        with (patch.object(zpdk45_top, 'assemble', return_value='TOP'),
+              patch.object(zpdk45_top.zpdk45_lvs, 'main', return_value=0) as lvs):
+            self.assertEqual(zpdk45_top.main(args), 0)
+            args += ['--reference', str(self.reference)]
+            yield 'Assembly completed and any requested LVS passed', zpdk45_top.main(args)
+            lvs.return_value = 1
+            yield 'Requested LVS or supply pad counts did not match', zpdk45_top.main(args)
+            lvs.return_value = 2
+            yield 'Invalid input or assembly or LVS error', zpdk45_top.main(args)

@@ -1,0 +1,98 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Add isolated metal fill to flat rectangular GDS using technology rules.
+
+Exit codes: 0 all selected density windows met, 1 residual density windows
+(recorded in the report), 2 refused input or resource/tool failure. Existing
+shapes are preserved. Output is published only after the bounded run finishes.
+"""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from env.python_requirement import require_python
+require_python()
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+from generators.fill.gds import TIMEOUT_SECONDS, MAX_FILE_BYTES, REFUSALS, layer_selection
+from generators.klayout.generate import load_tech
+from generators.klayout.manifest import executable
+from tools.zpdk45_drc import Parser, CLIError
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(layout, output, report, layers, top=None, keepouts=None):
+    layout, output, report = (Path(p).resolve() for p in (layout, output, report))
+    paths = [layout, output, report] + ([Path(keepouts).resolve()] if keepouts else [])
+    if len(set(paths)) != len(paths):
+        raise CLIError('Input, output, report and keepouts must differ')
+    if not layout.is_file() or layout.stat().st_size > MAX_FILE_BYTES:
+        raise CLIError('Layout is missing or exceeds the supported file size')
+    if output.is_dir() or report.is_dir():
+        raise CLIError('Output and report destinations must be files')
+    if output.suffix.lower() != '.gds':
+        raise CLIError('Output must be a GDS file')
+    layer_selection(layers, load_tech())
+    if keepouts and Path(keepouts).stat().st_size > MAX_FILE_BYTES:
+        raise CLIError('Keepouts exceed the supported file size')
+    blocks = json.loads(Path(keepouts).read_text()) if keepouts else []
+    # Staging beside the output makes the final GDS replacement atomic.
+    with tempfile.TemporaryDirectory(prefix='.zpdk45-fill-', dir=output.parent) as temporary:
+        work = Path(temporary)
+        job = dict(layout=str(layout), output=str(work/'filled.gds'), report=str(work/'report.json'),
+                   layers=layers, top=top, keepouts=blocks)
+        (work/'job.json').write_text(json.dumps(job, allow_nan=False))
+        try:
+            result = subprocess.run([executable('python'), '-m', 'generators.fill.gds', str(work/'job.json')],
+                                    cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS)
+        except (OSError, subprocess.SubprocessError):
+            raise CLIError('Fill exceeded its time limit or the pinned tool could not run') from None
+        if result.returncode:
+            token = result.stderr.strip()
+            token = token.decode('ascii') if token in {t.encode('ascii') for t in REFUSALS} else 'READER_FAILURE'
+            raise CLIError(f'{token}: {REFUSALS[token]}')
+        data = json.loads((work/'report.json').read_text())
+        data['output_gds_sha256'] = hashlib.sha256((work/'filled.gds').read_bytes()).hexdigest()
+        # Stage the report before publishing either result; do not truncate a
+        # previous output when an invalid report destination is supplied.
+        with tempfile.NamedTemporaryFile(dir=report.parent, prefix='.zpdk45-fill-', delete=False) as staged:
+            staged.write((json.dumps(data, indent=2, sort_keys=True, allow_nan=False)+'\n').encode('utf-8'))
+            staged_path = Path(staged.name)
+        try:
+            os.replace(work/'filled.gds', output)
+            try:
+                os.replace(staged_path, report)
+            except OSError:
+                raise CLIError('Report replacement failed; the output GDS was already replaced; rerun to publish a matching pair') from None
+        finally:
+            staged_path.unlink(missing_ok=True)
+    residual = sum(w['below_minimum'] or w['above_maximum'] for l in data['layers'] for w in l['after'])
+    count = sum(l['fill_shapes'] for l in data['layers'])
+    print(f'Fill: {count} shapes, {residual} density windows remain; see report')
+    return int(bool(residual))
+
+
+def main(argv=None):
+    parser = Parser(description=__doc__, prog='zpdk45_fill.py', allow_abbrev=False)
+    parser.add_argument('--layout', required=True)
+    parser.add_argument('--output', required=True)
+    parser.add_argument('--report', required=True)
+    parser.add_argument('--layers', nargs='+', required=True)
+    parser.add_argument('--top')
+    parser.add_argument('--keepouts', help='JSON array of rectangles [x0,y0,x1,y1] in nm')
+    try:
+        args = parser.parse_args(argv)
+        return run(args.layout, args.output, args.report, args.layers, args.top, args.keepouts)
+    except CLIError as error:
+        print(f'Error: {error}', file=sys.stderr)
+    except (OSError, ValueError, KeyError, TypeError):
+        print('Error: invalid fill input, technology or output destination', file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

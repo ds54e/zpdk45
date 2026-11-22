@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Exact technology LEF parse-back and pinned KLayout combined LEF reader."""
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from env.python_requirement import require_python
+require_python()
+
+import importlib.metadata
+import re
+from checks.common import ROOT, main
+from checks.techlef.oracle import check_lef
+from generators.klayout.manifest import validate_manifest, check_python, check_version
+from generators.digital.stdcells.generate import ALL_NAMES
+
+
+def mutations(text):
+    pitch = re.search(r'  PITCH ([^;]+) ;',text)
+    via = re.search(r'VIA VIA1_H\n.*?LAYER via1 ;\s+RECT ([^;]+) ;',text,re.S)
+    assert pitch and via
+    from decimal import Decimal
+    delta = Decimal('0.0025')  # Project fault injection, not an acceptance tolerance.
+    changed_pitch = text[:pitch.start(1)]+str(Decimal(pitch[1])+delta)+text[pitch.end(1):]
+    box = via[1].split();box[2] = str(Decimal(box[2])+delta)
+    changed_cut = text[:via.start(1)]+' '.join(box)+text[via.end(1):]
+    diffusion = re.sub(r'(  ANTENNAAREARATIO (\S+) ;)', r'\1\n  ANTENNADIFFAREARATIO \2 ;',
+                       text, count=1)
+    assert diffusion != text
+    return {'changed-pitch':changed_pitch, 'wrong-cut-size':changed_cut,
+            'unexpected-diffusion-limit':diffusion}
+
+
+def run(out):
+    import klayout.db as db
+    manifest = validate_manifest()
+    check_python(manifest)
+    version = importlib.metadata.version('klayout')
+    check_version(version,manifest['tools']['klayout']['version'])
+    path = ROOT/'build/pdk/libs.tech/lef/zpdk45.tech.lef'
+    text = path.read_text()
+    counts = check_lef(text)
+    controls = 0
+    for name, broken in mutations(text).items():
+        (out/(name+'.lef')).write_text(broken)
+        try:
+            check_lef(broken)
+        except AssertionError:
+            controls += 1
+        else:
+            raise AssertionError(name+' escaped technology oracle')
+    layout = db.Layout()
+    layout.read(str(path))
+    layout.read(str(ROOT/'build/pdk/libs.ref/zpdk45_std/lef/zpdk45_std.lef'))
+    assert {c.name for c in layout.top_cells()} == set(ALL_NAMES)
+    counts.update(cells=len(ALL_NAMES), KLayout_reads=2, controls_detected=controls)
+    return dict(counts=counts,tool_versions={'klayout':version},limits=[
+        'Technology LEF defines per-metal antenna limits. The absence of a diffusion limit exempts connected n-diffusion in OpenROAD. Technology LEF has no cut or cumulative antenna limits, capacitance tables, end-of-line or area rules. The digital smoke check reads technology and cell LEF in OpenROAD and compares layer, via, library-cell and instance counts.'])
+
+
+if __name__=='__main__':
+    raise SystemExit(main('techlef',run))

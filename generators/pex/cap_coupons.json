@@ -1,0 +1,1205 @@
+{
+  "schema_version": 1,
+  "frozen_before_extraction": true,
+  "source_record": "sources/sakurai-spn-20000471-capacitance.json",
+  "source_capture_sha256": "7850e5f03a3be10cb86d3740f7724ca442fe05facf202a7b3482e76fdc5e5b1f",
+  "technology_inputs": [
+    "tech/stack.json",
+    "tech/rules.json"
+  ],
+  "comparison_relative_tolerance": 0.15,
+  "formula_validity": {
+    "single": {
+      "symbol": "C1",
+      "pdf_page": 44,
+      "open_bounds": {
+        "w_over_h": [
+          0.3,
+          30.0
+        ],
+        "t_over_h": [
+          0.3,
+          30.0
+        ]
+      },
+      "relative_accuracy": 0.06
+    },
+    "pair_total": {
+      "symbol": "C2",
+      "pdf_page": 44,
+      "open_bounds": {
+        "w_over_h": [
+          0.3,
+          10.0
+        ],
+        "t_over_h": [
+          0.3,
+          10.0
+        ],
+        "s_over_h": [
+          0.5,
+          10.0
+        ]
+      },
+      "relative_accuracy": 0.1
+    },
+    "pair_mutual": {
+      "symbol": "C12",
+      "pdf_page": 45,
+      "open_bounds": {
+        "w_over_h": [
+          0.3,
+          3.0
+        ],
+        "t_over_h": [
+          0.3,
+          3.0
+        ],
+        "s_over_h": [
+          0.3,
+          3.0
+        ]
+      },
+      "relative_accuracy": 0.15
+    }
+  },
+  "assumptions": [
+    "Infinite ideal ground plane and equal rectangular pair wires",
+    "Homogeneous medium defined by the named dielectric gap; no other layers or end effects modeled",
+    "Pair total is per wire with the other wire and plane grounded"
+  ],
+  "spacing_selection": {
+    "near_pair": "Smallest grid spacing at least METALn.2 and strictly above the pair lower bounds",
+    "wide_pair": "Largest grid spacing at most 3*METALn.2 and strictly below the pair upper bounds",
+    "boundary_policy": "An exact open-boundary grid point is excluded; move one grid step inward"
+  },
+  "component_convention": "Plate = epsilon*W/H. Fringe = C1 - plate. Lateral = C12. Pair total = C2 per wire with the other wire and plane grounded. C2-(plate+fringe+C12) is reported as a diagnostic, with no acceptance threshold; C10 = C2-C12 is not identified with isolated C1.",
+  "coupons": [
+    {
+      "id": "metal1_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal1",
+        "plane": "poly",
+        "dielectric_region": [
+          "poly_dielectric"
+        ],
+        "width_nm": 65.0,
+        "thickness_nm": 130,
+        "height_nm": 85.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 65.0,
+        "minimum_spacing_nm": 65.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.7647058823529411,
+        "t_over_h": 1.5294117647058822
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.6927123759764704e-11,
+        "fringe_F_per_m": 7.064911754496365e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 8.757624130472835e-11,
+        "component_sum_F_per_m": 8.757624130472835e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal1_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal1",
+        "plane": "poly",
+        "dielectric_region": [
+          "poly_dielectric"
+        ],
+        "width_nm": 65.0,
+        "thickness_nm": 130,
+        "height_nm": 85.0,
+        "spacing_nm": 65.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 65.0,
+        "minimum_spacing_nm": 65.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.7647058823529411,
+        "t_over_h": 1.5294117647058822,
+        "s_over_h": 0.7647058823529411
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.6927123759764704e-11,
+        "fringe_F_per_m": 7.064911754496365e-11,
+        "lateral_F_per_m": 6.576080290444967e-11,
+        "total_F_per_m": 1.2611837346399245e-10,
+        "component_sum_F_per_m": 1.53337044209178e-10,
+        "total_minus_components_F_per_m": -2.7218670745185564e-11
+      }
+    },
+    {
+      "id": "metal1_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal1",
+        "plane": "poly",
+        "dielectric_region": [
+          "poly_dielectric"
+        ],
+        "width_nm": 65.0,
+        "thickness_nm": 130,
+        "height_nm": 85.0,
+        "spacing_nm": 195.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 65.0,
+        "minimum_spacing_nm": 65.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.7647058823529411,
+        "t_over_h": 1.5294117647058822,
+        "s_over_h": 2.2941176470588234
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.6927123759764704e-11,
+        "fringe_F_per_m": 7.064911754496365e-11,
+        "lateral_F_per_m": 2.1085097015047157e-11,
+        "total_F_per_m": 9.641911159946009e-11,
+        "component_sum_F_per_m": 1.0866133831977551e-10,
+        "total_minus_components_F_per_m": -1.2242226720315424e-11
+      }
+    },
+    {
+      "id": "metal2_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal2",
+        "plane": "metal1",
+        "dielectric_region": [
+          "ild1"
+        ],
+        "width_nm": 70.0,
+        "thickness_nm": 140,
+        "height_nm": 120.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 70.0,
+        "minimum_spacing_nm": 70.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.5833333333333334,
+        "t_over_h": 1.1666666666666667
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.2912357227000002e-11,
+        "fringe_F_per_m": 6.607390013299765e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 7.898625735999766e-11,
+        "component_sum_F_per_m": 7.898625735999766e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal2_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal2",
+        "plane": "metal1",
+        "dielectric_region": [
+          "ild1"
+        ],
+        "width_nm": 70.0,
+        "thickness_nm": 140,
+        "height_nm": 120.0,
+        "spacing_nm": 70.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 70.0,
+        "minimum_spacing_nm": 70.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.5833333333333334,
+        "t_over_h": 1.1666666666666667,
+        "s_over_h": 0.5833333333333334
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.2912357227000002e-11,
+        "fringe_F_per_m": 6.607390013299765e-11,
+        "lateral_F_per_m": 6.501359655225774e-11,
+        "total_F_per_m": 1.2061751365038115e-10,
+        "component_sum_F_per_m": 1.439998539122554e-10,
+        "total_minus_components_F_per_m": -2.338234026187425e-11
+      }
+    },
+    {
+      "id": "metal2_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal2",
+        "plane": "metal1",
+        "dielectric_region": [
+          "ild1"
+        ],
+        "width_nm": 70.0,
+        "thickness_nm": 140,
+        "height_nm": 120.0,
+        "spacing_nm": 210.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 70.0,
+        "minimum_spacing_nm": 70.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.5833333333333334,
+        "t_over_h": 1.1666666666666667,
+        "s_over_h": 1.75
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.2912357227000002e-11,
+        "fringe_F_per_m": 6.607390013299765e-11,
+        "lateral_F_per_m": 2.258772255029872e-11,
+        "total_F_per_m": 8.85378773394364e-11,
+        "component_sum_F_per_m": 1.0157397991029637e-10,
+        "total_minus_components_F_per_m": -1.3036102570859972e-11
+      }
+    },
+    {
+      "id": "metal3_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal3",
+        "plane": "metal2",
+        "dielectric_region": [
+          "ild2"
+        ],
+        "width_nm": 70.0,
+        "thickness_nm": 140,
+        "height_nm": 120.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 70.0,
+        "minimum_spacing_nm": 70.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.5833333333333334,
+        "t_over_h": 1.1666666666666667
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.2912357227000002e-11,
+        "fringe_F_per_m": 6.607390013299765e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 7.898625735999766e-11,
+        "component_sum_F_per_m": 7.898625735999766e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal3_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal3",
+        "plane": "metal2",
+        "dielectric_region": [
+          "ild2"
+        ],
+        "width_nm": 70.0,
+        "thickness_nm": 140,
+        "height_nm": 120.0,
+        "spacing_nm": 70.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 70.0,
+        "minimum_spacing_nm": 70.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.5833333333333334,
+        "t_over_h": 1.1666666666666667,
+        "s_over_h": 0.5833333333333334
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.2912357227000002e-11,
+        "fringe_F_per_m": 6.607390013299765e-11,
+        "lateral_F_per_m": 6.501359655225774e-11,
+        "total_F_per_m": 1.2061751365038115e-10,
+        "component_sum_F_per_m": 1.439998539122554e-10,
+        "total_minus_components_F_per_m": -2.338234026187425e-11
+      }
+    },
+    {
+      "id": "metal3_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal3",
+        "plane": "metal2",
+        "dielectric_region": [
+          "ild2"
+        ],
+        "width_nm": 70.0,
+        "thickness_nm": 140,
+        "height_nm": 120.0,
+        "spacing_nm": 210.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 70.0,
+        "minimum_spacing_nm": 70.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.5833333333333334,
+        "t_over_h": 1.1666666666666667,
+        "s_over_h": 1.75
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.2912357227000002e-11,
+        "fringe_F_per_m": 6.607390013299765e-11,
+        "lateral_F_per_m": 2.258772255029872e-11,
+        "total_F_per_m": 8.85378773394364e-11,
+        "component_sum_F_per_m": 1.0157397991029637e-10,
+        "total_minus_components_F_per_m": -1.3036102570859972e-11
+      }
+    },
+    {
+      "id": "metal4_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal4",
+        "plane": "metal3",
+        "dielectric_region": [
+          "ild3"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 120.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 1.1666666666666667,
+        "t_over_h": 2.3333333333333335
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 2.5824714454000003e-11,
+        "fringe_F_per_m": 7.86799109905587e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 1.0450462544455871e-10,
+        "component_sum_F_per_m": 1.0450462544455871e-10,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal4_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal4",
+        "plane": "metal3",
+        "dielectric_region": [
+          "ild3"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 120.0,
+        "spacing_nm": 140.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 1.1666666666666667,
+        "t_over_h": 2.3333333333333335,
+        "s_over_h": 1.1666666666666667
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 2.5824714454000003e-11,
+        "fringe_F_per_m": 7.86799109905587e-11,
+        "lateral_F_per_m": 6.493193951491766e-11,
+        "total_F_per_m": 1.384822750967675e-10,
+        "component_sum_F_per_m": 1.6943656495947636e-10,
+        "total_minus_components_F_per_m": -3.095428986270887e-11
+      }
+    },
+    {
+      "id": "metal4_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal4",
+        "plane": "metal3",
+        "dielectric_region": [
+          "ild3"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 120.0,
+        "spacing_nm": 357.5,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 1.1666666666666667,
+        "t_over_h": 2.3333333333333335,
+        "s_over_h": 2.9791666666666665
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 2.5824714454000003e-11,
+        "fringe_F_per_m": 7.86799109905587e-11,
+        "lateral_F_per_m": 2.2794994422029226e-11,
+        "total_F_per_m": 1.141788240724302e-10,
+        "component_sum_F_per_m": 1.2729961986658795e-10,
+        "total_minus_components_F_per_m": -1.3120795794157742e-11
+      }
+    },
+    {
+      "id": "metal5_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal5",
+        "plane": "metal4",
+        "dielectric_region": [
+          "ild4"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 290.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4827586206896552,
+        "t_over_h": 0.9655172413793104
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0686088739586208e-11,
+        "fringe_F_per_m": 6.310126805589212e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 7.378735679547833e-11,
+        "component_sum_F_per_m": 7.378735679547833e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal5_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal5",
+        "plane": "metal4",
+        "dielectric_region": [
+          "ild4"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 290.0,
+        "spacing_nm": 147.5,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4827586206896552,
+        "t_over_h": 0.9655172413793104,
+        "s_over_h": 0.5086206896551724
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0686088739586208e-11,
+        "fringe_F_per_m": 6.310126805589212e-11,
+        "lateral_F_per_m": 6.146736285136466e-11,
+        "total_F_per_m": 1.1466590328827552e-10,
+        "component_sum_F_per_m": 1.3525471964684298e-10,
+        "total_minus_components_F_per_m": -2.058881635856746e-11
+      }
+    },
+    {
+      "id": "metal5_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal5",
+        "plane": "metal4",
+        "dielectric_region": [
+          "ild4"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 290.0,
+        "spacing_nm": 420.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4827586206896552,
+        "t_over_h": 0.9655172413793104,
+        "s_over_h": 1.4482758620689655
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0686088739586208e-11,
+        "fringe_F_per_m": 6.310126805589212e-11,
+        "lateral_F_per_m": 2.3598967914711136e-11,
+        "total_F_per_m": 8.384561322229641e-11,
+        "component_sum_F_per_m": 9.738632471018946e-11,
+        "total_minus_components_F_per_m": -1.3540711487893048e-11
+      }
+    },
+    {
+      "id": "metal6_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal6",
+        "plane": "metal5",
+        "dielectric_region": [
+          "ild5"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 290.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4827586206896552,
+        "t_over_h": 0.9655172413793104
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0686088739586208e-11,
+        "fringe_F_per_m": 6.310126805589212e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 7.378735679547833e-11,
+        "component_sum_F_per_m": 7.378735679547833e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal6_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal6",
+        "plane": "metal5",
+        "dielectric_region": [
+          "ild5"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 290.0,
+        "spacing_nm": 147.5,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4827586206896552,
+        "t_over_h": 0.9655172413793104,
+        "s_over_h": 0.5086206896551724
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0686088739586208e-11,
+        "fringe_F_per_m": 6.310126805589212e-11,
+        "lateral_F_per_m": 6.146736285136466e-11,
+        "total_F_per_m": 1.1466590328827552e-10,
+        "component_sum_F_per_m": 1.3525471964684298e-10,
+        "total_minus_components_F_per_m": -2.058881635856746e-11
+      }
+    },
+    {
+      "id": "metal6_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal6",
+        "plane": "metal5",
+        "dielectric_region": [
+          "ild5"
+        ],
+        "width_nm": 140.0,
+        "thickness_nm": 280,
+        "height_nm": 290.0,
+        "spacing_nm": 420.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 140.0,
+        "minimum_spacing_nm": 140.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4827586206896552,
+        "t_over_h": 0.9655172413793104,
+        "s_over_h": 1.4482758620689655
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0686088739586208e-11,
+        "fringe_F_per_m": 6.310126805589212e-11,
+        "lateral_F_per_m": 2.3598967914711136e-11,
+        "total_F_per_m": 8.384561322229641e-11,
+        "component_sum_F_per_m": 9.738632471018946e-11,
+        "total_minus_components_F_per_m": -1.3540711487893048e-11
+      }
+    },
+    {
+      "id": "metal7_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal7",
+        "plane": "metal6",
+        "dielectric_region": [
+          "ild6"
+        ],
+        "width_nm": 400.0,
+        "thickness_nm": 800,
+        "height_nm": 290.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 400.0,
+        "minimum_spacing_nm": 400.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 1.3793103448275863,
+        "t_over_h": 2.7586206896551726
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 3.0531682113103454e-11,
+        "fringe_F_per_m": 8.221883428202982e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 1.1275051639513327e-10,
+        "component_sum_F_per_m": 1.1275051639513327e-10,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal7_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal7",
+        "plane": "metal6",
+        "dielectric_region": [
+          "ild6"
+        ],
+        "width_nm": 400.0,
+        "thickness_nm": 800,
+        "height_nm": 290.0,
+        "spacing_nm": 400.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 400.0,
+        "minimum_spacing_nm": 400.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 1.3793103448275863,
+        "t_over_h": 2.7586206896551726,
+        "s_over_h": 1.3793103448275863
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 3.0531682113103454e-11,
+        "fringe_F_per_m": 8.221883428202982e-11,
+        "lateral_F_per_m": 6.400352860088917e-11,
+        "total_F_per_m": 1.450234433392815e-10,
+        "component_sum_F_per_m": 1.7675404499602244e-10,
+        "total_minus_components_F_per_m": -3.1730601656740934e-11
+      }
+    },
+    {
+      "id": "metal7_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal7",
+        "plane": "metal6",
+        "dielectric_region": [
+          "ild6"
+        ],
+        "width_nm": 400.0,
+        "thickness_nm": 800,
+        "height_nm": 290.0,
+        "spacing_nm": 867.5,
+        "eps_r": 2.5,
+        "minimum_width_nm": 400.0,
+        "minimum_spacing_nm": 400.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 1.3793103448275863,
+        "t_over_h": 2.7586206896551726,
+        "s_over_h": 2.9913793103448274
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 3.0531682113103454e-11,
+        "fringe_F_per_m": 8.221883428202982e-11,
+        "lateral_F_per_m": 2.6568941902609575e-11,
+        "total_F_per_m": 1.2418766161330415e-10,
+        "component_sum_F_per_m": 1.3931945829774283e-10,
+        "total_minus_components_F_per_m": -1.5131796684438688e-11
+      }
+    },
+    {
+      "id": "metal8_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal8",
+        "plane": "metal7",
+        "dielectric_region": [
+          "ild7"
+        ],
+        "width_nm": 400.0,
+        "thickness_nm": 800,
+        "height_nm": 820.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 400.0,
+        "minimum_spacing_nm": 400.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4878048780487805,
+        "t_over_h": 0.975609756097561
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0797790015609756e-11,
+        "fringe_F_per_m": 6.326015699456981e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 7.405794701017957e-11,
+        "component_sum_F_per_m": 7.405794701017957e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal8_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal8",
+        "plane": "metal7",
+        "dielectric_region": [
+          "ild7"
+        ],
+        "width_nm": 400.0,
+        "thickness_nm": 800,
+        "height_nm": 820.0,
+        "spacing_nm": 412.5,
+        "eps_r": 2.5,
+        "minimum_width_nm": 400.0,
+        "minimum_spacing_nm": 400.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4878048780487805,
+        "t_over_h": 0.975609756097561,
+        "s_over_h": 0.5030487804878049
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0797790015609756e-11,
+        "fringe_F_per_m": 6.326015699456981e-11,
+        "lateral_F_per_m": 6.252082960435991e-11,
+        "total_F_per_m": 1.1600944879109217e-10,
+        "component_sum_F_per_m": 1.3657877661453946e-10,
+        "total_minus_components_F_per_m": -2.0569327823447293e-11
+      }
+    },
+    {
+      "id": "metal8_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal8",
+        "plane": "metal7",
+        "dielectric_region": [
+          "ild7"
+        ],
+        "width_nm": 400.0,
+        "thickness_nm": 800,
+        "height_nm": 820.0,
+        "spacing_nm": 1200.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 400.0,
+        "minimum_spacing_nm": 400.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4878048780487805,
+        "t_over_h": 0.975609756097561,
+        "s_over_h": 1.4634146341463414
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 1.0797790015609756e-11,
+        "fringe_F_per_m": 6.326015699456981e-11,
+        "lateral_F_per_m": 2.354472530587004e-11,
+        "total_F_per_m": 8.408821968348193e-11,
+        "component_sum_F_per_m": 9.76026723160496e-11,
+        "total_minus_components_F_per_m": -1.351445263256767e-11
+      }
+    },
+    {
+      "id": "metal9_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal9",
+        "plane": "metal8",
+        "dielectric_region": [
+          "ild8"
+        ],
+        "width_nm": 800.0,
+        "thickness_nm": 2000,
+        "height_nm": 820.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 800.0,
+        "minimum_spacing_nm": 800.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.975609756097561,
+        "t_over_h": 2.4390243902439024
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 2.1595580031219512e-11,
+        "fringe_F_per_m": 7.87848637536532e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 1.003804437848727e-10,
+        "component_sum_F_per_m": 1.003804437848727e-10,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal9_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal9",
+        "plane": "metal8",
+        "dielectric_region": [
+          "ild8"
+        ],
+        "width_nm": 800.0,
+        "thickness_nm": 2000,
+        "height_nm": 820.0,
+        "spacing_nm": 800.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 800.0,
+        "minimum_spacing_nm": 800.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.975609756097561,
+        "t_over_h": 2.4390243902439024,
+        "s_over_h": 0.975609756097561
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 2.1595580031219512e-11,
+        "fringe_F_per_m": 7.87848637536532e-11,
+        "lateral_F_per_m": 7.969085606063481e-11,
+        "total_F_per_m": 1.4541626803630306e-10,
+        "component_sum_F_per_m": 1.800712998455075e-10,
+        "total_minus_components_F_per_m": -3.465503180920445e-11
+      }
+    },
+    {
+      "id": "metal9_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal9",
+        "plane": "metal8",
+        "dielectric_region": [
+          "ild8"
+        ],
+        "width_nm": 800.0,
+        "thickness_nm": 2000,
+        "height_nm": 820.0,
+        "spacing_nm": 2400.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 800.0,
+        "minimum_spacing_nm": 800.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.975609756097561,
+        "t_over_h": 2.4390243902439024,
+        "s_over_h": 2.926829268292683
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 2.1595580031219512e-11,
+        "fringe_F_per_m": 7.87848637536532e-11,
+        "lateral_F_per_m": 2.3970632603522325e-11,
+        "total_F_per_m": 1.1071318694568429e-10,
+        "component_sum_F_per_m": 1.2435107638839502e-10,
+        "total_minus_components_F_per_m": -1.3637889442710728e-11
+      }
+    },
+    {
+      "id": "metal10_isolated",
+      "kind": "isolated",
+      "geometry": {
+        "layer": "metal10",
+        "plane": "metal9",
+        "dielectric_region": [
+          "ild9"
+        ],
+        "width_nm": 800.0,
+        "thickness_nm": 2000,
+        "height_nm": 2000.0,
+        "spacing_nm": null,
+        "eps_r": 2.5,
+        "minimum_width_nm": 800.0,
+        "minimum_spacing_nm": 800.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4,
+        "t_over_h": 1.0
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single"
+      ],
+      "expected": {
+        "plate_F_per_m": 8.8541878128e-12,
+        "fringe_F_per_m": 6.330744286152e-11,
+        "lateral_F_per_m": 0.0,
+        "total_F_per_m": 7.216163067432e-11,
+        "component_sum_F_per_m": 7.216163067432e-11,
+        "total_minus_components_F_per_m": 0.0
+      }
+    },
+    {
+      "id": "metal10_near_pair",
+      "kind": "near_pair",
+      "geometry": {
+        "layer": "metal10",
+        "plane": "metal9",
+        "dielectric_region": [
+          "ild9"
+        ],
+        "width_nm": 800.0,
+        "thickness_nm": 2000,
+        "height_nm": 2000.0,
+        "spacing_nm": 1002.5,
+        "eps_r": 2.5,
+        "minimum_width_nm": 800.0,
+        "minimum_spacing_nm": 800.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4,
+        "t_over_h": 1.0,
+        "s_over_h": 0.50125
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 8.8541878128e-12,
+        "fringe_F_per_m": 6.330744286152e-11,
+        "lateral_F_per_m": 6.26629400216949e-11,
+        "total_F_per_m": 1.1527710439348139e-10,
+        "component_sum_F_per_m": 1.3482457069601491e-10,
+        "total_minus_components_F_per_m": -1.9547466302533526e-11
+      }
+    },
+    {
+      "id": "metal10_wide_pair",
+      "kind": "wide_pair",
+      "geometry": {
+        "layer": "metal10",
+        "plane": "metal9",
+        "dielectric_region": [
+          "ild9"
+        ],
+        "width_nm": 800.0,
+        "thickness_nm": 2000,
+        "height_nm": 2000.0,
+        "spacing_nm": 2400.0,
+        "eps_r": 2.5,
+        "minimum_width_nm": 800.0,
+        "minimum_spacing_nm": 800.0,
+        "grid_nm": 2.5
+      },
+      "ratios": {
+        "w_over_h": 0.4,
+        "t_over_h": 1.0,
+        "s_over_h": 1.2
+      },
+      "unit": "F/m",
+      "formula_ids": [
+        "single",
+        "pair_total",
+        "pair_mutual"
+      ],
+      "expected": {
+        "plate_F_per_m": 8.8541878128e-12,
+        "fringe_F_per_m": 6.330744286152e-11,
+        "lateral_F_per_m": 2.894032124109633e-11,
+        "total_F_per_m": 8.554616202178682e-11,
+        "component_sum_F_per_m": 1.0110195191541633e-10,
+        "total_minus_components_F_per_m": -1.5555789893629506e-11
+      }
+    }
+  ],
+  "gaps": [
+    {
+      "id": "metal1_to_substrate",
+      "status": "NOT_EVALUABLE",
+      "expected": null,
+      "missing": {
+        "name": "sti_field_oxide",
+        "quantities": "depth, eps_r",
+        "value": null,
+        "provenance": {
+          "class": "MISSING",
+          "reason": "No allowed source; needed for poly/metal1-to-substrate capacitance in PEX. PROJECT_VALUE when parasitic extraction needs it (docs/decisions.md)."
+        }
+      }
+    }
+  ]
+}

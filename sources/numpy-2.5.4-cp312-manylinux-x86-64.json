@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "numpy-2.5.4-cp312-manylinux-x86-64",
+  "status": "ADMITTED",
+  "admitted": "2026-10-31",
+  "decision": "Install the hash-pinned wheel in the external tool environment; no NumPy file is redistributed.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "retrieved_utc": "2026-10-31",
+  "bytes": 16727283,
+  "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (PyPI license expression)",
+  "attribution": "NumPy Developers, https://numpy.org",
+  "redistributed": false,
+  "sha256": "fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a",
+  "metadata_url": "https://pypi.org/pypi/numpy/2.5.4/json",
+  "bundled_library_notice": "numpy-2.5.4.dist-info/licenses/LICENSE.txt in the pinned wheel",
+  "bundled_libraries": {
+    "OpenBLAS": {
+      "license": "BSD-3-Clause",
+      "wheel_path": "numpy.libs/libscipy_openblas64_-f48b354e.so"
+    },
+    "LAPACK": {
+      "license": "BSD-3-Clause-Open-MPI",
+      "wheel_path": "numpy.libs/libscipy_openblas64_-f48b354e.so"
+    },
+    "GCC runtime library": {
+      "license": "GPL-3.0-or-later WITH GCC-exception-3.1",
+      "wheel_path": "numpy.libs/libgfortran-83c28eba-468e71e5.so.5.0.0"
+    },
+    "libquadmath": {
+      "license": "LGPL-2.1-or-later",
+      "wheel_path": "numpy.libs/libquadmath-2284e583-a9307bba.so.0.0.0"
+    }
+  },
+  "provides": [
+    "NumPy 2.5.4 wheel for numerical arrays in the fit driver, imported by the external Python 3.12 command."
+  ]
+}

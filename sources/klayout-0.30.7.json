@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "id": "klayout-0.30.7",
+  "status": "ADMITTED",
+  "admitted": "2026-11-01",
+  "decision": "Use the hash-pinned wheel and signed application RPM as external tools; preserve their distinct package licence declarations.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://files.pythonhosted.org/packages/9b/79/b8d31d1ee81b5696c5f228cf07cb0c4fc12def20f2444bb624e94b2ce339/klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "retrieved_utc": "2026-11-01",
+  "bytes": 26978364,
+  "license": "GPL-3.0-or-later",
+  "attribution": "KLayout by Matthias Koefferlein and contributors, https://www.klayout.org",
+  "redistributed": false,
+  "filename": "klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+  "sha256": "bfb448b999bc4eb8b9b7b756c6bc796df637c454244725850b39a1f093e4e603",
+  "metadata_url": "https://pypi.org/pypi/klayout/0.30.7/json",
+  "wheel_license_evidence": {
+    "declaration": "GPL-3.0-or-later for KLayout per klayout-0.30.7.dist-info/METADATA.",
+    "text_path": "klayout-0.30.7.dist-info/licenses/LICENSE",
+    "text_version": "GNU General Public License version 3",
+    "text_sha256": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+  },
+  "bundled_library_evidence": "The files below were listed in klayout.libs/ in the hash-pinned wheel. Names identify payload files. The wheel's licence directory contains one KLayout GPL text. No separate notice for these exact bundled builds was found there, so their grants are unknown.",
+  "bundled_libraries": {
+    "Brotli": {
+      "files": ["libbrotlicommon-6ce2a53c.so.1.0.6", "libbrotlidec-811d1be3.so.1.0.6"],
+      "license": "Unknown"
+    },
+    "libcom_err": {
+      "files": ["libcom_err-730ca923.so.2.1"],
+      "license": "Unknown"
+    },
+    "libcrypt": {
+      "files": ["libcrypt-52aca757.so.1.1.0"],
+      "license": "Unknown"
+    },
+    "OpenSSL": {
+      "files": ["libcrypto-bdaed0ea.so.1.1.1k", "libssl-60250281.so.1.1.1k"],
+      "license": "Unknown"
+    },
+    "curl": {
+      "files": ["libcurl-6e95f3bd.so.4.5.0"],
+      "license": "Unknown"
+    },
+    "Kerberos": {
+      "files": ["libgssapi_krb5-323bbd21.so.2.2", "libk5crypto-9a74ff38.so.3.1", "libkrb5-a55300e8.so.3.3", "libkrb5support-e6594cfc.so.0.1"],
+      "license": "Unknown"
+    },
+    "libidn2": {
+      "files": ["libidn2-2f4a5893.so.0.3.6"],
+      "license": "Unknown"
+    },
+    "keyutils": {
+      "files": ["libkeyutils-2777d33d.so.1.6"],
+      "license": "Unknown"
+    },
+    "LDAP": {
+      "files": ["liblber-2-d20824ef.4.so.2.10.9", "libldap-2-cea2a960.4.so.2.10.9"],
+      "license": "Unknown"
+    },
+    "nghttp2": {
+      "files": ["libnghttp2-39367a22.so.14.17.0"],
+      "license": "Unknown"
+    },
+    "PCRE2": {
+      "files": ["libpcre2-8-516f4c9d.so.0.7.1"],
+      "license": "Unknown"
+    },
+    "libpng": {
+      "files": ["libpng16-2bf8e833.so.16.34.0"],
+      "license": "Unknown"
+    },
+    "libpsl": {
+      "files": ["libpsl-99becdd3.so.5.3.1"],
+      "license": "Unknown"
+    },
+    "libsasl2": {
+      "files": ["libsasl2-7de4d792.so.3.0.0"],
+      "license": "Unknown"
+    },
+    "libselinux": {
+      "files": ["libselinux-d0805dcb.so.1"],
+      "license": "Unknown"
+    },
+    "libssh": {
+      "files": ["libssh-9f6d898c.so.4.8.7"],
+      "license": "Unknown"
+    },
+    "libunistring": {
+      "files": ["libunistring-05abdd40.so.2.1.0"],
+      "license": "Unknown"
+    }
+  },
+  "application": {
+    "version": "0.30.7",
+    "package": "klayout-0.30.7-0.x86_64",
+    "filename": "klayout-0.30.7-0.x86_64.rpm",
+    "url": "https://www.klayout.org/downloads/RockyLinux_9/klayout-0.30.7-0.x86_64.rpm",
+    "bytes": 45364407,
+    "sha256": "af73eb7947237d424ee7cabb258f36b754f54324866300ed8e74e744a9ab7975",
+    "license": "GPL-2.0+",
+    "retrieved_utc": "2026-11-01",
+    "rpm_metadata": {
+      "name": "klayout",
+      "version": "0.30.7",
+      "release": "0",
+      "architecture": "x86_64",
+      "license": "GPL-2.0+"
+    },
+    "payload_license_evidence": {
+      "path": "usr/share/doc/klayout/LICENSE",
+      "text_version": "GNU General Public License version 3",
+      "sha256": "589ed823e9a84c56feb95ac58e7cf384626b9cbf4fda2a907bc36e103de1bad2"
+    },
+    "license_note": "The RPM header declares GPL-2.0+ (GPL-2.0-or-later). The payload contains the GPLv3 text. The governing application grant and version option remain unconfirmed.",
+    "signing_key": {
+      "url": "https://www.klayout.org/downloads/gpg-public-expires-2028-03-03.key",
+      "sha256": "fbaeec74374cb716f65076e922837e9e4eb2ee93883eff445b68076a738c24fc",
+      "fingerprint": "8F79AA16EE82694DC1E80881370F7BE31774357B",
+      "signer": "Matthias Koefferlein",
+      "valid_until_utc": "2028-03-02T17:22:03Z",
+      "license": "Unknown. No separate redistribution grant has been verified.",
+      "use": "Local verification of the pinned application RPM signature."
+    }
+  },
+  "layer_map_format_reference": {
+    "url": "https://github.com/KLayout/klayout/blob/6dd3e6b10ffc01df4e071e0b4300a545b77fa152/src/db/db/dbStreamLayers.cc",
+    "commit": "6dd3e6b10ffc01df4e071e0b4300a545b77fa152",
+    "path": "src/db/db/dbStreamLayers.cc",
+    "sha256": "9c8302c7e0dea00a1ce12341f982845da027333239c0fb6bcd5bd772beecf7ec",
+    "license": "Unknown. The predecessor's record pins the capture without recording a file grant.",
+    "use": "generators/klayout/generate.py uses the LayerMap serialization format (quoted mapping expressions keyed by logical index) for the generated .lyt reader options. Format facts only."
+  },
+  "provides": [
+    "KLayout 0.30.7 application command and Python wheel for layout, DRC and LVS; Python APIs run in the tool environment’s Python."
+  ]
+}

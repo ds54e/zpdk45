@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "name": "via_stack",
+  "description": "A connected cut array on each intervening dielectric, with rectangular conductor landings.",
+  "terminals": [
+    {"name": "A", "role": "lower landing, equipotential with B", "layer_parameter": "bottom"},
+    {"name": "B", "role": "upper landing, equipotential with A", "layer_parameter": "top", "layer_prefix": "metal"}
+  ],
+  "parameters": {
+    "bottom": {"type": "enum", "unit": null, "values": ["active", "poly", "metal1"]},
+    "top": {"type": "integer", "unit": "metal_index", "min": 1, "max": 10, "grid": 1},
+    "rows": {"type": "integer", "unit": "count", "min": 1, "max": 8, "grid": 1},
+    "columns": {"type": "integer", "unit": "count", "min": 1, "max": 8, "grid": 1}
+  },
+  "layers": ["active", "poly", "contact", "metal1", "metal2", "metal3", "metal4", "metal5", "metal6", "metal7", "metal8", "metal9", "metal10", "via1", "via2", "via3", "via4", "via5", "via6", "via7", "via8", "via9"],
+  "connections": {"active": [1], "poly": [1], "metal1": [2, 3, 4, 5, 6, 7, 8, 9, 10]},
+  "range_policy": "Project implementation range: one to eight cut rows and columns per level. Bottom active/poly connect only to metal1; bottom metal1 connects through the stack to metal2 through metal10. Active is a landing primitive requiring caller-supplied well and implant context."
+}

@@ -1,0 +1,436 @@
+{
+  "best_evaluation": 393,
+  "cap": 400,
+  "cause": "400 total evaluations including Jacobian",
+  "control": false,
+  "evaluations": 400,
+  "final_loss": 6.037263113929183,
+  "initial_measurement_failure": false,
+  "parameters": {
+    "af": 1.5825578856008553,
+    "aigc": 0.007088974986487526,
+    "bigc": 0.0010329159243575052,
+    "cdsc": 0.00481746598369331,
+    "cgdo": 8.624885290926101e-12,
+    "cgso": 1.6658707879226943e-11,
+    "cigc": 0.0334644629667874,
+    "cjd": 0.00110003448953216,
+    "cjs": 0.0009425860360126789,
+    "cjswd": 7.998860373073053e-11,
+    "cjswgd": 1.9991190358359642e-10,
+    "cjswgs": 1.4419372678582666e-10,
+    "cjsws": 4.1535522993862184e-11,
+    "dvt0": 4.255234115777342,
+    "dvt1": 0.5751661260227635,
+    "dvt2": -0.10375241182321604,
+    "ef": 0.9638981976073722,
+    "epsrox": 3.9,
+    "eta0": 0.10465922583296638,
+    "etab": -0.20071809756269615,
+    "fnoimod": 0,
+    "igbmod": 1,
+    "igcmod": 1,
+    "k1": 0.10077991024278443,
+    "k2": -0.04116119715044719,
+    "kf": 9.107155356205476e-25,
+    "kt1": -0.23305965242954285,
+    "kt1l": 2.231644988889931e-09,
+    "kt2": 0.014652528956663358,
+    "lint": 3.0010053154539725e-09,
+    "moin": 11.607276819795157,
+    "ndep": 1.540323686792457e+18,
+    "nfactor": 1.852824848067807,
+    "ngate": 5.313100719931208e+19,
+    "pclm": 0.12694229758003892,
+    "pdiblc1": 0.2634075858430789,
+    "pdiblc2": 0.0055980939394750535,
+    "pigcd": 1.0303422527415498,
+    "prwg": 1.0713396623835199,
+    "rdsw": 193.65858872730632,
+    "toxe": 2.0423082020986035e-09,
+    "toxm": 2.0423082020986035e-09,
+    "toxp": 1.5e-09,
+    "u0": 0.02050768991905532,
+    "ua": 1.943987279237069e-09,
+    "ub": 2.07598859112268e-18,
+    "uc": 8.446238328504357e-11,
+    "ute": -1.4330110165748602,
+    "voff": -0.1611148209800166,
+    "vsat": 66357.77338155497,
+    "vth0": -0.36863759820528186,
+    "xj": 5.1882620044008967e-08
+  },
+  "peak_native_child_rss_kib": 130504,
+  "peak_self_rss_kib": 130504,
+  "polarity": "p",
+  "sampled_peak_tree_rss_kib": 240916,
+  "seed": 451222,
+  "start": "S2",
+  "start_reasons": {
+    "af": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.0650163951938426; clipped [0.02,0.98] from S0",
+    "aigc": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.0917826898126418; clipped [0.02,0.98] from S0",
+    "bigc": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.008500154211199679; clipped [0.02,0.98] from S0",
+    "cdsc": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.04696115954451113; clipped [0.02,0.98] from S0",
+    "cgdo": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.1734835159663738; clipped [0.02,0.98] from S0",
+    "cgso": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.03189933857800335; clipped [0.02,0.98] from S0",
+    "cigc": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.039427508304015486; clipped [0.02,0.98] from S0",
+    "cjd": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.021802082940655804; clipped [0.02,0.98] from S0",
+    "cjs": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.03947785034038263; clipped [0.02,0.98] from S0",
+    "cjswd": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.022772449214670636; clipped [0.02,0.98] from S0",
+    "cjswgd": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.031969548293627366; clipped [0.02,0.98] from S0",
+    "cjswgs": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.047361209683355485; clipped [0.02,0.98] from S0",
+    "cjsws": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.10547368191829343; clipped [0.02,0.98] from S0",
+    "dvt0": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.06977099074650465; clipped [0.02,0.98] from S0",
+    "dvt1": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.09429086797978957; clipped [0.02,0.98] from S0",
+    "dvt2": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.119587353038691; clipped [0.02,0.98] from S0",
+    "ef": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.017374689611182232; clipped [0.02,0.98] from S0",
+    "epsrox": "G-03 exact 3.9",
+    "eta0": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.18712361327855714; clipped [0.02,0.98] from S0",
+    "etab": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.13071809756268546; clipped [0.02,0.98] from S0",
+    "fnoimod": "U2 section 2.8.5: choose current-power flicker form",
+    "igbmod": "U2 section 3.3: gate-to-body tunnelling enabled",
+    "igcmod": "U2 section 3.3: gate-to-channel tunnelling enabled",
+    "k1": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.0940451225565836; clipped [0.02,0.98] from S0",
+    "k2": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.20971581845056161; clipped [0.02,0.98] from S0",
+    "kf": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.07138455864536283; clipped [0.02,0.98] from S0",
+    "kt1": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.045620598623708125; clipped [0.02,0.98] from S0",
+    "kt1l": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.10447365075386361; clipped [0.02,0.98] from S0",
+    "kt2": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.03673735521667631; clipped [0.02,0.98] from S0",
+    "lint": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.06228755891859; clipped [0.02,0.98] from S0",
+    "moin": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.07339747168977127; clipped [0.02,0.98] from S0",
+    "ndep": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.191993690692246; clipped [0.02,0.98] from S0",
+    "nfactor": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.17293699902732218; clipped [0.02,0.98] from S0",
+    "ngate": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.02534758262953406; clipped [0.02,0.98] from S0",
+    "pclm": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.10835854406414945; clipped [0.02,0.98] from S0",
+    "pdiblc1": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.02120376645127403; clipped [0.02,0.98] from S0",
+    "pdiblc2": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.07708904074290851; clipped [0.02,0.98] from S0",
+    "pigcd": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.006820945024617476; clipped [0.02,0.98] from S0",
+    "prwg": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.01756080221673592; clipped [0.02,0.98] from S0",
+    "rdsw": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.13276357699112523; clipped [0.02,0.98] from S0",
+    "toxe": "Runtime TOXE default projected to frozen [1.5,2.25] nm interval; appended S2 Gaussian normalized draw sigma=0.10, same seed; clipped [0.02,0.98]",
+    "toxm": "R1 relation TOXM = TOXE",
+    "toxp": "G-01 exact physical oxide",
+    "u0": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.0023768361678201603; clipped [0.02,0.98] from S0",
+    "ua": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.005271832296945498; clipped [0.02,0.98] from S0",
+    "ub": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.015983693416263507; clipped [0.02,0.98] from S0",
+    "uc": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.06548119164252746; clipped [0.02,0.98] from S0",
+    "ute": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.02582438790399022; clipped [0.02,0.98] from S0",
+    "voff": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.02734666032626635; clipped [0.02,0.98] from S0",
+    "vsat": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.1711980924274567; clipped [0.02,0.98] from S0",
+    "vth0": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=-0.0774264046042687; clipped [0.02,0.98] from S0",
+    "xj": "S2 single Gaussian normalized perturbation sigma=0.10, seed=451222, delta=0.05111095507528249; clipped [0.02,0.98] from S0"
+  },
+  "start_vector": {
+    "af": 0.8244557329766249,
+    "aigc": 0.00642185796808621,
+    "bigc": 0.0007298632009669298,
+    "cdsc": 0.0002,
+    "cgdo": 2.939184210038837e-10,
+    "cgso": 1.2192572816913936e-10,
+    "cigc": 0.0369696325451841,
+    "cjd": 0.0011979364239961153,
+    "cjs": 0.0009425860360126729,
+    "cjswd": 6.944289688969533e-11,
+    "cjswgd": 1.6036934329186202e-10,
+    "cjswgs": 1.441937267858287e-10,
+    "cjsws": 4.153552299386248e-11,
+    "dvt0": 2.897709907465047,
+    "dvt1": 0.8119296952595709,
+    "dvt2": -0.10375241182321457,
+    "ef": 1.0173746896111822,
+    "epsrox": 3.9,
+    "eta0": 0.26712361327855716,
+    "etab": -0.20071809756268544,
+    "fnoimod": 0,
+    "igbmod": 1,
+    "igcmod": 1,
+    "k1": 0.11014658176326185,
+    "k2": -0.12582949107033697,
+    "kf": 1.9054607179632289e-32,
+    "kt1": -0.08723532128676964,
+    "kt1l": 2.0894730150772714e-08,
+    "kt2": 0.014652528956664732,
+    "lint": 4.24830047134872e-09,
+    "moin": 13.532050566204575,
+    "ndep": 3.032597606028126e+17,
+    "nfactor": 0.394,
+    "ngate": 9.055975052153486e+19,
+    "pclm": 0.21749814479914703,
+    "pdiblc1": 0.4324075329025481,
+    "pdiblc2": 0.01630890407429085,
+    "pigcd": 1.031910163778101,
+    "prwg": 0.9631223153448546,
+    "rdsw": 332.76357699112526,
+    "toxe": 2.1571099507583085e-09,
+    "toxm": 2.1571099507583085e-09,
+    "toxp": 1.5e-09,
+    "u0": 0.02525786991018327,
+    "ua": 9.472816770305452e-10,
+    "ub": 2.598369341626351e-19,
+    "uc": 8.446238328505494e-11,
+    "ute": -1.5748907249215716,
+    "voff": -0.09640799619575985,
+    "vsat": 66304.15260580345,
+    "vth0": -0.610959634705091,
+    "xj": 2.3797266475968185e-08
+  },
+  "status": "COMPLETED",
+  "tool_versions": {
+    "ngspice": "******\n** ngspice-44.2 : Circuit level simulation program\n** Compiled with KLU Direct Linear Solver\n** The U. C. Berkeley CAD Group\n** Copyright 1985-1994, Regents of the University of California.\n** Copyright 2001-2024, The ngspice team.\n** Please get your ngspice manual from https://ngspice.sourceforge.io/docs.html\n** Please file your bug-reports at http://ngspice.sourceforge.net/bugrep.html\n** Creation Date: Sat Oct 31 06:02:54 UTC 2026\n******",
+    "numpy": "2.5.4",
+    "python": "3.12.14",
+    "scipy": "1.18.1"
+  },
+  "trace": [
+    {
+      "error_rows": [],
+      "evaluation": 351,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 352,
+      "loss": 14.327321486129334
+    },
+    {
+      "error_rows": [],
+      "evaluation": 353,
+      "loss": 14.3419428274398
+    },
+    {
+      "error_rows": [],
+      "evaluation": 354,
+      "loss": 14.314057792261357
+    },
+    {
+      "error_rows": [],
+      "evaluation": 355,
+      "loss": 14.43157104405234
+    },
+    {
+      "error_rows": [],
+      "evaluation": 356,
+      "loss": 15.124836593852136
+    },
+    {
+      "error_rows": [],
+      "evaluation": 357,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 358,
+      "loss": 14.481322374756775
+    },
+    {
+      "error_rows": [],
+      "evaluation": 359,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 360,
+      "loss": 14.3473243434564
+    },
+    {
+      "error_rows": [],
+      "evaluation": 361,
+      "loss": 14.334534010206962
+    },
+    {
+      "error_rows": [],
+      "evaluation": 362,
+      "loss": 14.302908535527255
+    },
+    {
+      "error_rows": [],
+      "evaluation": 363,
+      "loss": 14.648922944873926
+    },
+    {
+      "error_rows": [],
+      "evaluation": 364,
+      "loss": 14.44127746243631
+    },
+    {
+      "error_rows": [],
+      "evaluation": 365,
+      "loss": 14.438562525506269
+    },
+    {
+      "error_rows": [],
+      "evaluation": 366,
+      "loss": 14.347347832343111
+    },
+    {
+      "error_rows": [],
+      "evaluation": 367,
+      "loss": 14.347923426615354
+    },
+    {
+      "error_rows": [],
+      "evaluation": 368,
+      "loss": 14.547503564252485
+    },
+    {
+      "error_rows": [],
+      "evaluation": 369,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 370,
+      "loss": 14.321130675263525
+    },
+    {
+      "error_rows": [],
+      "evaluation": 371,
+      "loss": 14.365979721546656
+    },
+    {
+      "error_rows": [],
+      "evaluation": 372,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 373,
+      "loss": 14.327777082751037
+    },
+    {
+      "error_rows": [],
+      "evaluation": 374,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 375,
+      "loss": 14.32766205473535
+    },
+    {
+      "error_rows": [],
+      "evaluation": 376,
+      "loss": 14.317530710187052
+    },
+    {
+      "error_rows": [],
+      "evaluation": 377,
+      "loss": 14.329039738633695
+    },
+    {
+      "error_rows": [],
+      "evaluation": 378,
+      "loss": 14.277231280209683
+    },
+    {
+      "error_rows": [],
+      "evaluation": 379,
+      "loss": 14.584997659636665
+    },
+    {
+      "error_rows": [],
+      "evaluation": 380,
+      "loss": 14.305231285219294
+    },
+    {
+      "error_rows": [],
+      "evaluation": 381,
+      "loss": 14.401590444158057
+    },
+    {
+      "error_rows": [],
+      "evaluation": 382,
+      "loss": 14.319360042600074
+    },
+    {
+      "error_rows": [],
+      "evaluation": 383,
+      "loss": 14.317366042308382
+    },
+    {
+      "error_rows": [],
+      "evaluation": 384,
+      "loss": 14.317516398278807
+    },
+    {
+      "error_rows": [],
+      "evaluation": 385,
+      "loss": 14.346824944511376
+    },
+    {
+      "error_rows": [],
+      "evaluation": 386,
+      "loss": 47.16588528671201
+    },
+    {
+      "error_rows": [],
+      "evaluation": 387,
+      "loss": 6.052892326704495
+    },
+    {
+      "error_rows": [],
+      "evaluation": 388,
+      "loss": 6.052892326704495
+    },
+    {
+      "error_rows": [],
+      "evaluation": 389,
+      "loss": 6.059758902379014
+    },
+    {
+      "error_rows": [],
+      "evaluation": 390,
+      "loss": 6.159239616428929
+    },
+    {
+      "error_rows": [],
+      "evaluation": 391,
+      "loss": 6.058380828216174
+    },
+    {
+      "error_rows": [],
+      "evaluation": 392,
+      "loss": 6.052925823356866
+    },
+    {
+      "error_rows": [],
+      "evaluation": 393,
+      "loss": 6.037263113929183
+    },
+    {
+      "error_rows": [],
+      "evaluation": 394,
+      "loss": 6.309210817446812
+    },
+    {
+      "error_rows": [],
+      "evaluation": 395,
+      "loss": 6.911215035411973
+    },
+    {
+      "error_rows": [],
+      "evaluation": 396,
+      "loss": 6.052632605159308
+    },
+    {
+      "error_rows": [],
+      "evaluation": 397,
+      "loss": 6.131439870679823
+    },
+    {
+      "error_rows": [],
+      "evaluation": 398,
+      "loss": 6.067783383925366
+    },
+    {
+      "error_rows": [],
+      "evaluation": 399,
+      "loss": 6.0599581865532395
+    },
+    {
+      "error_rows": [],
+      "evaluation": 400,
+      "loss": 6.052892326704495
+    }
+  ]
+}

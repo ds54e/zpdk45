@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "itrs-2005-pids",
+  "status": "ADMITTED",
+  "admitted": "2026-10-30",
+  "decision": "docs/decisions.md",
+  "url": "https://www.semiconductors.org/wp-content/uploads/2018/08/2005PIDS.pdf",
+  "retrieved_utc": "2026-10-30",
+  "bytes": 765653,
+  "sha256": "1be937ca5b3a974ffac65ddcc6b796a09c97dc9cb84d767917401f84ec46d530",
+  "license": "Copyrighted roadmap document (Semiconductor Industry Association); cited facts only, no text or tables reproduced",
+  "attribution": "International Technology Roadmap for Semiconductors, 2005 Edition: Process Integration, Devices, and Structures. Semiconductor Industry Association, 2005.",
+  "provides": [
+    "Tables 40a, 41a, 41c and notes [4], [5], [8], [9], [13], [14]: EOT, poly depletion/inversion thickness, Vdd, Vt,sat, leakage, Id,sat, gate capacitance (the transistor targets)"
+  ],
+  "redistributed": false
+}

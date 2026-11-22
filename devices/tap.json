@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "name": "tap",
+  "description": "Substrate ptap or nwell ntap, contacted to metal1.",
+  "terminals": [{"name": "B", "role": "body connection", "layer": "metal1"}],
+  "parameters": {
+    "kind": {"type": "enum", "unit": null, "values": ["ptap", "ntap"]},
+    "W": {"type": "number", "unit": "nm", "min": {"tap_minimum": true}, "max": 2000, "grid": {"rule": "GRID.1"}},
+    "L": {"type": "number", "unit": "nm", "min": {"tap_minimum": true}, "max": 2000, "grid": {"rule": "GRID.1"}}
+  },
+  "layers": ["active", "pwell", "nwell", "pimplant", "nimplant", "contact", "metal1"],
+  "range_policy": "Project implementation range: active W and L extend from the rule-derived one-contact minimum to 2000 nm. The maximum bounds generated array size; it is not a process limit."
+}

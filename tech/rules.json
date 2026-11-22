@@ -1,0 +1,3327 @@
+{
+  "schema_version": 1,
+  "description": "Design rules of zpdk45 for v0.5 (pad rules apply from v1.0). See tech/README.md.",
+  "primary_source": "NCSU FreePDK45 rule tables (docs/decisions.md); OpenRAM freepdk45.lydrc is an implementation reference.",
+  "rules": [
+    {
+      "id": "WELL.1",
+      "layers": [
+        "nwell"
+      ],
+      "relative_to": [
+        "pwell"
+      ],
+      "kind": "overlap_forbidden",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Well Rules table, rule WELL.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:111"
+      ]
+    },
+    {
+      "id": "WELL.2",
+      "layers": [
+        "nwell",
+        "pwell"
+      ],
+      "relative_to": [
+        "nwell",
+        "pwell"
+      ],
+      "kind": "space_different_potential",
+      "value": 225,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Well Rules table, rule WELL.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/tech.py:207-208",
+        "technology/freepdk45/tech/freepdk45.lydrc:112"
+      ],
+      "note": "Net-aware; lydrc:112 does not code it."
+    },
+    {
+      "id": "WELL.3",
+      "layers": [
+        "nwell",
+        "pwell"
+      ],
+      "kind": "space_same_potential",
+      "value": 135,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Well Rules table, rule WELL.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/tech.py:209",
+        "technology/freepdk45/tech/freepdk45.lydrc:113-115"
+      ],
+      "note": "Commented out in lydrc."
+    },
+    {
+      "id": "WELL.4",
+      "layers": [
+        "nwell",
+        "pwell"
+      ],
+      "kind": "width",
+      "value": 200,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Well Rules table, rule WELL.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:116"
+      ],
+      "note": "lydrc codes it as a separation of the merged well."
+    },
+    {
+      "id": "VT.1",
+      "layers": [
+        "vtg",
+        "vth"
+      ],
+      "relative_to": [
+        "well"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule VT.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:117-118"
+      ]
+    },
+    {
+      "id": "PRJ.VTG.1",
+      "layers": [
+        "gate"
+      ],
+      "relative_to": [
+        "vtg"
+      ],
+      "kind": "marker_required",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "The core standard-Vt nMOS/pMOS gate must be covered by vtg (FreePDK45 meaning: lylvs extracts *_VTG on gate AND vtg, *_VTL on unmarked gates). Unmarked gates are not core devices.",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lylvs:125-126",
+        "technology/freepdk45/tech/freepdk45.lylvs:134-135"
+      ]
+    },
+    {
+      "id": "POLY.1",
+      "layers": [
+        "poly"
+      ],
+      "kind": "width",
+      "value": 50,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Poly Rules table, rule POLY.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:121",
+        "technology/freepdk45/tech/tech.py:218"
+      ]
+    },
+    {
+      "id": "POLY.2",
+      "layers": [
+        "gate"
+      ],
+      "kind": "space",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Poly Rules table, rule POLY.2",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:122-124"
+      ],
+      "note": "Gate-to-gate spacing (poly AND active). lydrc:122 checks poly-to-active instead; tech.py stores it as poly spacing."
+    },
+    {
+      "id": "POLY.3",
+      "layers": [
+        "poly"
+      ],
+      "relative_to": [
+        "active"
+      ],
+      "kind": "extension",
+      "value": 55,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Poly Rules table, rule POLY.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:127"
+      ],
+      "note": "Poly endcap beyond active."
+    },
+    {
+      "id": "POLY.4",
+      "layers": [
+        "active"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "enclosure",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Poly Rules table, rule POLY.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:128"
+      ]
+    },
+    {
+      "id": "POLY.5",
+      "layers": [
+        "field_poly"
+      ],
+      "relative_to": [
+        "active"
+      ],
+      "kind": "space",
+      "value": 50,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Poly Rules table, rule POLY.5"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:129"
+      ]
+    },
+    {
+      "id": "POLY.6",
+      "layers": [
+        "poly"
+      ],
+      "kind": "space",
+      "value": 75,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Poly Rules table, rule POLY.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:130"
+      ],
+      "note": "All poly spacing other than gate-to-gate (POLY.2)."
+    },
+    {
+      "id": "ACTIVE.1",
+      "layers": [
+        "active"
+      ],
+      "kind": "width",
+      "value": 90,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Active Rules table, rule ACTIVE.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:133"
+      ]
+    },
+    {
+      "id": "ACTIVE.2",
+      "layers": [
+        "active"
+      ],
+      "kind": "space",
+      "value": 80,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Active Rules table, rule ACTIVE.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:134"
+      ]
+    },
+    {
+      "id": "ACTIVE.3",
+      "layers": [
+        "well"
+      ],
+      "relative_to": [
+        "active"
+      ],
+      "kind": "enclosure",
+      "value": 55,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Active Rules table, rule ACTIVE.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:135"
+      ],
+      "note": "Source text: enclosure/spacing of nwell/pwell to active; lydrc codes only the enclosure."
+    },
+    {
+      "id": "ACTIVE.4",
+      "layers": [
+        "active"
+      ],
+      "relative_to": [
+        "well"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Active Rules table, rule ACTIVE.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:136"
+      ]
+    },
+    {
+      "id": "IMPLANT.1",
+      "layers": [
+        "implant"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "space",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Implant Rules table, rule IMPLANT.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:139"
+      ],
+      "note": "Implant edge to channel."
+    },
+    {
+      "id": "IMPLANT.2",
+      "layers": [
+        "implant"
+      ],
+      "relative_to": [
+        "contact"
+      ],
+      "kind": "space",
+      "value": 25,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Implant Rules table, rule IMPLANT.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:140"
+      ]
+    },
+    {
+      "id": "IMPLANT.3",
+      "layers": [
+        "nimplant",
+        "pimplant"
+      ],
+      "kind": "width",
+      "value": 45,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Implant Rules table, rule IMPLANT.3/4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:141"
+      ]
+    },
+    {
+      "id": "IMPLANT.4",
+      "layers": [
+        "nimplant",
+        "pimplant"
+      ],
+      "kind": "space",
+      "value": 45,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Implant Rules table, rule IMPLANT.3/4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:142"
+      ]
+    },
+    {
+      "id": "IMPLANT.5",
+      "layers": [
+        "nimplant"
+      ],
+      "relative_to": [
+        "pimplant"
+      ],
+      "kind": "overlap_forbidden",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Implant Rules table, rule IMPLANT.5"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:143"
+      ]
+    },
+    {
+      "id": "PRJ.IMPLANT.1",
+      "layers": [
+        "implant"
+      ],
+      "relative_to": [
+        "sd_active"
+      ],
+      "kind": "enclosure",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Every source/drain and tap region must be covered by nimplant or pimplant (enclosure >= 0); the source gives only the 0 nm helper marked 'Not a rule' (tech.py:252-255).",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "CONTACT.1",
+      "layers": [
+        "contact"
+      ],
+      "kind": "cut_size",
+      "value": 65,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:147"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "CONTACT.2",
+      "layers": [
+        "contact"
+      ],
+      "kind": "space",
+      "value": 75,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:148"
+      ]
+    },
+    {
+      "id": "CONTACT.3",
+      "layers": [
+        "contact"
+      ],
+      "relative_to": [
+        "active",
+        "poly",
+        "metal1"
+      ],
+      "kind": "inside_any",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:149"
+      ]
+    },
+    {
+      "id": "CONTACT.4",
+      "layers": [
+        "active"
+      ],
+      "relative_to": [
+        "contact"
+      ],
+      "kind": "enclosure",
+      "value": 5,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:150"
+      ]
+    },
+    {
+      "id": "CONTACT.5",
+      "layers": [
+        "poly"
+      ],
+      "relative_to": [
+        "contact"
+      ],
+      "kind": "enclosure",
+      "value": 5,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.5"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:151"
+      ]
+    },
+    {
+      "id": "CONTACT.6",
+      "layers": [
+        "contact"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "space",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:152"
+      ],
+      "note": "Contact to gate. Alternative 37.5 nm (tech.py:278-279, 292-293) recorded, not adopted (docs/decisions.md)."
+    },
+    {
+      "id": "CONTACT.7",
+      "layers": [
+        "poly_contact"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "space",
+      "value": 90,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Contact Rules table, rule CONTACT.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/tech.py:280-281",
+        "technology/freepdk45/tech/tech.py:294-295"
+      ],
+      "note": "Poly contact to gate, as tech.py poly_contact_to_gate. Source text: 'contact and poly'. Not coded in lydrc. The page's FreePDK45 1.2 release notes say CONTACT.7 was removed; the User Guide table still lists it."
+    },
+    {
+      "id": "METAL1.1",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "width",
+      "value": 65,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:155"
+      ]
+    },
+    {
+      "id": "METAL1.2",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "space",
+      "value": 65,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:156"
+      ]
+    },
+    {
+      "id": "METAL1.3",
+      "layers": [
+        "metal1"
+      ],
+      "relative_to": [
+        "contact"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:157-160"
+      ]
+    },
+    {
+      "id": "METAL1.4",
+      "layers": [
+        "metal1"
+      ],
+      "relative_to": [
+        "via1"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:162-165"
+      ]
+    },
+    {
+      "id": "METAL1.5",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "wide_space",
+      "value": 90,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 90,
+        "length_gt_nm": 900
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.5",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:167-168"
+      ],
+      "note": "lydrc uses length > 300 nm; the NCSU table (900 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL1.6",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "wide_space",
+      "value": 270,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 270,
+        "length_gt_nm": 300
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:169"
+      ],
+      "note": "lydrc uses length > 900 nm; the NCSU table (300 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL1.7",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:170"
+      ]
+    },
+    {
+      "id": "METAL1.8",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:171"
+      ]
+    },
+    {
+      "id": "METAL1.9",
+      "layers": [
+        "metal1"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Metal1 Rules table, rule METAL1.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:172"
+      ]
+    },
+    {
+      "id": "METAL2.1",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "width",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:182"
+      ]
+    },
+    {
+      "id": "METAL2.2",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "space",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:183"
+      ]
+    },
+    {
+      "id": "METAL2.3",
+      "layers": [
+        "metal2"
+      ],
+      "relative_to": [
+        "via1"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:184-187"
+      ]
+    },
+    {
+      "id": "METAL2.4",
+      "layers": [
+        "metal2"
+      ],
+      "relative_to": [
+        "via2"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:189-192"
+      ]
+    },
+    {
+      "id": "METAL2.5",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "wide_space",
+      "value": 90,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 90,
+        "length_gt_nm": 900
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.5",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:194-195"
+      ],
+      "note": "lydrc uses length > 300 nm; the NCSU table (900 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL2.6",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "wide_space",
+      "value": 270,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 270,
+        "length_gt_nm": 300
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:196"
+      ],
+      "note": "lydrc uses length > 900 nm; the NCSU table (300 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL2.7",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:197"
+      ]
+    },
+    {
+      "id": "METAL2.8",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:198"
+      ]
+    },
+    {
+      "id": "METAL2.9",
+      "layers": [
+        "metal2"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:199"
+      ]
+    },
+    {
+      "id": "METAL3.1",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "width",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:210"
+      ]
+    },
+    {
+      "id": "METAL3.2",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "space",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:211"
+      ]
+    },
+    {
+      "id": "METAL3.3",
+      "layers": [
+        "metal3"
+      ],
+      "relative_to": [
+        "via2"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:212-215"
+      ]
+    },
+    {
+      "id": "METAL3.4",
+      "layers": [
+        "metal3"
+      ],
+      "relative_to": [
+        "via3"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 35,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:217-220"
+      ]
+    },
+    {
+      "id": "METAL3.5",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "wide_space",
+      "value": 90,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 90,
+        "length_gt_nm": 900
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.5",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:223"
+      ],
+      "note": "lydrc uses length > 300 nm; the NCSU table (900 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL3.6",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "wide_space",
+      "value": 270,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 270,
+        "length_gt_nm": 300
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:224"
+      ],
+      "note": "lydrc uses length > 900 nm; the NCSU table (300 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL3.7",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:225"
+      ]
+    },
+    {
+      "id": "METAL3.8",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:226"
+      ]
+    },
+    {
+      "id": "METAL3.9",
+      "layers": [
+        "metal3"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalInt Rules table, rule METALINT.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:227"
+      ]
+    },
+    {
+      "id": "METAL4.1",
+      "layers": [
+        "metal4"
+      ],
+      "kind": "width",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:237"
+      ]
+    },
+    {
+      "id": "METAL4.2",
+      "layers": [
+        "metal4"
+      ],
+      "kind": "space",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:238"
+      ]
+    },
+    {
+      "id": "METAL4.3",
+      "layers": [
+        "metal4"
+      ],
+      "relative_to": [
+        "via3"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4. tech.py:391-394 uses 2.5 nm (METALSMG.3), not adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL4.4",
+      "layers": [
+        "metal4"
+      ],
+      "relative_to": [
+        "via4"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL4.6",
+      "layers": [
+        "metal4"
+      ],
+      "kind": "wide_space",
+      "value": 270,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 270,
+        "length_gt_nm": 300
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:239-240"
+      ],
+      "note": "lydrc uses length > 900 nm; the NCSU table (300 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL4.7",
+      "layers": [
+        "metal4"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:241"
+      ]
+    },
+    {
+      "id": "METAL4.8",
+      "layers": [
+        "metal4"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:242"
+      ]
+    },
+    {
+      "id": "METAL5.1",
+      "layers": [
+        "metal5"
+      ],
+      "kind": "width",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:252"
+      ]
+    },
+    {
+      "id": "METAL5.2",
+      "layers": [
+        "metal5"
+      ],
+      "kind": "space",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:253"
+      ]
+    },
+    {
+      "id": "METAL5.3",
+      "layers": [
+        "metal5"
+      ],
+      "relative_to": [
+        "via4"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL5.4",
+      "layers": [
+        "metal5"
+      ],
+      "relative_to": [
+        "via5"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL5.6",
+      "layers": [
+        "metal5"
+      ],
+      "kind": "wide_space",
+      "value": 270,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 270,
+        "length_gt_nm": 300
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:254-255"
+      ],
+      "note": "lydrc uses length > 900 nm; the NCSU table (300 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL5.7",
+      "layers": [
+        "metal5"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:256"
+      ]
+    },
+    {
+      "id": "METAL5.8",
+      "layers": [
+        "metal5"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:257"
+      ]
+    },
+    {
+      "id": "METAL6.1",
+      "layers": [
+        "metal6"
+      ],
+      "kind": "width",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:267"
+      ]
+    },
+    {
+      "id": "METAL6.2",
+      "layers": [
+        "metal6"
+      ],
+      "kind": "space",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:268"
+      ]
+    },
+    {
+      "id": "METAL6.3",
+      "layers": [
+        "metal6"
+      ],
+      "relative_to": [
+        "via5"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL6.4",
+      "layers": [
+        "metal6"
+      ],
+      "relative_to": [
+        "via6"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL6.6",
+      "layers": [
+        "metal6"
+      ],
+      "kind": "wide_space",
+      "value": 270,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 270,
+        "length_gt_nm": 300
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.6",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:269-270"
+      ],
+      "note": "lydrc uses length > 900 nm; the NCSU table (300 nm) is adopted (docs/decisions.md)."
+    },
+    {
+      "id": "METAL6.7",
+      "layers": [
+        "metal6"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:271"
+      ]
+    },
+    {
+      "id": "METAL6.8",
+      "layers": [
+        "metal6"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalSMG Rules table, rule METALSMG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:272"
+      ]
+    },
+    {
+      "id": "METAL7.1",
+      "layers": [
+        "metal7"
+      ],
+      "kind": "width",
+      "value": 400,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:282"
+      ]
+    },
+    {
+      "id": "METAL7.2",
+      "layers": [
+        "metal7"
+      ],
+      "kind": "space",
+      "value": 400,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:283"
+      ]
+    },
+    {
+      "id": "METAL7.3",
+      "layers": [
+        "metal7"
+      ],
+      "relative_to": [
+        "via6"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL7.4",
+      "layers": [
+        "metal7"
+      ],
+      "relative_to": [
+        "via7"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL7.7",
+      "layers": [
+        "metal7"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule METALTNG.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:284-285"
+      ]
+    },
+    {
+      "id": "METAL7.8",
+      "layers": [
+        "metal7"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule METALTNG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:286"
+      ]
+    },
+    {
+      "id": "METAL7.9",
+      "layers": [
+        "metal7"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule METALTNG.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:287"
+      ]
+    },
+    {
+      "id": "METAL8.1",
+      "layers": [
+        "metal8"
+      ],
+      "kind": "width",
+      "value": 400,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:297"
+      ]
+    },
+    {
+      "id": "METAL8.2",
+      "layers": [
+        "metal8"
+      ],
+      "kind": "space",
+      "value": 400,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:298"
+      ]
+    },
+    {
+      "id": "METAL8.3",
+      "layers": [
+        "metal8"
+      ],
+      "relative_to": [
+        "via7"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL8.4",
+      "layers": [
+        "metal8"
+      ],
+      "relative_to": [
+        "via8"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalTNG Rules table, rule METALTNG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL8.7",
+      "layers": [
+        "metal8"
+      ],
+      "kind": "wide_space",
+      "value": 500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 500,
+        "length_gt_nm": 1800
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule METALTNG.7",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:299-300"
+      ]
+    },
+    {
+      "id": "METAL8.8",
+      "layers": [
+        "metal8"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule METALTNG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:301"
+      ]
+    },
+    {
+      "id": "METAL8.9",
+      "layers": [
+        "metal8"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule METALTNG.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:302"
+      ]
+    },
+    {
+      "id": "METAL9.1",
+      "layers": [
+        "metal9"
+      ],
+      "kind": "width",
+      "value": 800,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:312"
+      ]
+    },
+    {
+      "id": "METAL9.2",
+      "layers": [
+        "metal9"
+      ],
+      "kind": "space",
+      "value": 800,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:313"
+      ]
+    },
+    {
+      "id": "METAL9.3",
+      "layers": [
+        "metal9"
+      ],
+      "relative_to": [
+        "via8"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL9.4",
+      "layers": [
+        "metal9"
+      ],
+      "relative_to": [
+        "via9"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL9.8",
+      "layers": [
+        "metal9"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:316"
+      ]
+    },
+    {
+      "id": "METAL9.9",
+      "layers": [
+        "metal9"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:317"
+      ]
+    },
+    {
+      "id": "METAL10.1",
+      "layers": [
+        "metal10"
+      ],
+      "kind": "width",
+      "value": 800,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:327"
+      ]
+    },
+    {
+      "id": "METAL10.2",
+      "layers": [
+        "metal10"
+      ],
+      "kind": "space",
+      "value": 800,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:328"
+      ]
+    },
+    {
+      "id": "METAL10.3",
+      "layers": [
+        "metal10"
+      ],
+      "relative_to": [
+        "via9"
+      ],
+      "kind": "enclosure_two_opposite_sides",
+      "value": 0,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.3",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Not coded in lydrc. Via-in-metal containment is VIAn.3/.4."
+    },
+    {
+      "id": "METAL10.8",
+      "layers": [
+        "metal10"
+      ],
+      "kind": "wide_space",
+      "value": 900,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 900,
+        "length_gt_nm": 2700
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.8",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:331"
+      ]
+    },
+    {
+      "id": "METAL10.9",
+      "layers": [
+        "metal10"
+      ],
+      "kind": "wide_space",
+      "value": 1500,
+      "unit": "nm",
+      "conditions": {
+        "width_gt_nm": 1500,
+        "length_gt_nm": 4000
+      },
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > MetalG Rules table, rule METALG.9",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:332"
+      ]
+    },
+    {
+      "id": "VIA1.1",
+      "layers": [
+        "via1"
+      ],
+      "kind": "cut_size",
+      "value": 65,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via1 Rules table, rule VIA1.1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:176"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "VIA1.2",
+      "layers": [
+        "via1"
+      ],
+      "kind": "space",
+      "value": 75,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via1 Rules table, rule VIA1.2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:177"
+      ]
+    },
+    {
+      "id": "VIA1.3",
+      "layers": [
+        "via1"
+      ],
+      "relative_to": [
+        "metal1"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via1 Rules table, rule VIA1.3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:178"
+      ]
+    },
+    {
+      "id": "VIA1.4",
+      "layers": [
+        "via1"
+      ],
+      "relative_to": [
+        "metal2"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via1 Rules table, rule VIA1.4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:179"
+      ]
+    },
+    {
+      "id": "VIA2.1",
+      "layers": [
+        "via2"
+      ],
+      "kind": "cut_size",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:203-204"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width). lydrc:204 and tech.py:342 draw 65 nm; not adopted (docs/decisions.md)."
+    },
+    {
+      "id": "VIA2.2",
+      "layers": [
+        "via2"
+      ],
+      "kind": "space",
+      "value": 85,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:205"
+      ]
+    },
+    {
+      "id": "VIA2.3",
+      "layers": [
+        "via2"
+      ],
+      "relative_to": [
+        "metal2"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:206"
+      ]
+    },
+    {
+      "id": "VIA2.4",
+      "layers": [
+        "via2"
+      ],
+      "relative_to": [
+        "metal3"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:207"
+      ]
+    },
+    {
+      "id": "VIA3.1",
+      "layers": [
+        "via3"
+      ],
+      "kind": "cut_size",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:231"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "VIA3.2",
+      "layers": [
+        "via3"
+      ],
+      "kind": "space",
+      "value": 85,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:232"
+      ]
+    },
+    {
+      "id": "VIA3.3",
+      "layers": [
+        "via3"
+      ],
+      "relative_to": [
+        "metal3"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:233"
+      ]
+    },
+    {
+      "id": "VIA3.4",
+      "layers": [
+        "via3"
+      ],
+      "relative_to": [
+        "metal4"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via2-3 Rules table, rule VIA[2-3].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:234"
+      ]
+    },
+    {
+      "id": "VIA4.1",
+      "layers": [
+        "via4"
+      ],
+      "kind": "cut_size",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:246"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "VIA4.2",
+      "layers": [
+        "via4"
+      ],
+      "kind": "space",
+      "value": 160,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:247"
+      ]
+    },
+    {
+      "id": "VIA4.3",
+      "layers": [
+        "via4"
+      ],
+      "relative_to": [
+        "metal4"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:248"
+      ]
+    },
+    {
+      "id": "VIA4.4",
+      "layers": [
+        "via4"
+      ],
+      "relative_to": [
+        "metal5"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:249"
+      ]
+    },
+    {
+      "id": "VIA5.1",
+      "layers": [
+        "via5"
+      ],
+      "kind": "cut_size",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:261"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "VIA5.2",
+      "layers": [
+        "via5"
+      ],
+      "kind": "space",
+      "value": 160,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:262"
+      ]
+    },
+    {
+      "id": "VIA5.3",
+      "layers": [
+        "via5"
+      ],
+      "relative_to": [
+        "metal5"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:263"
+      ]
+    },
+    {
+      "id": "VIA5.4",
+      "layers": [
+        "via5"
+      ],
+      "relative_to": [
+        "metal6"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:264"
+      ]
+    },
+    {
+      "id": "VIA6.1",
+      "layers": [
+        "via6"
+      ],
+      "kind": "cut_size",
+      "value": 140,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:276"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "VIA6.2",
+      "layers": [
+        "via6"
+      ],
+      "kind": "space",
+      "value": 160,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:277"
+      ]
+    },
+    {
+      "id": "VIA6.3",
+      "layers": [
+        "via6"
+      ],
+      "relative_to": [
+        "metal6"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:278"
+      ]
+    },
+    {
+      "id": "VIA6.4",
+      "layers": [
+        "via6"
+      ],
+      "relative_to": [
+        "metal7"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[4-6] Rules table, rule VIA[4-6].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:279"
+      ]
+    },
+    {
+      "id": "VIA7.1",
+      "layers": [
+        "via7"
+      ],
+      "kind": "cut_size",
+      "value": 400,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:291"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width). lydrc emits it as 'VIA6.1'."
+    },
+    {
+      "id": "VIA7.2",
+      "layers": [
+        "via7"
+      ],
+      "kind": "space",
+      "value": 440,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:292"
+      ],
+      "note": "lydrc emits it as 'VIA6.2'."
+    },
+    {
+      "id": "VIA7.3",
+      "layers": [
+        "via7"
+      ],
+      "relative_to": [
+        "metal7"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:293"
+      ]
+    },
+    {
+      "id": "VIA7.4",
+      "layers": [
+        "via7"
+      ],
+      "relative_to": [
+        "metal8"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:294"
+      ]
+    },
+    {
+      "id": "VIA8.1",
+      "layers": [
+        "via8"
+      ],
+      "kind": "cut_size",
+      "value": 400,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:306"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width)."
+    },
+    {
+      "id": "VIA8.2",
+      "layers": [
+        "via8"
+      ],
+      "kind": "space",
+      "value": 440,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:307"
+      ]
+    },
+    {
+      "id": "VIA8.3",
+      "layers": [
+        "via8"
+      ],
+      "relative_to": [
+        "metal8"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:308"
+      ]
+    },
+    {
+      "id": "VIA8.4",
+      "layers": [
+        "via8"
+      ],
+      "relative_to": [
+        "metal9"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via[7-8] Rules table, rule VIA[7-8].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:309"
+      ]
+    },
+    {
+      "id": "VIA9.1",
+      "layers": [
+        "via9"
+      ],
+      "kind": "cut_size",
+      "value": 800,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via9 Rules table, rule VIA[9].1"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:321"
+      ],
+      "note": "Square cut of exactly this size (lydrc: Minimum/Maximum width). Source cell gives '800' without unit; read as nm."
+    },
+    {
+      "id": "VIA9.2",
+      "layers": [
+        "via9"
+      ],
+      "kind": "space",
+      "value": 880,
+      "unit": "nm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via9 Rules table, rule VIA[9].2"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:322"
+      ],
+      "note": "Source cell gives '880' without unit; read as nm."
+    },
+    {
+      "id": "VIA9.3",
+      "layers": [
+        "via9"
+      ],
+      "relative_to": [
+        "metal9"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via9 Rules table, rule VIA[9].3"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:323"
+      ]
+    },
+    {
+      "id": "VIA9.4",
+      "layers": [
+        "via9"
+      ],
+      "relative_to": [
+        "metal10"
+      ],
+      "kind": "inside",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Design Rules > Via9 Rules table, rule VIA[9].4"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:324"
+      ]
+    },
+    {
+      "id": "GRID.1",
+      "layers": [
+        "nwell",
+        "pwell",
+        "active",
+        "vtg",
+        "vth",
+        "thkox",
+        "nimplant",
+        "pimplant",
+        "poly",
+        "contact",
+        "metal1",
+        "metal2",
+        "metal3",
+        "metal4",
+        "metal5",
+        "metal6",
+        "metal7",
+        "metal8",
+        "metal9",
+        "metal10",
+        "via1",
+        "via2",
+        "via3",
+        "via4",
+        "via5",
+        "via6",
+        "via7",
+        "via8",
+        "via9",
+        "polyres",
+        "pad"
+      ],
+      "kind": "grid",
+      "value": 2500,
+      "unit": "pm",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "User Guide > Manufacturing Grid section: 'The manufacturing grid is 2.5 nm.'"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:344",
+        "technology/freepdk45/tech/tech.py:195"
+      ],
+      "note": "2.5 nm expressed in pm to keep the value an integer. Development table rule GRID.[1-26] agrees. polyres and pad are project layers and follow the same grid."
+    },
+    {
+      "id": "METAL1_ANTENNA",
+      "layers": [
+        "metal1"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:367"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL2_ANTENNA",
+      "layers": [
+        "metal2"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:373"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL3_ANTENNA",
+      "layers": [
+        "metal3"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:379"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL4_ANTENNA",
+      "layers": [
+        "metal4"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:385"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL5_ANTENNA",
+      "layers": [
+        "metal5"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:391"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL6_ANTENNA",
+      "layers": [
+        "metal6"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:397"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL7_ANTENNA",
+      "layers": [
+        "metal7"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:403"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL8_ANTENNA",
+      "layers": [
+        "metal8"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:409"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL9_ANTENNA",
+      "layers": [
+        "metal9"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:415"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "METAL10_ANTENNA",
+      "layers": [
+        "metal10"
+      ],
+      "relative_to": [
+        "gate"
+      ],
+      "kind": "antenna_ratio",
+      "value": 300,
+      "unit": "ratio",
+      "provenance": {
+        "class": "SOURCE",
+        "source": "ncsu-freepdk45-page",
+        "locator": "Developer Guide > Design Rules Development table, rule ANTENNA.1",
+        "decision": "docs/decisions.md"
+      },
+      "openram_ref": [
+        "technology/freepdk45/tech/freepdk45.lydrc:421"
+      ],
+      "note": "Per metal layer (docs/decisions.md; as lydrc codes it). NCSU note (17) describes the 300:1 ratio as cumulative from metal1 to the last metal; the project applies the ratio separately to each metal layer. Diode exemption as lydrc:359 (nimplant AND active NOT nwell)."
+    },
+    {
+      "id": "PRJ.WELL.TAP.1",
+      "layers": [
+        "sd_active"
+      ],
+      "relative_to": [
+        "ntap",
+        "ptap"
+      ],
+      "kind": "max_distance",
+      "value": 20000,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Latch-up guard: every source/drain region must lie within 20 um of a tap of its own well type (ntap in nwell, ptap in pwell). No allowed source states a value.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.WELL.TAP.2",
+      "layers": [
+        "sd_active"
+      ],
+      "relative_to": [
+        "ntap",
+        "ptap"
+      ],
+      "kind": "well_island_tap",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Latch-up guard: every nwell or pwell island that contains `sd_active` contains a tap of its type. This is a project value (docs/decisions.md).",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Bare well islands without sd_active are exempt. Checks tap presence per island; PRJ.WELL.TAP.1 still measures distance to any tap of the same well type, including separate islands (docs/decisions.md)."
+    },
+    {
+      "id": "PRJ.DENSITY.1",
+      "layers": [
+        "metal1",
+        "metal2",
+        "metal3",
+        "metal4",
+        "metal5",
+        "metal6",
+        "metal7",
+        "metal8",
+        "metal9",
+        "metal10"
+      ],
+      "kind": "density_min",
+      "value": 20,
+      "unit": "percent",
+      "conditions": {
+        "window_nm": 100000,
+        "step_nm": 50000
+      },
+      "severity": {
+        "v0.5": "warning",
+        "v0.8": "error"
+      },
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "No allowed source states density limits. Checked per layer in 100 um x 100 um windows stepped by 50 um; warning in v0.5, error from v0.8.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.DENSITY.2",
+      "layers": [
+        "metal1",
+        "metal2",
+        "metal3",
+        "metal4",
+        "metal5",
+        "metal6",
+        "metal7",
+        "metal8",
+        "metal9",
+        "metal10"
+      ],
+      "kind": "density_max",
+      "value": 80,
+      "unit": "percent",
+      "conditions": {
+        "window_nm": 100000,
+        "step_nm": 50000
+      },
+      "severity": {
+        "v0.5": "warning",
+        "v0.8": "error"
+      },
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "No allowed source states density limits. Checked per layer in 100 um x 100 um windows stepped by 50 um; warning in v0.5, error from v0.8.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.POLYRES.1",
+      "layers": [
+        "polyres"
+      ],
+      "relative_to": [
+        "poly"
+      ],
+      "kind": "enclosure",
+      "value": 75,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "polyres encloses the resistor poly body across its width by at least POLY.6.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.POLYRES.2",
+      "layers": [
+        "polyres"
+      ],
+      "relative_to": [
+        "contact"
+      ],
+      "kind": "space",
+      "value": 75,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "polyres to contact spacing equals CONTACT.2.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.POLYRES.3",
+      "layers": [
+        "polyres"
+      ],
+      "relative_to": [
+        "contact"
+      ],
+      "kind": "overlap_forbidden",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "No contact inside polyres; contacts land on the silicided poly heads.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.POLYRES.4",
+      "layers": [
+        "polyres"
+      ],
+      "kind": "width",
+      "value": 100,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Width at least 2 x POLY.1.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.POLYRES.5",
+      "layers": [
+        "polyres"
+      ],
+      "relative_to": [
+        "active"
+      ],
+      "kind": "overlap_forbidden",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "polyres must not overlap active.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.PAD.1",
+      "layers": [
+        "pad"
+      ],
+      "kind": "width",
+      "value": 40000,
+      "unit": "nm",
+      "applies_from": "v1.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Placeholder pad opening of 40 um; no bond or probe qualification.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.PAD.2",
+      "layers": [
+        "metal10"
+      ],
+      "relative_to": [
+        "pad"
+      ],
+      "kind": "enclosure",
+      "value": 2000,
+      "unit": "nm",
+      "applies_from": "v1.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Placeholder metal10 enclosure of the pad opening, 2 um.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.PAD.3",
+      "layers": [
+        "pad"
+      ],
+      "kind": "space",
+      "value": 10000,
+      "unit": "nm",
+      "applies_from": "v1.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Placeholder pad-to-pad opening space, 10 um.",
+        "decision": "docs/decisions.md"
+      }
+    }
+  ],
+  "missing": [
+    {
+      "id": "P-VTG.W/S/ENC",
+      "layers": [
+        "vtg"
+      ],
+      "kind": "width / space / enclosure of gate",
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source states vtg width, space or gate enclosure; vtg is required on core devices (docs/decisions.md), so a PROJECT_VALUE is needed before C3."
+      }
+    },
+    {
+      "id": "P-WELL.ENC.IMP",
+      "layers": [
+        "nwell",
+        "pwell"
+      ],
+      "kind": "well enclosure of implant",
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source states it."
+      }
+    },
+    {
+      "id": "P-CO.ARRAY",
+      "layers": [
+        "contact"
+      ],
+      "kind": "contact array / maximum diffusion contact rules",
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source states it."
+      }
+    },
+    {
+      "id": "P-VIA.STACK",
+      "layers": [
+        "via1",
+        "via2",
+        "via3",
+        "via4",
+        "via5",
+        "via6",
+        "via7",
+        "via8",
+        "via9"
+      ],
+      "kind": "stacked-via and multi-cut rules",
+      "provenance": {
+        "class": "MISSING",
+        "reason": "No allowed source states it."
+      }
+    }
+  ],
+  "not_adopted": [
+    {
+      "item": "Minimum-area and end-of-line rules for all layers (incl. METALTNG.4 (20000 nm)^2)",
+      "reason": "No area or end-of-line rules in v0.5. METALTNG.4 is also listed as removed in the page's 1.2 release notes.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "CONTACT.6 = 37.5 nm (tech.py:278-279, 292-293)",
+      "reason": "Recorded alternative; 35 nm adopted.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "VIA2.1 = 65 nm (lydrc:204, tech.py:342)",
+      "reason": "via2 drawn at 70 nm.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "METALSMG.3 = 2.5 nm (tech.py:391-394)",
+      "reason": "NCSU table gives 0 nm.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "lydrc METAL1/2/3.5-.6 and METAL4/5/6.6 run lengths (300/900 nm)",
+      "reason": "NCSU table run lengths adopted.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "lydrc METAL9.7 and METAL10.7 (500 nm tier)",
+      "reason": "Not in the NCSU MetalG table; vacuous below 800 nm space.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "metal4 1500 nm tier (tech.py:383, 390); METALSMG.9",
+      "reason": "No value in either NCSU table (release notes name METALSMG.6-9).",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "METALTNG.5 (90 nm) and METALTNG.6 (270 nm) in the User Guide MetalTNG table",
+      "reason": "Both are below METALTNG.2 = 400 nm and so can never fire; the Development table METALTNG.7-.9 (which the 1.2 release notes list and lydrc implements) is used for metal7/metal8.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "Poly and via antenna rules",
+      "reason": "Only if C3 needs them.",
+      "decision": "docs/decisions.md"
+    },
+    {
+      "item": "vth and thkox width/space/enclosure rules",
+      "reason": "Multi-Vt and thick oxide are v1.x.",
+      "decision": "docs/decisions.md"
+    }
+  ]
+}

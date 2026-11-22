@@ -1,0 +1,358 @@
+ZPDK45
+Copyright 2026 The ZPDK45 contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Technology facts and cited research retain their attribution below. Tools are
+run as commands or imported at run time. The kit does not distribute them.
+The shipped fit read logs list no third-party model card. See
+models/fit/README.md for the clean-room breaches involving an earlier
+project card and historical fit records. The earlier fit's read log is
+outside the public tree. See models/targets/README.md for the pilot
+comparison and the gaps in what is known about its influence on the targets.
+
+-------------------------------------------------------------------------------
+FreePDK45 (sources/ncsu-freepdk45-page.json)
+-------------------------------------------------------------------------------
+FreePDK45, NC State University (NCSU) design kit documentation,
+https://eda.ncsu.edu/freepdk/freepdk45/
+
+FreePDK 45nm version 1.4 (2011-04-07).
+The copyright lines below come from the pinned technology/freepdk45/tf/README.txt
+listed in sources/openram-b2b069ce.json.
+Copyright 2007 - W. Rhett Davis, Paul Franzon, Michael Bucher, and Sunil
+                 Basavarajaiah, North Carolina State University
+Copyright 2008 - W. Rhett Davis, Michael Bucher, and Sunil Basavarajaiah,
+                 North Carolina State University; James Stine and Ivan
+                 Castellanos, Oklahoma State University
+Copyright 2011 - W. Rhett Davis and Harun Demircioglu, North Carolina State
+                 University
+
+NC State's kit documentation permits use, modification and distribution
+under the Apache License, Version 2.0. The source record quotes the full
+licence statement.
+
+-------------------------------------------------------------------------------
+OpenRAM (sources/openram-b2b069ce.json)
+-------------------------------------------------------------------------------
+OpenRAM, https://github.com/VLSIDA/openram,
+commit b2b069ce119d1488cbe6883b2240bceb5c7ce29a
+(technology/freepdk45: layers.map, tech/tech.py, tech/freepdk45.lydrc,
+tech/freepdk45.lylvs, tech/freepdk45.lyt, tech/freepdk45.lyp)
+
+BSD 3-Clause License
+
+Copyright (c) 2019, Regents of the University of California and The Board of
+Regents for the Oklahoma Agricultural and Mechanical College (acting for and
+on behalf of Oklahoma State University)
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+-------------------------------------------------------------------------------
+Characterization and Modeling of Mismatch in Cryo-CMOS (sources/hart-2020-cryo-mismatch.json)
+-------------------------------------------------------------------------------
+P. A. 't Hart, M. Babaie, Edoardo Charbon, Andrei Vladimirescu, Fabio Sebastiano, "Characterization and Modeling of Mismatch in Cryo-CMOS," IEEE Journal of the Electron Devices Society, vol. 8, pp. 263-273, 2020, DOI 10.1109/JEDS.2020.2976546, CC BY 4.0.
+https://doi.org/10.1109/JEDS.2020.2976546
+
+Licensed CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+Version-of-record licence supported by publisher-deposited Crossref metadata
+verified on 2026-11-04.
+Only selected measured coefficients are cited as facts. No paper text, tables
+or figures are reproduced.
+No PDF is included in the repository.
+
+-------------------------------------------------------------------------------
+Subthreshold Mismatch in Nanometer CMOS at Cryogenic Temperatures (sources/hart-2020-subthreshold-mismatch.json)
+-------------------------------------------------------------------------------
+P. A. 't Hart, M. Babaie, Edoardo Charbon, Andrei Vladimirescu, Fabio Sebastiano, "Subthreshold Mismatch in Nanometer CMOS at Cryogenic Temperatures," IEEE Journal of the Electron Devices Society, vol. 8, pp. 797-806, 2020, DOI 10.1109/JEDS.2020.2988730, CC BY 4.0.
+https://doi.org/10.1109/JEDS.2020.2988730
+
+Licensed CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+Version-of-record licence supported by publisher-deposited Crossref metadata
+verified on 2026-11-04. Only qualitative temperature limits are cited
+as facts; no numeric calibration uses this paper.
+No paper text, table, figure or PDF is reproduced or redistributed.
+No PDF is included in the repository.
+
+The licences of both open-access mismatch papers come from publisher-deposited
+Crossref metadata checked on 2026-11-04, and the PDFs are not redistributed.
+
+-------------------------------------------------------------------------------
+Additional cited facts (no paper text, tables, figures or PDFs redistributed)
+-------------------------------------------------------------------------------
+sources/arxiv-2405-17685.json: G. Kiene, S. Ilik, L. Mastrodomenico,
+M. Babaie, F. Sebastiano, Cryogenic Characterization of Low-Frequency Noise
+in 40-nm CMOS, arXiv:2405.17685v1 (2024), CC-BY-4.0.
+sources/hu-msdic-ch6.json: C. C. Hu, Modern Semiconductor Devices for
+Integrated Circuits, Pearson/Prentice Hall, 2010, chapter 6.
+Author-hosted copyrighted reference; facts only.
+sources/itrs-2005-pids.json and sources/itrs-2007-pids.json: International
+Technology Roadmap for Semiconductors, 2005 Edition and 2007 Edition:
+Process Integration, Devices, and Structures. Semiconductor Industry
+Association. Copyrighted roadmap references; facts only. No new redistribution
+licence is asserted.
+
+
+-------------------------------------------------------------------------------
+Sakurai capacitance formulas (sources/sakurai-spn-20000471-capacitance.json)
+-------------------------------------------------------------------------------
+T. Sakurai, author-hosted SPN lecture archive document 20000471 (2000).
+https://lowpower.sakura.ne.jp/sakurai-lab/SPN/2000/20000471.pdf
+Since 2026-11-14, inspection and use are restricted to PDF pages 44-45.
+An earlier text search displayed lines of a teaching compact-model example.
+Those lines were excluded from use and the full-text extraction was removed.
+Only the single-wire and two-wire capacitance formula facts are used. The
+lecture is copyrighted, with no recorded open redistribution licence. The
+kit distributes none of the document text, figures, model material or PDF.
+The source record gives the capture identity and the page restriction.
+
+Bin-selection interface facts: sources/ngspice-44.2-bin-selection.json;
+ngspice contributors, modified BSD; no source code copied.
+Monte Carlo interface facts: sources/ngspice-44.2-mc-interface.json;
+BSIM4 contributors (ECL-2.0), Georg Post (Numparam, 2002, LGPL-2.0-or-later),
+Holger Vogt (random source, 2008, modified BSD), and ngspice contributors
+(modified BSD); interface reference only.
+
+BSIM4 oxide parameter definitions: sources/ngspice-44.2-bsim4-oxide.json.
+Four parameter description strings from ngspice 44.2 b4.c are quoted in that
+record. Copyright (c) 2020 University of California; BSIM4 4.8.2 released by
+Chetan Kumar Dabhi 01/01/2020; ngspice team and BSIM4 contributors.
+Licensed under Educational Community License, Version 2.0; see
+LICENSES/ECL-2.0.txt and http://opensource.org/licenses/ECL-2.0.
+The quoted descriptions have not been modified. Provided AS IS, without
+warranties or conditions of any kind; see the licence for its terms.
+The BSIM4 default values were obtained by running the pinned simulator,
+without reading its source files for those values. See the method field in
+models/fit/log/shipped/provenance.json and the showmod extraction in
+models/fit/spice.py.
+
+BSD-3-Clause legal text: sources/bsd-3-clause-license.json;
+SPDX License List Data v3.27.0 and BSD licensors. See LICENSES/BSD-3-Clause.txt.
+
+-------------------------------------------------------------------------------
+Nangate45 and the ORFS platform reference (sources/orfs-nangate45-platform.json)
+-------------------------------------------------------------------------------
+Nangate45 v1.3, Nangate Inc. and contributors. The technology LEF's SITE in
+the pinned platform provides a precedent for the site pitch and row height.
+Historical research reports Apache-2.0 for the Nangate data. The grant for
+that revision remains unverified. ZPDK45 derives its dimensions from its own
+rule table in generators/digital/stdcells/architecture.py.
+
+The OpenROAD-flow-scripts platform provided a checklist of file, variable
+and hook conventions. ORFS build/run scripts declare BSD-3-Clause,
+Copyright (c) 2018-2023 The Regents of the University of California.
+The recipe excludes ORFS scripts and bundled platforms from installation.
+
+-------------------------------------------------------------------------------
+Installed directory conventions
+-------------------------------------------------------------------------------
+The common libs.tech and libs.ref conventions also appear in the SKY130
+directory tree documented by open_pdks contributors and the SG13G2 tree
+from IHP and the IHP Open PDK contributors. The pinned precedents are
+recorded in sources/open-pdks-packaging.json and
+sources/ihp-sg13g2-packaging.json. These references supply directory
+conventions only. Their grants at the recorded revisions are unknown.
+
+
+-------------------------------------------------------------------------------
+ngspice 44.2 (sources/ngspice-44.2.json)
+-------------------------------------------------------------------------------
+ngspice, the ngspice team; https://ngspice.sourceforge.io
+The source record gives "Copyright 1985-2018 Regents of the University of
+California and others".
+The banner printed by the pinned binary and stored in the fit logs gives:
+Copyright 1985-1994, Regents of the University of California.
+Copyright 2001-2024, The ngspice team.
+https://sourceforge.net/projects/ngspice/files/ng-spice-rework/old-releases/44.2/ngspice-44.2.tar.gz/download
+
+Modified BSD (BSD-3-Clause) for ngspice as a whole, with these exceptions
+stated in its top-level COPYING: m4 (permissive notice), src/tclspice.c
+LGPL-2.0, src/maths/sparse MIT-style, devices/adms/admst LGPL-2.1, src/osdi
+MPL-2.0, devices/ndev public domain, src/xspice public domain except
+xspice/icm/table GPL-2.0-or-later, frontend/numparam LGPL-2.0-or-later.
+The ngspice manual and COPYING licensing document declare CC-BY-SA-4.0.
+BSIM4 files with a separate grant declare ECL-2.0. See the BSIM4
+source records above.
+
+Used as an external command for circuit simulation and model fits. The tool and
+its dependencies are not redistributed.
+
+
+-------------------------------------------------------------------------------
+Xschem 3.4.7 (sources/xschem-3.4.7.json)
+-------------------------------------------------------------------------------
+Xschem, Stefan Frederik Schippers and contributors; Copyright (C) 1998-2021
+Stefan Frederik Schippers (pinned LICENSE).
+https://github.com/StefanSchippers/xschem
+
+GPL-2.0-or-later for the Xschem program, per the top-level LICENSE.
+The installer removes share/doc/xschem, including third-party example
+circuits. Their individual grants are unknown.
+
+Used as an external command for schematic editing and netlisting. The tool and
+its dependencies are not redistributed.
+
+
+-------------------------------------------------------------------------------
+Netgen 1.5.328 (sources/netgen-1.5.328.json)
+-------------------------------------------------------------------------------
+Netgen, Massimo A. Sivilotti and R. Timothy Edwards and contributors; Copyright
+(C) 1989, 1990 Massimo A. Sivilotti (base/netgen.c);
+https://github.com/RTimothyEdwards/netgen
+
+GPL-1.0-or-later
+
+Used as an external command for layout-versus-schematic comparison. The tool
+and its dependencies are not redistributed.
+
+The counter test fixture retains five lines of Netgen 1.5.328 report output.
+The device totals come from the project's test circuits. The separate grant
+for any report wording is unknown. See the source record for the excerpt.
+
+
+-------------------------------------------------------------------------------
+KLayout 0.30.7 (sources/klayout-0.30.7.json)
+-------------------------------------------------------------------------------
+KLayout by Matthias Koefferlein and contributors, https://www.klayout.org
+https://files.pythonhosted.org/packages/9b/79/b8d31d1ee81b5696c5f228cf07cb0c4fc12def20f2444bb624e94b2ce339/klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+
+The Python wheel declares GPL-3.0-or-later for KLayout and contains GPLv3
+text. Its separate shared libraries include OpenSSL, curl, Kerberos, LDAP,
+Brotli and libpng. The source record lists the bundled files. Their
+individual grants remain unverified.
+
+The application RPM declares GPL-2.0+ (GPL-2.0-or-later) and contains
+GPLv3 text at usr/share/doc/klayout/LICENSE. The governing application grant
+and version option remain unconfirmed. The public signing key is used for
+local verification of the RPM. Its redistribution grant is unknown.
+
+The pinned KLayout dbStreamLayers.cc reference supplies layer-map format
+facts for the generated technology file. Its per-file licence is unknown.
+
+Used as an external command for layout, DRC and LVS. The Python wheel is
+imported by Python in the tool environment. The tool and its dependencies are
+not redistributed.
+
+The kit's scripts that run inside KLayout or import its Python module are the
+project's own code and are licensed under Apache-2.0 like the rest of the
+kit. KLayout is not included; users install it under its own licence.
+
+
+-------------------------------------------------------------------------------
+NumPy 2.5.4 (sources/numpy-2.5.4-cp312-manylinux-x86-64.json)
+-------------------------------------------------------------------------------
+NumPy Developers, https://numpy.org
+https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+
+BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (PyPI license expression)
+
+The pinned wheel's licence file separately declares licences for bundled
+OpenBLAS (BSD-3-Clause), LAPACK (BSD-3-Clause-Open-MPI), GCC runtime
+(GPL-3.0-or-later WITH GCC-exception-3.1) and libquadmath (LGPL-2.1-or-later).
+
+Used through the external Python command for numerical arrays in model fits;
+imported by that interpreter. The tool and its dependencies are not
+redistributed.
+
+
+-------------------------------------------------------------------------------
+SciPy 1.18.1 (sources/scipy-1.18.1-cp312-manylinux-x86-64.json)
+-------------------------------------------------------------------------------
+SciPy Developers, https://scipy.org
+https://files.pythonhosted.org/packages/df/64/ff35eb9e54894cf471ff4716abd3c81eb0a0626869217ce3e6ba4ccf17d7/scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+
+BSD-3-Clause (SciPy license text; PyPI publishes no license_expression); the
+binary wheel also bundles OpenBLAS/LAPACK (BSD-3-Clause variants), the GCC
+runtime (GPL-3.0-or-later WITH GCC-exception-3.1) and libquadmath
+(LGPL-2.1-or-later), per the PyPI license text
+
+Used through the external Python command for numerical fitting; imported by
+that interpreter. The tool and its dependencies are not redistributed.
+
+
+-------------------------------------------------------------------------------
+Python 3.12 from AlmaLinux (sources/python-3.12-distribution.json)
+-------------------------------------------------------------------------------
+Python Software Foundation and contributors
+https://hub.docker.com/_/almalinux
+
+Python-2.0.1 (AlmaLinux package declaration)
+
+Used as an external command for generators, fits and checks. Patch updates
+follow the distribution; the base-image identity is recorded in
+sources/almalinux-9-container.json. The tool and its dependencies are not
+redistributed.
+
+
+-------------------------------------------------------------------------------
+AlmaLinux 9 container (sources/almalinux-9-container.json)
+-------------------------------------------------------------------------------
+The AlmaLinux OS Foundation and AlmaLinux contributors; individual
+distribution-package copyright holders.
+https://hub.docker.com/_/almalinux
+
+The build repository was recorded under the legacy GPL-3.0 label. The version
+option is unknown. Installed distribution packages retain their individual
+licences. The package lists in env/ give unpinned RPM names. The installed
+RPM database supplies the actual package versions and licence declarations.
+
+Used as the environment for external tool commands, from the pinned linux/amd64
+base image. The tool and its dependencies are not redistributed.
+
+
+-------------------------------------------------------------------------------
+OpenROAD flow image 26Q2 (sources/openroad-orfs-26Q2.json)
+-------------------------------------------------------------------------------
+OpenROAD: The OpenROAD Authors, Copyright (c) 2018-2025. OpenSTA: Copyright (c)
+2023, Parallax Software, Inc.; James Cherry and contributors. Yosys: Claire
+Xenia Wolf and contributors, Copyright (C) 2012-2026. ORFS build/run scripts:
+The Regents of the University of California, Copyright (c) 2018-2023.
+https://hub.docker.com/r/openroad/orfs
+
+Component licenses: OpenROAD BSD-3-Clause; OpenSTA GPL-3.0-or-later; Yosys ISC;
+ORFS build/run scripts BSD-3-Clause. No blanket license asserted for the image
+or its bundled data/dependencies.
+
+Recorded for use of OpenROAD, OpenSTA and Yosys as external commands on
+project-generated inputs only. Bundled platforms, PDK and cell data are
+excluded, as are the ORFS flow scripts. The tool recipe installs only selected
+executables and runtime directories listed in the source record. Berkeley ABC
+is installed as the separate yosys-abc helper. The Yosys runtime data and
+Tcl and readline runtime files have their own component terms. The image's
+Tcl notices use the Tcl/Tk grant with per-file exceptions. Its tcl-tclreadline
+notice gives BSD-3-Clause for the library by Johannes Zellner. The source
+record describes the evidence and scope of the file inventory. The tools and
+their dependencies are not redistributed.
+
+-------------------------------------------------------------------------------
+Optional host tools
+-------------------------------------------------------------------------------
+Skopeo obtains the pinned OCI images. Podman builds and runs the local
+container. The kit does not ship or pin either program, and this file
+does not record their licences: they are those of the versions the user
+installs.
+Host tool versions are selected by the user or distribution. Installed
+packages may include components with additional terms.

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "bsd-3-clause-license",
+  "status": "ADMITTED",
+  "admitted": "2026-11-08",
+  "decision": "Retain legal text for the BSD attribution in NOTICE.",
+  "license": "BSD-3-Clause",
+  "attribution": "BSD licensors; legal text captured from SPDX License List Data v3.27.0.",
+  "provides": [
+    "Complete BSD-3-Clause legal text."
+  ],
+  "redistributed": true,
+  "url": "https://raw.githubusercontent.com/spdx/license-list-data/v3.27.0/text/BSD-3-Clause.txt",
+  "sha256": "3cf06aba3588c41c514f6946bb2d757b413ff6491647d474800f55edca75dcb4",
+  "bytes": 1459,
+  "retrieved_utc": "2026-11-08T12:13:16Z",
+  "path": "LICENSES/BSD-3-Clause.txt",
+  "response_sha256": "5a93d5831e1297ab10fe643e1a631e83be392896da14ee2951285a79012df69d",
+  "response_bytes": 1460,
+  "formatting": "One trailing space removed; wording unchanged."
+}

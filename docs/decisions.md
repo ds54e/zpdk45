@@ -1,0 +1,693 @@
+<!--
+SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Product decisions
+
+<a name="mixed-signal-example-for-10"></a>
+
+- **IO cells and the mixed-signal example for 1.0 (2026-11-21).** The IO
+  cells run at the 1.0 V core supply only; thick-oxide devices stay out of
+  1.0. The kit makes no claim about ESD, latch-up, bonding, probing or bumps
+  for these cells, and their drive, delay and threshold values are
+  descriptive. The IO cells have no Liberty view in 1.0. The mixed-signal
+  example is a 4-bit single-slope converter, verified by transistor-level
+  simulation before layout. A script assembles its die from a description;
+  the OpenROAD pad flow is not used.
+  [IO cells](../generators/io/README.md) ·
+  [Converter example](../examples/mixed/converter/README.md)
+
+- **Converter bench (2026-11-22).** The converter is simulated with a
+  2.5 ns clock and a ramp that starts at 0.53 V and rises at 12.5 mV/ns. The
+  controller's 2 ns timing constraint would end the conversion before the
+  ramp reaches 0.95 V. The 0.53 V start lies 20 mV below the lowest input,
+  and the slope is the comparator bench's 0.40 V span over 32 ns. These are
+  project values for the example, not targets.
+  [Converter limits](limits.md#four-bit-converter-simulation)
+
+- **Supply pad path (2026-11-22).** Wide metal straps and parallel vias
+  keep the voltage drop low. The project sets a 5 Ω limit from the plate
+  to the core contact and to any ring rail the plate feeds. The resistance
+  calculation uses the drawn shapes and the kit's nominal sheet and via
+  resistance. The pads carry no current rating.
+  [Supply path resistance](../generators/io/README.md#supply-path-resistance)
+
+- **Converter supply budget (2026-11-22).** From the supply pad's plate to
+  each block, the drop at each block's average current stays below 6.25 mV
+  on each rail, a fifth of one code (one code is 31.25 mV of input: the
+  12.5 mV/ns ramp over one 2.5 ns clock). The comparator also meets it at its
+  peak current, on supply wires of its own; the controller's peak drop
+  stays below 50 mV (5 % of the supply). Peaks of both blocks are assumed
+  to coincide. The IO cells' own supply current is not included. These are
+  project values for the example.
+  [Converter limits](limits.md#four-bit-converter-simulation)
+
+<a name="digital-cell-library-for-08"></a>
+
+- **Digital cell library for 0.8 (2026-11-20).** The fifteen added cells
+  are installed. The published Liberty libraries use a seven-by-seven grid
+  from one characterization of all 53 installed cells. The denser grid
+  addresses measured interpolation differences in the preview’s
+  three-by-three tables.
+  [Standard cells](../generators/digital/stdcells/README.md) ·
+  [Liberty characterization limits](limits.md#liberty-characterization)
+
+- **Liberty history starts (2026-11-20).** A history-dependent start is
+  defined by one dwell: the last preconditioning ramp starts 500 ps before
+  the measured ramp at every load, cell and corner. At launch the output must
+  be within 0.5 mV of its DC level for the same input state and corner; an
+  unsettled start is measured again with the dwell lengthened in 250 ps
+  steps, up to 4000 ps. The DC start is the long-dwell limit, which an
+  isolated node reaches only by leakage. The final grid measures every
+  reachable start of every conditional propagation edge that has more than
+  one, without a threshold. Stack nodes approach their DC level over
+  nanoseconds, so the gap to the DC start depends on the dwell, and a dwell
+  that grows with the load hides it. Within a looser launch limit the output
+  is still on the tail of its own previous transition at large loads, and
+  that tail, not the cell's internal state, sets the measured gap. Current
+  into stack nodes that are still relaxing also holds the output off its DC
+  level, so the limit lengthens the dwell of some such starts too; an entry
+  measured after a longer dwell holds the gap of that dwell. A
+  threshold between 0.1 and 1.0 ps would save 6% to 50% of the 133,410
+  planned runs for the 38 cells and leave every edge below it at the DC
+  start, with a left-out gap that has not been measured on the full grid.
+  The dwell, step, limit and tolerance are project values.
+  [Liberty generator](../generators/digital/liberty/README.md#history-dwell-and-measured-gaps)
+
+<a name="liberty-views-for-08"></a>
+
+- **Liberty views for 0.8 (2026-11-21).** Each corner is published as two
+  libraries. Every delay and transition entry of the minimum library is
+  the fastest, and of the maximum library the slowest, value measured
+  over the reachable earlier input states of the cell (the starts of the
+  entry above). Capacitance, leakage and constraint tables are the same
+  in both, with one input capacitance per pin. Timing analysis reads the
+  minimum library for early paths (hold, removal) and the maximum library
+  for late paths (setup, recovery). The reason is the fast corner, where
+  hold is checked: an isolated node inside the exclusive-or cells and the
+  multiplexer keeps its charge (7.0 of 7.9 ps of its effect remain after
+  100 ns), so the state that a single library from the DC start describes
+  is one an ordinary circuit does not show, and that library would report
+  paths through those inputs up to 7.9 ps later than they are (2.9 ps,
+  4.7 %, on a measured one-gate path at nominal load). In the maximum library,
+  delays differ from the DC start by at most 1.25 ps and transitions by at
+  most 5.0 ps. The two libraries are measured extremes, not bounds: other
+  settled histories were up to 0.2 ps earlier at ordinary loads and up to
+  1.4 ps earlier on a four-input stack at 8 and 16 fF. The cost is six
+  library files instead of three. A separate minimum and maximum capacitance per pin, which
+  the clock-phase dependence of a flip-flop's data pin would need, is
+  not part of this release; the limits state its measured effect.
+  [Liberty characterization limits](limits.md#liberty-characterization) ·
+  [Liberty generator](../generators/digital/liberty/README.md#liberty-views)
+
+- **Digital antenna areas and repair (2026-11-20).** Cell LEF gives OpenROAD
+  gate and n-diffusion areas to apply the kit's per-metal antenna rule.
+  Layer jumps repair the guides with a 20% margin and the exemption suspended
+  because detailed wires can reach the driver on a different layer. The routed
+  check uses the full 300:1 limit and the exemption.
+  [Digital flow](../generators/digital/README.md) · [Antenna limits](limits.md#rtl-to-routed-layout)
+
+- **Post-clock repair on larger cores (2026-11-21).** The signal wire
+  target moves from 55 to 75 µm and the clock wire target from 55 to 60 µm.
+  The floorplan target is 55% of the unmirrored row area, including taps.
+  These are project values. When a post-clock repair changes cells in a
+  larger core, OpenROAD globally places every movable cell again with
+  tap padding before assigning sites. This includes flip-flops and
+  clock buffers. At nominal 75/60 µm settings on the fractional-N
+  controller, this step reduced the largest move during the first
+  detailed placement pass from 50.9 to 8.9 µm.
+  Across five runs with the step, peak typical clock-buffer load was
+  12.3 to 14.7 fF (16 fF limit), peak slow clock slew was 127.0 to
+  158.3 ps (160 ps limit), and typical setup skew was 132.3 to 137.3 ps.
+  The same nominal wire targets without the step gave 10.4 fF
+  (9.7 fF on dedicated clock buffers), 113.8 ps and 126.3 ps.
+  Clock nets receive no further electrical repair. A later release may
+  repair clock nets after this placement.
+  The complete example check passed at nominal wire capacitance and at
+  97% and 103%. It also passed at 70 and 80 µm signal targets with nominal
+  capacitance.
+  [Routed timing limits](limits.md#rtl-to-routed-layout)
+
+- **Wire capacitance and clock timing (2026-11-20).** The platform uses the
+  kit field solver's area and fringe capacitance per length for a minimum-width
+  isolated wire over the next conductor as a full plane, open above. This is a
+  project choice for approximating routed wire load. For metal2 and metal3 it
+  gives about 0.078 fF/µm, up from 0.013 fF/µm with area alone. The area-only
+  estimate missed much of the capacitance extracted from sampled routes.
+  Metal and via resistance still come from the technology stack.
+  The routed timing flow propagates clocks before the placement estimate so
+  the saved nominal parasitics include clock wires. Each Liberty corner
+  reads that same network. Explicit coupling between individual neighbours,
+  extraction from detailed routes and variation in wire resistance and
+  capacitance remain outside this estimate.
+  The clock tree uses bounded register clusters to reduce the load on
+  clock branches. The flow repairs signal slew and capacitance at the slow
+  corner and refreshes the estimate after clock-buffer legalization.
+  With the v0.5 preview libraries, the fractional-N controller’s cell area
+  rose from 16,212 to 19,174 µm² and routed wire length rose from 50,442 to
+  75,839 µm, while typical setup slack fell from 2.733 to 1.997 ns.
+  [Platform limits](limits.md#openroad-platform) ·
+  [Timing limits](limits.md#rtl-to-routed-layout)
+
+- **Fast-corner hold repair (2026-11-20).** OpenROAD uses the fast minimum Liberty
+  library after clock-tree synthesis, repairs direct flip-flop connections
+  to 14 ps and other paths to 25 ps, and checks both after legalization.
+  The 25 ps target was chosen with the v0.5 preview libraries. In those
+  measurements, analysis was up to 6.5 ps optimistic with side inputs held
+  and up to 11.1 ps optimistic with simultaneous input changes on a
+  four-input NOR when the divider modulus changed on the capture edge.
+  The divider expects a modulus held constant between resets. That budget
+  left about 7.5 ps for differences between estimated and routed clock-wire
+  parasitics, variation and other paths. In the preview, correcting
+  conditional arc senses removed about 4 ps of pessimism on the measured
+  divider path.
+  A direct wire has no gate with coincident inputs. With the published
+  libraries and the 75/60 µm targets, the fractional-N direct path had
+  21.485 ps of STA slack and 20.985 ps of SPICE margin at typical.
+  The fast figures were 16.433 ps and 14.933 ps: on that path analysis was
+  1.5 ps optimistic, and simulation was 0.9 ps above the 14 ps repair target,
+  which is set on estimated wires. The controller protects
+  its reset synchronizer net from buffering to preserve metastability
+  resolution time. Both repair margins are project values for the predictive flow.
+  Sign-off is outside the kit's scope.
+  [Timing comparison limits](limits.md#liberty-characterization) ·
+  [Clock-wire comparison](../checks/digital/paths/README.md#clock-wires)
+
+- **Complete parallel wire sections (2026-11-20).** The Python SPICE writer
+  offers the experimental complete-sections model as an opt-in choice.
+  The earlier model remains the default. The complete model is intended for
+  sections of up to a few dozen parallel wires on one to five layers. It
+  needs the installed qualification record and uses the earlier model for
+  sections that exceed its window limits.
+  [Wire model and limits](../generators/pex/README.md#experimental-complete-parallel-sections)
+
+- **Four checks at a time (2026-11-19).** The complete run shares the
+  available processes among up to four checks, with at least two processes
+  per check when the budget permits. The project measured the same tree
+  on one 12-processor machine with two processes per check. Every check
+  passed in each run.
+
+  | Checks at a time | Processes | Wall seconds | Sum of the checks' seconds |
+  | ---: | ---: | ---: | ---: |
+  | 3 | 6 | 1,658.0 | 4,953 |
+  | 4 | 8 | 1,258.1 | 4,991 |
+  | 6 | 12 | 906.0 | 5,398 |
+
+  At three checks at a time, the margin under the 1,800 s budget was about
+  140 s, comparable to the 7% variation observed between two days. Four
+  checks gave about 540 s of margin. At six, the longest single check set
+  the pace. The complete run keeps its 1,800 s budget.
+
+- **Public direct transistor models (2026-11-19).** The project decided to
+  keep the direct models in `zpdk45.lib` public. They are the primitives used
+  by the checked subcircuits and standard-cell netlists. See
+  [model limits](limits.md).
+
+- **Interchangeable channel capacitances (2026-11-16).** The four source/drain
+  capacitance parameter pairs are equal: drain values are copied to the source
+  because the per-edge targets were measured at the drain. The change is
+  recorded after checkpoint selection, without a new fit. For an odd finger
+  count the two junctions have equal geometry and capacitance; for an even
+  count they differ by geometry. LVS accepts either channel orientation and
+  does not check this diffusion assignment. For one finger, capacitances must
+  agree after exchanging the two terminals within a relative 1e-6, a project
+  value. Checkpoints, targets and tolerances are unchanged. The exchange
+  measurements and the unequal division near zero drain bias are described in
+  the model limits.
+
+- **Exact routed LVS dimensions (2026-11-16).** Routed LVS compares W, L and
+  NF exactly for each transistor model in both circuits. Previously netgen's
+  default relative tolerance accepted dimension differences below about 1 %.
+  One technology-grid step must be a mismatch, for direct transistor lines
+  and guarded subcircuit references alike. The setup sets floating-point zero
+  tolerances (`0.0`) after loading the default properties and identifies both
+  compared circuits explicitly. Integer `0` leaves the floating-point
+  tolerance uninitialized in the pinned netgen; the native check requires
+  `cutoff=0%` in a width-mismatch report for both transistor polarities.
+  This changes comparison settings only; extraction and geometry rules are
+  unchanged.
+
+- **Computed whole counts (2026-11-15).** Finger and multiplier expressions
+  are accepted within a relative 1e-9 of the nearest whole number (a project
+  numerical value). The comparison is `abs(x-nint(x)) <= 1e-9*max(abs(nint(x)),1)`.
+  Accepted counts use the nearest whole number in range guards, per-finger
+  width, grid checks, transistor parameters and multiplier copy selection.
+  This accepts division roundoff without accepting fractional devices or
+  changing declared ranges. Farther values still trigger the whole-count
+  refusal. Native checks compare expression and literal currents, probe both
+  sides of the allowance, and remove the allowance in build-only copies.
+
+- **Dimension rounding at inclusive limits (2026-11-15).** SPICE unit suffixes
+  can round equivalent dimensions differently. Transistor and passive range
+  guards use a relative allowance of 1e-12 (a project numerical value), below
+  one part in a billion. The declared device ranges, geometry grid, integer
+  counts, electrical targets and model parameters stay fixed. Native checks
+  include unit and exponent spellings, require each intended transistor
+  refusal name, delete every guard in turn, and compare every transistor
+  section at two lengths against the base model with its expected threshold
+  shift. Build-only controls remove or widen passive allowances, loosen grid
+  checks, fix device lengths and alter embedded thresholds or corner shifts.
+  Existing sensitivity
+  records retain their original hashes: verification reverses only the exact
+  reviewed guard allowance and private-model embedding before comparison.
+
+- **Checked transistor interface (2026-11-15).** `nfet_core_x` and
+  `pfet_core_x` enforce contract ranges, the geometry grid and whole finger
+  and multiplier counts in typical, corner and Monte Carlo sections. Checks
+  for the direct models in `zpdk45.lib` cover only length and width limits.
+  Select one transistor subcircuit section and one passive section per run
+  when both are needed.
+  Duplicate transistor subcircuits retain the
+  first definition; pinned ngspice exits zero and prints
+  `Warning: redefinition of .subckt …, ignored`. The base library may also
+  supply direct instances alongside typical or global-corner subcircuits.
+  Direct instances, including digital cells, stay typical without a warning
+  about mixing corners. Mismatch wrappers keep one private model before the
+  nested copy definition. Each mismatch section adds parameter-free MOS
+  recognition placeholders at library level; kit devices bind the wrapper model.
+  The placeholders use binned-style names with no bin limits, allowing the
+  simulator to recognise the private name during expansion while refusing a
+  direct device that names it. Only a literal placeholder name could bind it;
+  no device in the kit uses that name. Native checks require private-name
+  refusals in all six Monte Carlo library sections and both polarities. A
+  build-only copy with unsuffixed placeholders must expose the unwanted devices
+  and fail those refusal probes in every mismatch section.
+  This allows top-level user models and the base library in either loading
+  order without making a full model card per expanded copy. A user MOS model
+  kept only in an enclosing subcircuit fails with an error, as it already does
+  beside any top-level model. The random quantities and their scaling are
+  unchanged. The check compares exact paired seeded currents and neutralized
+  nominal currents at five configurations. It identifies the previous library
+  used in that comparison by its SHA-256 digest.
+  A new 200-instance source-time check uses the maximum declared multiplier
+  times the median of three typical loads as its bound (a project performance
+  allowance). The parser handles that many conditional copies even at M=1.
+  An initial fixed factor of 40 failed calibration because typical-load
+  warmup changed its timing by about a factor of two; the contract-derived
+  bound covers this parsing cost while the former per-copy model placement
+  must still exceed it. No existing electrical tolerance changes. Whole-count guards negate the accepted condition
+  so not-a-number counts are refused as well as fractional counts.
+
+- **Licence and attribution (2026-10-30).** Project code and data use
+  Apache-2.0. Every third-party fact needs a pinned source record and
+  attribution in `NOTICE`. Quoted material retains its own licence. Tools are
+  run as commands or imported at run time. The kit does not distribute them.
+  This keeps the public kit's origins reviewable.
+
+- **Predictive clean-room models (2026-10-31).** The project set the rule
+  to fit transistors from BSIM4 defaults with listed inputs and a read log.
+  The operative sentences, as the rule now reads, are:
+
+  > In any change, never open, copy or compare against third-party compact-model
+  > cards from PTM, FreePDK45, OpenRAM or any other source, or any fit artefact
+  > from earlier private work, including result rows, unless this tree shipped
+  > that artefact before the change. What this tree shipped of the fit before
+  > the change (its records in `models/fit/log/shipped/` and the libraries made
+  > from them) may be read; the rule's second paragraph still forbids carrying
+  > values from them into a new fit.
+
+  The method and the fit behind the shipped models both ran in the project's
+  private predecessor repository under this rule, with the breaches
+  described below. The logs do not date the method work or the fit task's
+  first session, which ran J0 only; the oxide source record that the method
+  log lists was admitted on 2026-11-07.
+  The shipped fit replaced the earlier fixed-input fit and its library,
+  called the “historical card” in the logs.
+  The records do not say whether the pilot in the target specification was
+  that fit or another trial, or whether it moved any target and in which
+  direction.
+  Before fitting, J0 compared against that earlier result in both sets of
+  work. Those comparisons and the authors' reads of the earlier result
+  rows breached rule 4. On 2026-11-08 the fit work resumed, repeated J0
+  and replaced its earlier job records. It also tested execution capacity
+  and evaluated fits from independent starts. The selected checkpoints,
+  starts and logs were imported without a refit or parameter change.
+  The shipped card applies the recorded symmetric channel capacitance and
+  drawn junction geometry steps after the fit. [Fit records](../models/fit/README.md)
+
+- **AI-authored fits before publication (2026-11-19).** The project revisited
+  the use of AI agents to author fits and added publication notes to the
+  two imported read logs. The logs list no third-party model card among
+  the files and resources read. The project accepts the residual risk
+  that the agents' training data influenced the models.
+  [Fit records](../models/fit/README.md)
+
+- **Physical and electrical oxide (2026-11-07).** Physical thickness TOXP
+  supplies the oxide target checks; TOXE is electrical thickness, TOXM follows
+  TOXE and DTOX is implicit. The meanings are recorded in the admitted ngspice
+  oxide source. Separating them preserves the physical targets while allowing
+  electrical fit.
+
+- **Layer stack and rules (2026-10-30).** The NCSU FreePDK45 documentation is
+  the primary source for the ten-metal stack and design rules. Pinned OpenRAM
+  technology files supply layer identities and implementation references. Where
+  they disagree, the NCSU table wins: via2 is 70 nm, contact-to-gate spacing is
+  35 nm, and upper-metal enclosures and wide-spacing tiers follow that table.
+  The layer map, derived heights and interpretations live in `tech/`.
+
+- **Project values and missing data (2026-10-30).** Unsourced choices are
+  labelled project values and carry a reason. Unavailable physical quantities
+  remain missing until a justified value is introduced. The lateral grid,
+  database unit, added recognition layers and device ranges remain explicit
+  single-source declarations, so generated views can be checked against them.
+
+- **Five global corners (2026-11-06; response calibration 2026-11-08).** tt is
+  the fitted model. ff and ss lower or raise both threshold magnitudes; fs and
+  sf apply opposite changes to nMOS and pMOS. Shift amplitudes use the frozen
+  threshold target tolerances, corrected by recorded response gains and rounded
+  to 0.1 mV. This defines a predictive uncertainty band without inventing a
+  measured process distribution. Shifted sections require the supplied
+  transistor subcircuits and reject direct transistor instances that could
+  silently use the typical model.
+
+- **Local mismatch (2026-11-04).** Published room-temperature coefficients
+  supply three evaluation lengths. Their project tolerance is not a paper
+  confidence interval. Interpolation and end clamping in the generated library
+  are modelling assumptions; temperature dependence and other lengths are not
+  validated by those measurements.
+
+- **Frozen targets and stated limits (2026-11-08).** Target values and
+  acceptance tolerances are not adjusted to suit a fit. Four long-channel rows
+  remain outside their limits and are listed with their achieved values in
+  [model limits](limits.md). Reproducing those misses is a regression check,
+  not a claim that they pass.
+
+- **Drawn junction geometry (2026-11-16).** Checked subcircuits pass source and
+  drain areas and full perimeters from the transistor layout, including shared
+  diffusions and narrow contact lobes, so simulation includes the drawn junctions.
+  Direct instances get rectangular distances, with a capacitance shortfall of
+  up to 9.7 % below 115 nm width. These dimensions and the 1 % allowance of the
+  comparison with the drawing are project values. No target,
+  fitted checkpoint, range or transistor layout changed.
+
+- **Explicit transistor diffusion geometry (2026-11-16).** The checked
+  transistor subcircuits accept optional `as`, `ad`, `ps` and `pd` in all
+  typical, global-corner and mismatch sections. This revises the choice, made
+  with the drawn junction geometry above, not to add a public parameter: a transistor
+  inside a standard cell can have shorter or shared diffusions that differ
+  from the stand-alone layout. All four negative (default -1, a project
+  sentinel) selects the existing computed geometry; all four nonnegative
+  selects supplied totals, including zero; mixed signs trigger the named
+  `junction_geometry_partial` refusal. Areas and full perimeters include
+  all fingers, with the multiplier applied on top. The kit does not check
+  supplied geometry against a layout. Default formulas, range and count
+  guards, model cards, targets and comparison allowances are unchanged.
+
+- **Liberty grid and timing corners (2026-11-16).** The preview grid used
+  10, 40 and 160 ps by 1, 4 and 16 fF. An early three-cell experiment on a
+  seven-by-seven grid refused six constraint values because the nominal
+  timing measurement did not settle at 320 ps data and clock slews. See the
+  [0.8 cell library](#digital-cell-library-for-08) for the published grid.
+  Interpolation differences are measured and reported
+  without an acceptance bound.
+  The libraries are stored with input identities and full independent-sample
+  summaries; ordinary checks verify them without regenerating the tables.
+  Delay must follow slow >= typical >= fast. Leakage has no ordering
+  criterion between corners, because process, voltage and temperature change
+  together: most states leak more at the slow, 125 °C corner, the two tie
+  cells leak more at the fast, 1.1 V corner; the counts are recorded and
+  stated in the limits. These are
+  timing corners, not worst-case leakage corners. No numerical comparison
+  allowance or model target changes with this decision.
+- **Separate metal fill purpose (2026-11-17).** Metal1 through metal10 use GDS
+  datatype 3 for fill, a project value. Drawing (0), label (1) and pin (2)
+  retain their meanings. A separate purpose keeps fill apart from drawn metal
+  for LVS and lets users remove or regenerate it. Width, spacing, grid and
+  density checks count drawing and fill together; fill touching drawn metal
+  produces a separate error. LVS excludes fill from conductors and refuses
+  fill touching drawn metal, a contact cut or a via cut. Parasitic extraction
+  ignores fill. Technology LEF and the OpenROAD platform describe routing
+  layers and do not need this GDS purpose;
+  this decision adds no fill to place-and-route flows.
+
+- **MOS varactor project values and numerical allowances (2026-11-17).**
+  The following are project values, with their classes and reasons; none is
+  a measured process quantity. Intrinsic carrier density at 27 °C,
+  ni=1e10 /cm³, is a physical modelling assumption that sets the Fermi levels
+  and inversion onset. Its temperature law, ni proportional to
+  T^1.5 exp(-Eg/(2kT)), and constant Eg=1.12 eV are physical modelling
+  assumptions for temperature scaling when no separate material model is
+  supplied. Silicon permittivity 11.7 epsilon0 is a physical modelling
+  assumption for the uniform-well Poisson solution. Zero well series
+  resistance is a model omission: the kit lacks a well mobility/profile and
+  caller tap geometry sufficient to calculate it. The 1 MHz probe is a
+  validation setting for the high-frequency capacitance assumption, not a
+  frequency operating range. The -2 to +1 V interval is a validation setting
+  that spans depletion, inversion onset and accumulation, not a breakdown
+  rating. The C(V) allowance of 1e-5 relative is a numerical acceptance bound
+  against the one-dimensional solution, tightened to detect small temperature-law
+  implementation errors. The charge-return allowance of 4e-6 of absolute
+  transferred charge is a numerical acceptance bound, rounded upward to one
+  significant digit with at least 100 times the worst registered cycle error.
+  These allowances cover numerical implementation error, not physical accuracy.
+
+- **Field-region substrate reference for wire capacitance (2026-11-18).**
+  The substrate plane is 300 nm below the silicon surface. Field oxide fills
+  that depth with relative permittivity 3.9. These project values represent
+  an assumed planar isolation depth and silicon-dioxide permittivity in
+  `field_oxide_reference`. Device regions use device-model capacitances.
+- **Wire coefficients solved on demand (2026-11-18).** This numerical policy
+  solves each distinct rectangular section at 24 mesh divisions and extent
+  32, with a cache for exact geometries and up to six processes. Spacing
+  refinement put the projected table generation time above six hours.
+  Direct solves use the verified pair model and avoid interpolation error.
+  The project limit is 5,000 sections per layout, adjustable with
+  `--section-limit`.
+
+- **Version compatibility (2026-11-18).** A patch release keeps device names,
+  terminals, parameters and commands compatible. Fixes can still change
+  simulation values or layout check results. Before v1.0, a minor release
+  can change those interfaces. From v1.0 onward, minor releases can add
+  compatible options and devices. Incompatible interface changes require a
+  new major version.
+
+- **Wire capacitance on neighbouring layers (2026-11-18).** The limits state
+  the measured errors where several wires run on neighbouring layers. The
+  field check repeats a small set of complete-section comparisons to catch
+  changes in the stated figures. The project measured an approach that
+  calculated capacitance for pairs of wires on different layers separately
+  and combined their effects. The project kept the existing model.
+  The Python SPICE writer also offers an experimental model that solves
+  complete parallel sections when selected.
+
+## Technology interpretations
+
+- **GDS layer map.** The project follows the FreePDK45 layer map used by the
+  OpenRAM technology, DRC and LVS files where the NC State University Physical
+  Layers table differs. Text labels use 239/0 from that map. The display
+  properties list 230/0 for text, and the OpenRAM technology file also assigns
+  239/0 to boundary. ZPDK45 has no separate boundary layer. Metal drawing,
+  label and pin datatypes follow the layer map and the OpenRAM LVS and layout
+  technology files. [Layer definitions](../tech/layers.json)
+
+- **Recognition layers and database unit.** The `momcap` layer marks MOM
+  capacitors for device recognition. FreePDK45 has no corresponding marker.
+  The project assigns 32/0 after the poly resistor and pad markers, which
+  use the unassigned pairs 30/0 and 31/0. All three pairs are project values.
+  The 0.5 nm database unit is a project value that represents both the
+  2.5 nm grid and integer-nanometre dimensions as whole database units.
+  [Layer definitions](../tech/layers.json)
+
+- **Stack heights and top-via resistance.** The grouped stack rows apply to
+  each named layer. Heights accumulate from the silicon surface, with each
+  via spanning its dielectric and the contact spanning poly and its
+  dielectric. Geometry-based resistance uses resistivity times length
+  divided by width squared. The source table states 0.5 Ω for via9, while
+  applying its note 2 to the ILD 9 thickness gives 0.625 Ω. The project uses
+  the stated 0.5 Ω and retains 0.625 Ω as a sensitivity bound.
+  [Stack definitions](../tech/stack.json)
+
+- **Metal density.** No admitted source states density limits. The project
+  checks density separately on each of metal1 through metal10. The 20% and
+  80% limits and the 100 µm square windows stepped by 50 µm are project values.
+  The checks report warnings. A layout meets the limits after metal fill,
+  which reports any windows it could not bring into range. The rule data
+  still lists an unused schedule for errors from v0.8.
+  [Rule definitions](../tech/rules.json)
+
+- **Antenna and poly contact rules.** The antenna check applies the 300:1
+  ratio to each metal separately, with the diode exemption from the OpenRAM
+  DRC deck. The NC State University table describes a cumulative ratio.
+  The project interprets the contact in `CONTACT.7` as a contact landing on
+  poly, following the OpenRAM technology file and the rule's wording in the
+  NC State University User Guide. [Rule definitions](../tech/rules.json)
+
+- **Core device recognition and well taps.** The project requires `vtg`
+  on core gates because the OpenRAM LVS device definitions use it to
+  identify standard-threshold transistors. The project requires implant
+  coverage of source, drain and tap regions. The source gives zero
+  enclosure only as a helper. The project tap distance and per-island tap
+  checks guard against latch-up. Islands without source or drain regions
+  are exempt from the per-island requirement.
+  [Rule definitions](../tech/rules.json)
+
+- **Poly-resistor rules.** The `polyres` marker encloses the resistor's poly
+  body across its width by at least `POLY.6` and stays at least `CONTACT.2`
+  from contacts. Contacts land on the silicided poly heads outside the marker.
+  The marker is at least twice `POLY.1` wide and cannot overlap active.
+  These are the project rules `PRJ.POLYRES.1` through `PRJ.POLYRES.5`.
+  [Rule definitions](../tech/rules.json)
+
+- **Placeholder pad rules.** The pad opening is 40 µm, metal10 encloses it
+  by at least 2 µm, and pad openings are at least 10 µm apart. These project
+  values (`PRJ.PAD.1` through `PRJ.PAD.3`) have no bond or probe qualification.
+  [Rule definitions](../tech/rules.json)
+
+- **Upper-metal spacing and omitted rules.** For metal7 and metal8, the
+  project uses the Development table's wide-spacing tiers. The alternative
+  User Guide tiers are below the minimum spacing and would never apply.
+  The extra metal9 and metal10 tier in the OpenRAM deck is absent from the
+  NC State University table and would also never apply. The v0.5 rules
+  omit minimum-area and end-of-line checks. The FreePDK45 1.2 release notes
+  list the metal minimum-area rule as removed.
+  [Rule definitions](../tech/rules.json)
+
+## Source admissions
+
+- **AlmaLinux 9 base image (2026-11-13).** The pinned x86_64 image supplies
+  the base for the tool recipe. The build repository is GPL-3.0. Installed
+  packages retain their individual licences. The record asserts no blanket
+  image licence. [Source record](../sources/almalinux-9-container.json)
+
+- **Kiene et al., flicker noise preprint (2026-10-30).** Only room-temperature
+  measurements from Figure 7 and Equation 3 supply flat-band noise times
+  area and a mobility-fluctuation coefficient. Foundry-model statements are
+  excluded. The preprint is CC BY 4.0, based on the version 1 listing checked
+  on 2026-11-18. The PDF is excluded from distribution.
+  [Source record](../sources/arxiv-2405-17685.json)
+
+- **BSD-3-Clause licence text (2026-11-08).** The complete legal text from
+  SPDX License List Data v3.27.0 is included for the BSD-3-Clause
+  attributions. Only trailing whitespace was removed.
+  [Source record](../sources/bsd-3-clause-license.json)
+
+- **'t Hart et al., characterization and modeling of mismatch (2026-11-04).**
+  Table 1 on PDF page 5 (printed page 267) supplies twelve measured
+  threshold and current-factor mismatch coefficients at 300 K for source
+  lengths of 40, 120 and 400 nm. The paper is CC BY 4.0 according to
+  publisher metadata. Only the measured facts are cited. The PDF is excluded
+  from distribution. [Source record](../sources/hart-2020-cryo-mismatch.json)
+
+- **'t Hart et al., subthreshold mismatch (2026-11-04).** The paper supplies
+  qualitative temperature evidence at or below 300 K, with conflicting
+  labels for the long device length. Its data are excluded from numerical
+  calibration. The paper is CC BY 4.0 according to publisher metadata.
+  The PDF is excluded from distribution.
+  [Source record](../sources/hart-2020-subthreshold-mismatch.json)
+
+- **Hu, *Modern Semiconductor Devices for Integrated Circuits* (2026-10-30).**
+  Chapter 6 supplies factual relations for surface mobility, velocity
+  saturation, thermal injection velocity, series-resistance extraction and
+  bulk charge. The author-hosted textbook chapter is copyrighted,
+  all rights reserved. Its text and figures are excluded from distribution.
+  [Source record](../sources/hu-msdic-ch6.json)
+
+- **International Technology Roadmap for Semiconductors, 2005 Edition
+  (2026-10-30).** Tables 40a, 41a and 41c and notes 4, 5, 8, 9, 13 and 14
+  supply cited oxide and inversion thicknesses, supply and threshold
+  voltages, leakage, saturation current and gate capacitance facts.
+  The Semiconductor Industry Association roadmap is copyrighted. Its text
+  and tables are excluded from distribution.
+  [Source record](../sources/itrs-2005-pids.json)
+
+- **International Technology Roadmap for Semiconductors, 2007 Edition
+  (2026-10-30).** Tables PIDS2a, PIDS3a and PIDS3c and notes 2, 5, 7, 8 and 9
+  supply cited oxide thickness and device requirements. The Semiconductor
+  Industry Association roadmap is copyrighted. Its text and tables are
+  excluded from distribution. [Source record](../sources/itrs-2007-pids.json)
+
+- **KLayout 0.30.7 (2026-11-01).** The signed application RPM (GPL-2.0+)
+  and the pinned Python wheel (GPL-3.0-or-later) supply layout, DRC and LVS
+  tools. The command and Python API are used at run time. The packages are
+  excluded from kit distribution. [Source record](../sources/klayout-0.30.7.json)
+
+- **NC State University FreePDK45 documentation (2026-10-30).** The design
+  rule tables and the User Guide's Metal Layers table and notes 1–3 supply
+  rule values, stack thicknesses, resistivity, permittivity, via dimensions
+  and via resistance. The documentation is Apache-2.0. The values are
+  transcribed with attribution and the captured page is excluded from
+  distribution. [Source record](../sources/ncsu-freepdk45-page.json)
+
+- **Netgen 1.5.328 (2026-11-08).** The pinned GPL-1.0-or-later source
+  supplies the external LVS command. Tool source and binaries are excluded
+  from kit distribution. [Source record](../sources/netgen-1.5.328.json)
+
+- **ngspice 44.2 bin selection (2026-11-04).** The named BSD-3-Clause
+  parser and frontend files supply interface facts about per-finger
+  width selection, option timing and variable precedence. Use is limited
+  to interface facts, with source files, examples, tests, model cards,
+  executables and the manual excluded from distribution.
+  [Source record](../sources/ngspice-44.2-bin-selection.json)
+
+- **ngspice 44.2 oxide definitions (2026-11-07).** Four strings from the
+  ECL-2.0 parameter table in BSIM4's `b4.c` define TOXE, TOXP, TOXM and
+  DTOX. The excerpt is limited to those definitions. Implementation
+  code, the separate BSIM4 manual and electrical measurements are outside
+  this admission. [Source record](../sources/ngspice-44.2-bsim4-oxide.json)
+
+- **ngspice 44.2 Monte Carlo interface (2026-11-05).** The named source
+  locations supply facts about instance parameters, subcircuit expansion,
+  parameter and random expression evaluation, seeding, library lookup and
+  parser refusals. They carry ECL-2.0 for the named BSIM4 files,
+  LGPL-2.0-or-later for Numparam and modified BSD for the remaining named
+  files. Process-model parameters and source code are outside this admission.
+  [Source record](../sources/ngspice-44.2-mc-interface.json)
+
+- **ngspice 44.2 distribution (2026-10-31).** The pinned source supplies
+  the external batch simulator for model fits and checks. The distribution
+  is modified BSD (BSD-3-Clause), with component exceptions listed in the
+  record. Examples and third-party model cards are excluded from the build's
+  use. The simulator is excluded from kit distribution.
+  [Source record](../sources/ngspice-44.2.json)
+
+- **NumPy 2.5.4 (2026-10-31).** The pinned Python 3.12 wheel supplies
+  numerical arrays for fitting. Its PyPI licence expression is
+  BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0. Wheel contents
+  are excluded from kit distribution.
+  [Source record](../sources/numpy-2.5.4-cp312-manylinux-x86-64.json)
+
+- **OpenRAM FreePDK45 technology files (2026-10-30).** The pinned files
+  supply GDS layer and datatype assignments, recognition definitions,
+  rule implementation references and FreePDK45 kit identity and copyright
+  attribution. OpenRAM is BSD-3-Clause and the FreePDK45 kit facts are
+  Apache-2.0. Model files, SVRF content and device/SPICE lines in the
+  technology file are excluded from use. The facts are transcribed with
+  attribution. [Source record](../sources/openram-b2b069ce.json)
+
+- **OpenROAD flow image 26Q2 (2026-11-07).** Selected files supply the
+  OpenROAD (BSD-3-Clause), OpenSTA (GPL-3.0-or-later) and Yosys (ISC)
+  commands and runtimes for project-generated inputs. Bundled platforms,
+  PDK and cell data and ORFS scripts (BSD-3-Clause) are excluded. The
+  image and runtimes are excluded from kit distribution, and the record
+  asserts no blanket image licence.
+  [Source record](../sources/openroad-orfs-26Q2.json)
+
+- **AlmaLinux Python 3.12 (2026-11-15).** The AlmaLinux package supplies
+  the interpreter for generators, fits and checks under the package's
+  Python-2.0.1 declaration. The base-image record identifies the
+  distribution, and Python follows its 3.12 patch updates. No interpreter
+  binary is included in the kit.
+  [Source record](../sources/python-3.12-distribution.json)
+
+- **Sakurai capacitance formulas (2026-11-14).** Since 2026-11-14 the project
+  has restricted inspection and use of lecture document 20000471 to pages
+  44–45. They supply the single-wire and two-wire formulas C1, C2 and C12,
+  their validity bounds, stated accuracy and examples. An earlier broad
+  text search displayed lines of a teaching compact-model example on other
+  pages. The project excluded those lines from use and removed the full-text
+  extraction.
+  The copyrighted reference has no recorded open redistribution grant.
+  The kit distributes none of the document's text, figures or PDF.
+  [Source record](../sources/sakurai-spn-20000471-capacitance.json)
+
+- **SciPy 1.18.1 (2026-10-31).** The pinned Python 3.12 wheel supplies
+  least-squares fitting. SciPy is BSD-3-Clause, and the bundled
+  OpenBLAS/LAPACK, GCC runtime and libquadmath carry their individual
+  licences as recorded. Wheel contents are excluded from kit distribution.
+  [Source record](../sources/scipy-1.18.1-cp312-manylinux-x86-64.json)
+
+- **Xschem 3.4.7 (2026-11-07).** The GPL-2.0-or-later source supplies the
+  external schematic and netlisting command. The tool installation removes
+  the documentation and examples. The tool is excluded from kit
+  distribution. [Source record](../sources/xschem-3.4.7.json)

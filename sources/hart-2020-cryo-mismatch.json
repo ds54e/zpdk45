@@ -1,0 +1,315 @@
+{
+  "schema_version": 1,
+  "id": "hart-2020-cryo-mismatch",
+  "status": "ADMITTED",
+  "admitted": "2026-11-04",
+  "decision": "Source admission and mismatch target selection, 2026-11-04; see docs/decisions.md",
+  "class": "PEER_REVIEWED",
+  "doi": "10.1109/JEDS.2020.2976546",
+  "url": "https://doi.org/10.1109/JEDS.2020.2976546",
+  "sha256": "2f0f8d710e43cfc473a6c3771bce08b3b789ce9e389c1351dcdf219d33a99405",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/legalcode",
+  "attribution": "P. A. 't Hart, M. Babaie, Edoardo Charbon, Andrei Vladimirescu, Fabio Sebastiano, \"Characterization and Modeling of Mismatch in Cryo-CMOS,\" IEEE Journal of the Electron Devices Society, vol. 8, pp. 263-273, 2020, DOI 10.1109/JEDS.2020.2976546, CC BY 4.0.",
+  "bibliography": {
+    "title": "Characterization and Modeling of Mismatch in Cryo-CMOS",
+    "authors": [
+      "P. A. 't Hart",
+      "M. Babaie",
+      "Edoardo Charbon",
+      "Andrei Vladimirescu",
+      "Fabio Sebastiano"
+    ],
+    "journal": "IEEE Journal of the Electron Devices Society",
+    "volume": "8",
+    "pages": "263-273",
+    "year": 2020
+  },
+  "bibliographic_verification": {
+    "method": "Publisher-deposited Crossref bibliographic and version-of-record licence metadata",
+    "verified_by": "independent check",
+    "checked_UTC_date": "2026-11-04",
+    "metadata_url": "https://api.crossref.org/works/10.1109/JEDS.2020.2976546",
+    "license_content_version": "vor",
+    "author_normalization": "Publisher deposit P. A. T Hart normalized to P. A. 't Hart using the supplied citation; initials not expanded.",
+    "scope": "The metadata check covered bibliographic and licence fields only. Preparation of this record did not include a PDF, abstract or PDF licence-page check."
+  },
+  "verification": "Independently verified on 2026-11-04. The record was prepared without reading the PDF or recomputing its hash.",
+  "verification_scope": "SHA-256 match for the PDF supplied by the project and all twelve Table 1 coefficients at 300 K (PDF page 5, printed page 267).",
+  "provides": [
+    "Twelve measured A_VT and A_beta coefficients at source L = 40 nm, 120 nm and 400 nm, Table 1, 300 K."
+  ],
+  "numeric_use": "PRIMARY",
+  "redistributed": false,
+  "pdf_in_git": false,
+  "temperature_policy": {
+    "PDK_temperature_range_C": [
+      -40,
+      125
+    ],
+    "A_temperature_dependence_evaluation": "EXCLUDED_UNTIL_SOURCE_ADMITTED",
+    "MOD_MC_verdict_reason": "INCONCLUSIVE",
+    "above_room_temperature_source_support": "NONE",
+    "reason": "No admitted source supports A-coefficient temperature dependence over the full PDK range, especially above room temperature."
+  },
+  "process_policy": {
+    "cross_paper_process_threshold_difference": true,
+    "numeric_pooling_permitted": false,
+    "note": "The two papers use different 40 nm processes and threshold options; no cross-paper numeric calibration or pooling."
+  },
+  "metadata_gaps": [
+    "Journal issue absent from publisher-deposited metadata; unspecified.",
+    "Byte count of the PDF supplied by the project not recorded.",
+    "PDF supplied by the project; download origin not recorded.",
+    "UTC download date and time of the PDF not recorded.",
+    "Preparation of this record did not include locating the licence in the PDF."
+  ],
+  "measurement_location": {
+    "table": 1,
+    "PDF_page": 5,
+    "printed_page": 267
+  },
+  "measured_coefficients": [
+    {
+      "source_L_nm": 40,
+      "polarity": "nMOS",
+      "quantity": "A_VT",
+      "value": 3.2,
+      "unit": "mV·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 40,
+      "polarity": "nMOS",
+      "quantity": "A_beta",
+      "value": 5.6,
+      "unit": "%·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 40,
+      "polarity": "pMOS",
+      "quantity": "A_VT",
+      "value": 3.2,
+      "unit": "mV·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 40,
+      "polarity": "pMOS",
+      "quantity": "A_beta",
+      "value": 5.3,
+      "unit": "%·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 120,
+      "polarity": "nMOS",
+      "quantity": "A_VT",
+      "value": 4.5,
+      "unit": "mV·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 120,
+      "polarity": "nMOS",
+      "quantity": "A_beta",
+      "value": 7.4,
+      "unit": "%·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 120,
+      "polarity": "pMOS",
+      "quantity": "A_VT",
+      "value": 3.4,
+      "unit": "mV·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 120,
+      "polarity": "pMOS",
+      "quantity": "A_beta",
+      "value": 6.3,
+      "unit": "%·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 400,
+      "polarity": "nMOS",
+      "quantity": "A_VT",
+      "value": 5.7,
+      "unit": "mV·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 400,
+      "polarity": "nMOS",
+      "quantity": "A_beta",
+      "value": 9.5,
+      "unit": "%·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 400,
+      "polarity": "pMOS",
+      "quantity": "A_VT",
+      "value": 3.9,
+      "unit": "mV·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    },
+    {
+      "source_L_nm": 400,
+      "polarity": "pMOS",
+      "quantity": "A_beta",
+      "value": 6.0,
+      "unit": "%·µm",
+      "temperature_K": 300,
+      "type": "MEASURED"
+    }
+  ],
+  "owner_tolerance": {
+    "relative": 0.2,
+    "origin": "OWNER_PROJECT_TOLERANCE",
+    "reason": "Owner project allowance for paper uncertainty plus process difference; not a paper confidence interval."
+  },
+  "geometry_policy": {
+    "PDK_length_mapping": "OWNER_APPROVED_THREE_POINTS",
+    "points": [
+      {
+        "drawn_L_nm": 50,
+        "source_L_nm": 40
+      },
+      {
+        "drawn_L_nm": 120,
+        "source_L_nm": 120
+      },
+      {
+        "drawn_L_nm": 400,
+        "source_L_nm": 400
+      }
+    ],
+    "mapping_note": "Source L = 40 nm to PDK drawn L = 50 nm is a project choice; it is not a measured 50 nm source coefficient.",
+    "interpolation_permitted": false,
+    "L_ge_1um_extrapolation_permitted": false,
+    "other_lengths": "UNEVALUATED, including lengths between the three evaluation points and L >= 1 µm.",
+    "L_bin_boundary": "UNSPECIFIED; discrete points only.",
+    "source_extraction_definition": "VT/beta extraction definition not provided in the verified extract."
+  },
+  "confidence_intervals_95": {
+    "status": "VERIFIED_BY_SECOND_REVIEWER",
+    "confidence_percent": 95,
+    "intervals": [
+      {
+        "source_L_nm": 40,
+        "polarity": "nMOS",
+        "quantity": "A_VT",
+        "centre": 3.2,
+        "half_width": 0.2,
+        "unit": "mV·µm"
+      },
+      {
+        "source_L_nm": 40,
+        "polarity": "nMOS",
+        "quantity": "A_beta",
+        "centre": 5.6,
+        "half_width": 0.2,
+        "unit": "%·µm"
+      },
+      {
+        "source_L_nm": 40,
+        "polarity": "pMOS",
+        "quantity": "A_VT",
+        "centre": 3.2,
+        "half_width": 0.1,
+        "unit": "mV·µm"
+      },
+      {
+        "source_L_nm": 40,
+        "polarity": "pMOS",
+        "quantity": "A_beta",
+        "centre": 5.3,
+        "half_width": 0.3,
+        "unit": "%·µm"
+      },
+      {
+        "source_L_nm": 120,
+        "polarity": "nMOS",
+        "quantity": "A_VT",
+        "centre": 4.5,
+        "half_width": 0.2,
+        "unit": "mV·µm"
+      },
+      {
+        "source_L_nm": 120,
+        "polarity": "nMOS",
+        "quantity": "A_beta",
+        "centre": 7.4,
+        "half_width": 0.4,
+        "unit": "%·µm"
+      },
+      {
+        "source_L_nm": 120,
+        "polarity": "pMOS",
+        "quantity": "A_VT",
+        "centre": 3.4,
+        "half_width": 0.2,
+        "unit": "mV·µm"
+      },
+      {
+        "source_L_nm": 120,
+        "polarity": "pMOS",
+        "quantity": "A_beta",
+        "centre": 6.3,
+        "half_width": 0.3,
+        "unit": "%·µm"
+      },
+      {
+        "source_L_nm": 400,
+        "polarity": "nMOS",
+        "quantity": "A_VT",
+        "centre": 5.7,
+        "half_width": 0.3,
+        "unit": "mV·µm"
+      },
+      {
+        "source_L_nm": 400,
+        "polarity": "nMOS",
+        "quantity": "A_beta",
+        "centre": 9.5,
+        "half_width": 0.5,
+        "unit": "%·µm"
+      },
+      {
+        "source_L_nm": 400,
+        "polarity": "pMOS",
+        "quantity": "A_VT",
+        "centre": 3.9,
+        "half_width": 0.3,
+        "unit": "mV·µm"
+      },
+      {
+        "source_L_nm": 400,
+        "polarity": "pMOS",
+        "quantity": "A_beta",
+        "centre": 6.0,
+        "half_width": 0.4,
+        "unit": "%·µm"
+      }
+    ],
+    "missing_source_L_nm": [],
+    "verification": "Independently verified on 2026-11-04. The record was prepared without reading the PDF or recomputing its hash.",
+    "note": "All twelve paper 95% confidence interval half-widths at source L = 40/120/400 nm independently verified. These are separate from the project ±20% tolerance; none is inferred from it."
+  }
+}

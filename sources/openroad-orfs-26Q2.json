@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "id": "openroad-orfs-26Q2",
+  "status": "ADMITTED",
+  "admitted": "2026-11-07",
+  "decision": "Install selected tool runtimes for external command execution only; no blanket image licence is asserted.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://hub.docker.com/r/openroad/orfs",
+  "license": "Component licenses: OpenROAD BSD-3-Clause; OpenSTA GPL-3.0-or-later; Yosys ISC; ORFS build/run scripts BSD-3-Clause. No blanket license asserted for the image or its bundled data/dependencies.",
+  "attribution": "OpenROAD: The OpenROAD Authors, Copyright (c) 2018-2025. OpenSTA: Copyright (c) 2023, Parallax Software, Inc.; James Cherry and contributors. Yosys: Claire Xenia Wolf and contributors, Copyright (C) 2012-2026. ORFS build/run scripts: The Regents of the University of California, Copyright (c) 2018-2023.",
+  "redistributed": false,
+  "image": "docker.io/openroad/orfs@sha256:567adb45abbf51f58a3772a39567ca744b19e33ea9c73e612d0f3fae7bf5c318",
+  "sha256": "567adb45abbf51f58a3772a39567ca744b19e33ea9c73e612d0f3fae7bf5c318",
+  "origin": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts",
+  "commit": "036d106273e66855cd5214d49518fd0f0df7de61",
+  "components": {
+    "openroad": {
+      "version": "26Q1-2938-g0e2d771c5e",
+      "license": "BSD-3-Clause",
+      "commit": "0e2d771c5ec38f232493c2afea738ea0200cb972"
+    },
+    "opensta": {
+      "version": "3.1.0",
+      "license": "GPL-3.0-or-later",
+      "commit": "43177bba8f5f88dfb7dc35795242080a4fe2e986"
+    },
+    "yosys": {
+      "version": "0.63+post",
+      "license": "ISC",
+      "commit": "d3e297fcd479247322f83d14f42b3556db7acdfb"
+    }
+  },
+  "abc_helper": {
+    "name": "Berkeley ABC",
+    "origin": "https://github.com/berkeley-abc/abc",
+    "path": "OpenROAD-flow-scripts/tools/install/yosys/bin/yosys-abc",
+    "sha256": "9435048831622cd2f464c143a470c3fba878de7117241c99da45a10133474d46",
+    "commit": null,
+    "license": "Unknown for the pinned build.",
+    "provenance": "The pinned image executable identifies itself as UC Berkeley, ABC 1.01. Its hash identifies the executable bytes. The exact ABC source revision is unknown."
+  },
+  "provides": [
+    "Offline native installation of OpenROAD, OpenSTA and Yosys (including yosys-abc), on project-generated inputs only."
+  ],
+  "installation": {
+    "directories": [
+      "OpenROAD-flow-scripts/tools/install/OpenROAD/bin",
+      "OpenROAD-flow-scripts/tools/install/yosys/bin",
+      "OpenROAD-flow-scripts/tools/install/yosys/share/yosys",
+      "usr/lib/x86_64-linux-gnu",
+      "usr/local/lib",
+      "opt/or-tools/lib",
+      "usr/share/tcltk"
+    ],
+    "selection": "Only openroad and sta from the OpenROAD bin directory; only yosys and yosys-abc from the Yosys bin directory; the Yosys share tree and Tcl tree; all top-level .so and .so.* files from the three library directories, whether or not a program loads them, including LLVM, clang and WebKit libraries. Only the four listed aliases into trees that are not installed are excluded. The loader is copied beside the executables. Internal absolute library symlinks are made relative. The Tcl readline script package is omitted. The unmodified libtclreadline-2.3.8.so and its alias remain required ELF dependencies of OpenROAD and OpenSTA. Every installed image program and data file retains its archive bytes.",
+    "excluded_library_aliases": [
+      "libclang-cpp.so.14",
+      "libiomp5.so",
+      "libomp.so.5",
+      "libomp5.so"
+    ],
+    "excluded": [
+      "Bundled platforms, PDKs, cell libraries, designs, examples and ORFS flow scripts",
+      "Headers, static archives, package metadata, Python packages and development tools outside the selected runtime trees",
+      "Tcl readline script package (optional interactive line editing)",
+      "All other image paths, ownership, device nodes and special files"
+    ],
+    "licences": "The recorded component licences apply. Runtime dependencies retain their individual upstream licences; no blanket image or dependency licence is asserted. None of these bytes is redistributed by the kit.",
+    "yosys_runtime_data": {
+      "path": "OpenROAD-flow-scripts/tools/install/yosys/share/yosys",
+      "licences": "Individual notices for the separately selected runtime data are unknown. The executable's ISC label does not identify the licence of each data file."
+    },
+    "tcl_runtime": {
+      "path": "usr/share/tcltk",
+      "packages": ["tcl8.6 8.6.12+dfsg-1build1", "libtcl8.6 8.6.12+dfsg-1build1"],
+      "license": "TCL for the main Tcl/Tk grant. The pinned image's package notices list individual-file exceptions.",
+      "notices": ["usr/share/doc/tcl8.6/copyright", "usr/share/doc/libtcl8.6/copyright"],
+      "coverage": "These notices identify Tcl in the selected Tcl/Tk tree. No separate Tk package or Tk runtime data was found there."
+    },
+    "tcl_readline": {
+      "package": "tcl-tclreadline 2.3.8-1",
+      "path": "usr/lib/x86_64-linux-gnu/libtclreadline-2.3.8.so",
+      "notice": "usr/share/doc/tcl-tclreadline/copyright",
+      "attribution": "Copyright (c) 1998-2000, Johannes Zellner.",
+      "license": "BSD-3-Clause",
+      "installation_scope": "The package file list records both the installed shared library and alias and the omitted optional Tcl scripts under usr/lib/tcltk/x86_64-linux-gnu/tclreadline2.3.8."
+    },
+    "runtime_package_license_evidence": {
+      "package_ownership": "For distribution-owned files, match the original archive paths in image-files.json to the pinned image's /var/lib/dpkg/info/*.list records and resolve symlink targets there.",
+      "licences": "Use /var/lib/dpkg/status for installed package identity and /usr/share/doc/<package>/copyright for the corresponding notices. Files installed outside Debian packages need the supplying build's own metadata and notices.",
+      "coverage": "Package ownership and notices have not been matched to every selected runtime file. image-files.json identifies installed bytes and archive paths."
+    },
+    "relocations": [
+      "Image-internal absolute library links are rewritten relative to the selected runtime.",
+      "The image loader is copied beside each executable; yosys-abc is wrapped as well as yosys.",
+      "OpenROAD and OpenSTA version/help probes omit initialization flags because these probes require a single argument. ABC startup flags are deduplicated because repeated -s toggles initialization."
+    ],
+    "inventory": "libexec/digital/image-files.json records the pinned image identity and every installed image file with its archive path and SHA-256, including loader copies and the contents of recreated symbolic links. Project launchers and the inventory itself are not image files."
+  }
+}

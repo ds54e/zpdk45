@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "id": "ngspice-44.2-bsim4-oxide",
+  "status": "ADMITTED",
+  "admitted": "2026-11-07",
+  "decision": "Oxide definitions supporting docs/decisions.md: explicit BSIM4 oxide parameter definitions in the admitted ngspice 44.2 distribution.",
+  "kind": "TOOL_IMPLEMENTATION_REFERENCE",
+  "parent_source": "ngspice-44.2",
+  "url": "https://sourceforge.net/projects/ngspice/files/ng-spice-rework/old-releases/44.2/ngspice-44.2.tar.gz/download",
+  "sha256": "e7dadfb7bd5474fd22409c1e5a67acdec19f77e597df68e17c5549bc1390d7fd",
+  "bytes": 11198335,
+  "retrieved_utc": "2026-11-07",
+  "license": "ECL-2.0, explicitly stated in b4.c lines 20-27; Copyright (c) 2020 University of California, line 7. Only four parameter-table definition lines are excerpted; no complete source file or implementation body is redistributed.",
+  "license_url": "http://opensource.org/licenses/ECL-2.0",
+  "license_file": "LICENSES/ECL-2.0.txt",
+  "attribution": "ngspice team and BSIM4 contributors; Copyright (c) 2020 University of California; BSIM4 4.8.2 released by Chetan Kumar Dabhi 01/01/2020, b4.c lines 2-27; https://ngspice.sourceforge.io",
+  "provides": [
+    "TOXE is the electrical gate oxide thickness in meters.",
+    "TOXP is the physical gate oxide thickness in meters.",
+    "TOXM is the gate oxide thickness at which parameters are extracted.",
+    "DTOX is defined as (toxe - toxp)."
+  ],
+  "members": [
+    {
+      "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4.c",
+      "sha256": "7a93fa0ad354f048cbc002d579bfafff78d57b25d06be1b5580918356cb2eb01",
+      "license": "ECL-2.0",
+      "license_lines": [
+        20,
+        27
+      ],
+      "copyright_lines": [
+        7,
+        7
+      ]
+    }
+  ],
+  "fact_locations": [
+    {
+      "parameter": "toxe",
+      "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4.c",
+      "line_start": 160,
+      "line_end": 160,
+      "quote": "Electrical gate oxide thickness in meters"
+    },
+    {
+      "parameter": "toxp",
+      "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4.c",
+      "line_start": 161,
+      "line_end": 161,
+      "quote": "Physical gate oxide thickness in meters"
+    },
+    {
+      "parameter": "toxm",
+      "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4.c",
+      "line_start": 162,
+      "line_end": 162,
+      "quote": "Gate oxide thickness at which parameters are extracted"
+    },
+    {
+      "parameter": "dtox",
+      "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4.c",
+      "line_start": 164,
+      "line_end": 164,
+      "quote": "Defined as (toxe - toxp) "
+    }
+  ],
+  "verification": "Archive SHA-256 matched the parent admission before any tarball member was read. The only member opened was b4.c: its license header and parameter-table text. Definitions are explicit quoted text, not inferred from code use.",
+  "redistributed": true,
+  "redistribution_scope": "Only the four quoted parameter descriptions in this record; no complete upstream source files.",
+  "limits": [
+    "Parameter meanings only; no process parameter values, defaults, targets, tolerances or fit results are admitted here.",
+    "No model cards, example circuits, tarball tests, third-party cards or models/fit artifacts were opened.",
+    "No manual text was needed or opened; this is not admission of the separate BSIM4 technical manual under docs/decisions.md.",
+    "This record supplies the oxide parameter definitions used in docs/decisions.md; it supplies no electrical measurements."
+  ],
+  "license_text_sha256": "c7aa253dd91ae85a501b0c26f7a163b9633bb91dd381c4f6949c5877a42ade92"
+}

@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "name": "res_poly",
+  "description": "Geometry-only res_poly; no electrical value or model.",
+  "terminals": [
+    {
+      "name": "A",
+      "role": "resistor end",
+      "layer": "metal1"
+    },
+    {
+      "name": "B",
+      "role": "resistor end",
+      "layer": "metal1"
+    }
+  ],
+  "parameters": {
+    "W": {
+      "type": "number",
+      "unit": "nm",
+      "min": 100,
+      "max": 5000,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    },
+    "L": {
+      "type": "number",
+      "unit": "nm",
+      "min": 500,
+      "max": 200000,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    }
+  },
+  "layers": [
+    "poly",
+    "polyres",
+    "contact",
+    "metal1"
+  ],
+  "range_policy": "project contract W/L unchanged. Polyres marks the exact W by L body; the poly exits continue into contacted silicided heads. The substrate electrical terminal is deferred to passive electrical modelling because geometry alone assigns no substrate electrical terminal. Sheet resistance remains a pending PROJECT_VALUE."
+}

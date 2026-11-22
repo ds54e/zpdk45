@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "inputs": [
+    {
+      "name": "ngspice",
+      "version": "44.2",
+      "kind": "file",
+      "url": "https://sourceforge.net/projects/ngspice/files/ng-spice-rework/old-releases/44.2/ngspice-44.2.tar.gz/download",
+      "license": "Modified BSD (BSD-3-Clause) for ngspice as a whole, with these exceptions stated in its top-level COPYING: m4 (permissive notice), src/tclspice.c LGPL-2.0, src/maths/sparse MIT-style, devices/adms/admst LGPL-2.1, src/osdi MPL-2.0, devices/ndev public domain, src/xspice public domain except xspice/icm/table GPL-2.0-or-later, frontend/numparam LGPL-2.0-or-later; ngspice manual CC-BY-SA-4.0",
+      "source": "sources/ngspice-44.2.json",
+      "filename": "ngspice-44.2.tar.gz",
+      "sha256": "e7dadfb7bd5474fd22409c1e5a67acdec19f77e597df68e17c5549bc1390d7fd"
+    },
+    {
+      "name": "xschem",
+      "version": "3.4.7",
+      "kind": "file",
+      "url": "https://codeload.github.com/StefanSchippers/xschem/tar.gz/92dd8fe5f4d5c1057489710d8a22f18fdc9d7ed0",
+      "license": "GPL-2.0-or-later",
+      "source": "sources/xschem-3.4.7.json",
+      "filename": "xschem-92dd8fe5f4d5c1057489710d8a22f18fdc9d7ed0.tar.gz",
+      "sha256": "db5250690bc193bb2874e7a3b43d7bfc3499c882feb7fa885080434cc9a81c7c",
+      "commit": "92dd8fe5f4d5c1057489710d8a22f18fdc9d7ed0"
+    },
+    {
+      "name": "netgen",
+      "version": "1.5.328",
+      "kind": "file",
+      "url": "https://codeload.github.com/RTimothyEdwards/netgen/tar.gz/9a0fb6faec499be5489fd0d429cd3fdc8a16d4c1",
+      "license": "GPL-1.0-or-later",
+      "source": "sources/netgen-1.5.328.json",
+      "filename": "netgen-9a0fb6faec499be5489fd0d429cd3fdc8a16d4c1.tar.gz",
+      "sha256": "05881817bcfbfc6304d353753a50d1b1492a789cdf8302d9da2ce08848fb75a8",
+      "commit": "9a0fb6faec499be5489fd0d429cd3fdc8a16d4c1"
+    },
+    {
+      "name": "numpy",
+      "version": "2.5.4",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/43/a3/c799c62e19c337e6d3770b08e475887fb30ce8477d3c09efca6b2f0228a6/numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 (PyPI license expression)",
+      "source": "sources/numpy-2.5.4-cp312-manylinux-x86-64.json",
+      "filename": "numpy-2.5.4-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a",
+      "distribution": "numpy"
+    },
+    {
+      "name": "scipy",
+      "version": "1.18.1",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/df/64/ff35eb9e54894cf471ff4716abd3c81eb0a0626869217ce3e6ba4ccf17d7/scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "BSD-3-Clause (SciPy license text; PyPI publishes no license_expression); the binary wheel also bundles OpenBLAS/LAPACK (BSD-3-Clause variants), the GCC runtime (GPL-3.0-or-later WITH GCC-exception-3.1) and libquadmath (LGPL-2.1-or-later), per the PyPI license text",
+      "source": "sources/scipy-1.18.1-cp312-manylinux-x86-64.json",
+      "filename": "scipy-1.18.1-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "f55fa87b6c612ecd6b058f167c53231b1d14e412efe361d3d6e38b3631c73218",
+      "distribution": "scipy"
+    },
+    {
+      "name": "klayout-python",
+      "version": "0.30.7",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/9b/79/b8d31d1ee81b5696c5f228cf07cb0c4fc12def20f2444bb624e94b2ce339/klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "GPL-3.0-or-later",
+      "source": "sources/klayout-0.30.7.json",
+      "filename": "klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "bfb448b999bc4eb8b9b7b756c6bc796df637c454244725850b39a1f093e4e603",
+      "distribution": "klayout"
+    },
+    {
+      "name": "klayout",
+      "version": "0.30.7",
+      "kind": "file",
+      "url": "https://www.klayout.org/downloads/RockyLinux_9/klayout-0.30.7-0.x86_64.rpm",
+      "license": "GPL-2.0+",
+      "source": "sources/klayout-0.30.7.json",
+      "filename": "klayout-0.30.7-0.x86_64.rpm",
+      "sha256": "af73eb7947237d424ee7cabb258f36b754f54324866300ed8e74e744a9ab7975"
+    },
+    {
+      "name": "klayout-key",
+      "version": "2028-03-03",
+      "kind": "file",
+      "url": "https://www.klayout.org/downloads/gpg-public-expires-2028-03-03.key",
+      "license": "Public verification key; no tool source redistributed",
+      "source": "sources/klayout-0.30.7.json",
+      "filename": "klayout.key",
+      "sha256": "fbaeec74374cb716f65076e922837e9e4eb2ee93883eff445b68076a738c24fc",
+      "fingerprint": "8F79AA16EE82694DC1E80881370F7BE31774357B"
+    },
+    {
+      "name": "python",
+      "version": "3.12",
+      "kind": "distribution",
+      "url": "https://hub.docker.com/_/almalinux",
+      "license": "Python-2.0.1 (AlmaLinux package declaration)",
+      "source": "sources/python-3.12-distribution.json",
+      "version_match": "major_minor",
+      "package": "python3.12"
+    },
+    {
+      "name": "almalinux",
+      "version": "9",
+      "kind": "image",
+      "url": "https://hub.docker.com/_/almalinux",
+      "license": "Build repository: GPL-3.0; installed distribution packages retain their individual licences. No blanket image licence asserted.",
+      "source": "sources/almalinux-9-container.json",
+      "image": "docker.io/library/almalinux@sha256:465a5007813f19b5ac8a88cd161f3d8dcc6b1958e0c03c31f7c9a1b079d0a7da",
+      "sha256": "465a5007813f19b5ac8a88cd161f3d8dcc6b1958e0c03c31f7c9a1b079d0a7da",
+      "filename": "almalinux-9.oci.tar",
+      "install": true
+    },
+    {
+      "name": "openroad",
+      "version": "26Q2",
+      "kind": "image",
+      "url": "https://hub.docker.com/r/openroad/orfs",
+      "license": "Component licenses: OpenROAD BSD-3-Clause; OpenSTA GPL-3.0-or-later; Yosys ISC; ORFS build/run scripts BSD-3-Clause. No blanket license asserted for the image or its bundled data/dependencies.",
+      "source": "sources/openroad-orfs-26Q2.json",
+      "image": "docker.io/openroad/orfs@sha256:567adb45abbf51f58a3772a39567ca744b19e33ea9c73e612d0f3fae7bf5c318",
+      "sha256": "567adb45abbf51f58a3772a39567ca744b19e33ea9c73e612d0f3fae7bf5c318",
+      "filename": "openroad-26Q2.oci.tar",
+      "install": true,
+      "components": {
+        "openroad": {
+          "version": "26Q1-2938-g0e2d771c5e",
+          "license": "BSD-3-Clause",
+          "commit": "0e2d771c5ec38f232493c2afea738ea0200cb972"
+        },
+        "opensta": {
+          "version": "3.1.0",
+          "license": "GPL-3.0-or-later",
+          "commit": "43177bba8f5f88dfb7dc35795242080a4fe2e986"
+        },
+        "yosys": {
+          "version": "0.63+post",
+          "license": "ISC",
+          "commit": "d3e297fcd479247322f83d14f42b3556db7acdfb"
+        }
+      }
+    }
+  ]
+}

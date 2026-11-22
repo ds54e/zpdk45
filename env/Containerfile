@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+FROM docker.io/library/almalinux@sha256:465a5007813f19b5ac8a88cd161f3d8dcc6b1958e0c03c31f7c9a1b079d0a7da
+
+COPY env /opt/zpdk45/env
+COPY sources /opt/zpdk45/sources
+COPY Makefile /opt/zpdk45/Makefile
+WORKDIR /opt/zpdk45
+# Explicit OS provisioning is the only networked build step. The tool build
+# uses the very same offline installer as a native prefix installation.
+RUN ./env/install-tools.sh --system-packages
+ARG TOOLS_PREFIX=/opt/zpdk45/tools
+# image.py supplies a read-only, privately relabelled disposable cache volume.
+RUN ./env/install-tools.sh --prefix "$TOOLS_PREFIX" --cache /opt/zpdk45/cache \
+    --digital required --clean-build
+ENV TOOLS_PREFIX=${TOOLS_PREFIX}
+ENV PATH=${TOOLS_PREFIX}/bin:${PATH}
+# The check runner extracts its archive here as a numeric, unprivileged user.
+RUN mkdir /opt/zpdk45/check && chmod 1777 /opt/zpdk45/check

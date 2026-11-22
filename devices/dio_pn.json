@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "name": "dio_pn",
+  "description": "Geometry-only dio_pn; no electrical value or model.",
+  "parameters": {
+    "W": {
+      "type": "number",
+      "unit": "nm",
+      "min": {
+        "tap_minimum": true
+      },
+      "max": {
+        "tap_reach_maximum": true
+      },
+      "grid": {
+        "rule": "GRID.1"
+      }
+    },
+    "L": {
+      "type": "number",
+      "unit": "nm",
+      "min": {
+        "tap_minimum": true
+      },
+      "max": 100000,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    }
+  },
+  "layers": [
+    "active",
+    "nwell",
+    "pimplant",
+    "nimplant",
+    "contact",
+    "metal1"
+  ],
+  "terminals": [
+    {
+      "name": "A",
+      "role": "p+ junction contact",
+      "layer": "metal1"
+    },
+    {
+      "name": "K",
+      "role": "contacted ntap guard ring in shared well",
+      "layer": "metal1"
+    }
+  ],
+  "range_policy": "Rule-derived active/contact/implant lower dimensions. PROJECT_VALUE: an automatic contacted same-well guard ring bounds the maximum W. W max is tap_reach_maximum = floor_GRID.1(2*(PRJ.WELL.TAP.1 - g)), where g = max(ACTIVE.2, IMPLANT.4). L max remains 100000 nm and both minima remain tap_minimum. The gate-free opposite-implant junction cannot be its own well tap. A separated closed ring reaches the junction centre at min(W,L)/2 + g; a larger short side cannot reach an external tap. Internal tap islands would change the exact W*L junction area/interface, so they are excluded. This bound is exact for the separated-ring construction only; a butted construction is not used. The caller tap obligation is removed: the well-side terminal is the connected ring metal1. Larger structures use parallel instances; no ESD performance is claimed. Rules and electrical targets are unchanged. Diode ID marker remains MISSING; no LVS, electrical junction value or model is assigned."
+}

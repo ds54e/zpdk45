@@ -1,0 +1,496 @@
+{
+  "schema_version": 1,
+  "application": "0.30.7",
+  "measurement_note": "Deterministic project measurements from the pinned native application; analytic verdicts use the coupon tolerances, and every measured value must also match this record within 1e-9 relative with zero absolute tolerance.",
+  "coupons": [
+    {
+      "id": "wire_poly",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 397.79999999999995,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_contact",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 160.00000000000006
+    },
+    {
+      "id": "wire_metal1",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 19.380000000000003,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via1",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 120.00000000000001
+    },
+    {
+      "id": "wire_metal2",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 12.75,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via2",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 100.00000000000003
+    },
+    {
+      "id": "wire_metal3",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 12.75,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via3",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 100.00000000000003
+    },
+    {
+      "id": "wire_metal4",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 10.709999999999999,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via4",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 59.99999999999999
+    },
+    {
+      "id": "wire_metal5",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 10.709999999999999,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via5",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 59.99999999999999
+    },
+    {
+      "id": "wire_metal6",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 10.709999999999999,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via6",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 60.0
+    },
+    {
+      "id": "wire_metal7",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 3.8249999999999997,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via7",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 20.000000000000004
+    },
+    {
+      "id": "wire_metal8",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 3.8249999999999997,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via8",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 20.000000000000007
+    },
+    {
+      "id": "wire_metal9",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 1.53,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "chain_via9",
+      "kind": "via_chain_resistance",
+      "unit": "ohm",
+      "verdict": "PASS",
+      "measured": 10.0
+    },
+    {
+      "id": "wire_metal10",
+      "kind": "wire_resistance",
+      "unit": "ohm",
+      "verdict": "FAIL",
+      "measured": 1.53,
+      "limitation": "End-port centres add one square to the 50-square body: 2% excess against the 1% project tolerance."
+    },
+    {
+      "id": "area_metal1_metal2",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.844622461e-12
+    },
+    {
+      "id": "area_metal1_metal3",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 5.825123561052632e-13
+    },
+    {
+      "id": "area_metal1_metal4",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 3.458667114375e-13
+    },
+    {
+      "id": "area_metal1_metal5",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.8293776472727273e-13
+    },
+    {
+      "id": "area_metal1_metal6",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.2435657040449439e-13
+    },
+    {
+      "id": "area_metal1_metal7",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 9.419348737021276e-14
+    },
+    {
+      "id": "area_metal1_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 5.5756850206549116e-14
+    },
+    {
+      "id": "area_metal1_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 3.959833547763864e-14
+    },
+    {
+      "id": "area_metal1_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.3081824329509905e-14
+    },
+    {
+      "id": "area_metal2_metal3",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.844622461e-12
+    },
+    {
+      "id": "area_metal2_metal4",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 5.825123561052632e-13
+    },
+    {
+      "id": "area_metal2_metal5",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.330049424421052e-13
+    },
+    {
+      "id": "area_metal2_metal6",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.4562808902631578e-13
+    },
+    {
+      "id": "area_metal2_metal7",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.059113374736842e-13
+    },
+    {
+      "id": "area_metal2_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 5.966433836118598e-14
+    },
+    {
+      "id": "area_metal2_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 4.152996159849906e-14
+    },
+    {
+      "id": "area_metal2_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.3725047729903532e-14
+    },
+    {
+      "id": "area_metal3_metal4",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.844622461e-12
+    },
+    {
+      "id": "area_metal3_metal5",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 3.208039062608696e-13
+    },
+    {
+      "id": "area_metal3_metal6",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.7567832961904763e-13
+    },
+    {
+      "id": "area_metal3_metal7",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.2095884990163936e-13
+    },
+    {
+      "id": "area_metal3_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 6.416078125217391e-14
+    },
+    {
+      "id": "area_metal3_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 4.365970321893491e-14
+    },
+    {
+      "id": "area_metal3_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.44051483263506e-14
+    },
+    {
+      "id": "area_metal4_metal5",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 7.632920528275862e-13
+    },
+    {
+      "id": "area_metal4_metal6",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.5738918060465115e-13
+    },
+    {
+      "id": "area_metal4_metal7",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.5479349323076927e-13
+    },
+    {
+      "id": "area_metal4_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 7.257530994098362e-14
+    },
+    {
+      "id": "area_metal4_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 4.739929235974304e-14
+    },
+    {
+      "id": "area_metal4_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.55311067266436e-14
+    },
+    {
+      "id": "area_metal5_metal6",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 7.632920528275862e-13
+    },
+    {
+      "id": "area_metal5_metal7",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.5738918060465115e-13
+    },
+    {
+      "id": "area_metal5_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 8.925592553225807e-14
+    },
+    {
+      "id": "area_metal5_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 5.3988950078048786e-14
+    },
+    {
+      "id": "area_metal5_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.7327740162962963e-14
+    },
+    {
+      "id": "area_metal6_metal7",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 7.632920528275862e-13
+    },
+    {
+      "id": "area_metal6_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.1589251063874347e-13
+    },
+    {
+      "id": "area_metal6_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 6.270671255524079e-14
+    },
+    {
+      "id": "area_metal6_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.939637388047809e-14
+    },
+    {
+      "id": "area_metal7_metal8",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.6994475039024394e-13
+    },
+    {
+      "id": "area_metal7_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 9.071913742622951e-14
+    },
+    {
+      "id": "area_metal7_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 3.437184709937888e-14
+    },
+    {
+      "id": "area_metal8_metal9",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 2.6994475039024394e-13
+    },
+    {
+      "id": "area_metal8_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 4.5924210647302896e-14
+    },
+    {
+      "id": "area_metal9_metal10",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "PASS",
+      "measured": 1.1067734765999999e-13
+    },
+    {
+      "id": "area_poly_substrate",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "NOT_TESTED",
+      "measured": null,
+      "limitation": "Substrate capacitance lacks field-oxide depth and permittivity."
+    },
+    {
+      "id": "area_metal1_substrate",
+      "kind": "plate_capacitance",
+      "unit": "F",
+      "verdict": "NOT_TESTED",
+      "measured": null,
+      "limitation": "Substrate capacitance lacks field-oxide depth and permittivity."
+    }
+  ]
+}

@@ -1,0 +1,167 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Check the hand-written signal-pad figures against the guide's IO record."""
+
+from math import floor
+from pathlib import Path
+import re
+import unittest
+
+from docs.guide.generate_reference import read_io_measurements
+
+
+ROOT = Path(__file__).resolve().parents[1]
+README = 'generators/io/README.logic.md'
+LIMITS = 'docs/limits.md'
+NUMBER = re.compile(
+    r'(?<![\w.])(?P<bound><|below )?(?P<decimal>[+−-]?\d+(?:\.\d+)?)(?!\w|\.\d)'
+    r'|\b(?P<count>four|five)(?= (?:other MOS process )?corners\b)'
+)
+CORNER_COUNTS = {'four': '4', 'five': '5'}
+
+
+def span(values):
+    values = tuple(values)
+    return min(values), max(values)
+
+
+def expected_numbers(record):
+    conditions = record['conditions']
+    corners = record['corners']
+    tt = corners['tt']
+    supply = conditions['vdd_v']
+    core_load = conditions['core_load_ff']
+    pad_load = conditions['pad_load_pf']
+    drive_current = conditions['drive_current_ua']
+    input_edge = conditions['input_edge_ps']
+    pull = conditions['enable_pull_ohm'] / 1_000
+    clamp_resistance = conditions['clamp_source_resistance_ohm']
+
+    def scaled_span_enable(key, scale=1):
+        return span(corner['enable'][key] * scale for corner in corners.values())
+
+    def clamp_field(cell, key, scale=1):
+        return tuple(tt['clamps'][cell][side][key] * scale for side in ('below', 'above'))
+
+    # Recover the source setpoints from the pad voltage and series resistor drop.
+    source_v = tuple(v + clamp_resistance * i for v, i in zip(
+        clamp_field('IO_IN', 'pad_v'), clamp_field('IO_IN', 'source_a'), strict=True))
+    other = [corner for name, corner in corners.items() if name != 'tt']
+    other_rx = [row for corner in other for row in corner['receivers'].values()]
+    other_tx = [row for corner in other for row in corner['drivers'].values()]
+    delay = ('delay_rise_ns', 'delay_fall_ns')
+    rx = [tt['receivers'][cell] for cell in ('IO_IN', 'IO_BIDIR')]
+    oe = tt['enable']
+    leakage = tt['leakage']
+
+    # None marks geometry, ground and crossing conventions absent from the record.
+    # A tuple in a single slot means all of its values support the same figure.
+    expected = {
+        'These pads share': (None, supply, None, supply),
+        'Each plate has': (None, None),
+        'These are transistor-level observations': (
+            supply, conditions['temp_c'], input_edge, conditions['max_step_ps'], core_load, pad_load),
+        'Typical-corner driver timing': (
+            pad_load, core_load, drive_current, drive_current, None, None, None, None, None, None),
+        'both receivers switch': (
+            tuple(row['threshold_v'] for row in rx), supply / 2, core_load,
+            *(tuple(row[key] * 1_000 for row in rx) for key in delay)),
+        'With `OE` low and either data value': (
+            None, (-leakage['a0_pad0_a'] * 1e9, -leakage['a1_pad0_a'] * 1e9),
+            supply, (leakage['a0_pad1_a'] * 1e9, leakage['a1_pad1_a'] * 1e9),
+            pad_load, pull, oe['drive_high_ns'], oe['drive_low_ns'], None, len(corners),
+            *scaled_span_enable('drive_high_ns'), *scaled_span_enable('drive_low_ns')),
+        'To measure driver turn-off': (
+            None, supply, core_load, input_edge, None, conditions['turn_off_current_fraction'] * 100,
+            oe['turn_off_pull_up_ns'] * 1_000, oe['turn_off_pull_down_ns'] * 1_000, len(corners),
+            *scaled_span_enable('turn_off_pull_up_ns', 1_000),
+            *scaled_span_enable('turn_off_pull_down_ns', 1_000), pull, pad_load, None,
+            *span(corner['enable'][key] for corner in corners.values()
+                  for key in ('pull_high_to_low_ns', 'pull_low_to_high_ns'))),
+        'With a source set to': (*source_v, clamp_resistance / 1_000),
+        'the forward-biased clamp diode carries': (
+            clamp_field('IO_IN', 'diode_a', 1e9), *conditions['io_in_clamp_tt_current_band_na'],
+            *clamp_field('IO_BIDIR', 'diode_a', 1e9)),
+        'the receiver switching voltages spanned': (
+            len(other), *span(row['threshold_v'] for row in other_rx),
+            *span(row[key] * 1_000 for row in other_rx for key in delay),
+            *span(row[key] for row in other_tx for key in delay),
+            max(abs(value) * 1e9 for corner in other for value in corner['leakage'].values())),
+    }
+    for cell, label in (('IO_OUT', '`IO_OUT`'), ('IO_BIDIR', '`IO_BIDIR`, enabled')):
+        expected[f'Low / high (V): {label}'] = tuple(
+            tt['drivers'][cell][key] for key in ('vol_v', 'voh_v', *delay, 'edge_rise_ns', 'edge_fall_ns'))
+    for cell in ('IO_IN', 'IO_OUT', 'IO_BIDIR'):
+        expected[f'Pad voltage below / above (V): `{cell}`'] = (
+            *clamp_field(cell, 'pad_v'), *clamp_field(cell, 'source_a', 1e6),
+            *clamp_field(cell, 'diode_a', 1e9))
+    return expected
+
+
+def io_section(path):
+    text = (ROOT / path).read_text(encoding='utf-8')
+    heading = '#' if path == README else '##'
+    _, found, body = text.partition(f'\n{heading} IO signal pads\n')
+    if not found:
+        raise AssertionError(f'{path}: missing IO signal pads section')
+    return body.split(f'\n{heading} ', 1)[0]
+
+
+def passages(body):
+    for block in re.split(r'\n\s*\n', body.strip()):
+        if block.startswith('|'):
+            header, _, *rows = block.splitlines()
+            column = header.split('|')[2].strip()
+            for row in rows:
+                cell = row.split('|')[1].strip()
+                yield f'{column}: {cell}', row
+        else:
+            paragraph = ' '.join(block.split())
+            yield paragraph, paragraph
+
+
+class IODocumentedNumbers(unittest.TestCase):
+    def assert_numbers_match(self, body, record):
+        remaining = expected_numbers(record)
+        for label, passage in passages(body):
+            numbers = list(NUMBER.finditer(passage))
+            anchor = next((key for key in remaining if key in label), None)
+            if anchor is None:
+                self.assertFalse(numbers, f'Unmapped figures in {label}')
+                continue
+            expected = remaining.pop(anchor)
+            self.assertEqual(len(numbers), len(expected), f'{anchor}: number of figures')
+            for position, (match, values) in enumerate(zip(numbers, expected, strict=True), 1):
+                if values is None:
+                    continue
+                number = match['decimal'] or CORNER_COUNTS[match['count']]
+                number = number.replace('−', '-').lstrip('+')
+                digits = len(number.partition('.')[2])
+                for value in values if isinstance(values, tuple) else (values,):
+                    if match['bound']:
+                        # Use the next display step for a strict upper bound.
+                        scale = 10 ** digits
+                        value = (floor(value * scale) + 1) / scale
+                    self.assertEqual(number, f'{value:.{digits}f}',
+                                     f'{anchor}, figure {position}: {match[0]} differs from record')
+        self.assertFalse(remaining, f'Missing IO passages: {", ".join(remaining)}')
+
+    def test_hand_written_figures_match_record(self):
+        record = read_io_measurements(ROOT)
+        for path in (README, LIMITS):
+            with self.subTest(page=path):
+                self.assert_numbers_match(io_section(path), record)
+
+    def test_changed_record_is_rejected(self):
+        record = read_io_measurements(ROOT)
+        record['corners']['tt']['drivers']['IO_OUT']['delay_rise_ns'] += 1
+        with self.assertRaisesRegex(AssertionError, r'IO_OUT.*, figure 3: .* differs from record'):
+            self.assert_numbers_match(io_section(README), record)
+
+    def test_changed_upper_bound_is_rejected(self):
+        record = read_io_measurements(ROOT)
+        body, replacements = re.subn(r'below \d+(?:\.\d+)? nA in these runs',
+                                     'below 0 nA in these runs', io_section(LIMITS))
+        self.assertEqual(replacements, 1)
+        with self.assertRaisesRegex(AssertionError, 'below 0 differs from record'):
+            self.assert_numbers_match(body, record)

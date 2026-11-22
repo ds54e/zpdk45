@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "simulator": "ngspice-44.2",
+  "parameter": "nfet_core.1.cf",
+  "value_f_m": 1.1412572573869689e-10,
+  "library_sha256": {
+    "zpdk45.lib": "9e7e16aa58d81e2e14ff000e51615f347fa624a06d95f40aa2ea86f0966955b7",
+    "zpdk45_mc.lib": "392017e9c5a91ba840278e10c5f7ddb772063557be90c0c8566f748333ba504a",
+    "zpdk45_corner.lib": "66561b3310b2614dd2b59b9dc47b86abcacaf80d116e5f6c4c9b7f3258d9b261"
+  },
+  "method": "op; let resolved_cf = @nfet_core.1[cf]; wrdata with numdgt=17",
+  "source": "sources/ngspice-44.2.json; project-authored library measurement"
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "ngspice-44.2-bin-selection",
+  "status": "ADMITTED",
+  "admitted": "2026-11-04",
+  "decision": "Library-side per-finger width selection; interface-source record only, no model fitting or target change.",
+  "kind": "TOOL_IMPLEMENTATION_REFERENCE",
+  "parent_source": "ngspice-44.2",
+  "url": "https://sourceforge.net/projects/ngspice/files/ng-spice-rework/old-releases/44.2/ngspice-44.2.tar.gz/download",
+  "sha256": "e7dadfb7bd5474fd22409c1e5a67acdec19f77e597df68e17c5549bc1390d7fd",
+  "license": "BSD-3-Clause: inpgmod.c states 3-Clause BSD; inp.c and variable.c have University of California headers and fall under top-level modified-BSD COPYING, outside its named per-directory exceptions.",
+  "attribution": "ngspice team; Regents of the University of California and contributors; ngspice 44.2, https://ngspice.sourceforge.io.",
+  "provides": [
+    "BSIM4 bin selection reads integer wnflag: 0 uses instance W, 1 uses W/NF; default is 0 outside the named HSPICE/Spectre compatibility modes.",
+    "Circuit .options variables are assigned before model-bin parsing; explicit frontend/global variables may take precedence.",
+    "Interface facts only. No ngspice source, example, test, model card, executable or manual is redistributed."
+  ],
+  "members": [
+    {
+      "path": "src/spicelib/parser/inpgmod.c",
+      "sha256": "6ae9101965d9b44d2419b7b1b83df690a9ec6fcc9806739050d6a294dc859458"
+    },
+    {
+      "path": "src/frontend/inp.c",
+      "sha256": "fc007b04c4452bd0d662e1bea38322ac9b1d0a2fc5e204cbb5d9c72d0b547f1a"
+    },
+    {
+      "path": "src/frontend/variable.c",
+      "sha256": "4a71865eddd55861eb36bc3026dfd128545aa642199960cb64974162b493af96"
+    },
+    {
+      "path": "COPYING",
+      "sha256": "df9e98a686fad462feeff23d780d733bce3d615e351938ac86ef8119d707da20"
+    }
+  ],
+  "fact_locations": {
+    "src/spicelib/parser/inpgmod.c": "in_range and INPgetModBin, lines 224-287",
+    "src/frontend/inp.c": "circuit option variables before model parsing, lines 1351-1400",
+    "src/frontend/variable.c": "cp_getvar precedence, lines 682-712"
+  },
+  "verification": "On 2026-11-04 an independent check verified only the four named members from the previously acquired official archive, recomputed the archive and member SHA-256 hashes, and checked the source headers and COPYING. No new download; bundled examples, tests and cards were not opened.",
+  "redistributed": false,
+  "limits": [
+    "This records parser/frontend implementation facts, not model parameters or physical calibration.",
+    "One library-side .options wnflag=1 line was experimentally tested with ngspice 44.2 in the project environment; no universal override of explicit global/front-end settings is claimed."
+  ]
+}

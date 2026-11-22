@@ -1,0 +1,194 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Model-free geometry measurements, independent of builder placement metadata."""
+from collections import Counter
+from copy import deepcopy
+from dataclasses import replace
+import unittest
+from pathlib import Path
+import sys
+from unittest.mock import patch
+
+# Discovery may originate in another checkout: bind imports to this candidate.
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from examples.analog.layout.build import build, load, negative
+from examples.analog.sim.netlist import DESIGN_NAMES
+from generators.pcells.tapvia import Inputs
+from generators.pcells import mos
+from test_pcell_mos import components, intersection
+
+
+def measured_devices(layout):
+    """Recover active islands, channels and class from physical intersections."""
+    i=Inputs()
+    by_layer={name:[r for r in layout.rectangles if (r.layer,r.datatype)==(spec['gds_layer'],spec['purposes']['drawing'])]
+              for name,spec in i.layers.items()}
+    measured=[]
+    for island in components(by_layer['active']):
+        gates=set(g for a in island for p in by_layer['poly'] if (g:=intersection(a,p)))
+        if not gates:
+            continue  # Actual taps have no gate intersections.
+        dimensions={(g.x2-g.x1,g.y2-g.y1) for g in gates}
+        if len(dimensions)!=1:
+            raise ValueError('Nonuniform finger dimensions')
+        length,width=dimensions.pop()
+        classes=[]
+        for device,kind in (('nfet_core','ntap'),('pfet_core','ptap')):
+            implant=i.tap_layers(kind)['implant']
+            if all(any(intersection(g,p)==g for p in by_layer[implant]) for g in gates):
+                classes.append(device)
+        if len(classes)!=1:
+            raise ValueError('Unclassified or ambiguous channel')
+        measured.append((classes[0],width*i.dbu_nm,length*i.dbu_nm,len(gates)))
+    return Counter(measured)
+
+
+def measured_connections(layout, design):
+    """Trace physical M1/via1/M2 unions from PCell accesses to labelled buses."""
+    i = Inputs()
+    layers = {name: [r for r in layout.rectangles if (r.layer, r.datatype) ==
+                    (spec['gds_layer'], spec['purposes']['drawing'])]
+              for name, spec in i.layers.items()}
+    groups = [(name, group) for name in ('metal1', 'metal2') for group in components(layers[name])]
+    parents = list(range(len(groups)))
+
+    def find(j):
+        while j != parents[j]:
+            j = parents[j]
+        return j
+
+    for via in layers['via1']:
+        linked = [j for j, (_, group) in enumerate(groups) if any(intersection(via, r) for r in group)]
+        for j in linked[1:]:
+            parents[find(j)] = find(linked[0])
+    labelled = {}
+    for layer, _, net, x, y in layout.labels:
+        for j, (name, group) in enumerate(groups):
+            if layer == i.layers[name]['gds_layer'] and any(r.x1 < x < r.x2 and r.y1 < y < r.y2 for r in group):
+                labelled.setdefault(find(j), set()).add(net)
+
+    def net_at(access):
+        nets = set()
+        for j, (name, group) in enumerate(groups):
+            if name == 'metal1' and any(intersection(access, r) for r in group):
+                nets.update(labelled.get(find(j), set()))
+        if len(nets) != 1:
+            raise AssertionError('open or short at physical terminal: '+str(nets))
+        return nets.pop()
+
+    islands = components(layers['active'])
+    channels = sorted([group for group in islands if any(intersection(a, p) for a in group for p in layers['poly'])],
+                      key=lambda group: min(r.x1 for r in group))
+    taps = [group for group in islands if not any(intersection(a, p) for a in group for p in layers['poly'])]
+    if len(channels) != len(design['devices']):
+        raise AssertionError('physical device inventory differs')
+    result = {}
+    for island, device in zip(channels, design['devices']):
+        geometry = mos(device['device'], **device['parameters'])
+        local_active = [r for r in geometry.rectangles if r.layer == i.layers['active']['gds_layer']]
+        dx = min(r.x1 for r in island)-min(r.x1 for r in local_active)
+        dy = min(r.y1 for r in island)-min(r.y1 for r in local_active)
+        accesses = {pin: [replace(r, x1=r.x1+dx, x2=r.x2+dx, y1=r.y1+dy, y2=r.y2+dy) for r in rs]
+                    for pin, rs in geometry.terminals.items()}
+        nets = {}
+        for pin in ('D', 'G', 'S'):
+            connected = {net_at(r) for r in accesses[pin]}
+            if len(connected) != 1:
+                raise AssertionError('finger connections differ')
+            nets[pin] = connected.pop()
+        well = i.tap_layers('ptap' if device['device'] == 'nfet_core' else 'ntap')['well']
+        body = accesses['B'][0]
+        wells = [group for group in components(layers[well]) if any(intersection(body, r) for r in group)]
+        body_contacts = [c for tap in taps for a in tap for c in layers['contact']
+                         if intersection(a, c) and any(intersection(a, w) for group in wells for w in group)]
+        body_nets = {net_at(c) for c in body_contacts}
+        if len(body_nets) != 1:
+            raise AssertionError('body connections differ')
+        nets['B'] = body_nets.pop()
+        result[device['name']] = nets
+    return result
+
+
+class AnalogLayoutTest(unittest.TestCase):
+    def test_physical_terminal_connections_and_builder_fault(self):
+        from examples.analog.layout import build as builder
+        source = Path(builder.__file__).read_text()
+        changed = source.replace("drop(access, d['terminals'][name])",
+                                 "drop(access, d['terminals']['G'] if name == 'D' else d['terminals'][name])")
+        self.assertNotEqual(source, changed)
+        namespace = dict(vars(builder))
+        exec(compile(changed, '<changed-analog-builder>', 'exec'), namespace)
+        for name in DESIGN_NAMES:
+            design = load(name)
+            expected = {d['name']: d['terminals'] for d in design['devices']}
+            self.assertEqual(measured_connections(build(design), design), expected)
+            with self.subTest(design=name), self.assertRaises(AssertionError):
+                self.assertEqual(measured_connections(namespace['build'](design), design), expected)
+
+    def test_measured_geometry(self):
+        for name,count in (('inv',2),('mirror',2),('ota5t',6),('comparator',10)):
+            d=load(name); layout=build(d)
+            expected=Counter((v['device'],v['parameters']['W'],v['parameters']['L'],v['parameters']['NF']) for v in d['devices'])
+            self.assertEqual(measured_devices(layout),expected)
+            self.assertEqual(sum(measured_devices(layout).values()),count)
+            self.assertEqual(Counter(t[2] for t in layout.labels),Counter(d['nets']))
+            self.assertEqual(Counter(t[2] for t in layout.pins),Counter(d['pins']))
+            i=Inputs(); grid=i.grid
+            for r in layout.rectangles:
+                self.assertTrue(all(type(v) is int and v%grid==0 for v in (r.x1,r.y1,r.x2,r.y2)))
+            self.assertTrue(all(x%grid==y%grid==0 for _,_,_,x,y in layout.labels+layout.pins))
+            self.assertEqual(layout.canonical_bytes(),build(d).canonical_bytes())
+
+    def test_measurement_detects_changed_channel(self):
+        l=build(load('inv')); i=Inputs(); layer=i.layers['poly']['gds_layer']
+        rs=list(l.rectangles)
+        j=next(j for j,r in enumerate(rs) if r.layer==layer and r.y1<0)
+        rs[j]=replace(rs[j],x2=rs[j].x2+int(i.grid))
+        self.assertNotEqual(measured_devices(l),measured_devices(replace(l,rectangles=tuple(rs))))
+
+    def test_validation_precedes_geometry(self):
+        for key,values in {'W':(87.5,20002.5,91),'L':(47.5,20002.5,51),'NF':(0,65,1.5),'M':(0,2)}.items():
+            for value in values:
+                d=deepcopy(load('ota5t')); d['devices'][-1]['parameters'][key]=value
+                with patch('examples.analog.layout.build.mos') as constructor:
+                    with self.assertRaises(ValueError): build(d)
+                    constructor.assert_not_called()
+
+    def test_multifinger_measurement(self):
+        d=deepcopy(load('mirror'))
+        for v in d['devices']: v['parameters']['NF']=3
+        self.assertEqual(measured_devices(build(d)),Counter({('nfet_core',1000,500,3):2}))
+
+    def test_frozen_controls(self):
+        l=build(load('ota5t')); i=Inputs()
+        bad=negative(l,'m1_spacing'); changed=[(a,b) for a,b in zip(l.rectangles,bad.rectangles) if a!=b]
+        self.assertEqual(len(changed),1)
+        a,b=changed[0]
+        self.assertEqual((b.x1,b.y1,b.x2,b.y2),(a.x1,a.y1-i.grid,a.x2,a.y2-i.grid))
+        self.assertEqual(len(negative(l,'tap_removed').rectangles),len(l.rectangles)-len(l.taps[0]))
+
+    def test_bus_text_purposes_and_strict_inside(self):
+        i=Inputs(); bus=i.layers['metal2']
+        for name in DESIGN_NAMES:
+            layout=build(load(name))
+            conductors=[r for r in layout.rectangles
+                        if (r.layer,r.datatype)==(bus['gds_layer'],bus['purposes']['drawing'])]
+            self.assertTrue(conductors)
+            for purpose,entries in (('label',layout.labels),('pin',layout.pins)):
+                self.assertTrue(entries)
+                for layer,datatype,net,x,y in entries:
+                    self.assertEqual((layer,datatype),(bus['gds_layer'],bus['purposes'][purpose]))
+                    self.assertEqual((x%i.grid,y%i.grid),(0,0))
+                    self.assertTrue(any(r.x1<x<r.x2 and r.y1<y<r.y2 for r in conductors),net)
+
+    def test_bus_text_rejects_legacy_text_layer(self):
+        i=Inputs(); bus=i.layers['metal2']; layout=build(load('inv'))
+        legacy=i.layers['text']['gds_layer']
+        self.assertNotEqual(legacy,bus['gds_layer'])
+        for purpose,entries in (('label',layout.labels),('pin',layout.pins)):
+            old=tuple((legacy,datatype,net,x,y) for _,datatype,net,x,y in entries)
+            wrong=[entry for entry in old if entry[:2]!=(bus['gds_layer'],bus['purposes'][purpose])]
+            self.assertEqual(len(wrong),len(entries))
+            self.assertGreater(len(wrong),0)

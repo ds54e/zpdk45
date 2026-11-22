@@ -1,0 +1,138 @@
+{
+  "method": "Runtime BSIM4 defaults; physical oxide 1.5 nm; minimum completed loss selects S2 independently for each polarity.",
+  "import": "Product rename, header cleanup and privacy redaction only; no refit or parameter changes.",
+  "selected_logs": {
+    "n-S2.json": {
+      "sha256": "ba287afabf415ed169162c3116118d6b9f530d43da072d9efe877a5797f9f16f",
+      "start": "S2",
+      "seed": 451221,
+      "evaluations": 400
+    },
+    "p-S2.json": {
+      "sha256": "5c431f94b1889c805e1e8e979d70b0868da90efd0c80db677d347dcce55b71c8",
+      "start": "S2",
+      "seed": 451222,
+      "evaluations": 400
+    }
+  },
+  "targets": {
+    "nmos.json": "d48e664553431f7ff5b414bf10723d8a67c6c6323e55d092a206f2e9974fe94f",
+    "pmos.json": "3743100a3f7c49c864eb8429163a5c486ed9326aefd66bd9d7849f4a9a9bf951"
+  },
+  "completed_fit_losses": {
+    "n-S0": {
+      "status": "COMPLETED",
+      "final_loss": 1112.614312064322
+    },
+    "n-S1": {
+      "status": "COMPLETED",
+      "final_loss": 70.57947731477337
+    },
+    "n-S2": {
+      "status": "COMPLETED",
+      "final_loss": 1.1380206283491103
+    },
+    "p-S0": {
+      "status": "COMPLETED",
+      "final_loss": 2776.6144312675324
+    },
+    "p-S1": {
+      "status": "COMPLETED",
+      "final_loss": 104.71033931903088
+    },
+    "p-S2": {
+      "status": "COMPLETED",
+      "final_loss": 6.037263113929183
+    }
+  },
+  "post_fit_steps": [
+    {
+      "name": "symmetric_channel_capacitances",
+      "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side.",
+      "changes": {
+        "n": [
+          {
+            "parameter": "cgso",
+            "copied_from": "cgdo",
+            "old_value": 1.0180910765077455e-10,
+            "new_value": 1.5623496425732391e-12,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          },
+          {
+            "parameter": "cjs",
+            "copied_from": "cjd",
+            "old_value": 0.0026349854586783317,
+            "new_value": 0.0012000005266286384,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          },
+          {
+            "parameter": "cjsws",
+            "copied_from": "cjswd",
+            "old_value": 2.933011051647353e-10,
+            "new_value": 7.999920195204436e-11,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          },
+          {
+            "parameter": "cjswgs",
+            "copied_from": "cjswgd",
+            "old_value": 3.8486213582224736e-10,
+            "new_value": 1.9997893812655192e-10,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          }
+        ],
+        "p": [
+          {
+            "parameter": "cgso",
+            "copied_from": "cgdo",
+            "old_value": 1.6658707879226943e-11,
+            "new_value": 8.624885290926101e-12,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          },
+          {
+            "parameter": "cjs",
+            "copied_from": "cjd",
+            "old_value": 0.0009425860360126789,
+            "new_value": 0.00110003448953216,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          },
+          {
+            "parameter": "cjsws",
+            "copied_from": "cjswd",
+            "old_value": 4.1535522993862184e-11,
+            "new_value": 7.998860373073053e-11,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          },
+          {
+            "parameter": "cjswgs",
+            "copied_from": "cjswgd",
+            "old_value": 1.4419372678582666e-10,
+            "new_value": 1.9991190358359642e-10,
+            "reason": "The drawn channel terminals are interchangeable. Per-edge targets were measured at the drain; copy each drain-side value to the source side."
+          }
+        ]
+      }
+    },
+    {
+      "name": "drawn_junction_geometry",
+      "reason": "Project diffusion geometry from generated PCell rectangles; no fit.",
+      "inputs": [
+        "tech/",
+        "devices/",
+        "generators/pcells/mos.py"
+      ],
+      "dimensions_m": {
+        "end": 1.65e-07,
+        "shared": 2.15e-07,
+        "lobe": 1.15e-07,
+        "dmcg": 1.075e-07,
+        "dmci": 5.75e-08
+      },
+      "card_parameters": [
+        "dmcg",
+        "dmci"
+      ],
+      "checked": "Explicit area and full perimeter, including narrow contact lobes; source is the left outer diffusion.",
+      "direct": "Rectangular approximation below contact-lobe width; measured shortfalls in checks/models/junction/facts.json."
+    }
+  ]
+}

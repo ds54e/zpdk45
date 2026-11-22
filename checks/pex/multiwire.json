@@ -1,0 +1,169 @@
+{
+  "two": {
+    "layouts": 272,
+    "worst_low_total": -48.7,
+    "layouts_with_omitted_nearest_mutual": 183,
+    "worst": {
+      "total": 98.1,
+      "same_layer": 390.1,
+      "inter_layer": 440.1,
+      "substrate": -62.6
+    },
+    "families": {
+      "bus3": {
+        "total": 76.9,
+        "same_layer": 157.3,
+        "inter_layer": 261.9
+      },
+      "bus3_common_pitch": {
+        "total": 46.0,
+        "same_layer": 389.6,
+        "inter_layer": -100.0
+      },
+      "bus5": {
+        "total": 76.9,
+        "same_layer": 157.5,
+        "inter_layer": 262.5
+      },
+      "bus5_common_pitch": {
+        "total": 45.8,
+        "same_layer": 390.1,
+        "inter_layer": -100.0
+      },
+      "flanked_stack": {
+        "total": 76.9,
+        "same_layer": 56.7,
+        "inter_layer": 261.9
+      },
+      "one_over_3": {
+        "total": 98.1,
+        "same_layer": 146.2,
+        "inter_layer": 419.4
+      },
+      "one_over_5": {
+        "total": 97.8,
+        "same_layer": 149.0,
+        "inter_layer": 440.1
+      },
+      "one_under_3": {
+        "total": 81.7,
+        "same_layer": 53.8,
+        "inter_layer": 350.7
+      },
+      "one_under_5": {
+        "total": 80.8,
+        "same_layer": 62.8,
+        "inter_layer": 370.0
+      },
+      "stacked_nets": {
+        "total": 77.0,
+        "same_layer": 72.9,
+        "inter_layer": 259.9,
+        "substrate": -62.6
+      }
+    },
+    "native_pitch_same_layer": 157.49
+  },
+  "three": {
+    "layouts": 412,
+    "worst_low_total": -55.5,
+    "layouts_with_omitted_nearest_mutual": 364,
+    "wide_upper_conductor_high_total": 62.9,
+    "worst": {
+      "total": 154.3,
+      "same_layer": 219.5,
+      "inter_layer": 530.2,
+      "substrate": 116.4
+    },
+    "families": {
+      "bus3": {
+        "total": 122.6,
+        "same_layer": 184.4,
+        "inter_layer": 511.3
+      },
+      "bus3_common_pitch": {
+        "total": 119.6,
+        "same_layer": 219.2,
+        "inter_layer": 512.4
+      },
+      "bus5": {
+        "total": 122.5,
+        "same_layer": 191.0,
+        "inter_layer": 529.9
+      },
+      "bus5_common_pitch": {
+        "total": 119.5,
+        "same_layer": 219.5,
+        "inter_layer": 530.2
+      },
+      "flanked_stack": {
+        "total": 122.6,
+        "same_layer": 105.6,
+        "inter_layer": 511.3
+      },
+      "one_over_3": {
+        "total": 126.0,
+        "same_layer": 76.0,
+        "inter_layer": 451.8
+      },
+      "one_over_5": {
+        "total": 125.4,
+        "same_layer": 77.7,
+        "inter_layer": 455.1
+      },
+      "one_under_3": {
+        "total": 154.3,
+        "same_layer": 119.2,
+        "inter_layer": 507.1
+      },
+      "one_under_5": {
+        "total": 154.1,
+        "same_layer": 121.0,
+        "inter_layer": 528.9
+      },
+      "original_three": {
+        "total": 147.5,
+        "inter_layer": 217.5
+      },
+      "stacked_nets": {
+        "total": 76.8,
+        "same_layer": 127.3,
+        "inter_layer": 295.0,
+        "substrate": 116.4
+      }
+    }
+  },
+  "samples": {
+    "m1-m2-buses-aligned": {
+      "total": 18.9,
+      "same_layer": 9.4,
+      "inter_layer": 75.7
+    },
+    "m1-m2-buses-shifted": {
+      "total": 22.3,
+      "same_layer": 9.4,
+      "inter_layer": -100.0
+    },
+    "m4-m5-buses-aligned": {
+      "total": 38.3,
+      "same_layer": 2.5,
+      "inter_layer": 261.9
+    },
+    "m4-m5-buses-shifted": {
+      "total": -11.6,
+      "same_layer": 17.1,
+      "inter_layer": -100.0
+    },
+    "m4-m5-one-over-five": {
+      "total": 48.4,
+      "same_layer": 10.4,
+      "inter_layer": 440.1
+    },
+    "m4-m5-stacked-nets": {
+      "total": 38.5,
+      "same_layer": -2.6,
+      "inter_layer": 259.9,
+      "substrate": -62.6
+    }
+  }
+}

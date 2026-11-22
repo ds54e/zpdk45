@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "ngspice-44.2",
+  "status": "ADMITTED",
+  "admitted": "2026-10-31",
+  "decision": "Build the hash-pinned source for command execution only, excluding examples and third-party model cards.",
+  "kind": "TOOL_DISTRIBUTION",
+  "url": "https://sourceforge.net/projects/ngspice/files/ng-spice-rework/old-releases/44.2/ngspice-44.2.tar.gz/download",
+  "retrieved_utc": "2026-10-31",
+  "bytes": 11198335,
+  "license": "Modified BSD (BSD-3-Clause) for ngspice as a whole, with these exceptions stated in its top-level COPYING: m4 (permissive notice), src/tclspice.c LGPL-2.0, src/maths/sparse MIT-style, devices/adms/admst LGPL-2.1, src/osdi MPL-2.0, devices/ndev public domain, src/xspice public domain except xspice/icm/table GPL-2.0-or-later, frontend/numparam LGPL-2.0-or-later; ngspice manual CC-BY-SA-4.0",
+  "additional_component_licenses": {
+    "COPYING": "CC-BY-SA-4.0 for the licensing document itself, as declared in COPYING.",
+    "BSIM4": "ECL-2.0 where the BSIM4 source files separately declare it. See sources/ngspice-44.2-bsim4-oxide.json and sources/ngspice-44.2-mc-interface.json."
+  },
+  "attribution": "ngspice, the ngspice team; Copyright 1985-2018 Regents of the University of California and others; https://ngspice.sourceforge.io",
+  "redistributed": false,
+  "sha256": "e7dadfb7bd5474fd22409c1e5a67acdec19f77e597df68e17c5549bc1390d7fd",
+  "provides": [
+    "ngspice 44.2 external batch circuit-simulation command for project model fits and checks."
+  ]
+}
