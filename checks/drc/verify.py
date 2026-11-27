@@ -54,9 +54,13 @@ def marker_center(item):
 
 
 def verify(items, locations):
+    seen = {}
     for location in locations:
         validate_expected(location['expected'])
-    seen = {location.get('case_id', location['rule']): set() for location in locations}
+        identity = location.get('case_id', location['rule'])
+        if identity in seen:
+            raise AssertionError(f'Duplicate DRC case identity: {identity!r}')
+        seen[identity] = set()
     outside = []
     unreadable = []
     for item in items:

@@ -177,9 +177,14 @@ def synchronous_setup(log):
 
 def annotation_counts(log):
     matches = re.findall(r'^Found (\d+) ((?:partially )?unannotated) drivers\.$', log, re.M)
-    if {label for _, label in matches} != {'unannotated', 'partially unannotated'}:
+    counts = {}
+    for count, label in matches:
+        if label in counts:
+            raise ValueError(f'Duplicate OpenSTA parasitic annotation count for {label}')
+        counts[label] = count
+    if counts.keys() != {'unannotated', 'partially unannotated'}:
         raise ValueError('Missing OpenSTA parasitic annotation counts')
-    return {label.replace(' ', '_'): int(count) for count, label in matches}
+    return {label.replace(' ', '_'): int(count) for label, count in counts.items()}
 
 
 def select_paths(top, reports):

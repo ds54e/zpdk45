@@ -3,6 +3,7 @@
 """Complete installed inventory, contract range guards and checker controls."""
 from dataclasses import replace
 from fractions import Fraction
+from functools import cache
 import itertools
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from generators.digital.liberty.config import FINAL_CELLS
+from generators.digital.stdcells import generate as cell_generator
 from generators.digital.stdcells.generate import ALL_NAMES, abut, build, cdl, topology
 from generators.digital.stdcells.install import VERILOG_VIEW, install
 from generators.digital.stdcells.rail import rail_width, via_rectangles, check_crossing
@@ -50,18 +52,26 @@ class CellImportTests(unittest.TestCase):
         points |= {(rng.randrange(46,101)*2.5,rng.randrange(46,101)*2.5) for _ in range(3)}
         i = Inputs()
         geometry = test_stdcells.StdCells()
+        routing_layers = test_stdcells.architecture.load()['routing_layers']
+        self.enterContext(patch.object(cell_generator, 'load', cache(cell_generator.load)))
+        self.enterContext(patch.object(cell_generator, 'rail_width', cache(cell_generator.rail_width)))
+
+        @cache
+        def parameters(model, width, length):
+            return i.parameters(model, dict(W=width, L=length, NF=1, M=1))[1]
+
         for name in ALL_NAMES:
             for wn,wp in sorted(points):
                 cell = build(name,Wn=wn,Wp=wp)
-                test_stdcells.assert_device_structure(self, cell)
-                geometry.assert_implant_contact_clearance(cell)
-                geometry.assert_field_poly_clearance(cell)
-                geometry.assert_cell_routing_layers(cell)
+                test_stdcells.assert_device_structure(self, cell, inputs=i)
+                geometry.assert_implant_contact_clearance(cell, inputs=i)
+                geometry.assert_field_poly_clearance(cell, inputs=i)
+                geometry.assert_cell_routing_layers(cell, inputs=i, routing_layers=routing_layers)
                 spec, ignored = parse(cdl(cell),name)
                 self.assertEqual(ignored,[])
                 self.assertEqual(len(spec['devices']),len(cell.devices))
                 for identity,model,d,g,s,b,w,length in cell.devices:
-                    _,params = i.parameters(model,dict(W=w,L=length,NF=1,M=1))
+                    params = parameters(model, w, length)
                     self.assertEqual(params['W']*i.dbu_nm, Fraction(str(w)))
                     self.assertEqual(params['L']*i.dbu_nm, Fraction(str(length)))
                 for r in cell.rectangles+cell.pins:
@@ -85,6 +95,61 @@ class CellImportTests(unittest.TestCase):
             with self.assertRaises(ValueError):build(name,rail=width-i.grid)
         with self.assertRaises(ValueError):check_crossing(width,i.grid,text)
         with self.assertRaises(ValueError):rail_width(lef=re.sub(r'^VIA VIA2_[HV]\n.*?^END VIA2_[HV]\n','',text,flags=re.M|re.S))
+
+    def test_rails_require_one_rectangle_per_via_layer(self):
+        i = Inputs()
+        lef = tech_lef()
+        width = rail_width(lef=lef)
+        strap = max((box[2]-box[0])*1000/i.dbu_nm for _, _, box in via_rectangles(lef))
+        start = lef.index('\nVIA VIA1_H\n')
+        end = lef.index('\nEND VIA1_H\n', start)
+
+        def replace_rect(layer, replacement):
+            pattern = re.compile(rf'^  LAYER {layer} ;\n(    RECT .* ;)$', re.M)
+            rect = pattern.search(lef, start, end)
+            self.assertIsNotNone(rect)
+            return lef[:rect.start(1)] + rect.expand(replacement) + lef[rect.end(1):]
+
+        larger = '    RECT -0.200 -0.200 0.200 0.200 ;'
+        for layer, replacement in (('metal1', r'\1' + '\n' + larger), ('via1', r'\1\n\1')):
+            broken = replace_rect(layer, replacement)
+            diagnostic = rf'VIA1_H/{layer}\b'
+            with self.subTest(layer=layer, check='technology LEF'), self.assertRaises(AssertionError):
+                check_tech(broken)
+            with self.subTest(layer=layer, check='rail width'), self.assertRaisesRegex(ValueError, diagnostic):
+                rail_width(lef=broken)
+            with self.subTest(layer=layer, check='crossing'), self.assertRaisesRegex(ValueError, diagnostic):
+                check_crossing(width, strap, broken)
+
+        self.assertEqual(rail_width(lef=replace_rect('metal1', larger))*i.dbu_nm, 400)
+        with self.assertRaisesRegex(ValueError, r'off GRID\.1'):
+            rail_width(lef=replace_rect('metal1', '    RECT -0.201 -0.200 0.201 0.200 ;'))
+        with self.assertRaisesRegex(ValueError, 'Invalid centred stack VIA RECT'):
+            rail_width(lef=replace_rect('metal1', '    RECT -0.200 -0.200 0.200 0.205 ;'))
+        with self.assertRaisesRegex(ValueError, 'Incomplete stack VIA layers'):
+            rail_width(lef=replace_rect('metal1', ''))
+
+    def test_rails_reject_invalid_via_statements(self):
+        lef = tech_lef()
+        block = re.search(r'^VIA VIA1_H\n(.*?)^END VIA1_H$', lef, re.M | re.S)
+        self.assertIsNotNone(block)
+        body = block.group(1)
+        repeated_layer = re.sub(r'(^  LAYER via1 ;\n    RECT .* ;\n)',
+                                r'\1\1', body, count=1, flags=re.M)
+        property_line = '  PROPERTY x 1 ;\n' + body
+        polygon = body.replace('  LAYER metal1 ;\n', '  LAYER metal1 ;\n'
+                               '    POLYGON -0.200 -0.200 0.200 -0.200 0.200 0.200 -0.200 0.200 ;\n', 1)
+
+        for statement, broken_body, diagnostic in (
+            ('repeated LAYER', repeated_layer, r'^Duplicate stack VIA layer VIA1_H/via1$'),
+            ('PROPERTY', property_line, r'^Invalid stack VIA statement in VIA1_H: PROPERTY x 1 ;$'),
+            ('POLYGON', polygon, r'^Invalid stack VIA statement in VIA1_H/metal1: POLYGON\b'),
+        ):
+            with self.subTest(statement=statement):
+                self.assertNotEqual(broken_body, body)
+                broken = lef[:block.start(1)] + broken_body + lef[block.end(1):]
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    rail_width(lef=broken)
 
     def test_structure_checker_detects_gate_and_implant_controls(self):
         i = Inputs()

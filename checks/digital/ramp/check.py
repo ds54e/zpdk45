@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Check the ramp controller from RTL through routed LVS."""
+from copy import deepcopy
 import json
 import re
 import sys
@@ -38,24 +39,52 @@ def require_synchronizers(repair_log, synth):
         inter, sync = (scalar(name, nets) for name in (first, second))
         assert len({clock, raw, inter, sync}) == 4, f'Short in {pin} synchronizer'
 
-        for name, d, q in ((pin, raw, inter), (first, inter, sync)):
-            loads = [(cell, port) for cell in cells.values()
+        for name, d, q_name, q in ((pin, raw, first, inter), (first, inter, second, sync)):
+            loads = [(cell_name, port) for cell_name, cell in cells.items()
                      for port, bits in cell['connections'].items()
                      if cell['port_directions'][port] == 'input' and d in bits]
             assert len(loads) == 1 and d not in output_bits, (
                 f'{name} must load only its synchronizer flip-flop')
-            cell, port = loads[0]
+            cell_name, port = loads[0]
+            cell = cells[cell_name]
             pins = cell['connections']
             assert (cell['type'] in ('DFF_X1', 'DFF_X2', 'DFF_X4') and port == 'D'
                     and pins.get('D') == [d] and pins.get('Q') == [q] and pins.get('CLK') == [clock]), (
                 f'{name} must connect directly to its synchronizer flip-flop')
+            drivers = [(driver, port) for driver, cell in cells.items()
+                       for port, bits in cell['connections'].items()
+                       if cell['port_directions'][port] == 'output' and q in bits]
+            if drivers != [(cell_name, 'Q')]:
+                found = ', '.join(f'{driver}.{port}' for driver, port in drivers) or 'no cell outputs'
+                raise AssertionError(f'{q_name} must be driven only by {cell_name}.Q, found {found}')
     return protected
 
 
 def check_controls(work, runner, _lvs, top, source, _sdc, counts, _measurements):
     flow = runner.out
     synth = json.loads((flow/'synth.json').read_text())['modules'][top]
-    counts['hold_protected_nets'] = require_synchronizers((flow/'hold-repair.log').read_text(), synth)
+    hold_log = (flow/'hold-repair.log').read_text()
+    counts['hold_protected_nets'] = require_synchronizers(hold_log, synth)
+
+    broken = deepcopy(synth)
+    extra = 'second_cmp_sample_driver'
+    assert extra not in broken['cells'], f'Second-driver control cell already exists: {extra}'
+    broken['cells'][extra] = dict(
+        type='DFF_X1',
+        connections={'CLK': broken['ports']['clk']['bits'], 'D': ['0'],
+                     'Q': broken['netnames']['cmp_sample']['bits']},
+        port_directions={'CLK': 'input', 'D': 'input', 'Q': 'output'},
+    )
+    try:
+        require_synchronizers(hold_log, broken)
+    except AssertionError as error:
+        message = str(error)
+        if not (message.startswith('cmp_sample must be driven only by ') and f'{extra}.Q' in message):
+            raise
+    else:
+        raise AssertionError('Second driver on cmp_sample escaped detection')
+    counts['synchronizer_second_driver_refused'] = True
+
     library = ROOT/'build/pdk/libs.ref/zpdk45_std'/VERILOG_VIEW
     functional_counts, controls = verify(work, top, source, flow/'synth.v',
                                          library, job_budget())

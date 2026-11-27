@@ -12,6 +12,7 @@ from copy import deepcopy
 from dataclasses import replace
 from decimal import Decimal
 import json
+from math import isfinite
 import re
 import shutil
 import subprocess
@@ -72,6 +73,17 @@ def comparator_edge(simulate_at, vin, start, direction, failure):
     raise AssertionError(f'comparator did not reach {failure} before the supply rail')
 
 
+def _comparator_offset_class(offset):
+    if offset is None:
+        return 'absent'
+    limit = float(benches.COMPARATOR_OFFSET_LIMIT_V)
+    if offset > limit:
+        return 'positive'
+    if offset < -limit:
+        return 'negative'
+    return 'within bound'
+
+
 def comparator_corner_observations(matrix, conditions):
     """Select observed missing trips and totals beyond the trip-error bound."""
     observations = []
@@ -81,30 +93,56 @@ def comparator_corner_observations(matrix, conditions):
         if all(row[key] == value for key, value in conditions.items()):
             continue
         measured = row['measured']
-        total = measured['offset_v']
-        if total is None or abs(total) > float(benches.COMPARATOR_OFFSET_LIMIT_V):
+        if _comparator_offset_class(measured['offset_v']) != 'within bound':
             observations.append({key: row[key] for key in ('corner', 'temperature_c', 'measured')})
     return observations
 
 
 def compare_comparator_record(edges, observations, expected):
-    """Compare the inputs that identify the documented boundaries and observations."""
+    """Compare boundary inputs and the trip outcomes at recorded conditions."""
     edge_inputs = {end: {state: row['measured']['vin_v'] for state, row in rows.items()}
                    for end, rows in edges.items()}
     recorded_inputs = {end: {state: values['vin_v'] for state, values in rows.items()}
                        for end, rows in expected['comparator_edges'].items()}
 
-    def observation_keys(rows):
-        return {(row['corner'], row['temperature_c'], row['measured']['vin_v']) for row in rows}
+    def observations_by_key(rows):
+        by_key = {}
+        for row in rows:
+            measured = row['measured']
+            key = (row['corner'], row['temperature_c'], measured['vin_v'])
+            by_key.setdefault(key, []).append(measured)
+        return by_key
 
-    observed = observation_keys(observations)
-    recorded = observation_keys(expected['comparator_corner_observations'])
+    observed = observations_by_key(observations)
+    recorded = observations_by_key(expected['comparator_corner_observations'])
+    observed_keys, recorded_keys = observed.keys(), recorded.keys()
     errors = []
     if edge_inputs != recorded_inputs:
         errors.append(f'comparator edge inputs: expected {recorded_inputs}, found {edge_inputs}')
-    if observed != recorded:
-        errors.append(f'comparator corner observations: missing {sorted(recorded - observed)}, '
-                      f'unexpected {sorted(observed - recorded)}')
+    if observed_keys != recorded_keys:
+        errors.append(f'comparator corner observations: missing {sorted(recorded_keys - observed_keys)}, '
+                      f'unexpected {sorted(observed_keys - recorded_keys)}')
+    for side, rows in (('observed', observed), ('recorded', recorded)):
+        for key in sorted(rows):
+            if len(rows[key]) > 1:
+                errors.append(f'comparator corner observations: duplicate {side} key {key}')
+    for key in sorted(observed_keys & recorded_keys):
+        if len(observed[key]) != 1 or len(recorded[key]) != 1:
+            continue
+        actual, = observed[key]
+        wanted, = recorded[key]
+        for field in ('rising_edges', 'falling_edges'):
+            if actual[field] != wanted[field]:
+                errors.append(f'comparator corner observation {key}: {field} '
+                              f'expected {wanted[field]}, found {actual[field]}')
+        actual_class = _comparator_offset_class(actual['offset_v'])
+        wanted_class = _comparator_offset_class(wanted['offset_v'])
+        if wanted_class == 'within bound':
+            errors.append(f"comparator corner observation {key}: recorded offset_v {wanted['offset_v']} V "
+                          f'must exceed {benches.COMPARATOR_OFFSET_LIMIT_V} V in magnitude')
+        elif actual_class != wanted_class:
+            errors.append(f'comparator corner observation {key}: offset class '
+                          f'expected {wanted_class}, found {actual_class}')
     return errors
 
 
@@ -188,6 +226,40 @@ def require_detected(check, *args):
     raise AssertionError('installed-view fault escaped detection')
 
 
+def check_ota_common_mode(installed, native):
+    """Verify the source-driven operating-point voltages on both typical OTA paths."""
+    target = benches.BENCH_SAMPLING['ota_common_mode_v']
+    allowance = abs(target) * waveforms.PATH_RELATIVE_TOLERANCE
+    for path, row in (('installed', installed), ('Xschem', native)):
+        voltages = row.get('measured', {}).get('node_voltages_v', {})
+        for node in ('INP', 'CM'):
+            voltage = voltages.get(node)
+            location = f'{path}/ota5t_op/{node}'
+            if voltage is None:
+                raise AssertionError(f'{location}: missing voltage')
+            if type(voltage) not in (int, float) or not isfinite(voltage):
+                raise AssertionError(f'{location}: expected a finite voltage, found {voltage!r}')
+            if abs(voltage - target) > allowance:
+                raise AssertionError(f'{location}: voltage differs from {target} V, found {voltage} V')
+
+
+def check_ota_dc_control(installed, native, meta, damaged_path):
+    """Change just the midpoint output of the validated installed table."""
+    lines = installed.splitlines(keepends=True)
+    nonblank = [i for i, line in enumerate(lines) if line.strip()]
+    midpoint = nonblank[1+meta['points']//2]
+    _, vin, vout = map(float, lines[midpoint].split())
+    lines[midpoint] = re.sub(r'\S+(?=\s*$)', format(vout+.100, '.17g'), lines[midpoint], count=1)
+    damaged_path.write_text(''.join(lines))
+    try:
+        waveforms.compare_ota_dc(damaged_path.read_text(), native, meta)
+    except AssertionError as exc:
+        if f' at input {vin:.3f} V,' not in str(exc):
+            raise
+    else:
+        raise AssertionError(f"{meta['bench']}: output fault at input {vin:.3f} V escaped detection")
+
+
 def run(work):
     counts = dict(designs=0, drc_clean=0, lvs_matched=0, benches_run=0,
                   known_failures=0, density_warnings=0, negative_controls=0,
@@ -248,7 +320,7 @@ def run(work):
     def simulate(bench, corner, temperature, wrong_expected=False, *, vin=None, fault=None):
         name = bench.split('_', 1)[0]
         text, meta = benches.deck(bench, native_netlists[name, corner].read_text(), corner,
-                                  temperature, comparator_vin=vin)
+                                  temperature, library_dir=native.library_dir, comparator_vin=vin)
         label = f'{corner}_{temperature}_{bench}'
         if vin is not None:
             label += f'-vin-{vin}'
@@ -273,7 +345,8 @@ def run(work):
         name = bench.split('_', 1)[0]
         check_installed_deck(source.read_text(), (installed/'netlist'/(name+'.spice')).read_text())
         counts['installed_decks'] += 1
-        _, meta = benches.deck(bench, native_netlists[name, 'tt'].read_text())
+        _, meta = benches.deck(bench, native_netlists[name, 'tt'].read_text(),
+                               library_dir=native.library_dir)
         benches.lint(source.read_text())
         # Preserve the installed deck bytes and relative library paths, with
         # independent waveform/log directories for each user command.
@@ -345,9 +418,32 @@ def run(work):
         counts['known_failures'] = sum(len(r['failed_checks']) for r in measurements if not r['errors'])
         installed_measurements = [simulate_installed(bench) for bench in benches.BENCHES]
         counts['installed_benches_run'] = len(installed_measurements)
-        largest_difference = waveforms.compare_paths(installed_measurements, measurements)
+        installed_op = next(row for row in installed_measurements if row['bench'] == 'ota5t_op')
+        native_op = next(row for row in measurements if row['bench'] == 'ota5t_op')
+        check_ota_common_mode(installed_op, native_op)
+        damaged_op = deepcopy(native_op)
+        damaged_op['measured']['node_voltages_v']['CM'] = .4
+        try:
+            check_ota_common_mode(installed_op, damaged_op)
+        except AssertionError as exc:
+            if not str(exc).startswith('Xschem/ota5t_op/CM: voltage differs '):
+                raise
+        else:
+            raise AssertionError('Xschem/ota5t_op/CM: wrong common-mode voltage escaped detection')
+        counts['negative_controls'] += 1
+        ota_dc = 'ota5t_dc'
+        _, meta = benches.deck(ota_dc, native_netlists['ota5t', 'tt'].read_text(),
+                               library_dir=native.library_dir)
+        installed_wave = work/'installed'/ota_dc/'examples/analog/sim'/meta['waveform']
+        native_wave = work/f'tt_27_{ota_dc}'/meta['waveform']
+        installed_curve, native_curve = installed_wave.read_text(), native_wave.read_text()
+        largest_difference = max(waveforms.compare_ota_dc(installed_curve, native_curve, meta),
+                                 waveforms.compare_paths(installed_measurements, measurements))
+        check_ota_dc_control(installed_curve, native_curve, meta, work/'ota5t_dc-damaged.dat')
+        counts['negative_controls'] += 1
         write_json(work/'installed.json', dict(measurements=installed_measurements,
-                   largest_relative_difference=largest_difference, relative_tolerance=1e-9))
+                   largest_relative_difference=largest_difference,
+                   relative_tolerance=waveforms.PATH_RELATIVE_TOLERANCE))
         wrong = simulate('mirror_dc', 'tt', 27, wrong_expected=True)
         if wrong['errors'] or wrong['failed_checks'] != ['mirror_nonpositive_current']:
             raise AssertionError('wrong expected current threshold escaped detection')

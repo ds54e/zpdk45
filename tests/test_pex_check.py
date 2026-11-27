@@ -203,6 +203,57 @@ class PexCheckTests(unittest.TestCase):
                     cli.run(layout, ROOT/'examples/analog/design/inv.json', output, app)
             self.assertEqual(output.read_text(), 'keep')
 
+    def test_cli_validates_report_before_publishing_netlist(self):
+        bad_reports = [('{', 'Expecting property name'), (None, 'No such file or directory')]
+        bad_reports.extend((f'{{"capacitance": {constant}}}', f'Invalid JSON report constant {constant}')
+                           for constant in ('NaN', 'Infinity', '-Infinity'))
+        previous = b'* previous netlist\r\n.end\r\n'
+        netlist = b'* extracted inverter\n.subckt inv A Y\nRwire A Y 10\n.ends inv\n.end\n'
+
+        def invoke(argv, **kwargs):
+            if '-v' in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout='KLayout 0.30.7\n')
+            request = json.loads(Path(argv[-1].removeprefix('request=')).read_text())
+            Path(request['output']).write_bytes(netlist)
+            report_path = Path(request['report'])
+            if report_text is None:
+                report_path.symlink_to('missing.json')
+            else:
+                report_path.write_text(report_text)
+            return subprocess.CompletedProcess(argv, 0)
+
+        for bad_report, reason in bad_reports:
+            with tempfile.TemporaryDirectory() as directory:
+                folder = Path(directory)
+                layout, app = folder/'input.gds', folder/'klayout'
+                layout.touch()
+                app.touch()
+                existing = folder/'out.spice'
+                first_missing = folder/'new'
+                nested = first_missing/'nested'/'out.spice'
+                existing.write_bytes(previous)
+
+                for output in (existing, nested):
+                    with self.subTest(report=bad_report, output=output.relative_to(folder)), \
+                            patch.object(cli.subprocess, 'run', side_effect=invoke):
+                        args = ['--layout', str(layout), '--design', str(ROOT/'examples/analog/design/inv.json'),
+                                '--output', str(output), '--klayout', str(app)]
+                        report_text = bad_report
+                        with contextlib.redirect_stderr(io.StringIO()) as error:
+                            status = cli.main(args)
+                        if output == existing:
+                            self.assertEqual((status, output.read_bytes()), (2, previous))
+                        else:
+                            self.assertEqual((status, first_missing.exists()), (2, False))
+                        self.assertIn(reason, error.getvalue())
+
+                        report_text = '{"wire_count": 2, "capacitance": 1}'
+                        with contextlib.redirect_stderr(io.StringIO()) as error:
+                            status = cli.main(args)
+                        self.assertEqual(status, 0)
+                        self.assertEqual(output.read_bytes(), netlist)
+                        self.assertEqual(error.getvalue(), '{"capacitance": 1, "wire_count": 2}\n')
+
     def test_section_limit_is_validated_and_forwarded(self):
         with patch.object(cli.subprocess,'run') as invoke:
             for invalid in (0,-1,True,2.5):

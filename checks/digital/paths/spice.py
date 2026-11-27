@@ -215,8 +215,13 @@ class Simulator:
             f'.meas tran late find v({target}) at=4.9n',
         ]
         text = self.run(label, circuit, footer, .1, END)
-        values = {name: float(value) for name, value in
-                  re.findall(r'^\s*(delay|slew|before|settled|late)\s*=\s*(\S+)', text, re.M)}
+        measurements = {}
+        for name, value in re.findall(
+                r'^[ \t]*(delay|slew|before|settled|late)[ \t]*=[ \t]*(\S*)', text, re.M):
+            if name in measurements:
+                raise ValueError(f'Duplicate SPICE measurement {name} in {label}')
+            measurements[name] = value
+        values = {name: float(value) for name, value in measurements.items()}
         if not {'before', 'settled', 'late'} <= values.keys() or not all(map(math.isfinite, values.values())):
             raise ValueError(f'SPICE did not complete all plateau measurements: {label}')
         before_value, settled, late = (values[k]/self.voltage for k in ('before', 'settled', 'late'))

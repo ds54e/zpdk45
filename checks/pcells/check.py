@@ -14,6 +14,7 @@ import itertools
 import json
 import subprocess
 from checks.common import job_budget, ROOT, main, write_json, CheckFailure
+from generators.klayout import release
 from checks.drc.runtime import identities
 from checks.pcells import common as c
 from checks.pcells.sampling import samples, invalids
@@ -80,8 +81,29 @@ def cli_lvs(row, path, reference, out, expected=0):
     return row['device']
 
 
+def inspect_installed_hvt(out):
+    # Load the kit's PCells in a separate interpreter from the source library.
+    script = """\
+import json
+from pathlib import Path
+import sys
+pdk, root, out = map(Path, sys.argv[1:])
+sys.path[:0] = [str(pdk), str(root)]
+from checks.pcells.hvt import run
+out.mkdir(parents=True, exist_ok=True)
+print(json.dumps(run(out, pdk)))
+"""
+    result = subprocess.run([sys.executable, '-I', '-B', '-c', script,
+                             str(ROOT/'build/pdk'), str(ROOT), str(out/'hvt')],
+                            capture_output=True, text=True)
+    (out/'hvt.log').write_text(result.stdout + '\n' + result.stderr)
+    assert result.returncode == 0, 'Installed HVT GDS inspection failed; see hvt.log'
+    return json.loads(result.stdout)
+
+
 def run(out):
     import klayout.db as db
+    hvt_counts = inspect_installed_hvt(out)
     c.OUT=out
     api.register(db,ROOT)
     i=Inputs()
@@ -149,13 +171,27 @@ def run(out):
             except Exception as exc:errors.append(str(exc))
     counts=dict(completed_drc=dict(completed_drc),completed_lvs=dict(completed_lvs),samples=len(rows),drc_positives=len(rows),drc_negatives=sum(bool(e) for r,p,e in drc),lvs_positives=sum(e==0 for r,p,ref,e in lvs),
                 lvs_negatives=sum(e==1 for r,p,ref,e in lvs),refusals=refusals,
-                lvs_families=dict(Counter(r['device'] for r,p,ref,e in lvs if e==0)), families=dict(Counter(r['device'] for r in rows)))
+                lvs_families=dict(Counter(r['device'] for r,p,ref,e in lvs if e==0)), families=dict(Counter(r['device'] for r in rows)),
+                hvt=hvt_counts)
+    if release.includes('checks/pcells/inductor.py'):
+        from checks.pcells.inductor import check as check_inductor
+        try:
+            counts['inductor'] = check_inductor(out, deck, doc)
+        except Exception as exc:
+            errors.append('ind_spiral: ' + str(exc))
+    if release.includes('checks/pcells/thkox.py'):
+        from checks.pcells.thkox import check as check_thkox
+        try:
+            counts['thkox'] = check_thkox(out)
+        except Exception as exc:
+            errors.append('Thick-oxide PCells: ' + str(exc))
     write_json(out/'details.json',dict(counts=counts,errors=errors))
     if errors: raise CheckFailure(errors,counts,{'klayout':identities()['tools']['klayout']['version']})
     return dict(counts=counts, tool_versions={'klayout':identities()['tools']['klayout']['version']},
                 limits=['Metal density warnings are counted separately for isolated device samples.',
                         'Undrawn MOS M is a netlist parameter; varactor LVS compares G, NW, W, L and NF.',
-                        'Drawn M and dummy layouts include LVS W, L, NF and M comparisons.'])
+                        'Drawn M and dummy SVT layouts include LVS W, L, NF and M comparisons.',
+                        'The HVT samples use GDS geometry and external tap connectivity checks.'])
 
 
 if __name__=='__main__':raise SystemExit(main('pcells',run))

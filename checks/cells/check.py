@@ -83,6 +83,8 @@ def run(out):
     swapped = re.sub(gate_pins, lambda m: m[1]+swapped_areas[m[2]], mux)
     false_diffusion = tiehi.replace('    USE SIGNAL ;\n', '    USE SIGNAL ;\n    ANTENNADIFFAREA 0.01 ;\n')
     for name, master, original, broken, reason in (
+        ('site-symmetry', 'INV_X1', inv, inv.replace('  SYMMETRY Y ;\n', '  SYMMETRY X ;\n', 1),
+         'SITE zpdk45_core SYMMETRY mismatch'),
         ('moved-pin', 'INV_X1', inv, moved_pin(inv), 'geometry mismatch'),
         ('missing-gate-area', 'INV_X1', inv,
          re.sub(r'^    ANTENNAGATEAREA .*\n', '', inv, flags=re.M), 'ANTENNAGATEAREA mismatch'),
@@ -103,6 +105,21 @@ def run(out):
             counts['controls_detected'] += 1
         else:
             errors.append('LEF control escaped: '+name)
+    dff_cdl = (library/'cdl/DFF_X1.cdl').read_text()
+    swapped_clock_data, changed = re.subn(r'^\.subckt DFF_X1 D CLK ', '.subckt DFF_X1 CLK D ',
+                                         dff_cdl, count=1, flags=re.M)
+    assert changed == 1, 'CDL control did not find the DFF_X1 declaration'
+    (out/'swapped-clock-data.cdl').write_text(swapped_clock_data)
+    try:
+        check_views(library/'gds/DFF_X1.gds', (library/'lef/DFF_X1.lef').read_text(),
+                    swapped_clock_data, cells['DFF_X1'])
+    except AssertionError as exc:
+        if str(exc).startswith('DFF_X1 CDL terminal order mismatch ('):
+            counts['controls_detected'] += 1
+        else:
+            errors.append(f'Unexpected DFF_X1 CDL control failure ({exc})')
+    else:
+        errors.append('DFF_X1 CDL control escaped')
     jobs = []
     for name in ALL_NAMES:
         jobs.append(('drc',name,name,out/(name+'.gds'),None,False))

@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Independent failure controls for native-check inputs and tool identity."""
+import ast
 from copy import deepcopy
+from functools import cache
 from pathlib import Path
 import tempfile
 import unittest
@@ -80,6 +82,10 @@ class RevisionControls(unittest.TestCase):
         self.assertNotIn('fail',text)
 
     def test_removed_registration_is_reported_without_scheduling_it(self):
+        # Every removal scans the same source files with a different registry.
+        # Reuse the syntax trees and rendered predicates for unchanged text.
+        self.enterContext(patch.object(ast, 'parse', cache(ast.parse)))
+        self.enterContext(patch.object(ast, 'unparse', cache(ast.unparse)))
         for name in run_all.CHECKS:
             remaining={key:value for key,value in run_all.CHECKS.items() if key!=name}
             with self.subTest(name=name),patch.object(run_all,'CHECKS',remaining):
@@ -111,14 +117,20 @@ class RevisionControls(unittest.TestCase):
 
     def test_shared_netgen_setup_bytes_and_contract_names(self):
         from generators.klayout import pdk, lvs
-        expected=('# Generated from devices; predictive MOS-only netgen setup.\n'
-                  'model "-circuit1 nfet_core" nmos\nmodel "-circuit2 nfet_core" nmos\n'
-                  'model "-circuit1 pfet_core" pmos\nmodel "-circuit2 pfet_core" pmos\n'
-                  'permute default\nproperty default\n'
-                  'property "-circuit1 nfet_core" tolerance {w 0.0} {l 0.0} {nf 0.0}\n'
-                  'property "-circuit2 nfet_core" tolerance {w 0.0} {l 0.0} {nf 0.0}\n'
-                  'property "-circuit1 pfet_core" tolerance {w 0.0} {l 0.0} {nf 0.0}\n'
-                  'property "-circuit2 pfet_core" tolerance {w 0.0} {l 0.0} {nf 0.0}\n')
+        from generators.pcells.contracts import load_contracts
+
+        polarities = {'pwell': 'nmos', 'nwell': 'pmos'}
+        targets = [(f'"-circuit{circuit} {name}"', polarities[contract['well']])
+                   for name, contract in sorted(load_contracts().items())
+                   for circuit in (1, 2)]
+        expected = '\n'.join([
+            '# Generated from devices; predictive MOS-only netgen setup.',
+            *(f'model {target} {polarity}' for target, polarity in targets),
+            'permute default',
+            'property default',
+            *(f'property {target} tolerance {{w 0.0}} {{l 0.0}} {{nf 0.0}}'
+              for target, _ in targets),
+        ]) + '\n'
         self.assertEqual(pdk.netgen_setup(),expected)
         doc=lvs.load_tech()
         contract=doc['devices'].pop('nfet_core');contract['name']='nfet_alternate'
@@ -168,7 +180,7 @@ class RevisionControls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);(root/'devices').mkdir()
             for c in netlist_ref.contracts():
-                c=deepcopy(c);c['spice_model']=c['spice_model']+'_alternate'
+                c = dict(c, release='1.1', spice_model=c['spice_model']+'_alternate')
                 (root/'devices'/(c['name']+'.json')).write_text(json.dumps(c))
             text='.subckt TOP D G S B\nM0 D G S B nfet_core_alternate W=100n L=50n\n.ends\n'
             self.assertEqual(netlist_ref.parse(text,'TOP',root)[0]['devices'][0]['device'],'nfet_core')

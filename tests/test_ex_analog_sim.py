@@ -4,6 +4,7 @@
 from copy import deepcopy
 from decimal import Decimal
 import json
+from math import nextafter
 from pathlib import Path
 import re
 import tempfile
@@ -18,7 +19,7 @@ from checks.examples.check import (COMPARATOR_FAULTS, comparator_fault,
                                    compare_comparator_record,
                                    check_native_netlist, lvs_faults,
                                    check_installed_netlist, check_installed_deck,
-                                   check_installed_views)
+                                   check_installed_views, check_ota_common_mode)
 from generators.klayout import netlist_ref
 from generators.klayout.pdk import library_selectors
 
@@ -27,10 +28,20 @@ def metadata(bench):
     return benches.deck(bench, netlist.render(netlist.load(bench.split('_', 1)[0])))[1]
 
 
+def waveform_text(meta, rows):
+    return ' '.join(meta['columns'])+'\n'+'\n'.join(' '.join(map(str, r)) for r in rows)+'\n'
+
+
 def assess(bench, rows, status=0, output=''):
     meta = metadata(bench)
-    text = ' '.join(meta['columns'])+'\n'+'\n'.join(' '.join(map(str, r)) for r in rows)+'\n'
-    return waveforms.assess(status, output, text, meta)
+    return waveforms.assess(status, output, waveform_text(meta, rows), meta)
+
+
+def comparator_record():
+    expected = json.loads((netlist.ROOT/'checks/examples/expected.json').read_text())
+    edges = {end: {state: dict(measured=deepcopy(values)) for state, values in rows.items()}
+             for end, rows in expected['comparator_edges'].items()}
+    return edges, deepcopy(expected['comparator_corner_observations']), expected
 
 
 class AnalogSimTests(unittest.TestCase):
@@ -216,11 +227,8 @@ class AnalogSimTests(unittest.TestCase):
         self.assertEqual([(r['corner'], r['temperature_c'], r['measured']['offset_v'])
                           for r in selected], list(cases[2:]))
 
-    def test_comparator_record_checks_every_edge_input_and_observation(self):
-        expected = json.loads((netlist.ROOT/'checks/examples/expected.json').read_text())
-        edges = {end: {state: dict(measured=deepcopy(values)) for state, values in rows.items()}
-                 for end, rows in expected['comparator_edges'].items()}
-        observations = deepcopy(expected['comparator_corner_observations'])
+    def test_comparator_record_checks_every_edge_input_and_observation_key(self):
+        edges, observations, expected = comparator_record()
         self.assertEqual(compare_comparator_record(edges, observations[::-1], expected), [])
 
         for end, rows in edges.items():
@@ -231,13 +239,100 @@ class AnalogSimTests(unittest.TestCase):
                     error, = compare_comparator_record(changed, observations, expected)
                     self.assertTrue(error.startswith('comparator edge inputs:'))
 
-        error, = compare_comparator_record(edges, observations[1:], expected)
-        self.assertTrue(error.startswith('comparator corner observations: missing [('))
         for key, changed in (('corner', 'tt'), ('temperature_c', 27), ('measured', dict(vin_v=.99))):
             extra = dict(observations[0], **{key: changed})
             with self.subTest(key=key):
                 error, = compare_comparator_record(edges, [*observations, extra], expected)
                 self.assertTrue(error.startswith('comparator corner observations: missing [], unexpected [('))
+
+    def test_comparator_record_rejects_duplicate_and_dropped_observations_on_either_side(self):
+        edges, observations, expected = comparator_record()
+        recorded = expected['comparator_corner_observations']
+        for order in (1, -1):
+            actual_rows = observations[::order]
+            recorded_rows = recorded[::order]
+            for side, rows in (('observed', actual_rows), ('recorded', recorded_rows)):
+                row = rows[0]
+                key = (row['corner'], row['temperature_c'], row['measured']['vin_v'])
+                missing, unexpected = ([key], []) if side == 'observed' else ([], [key])
+                for change, changed_rows, detail in (
+                        ('duplicate', [*rows, row], f'duplicate {side} key {key}'),
+                        ('drop', rows[1:], f'missing {missing}, unexpected {unexpected}')):
+                    with self.subTest(order=order, side=side, change=change):
+                        actual = changed_rows if side == 'observed' else actual_rows
+                        wanted = changed_rows if side == 'recorded' else recorded_rows
+                        changed = dict(expected, comparator_corner_observations=wanted)
+                        self.assertEqual(compare_comparator_record(edges, actual, changed), [
+                            f'comparator corner observations: {detail}'
+                        ])
+
+    def test_comparator_record_checks_the_offset_selection_bound(self):
+        edges, observations, expected = comparator_record()
+        recorded = expected['comparator_corner_observations']
+        limit = benches.COMPARATOR_OFFSET_LIMIT_V
+        for key, sign in ((('ss', -40, .55), 1), (('ff', 125, .95), -1)):
+            actual, wanted = [next(row['measured'] for row in rows
+                                   if (row['corner'], row['temperature_c'],
+                                       row['measured']['vin_v']) == key)
+                              for rows in (observations, recorded)]
+            message = f'comparator corner observation {key}: '
+            offset_class = 'positive' if sign > 0 else 'negative'
+            for offset in (0.0, sign*nextafter(float(limit), 0.0), sign*float(limit)):
+                with self.subTest(side='recorded', key=key, offset=offset), patch.dict(wanted, offset_v=offset):
+                    self.assertEqual(compare_comparator_record(edges, observations, expected), [
+                        message + f'recorded offset_v {offset} V must exceed {limit} V in magnitude'
+                    ])
+                with self.subTest(side='observed', key=key, offset=offset), patch.dict(actual, offset_v=offset):
+                    self.assertEqual(compare_comparator_record(edges, observations, expected), [
+                        message + f'offset class expected {offset_class}, found within bound'
+                    ])
+
+            outside = sign*nextafter(float(limit), float('inf'))
+            for side, measured in (('recorded', wanted), ('observed', actual)):
+                with self.subTest(side=side, key=key, offset=outside), patch.dict(measured, offset_v=outside):
+                    self.assertEqual(compare_comparator_record(edges, observations, expected), [])
+
+    def test_comparator_record_accepts_changes_to_continuous_measurements(self):
+        edges, observations, expected = comparator_record()
+        for row in observations:
+            measured = row['measured']
+            if measured['offset_v'] is not None:
+                measured['offset_v'] *= 1.1
+                measured['delay_s'] *= 1.2
+        self.assertEqual(compare_comparator_record(edges, observations, expected), [])
+
+    def test_comparator_record_compares_trip_class_and_edge_counts(self):
+        edges, observations, expected = comparator_record()
+        trips = {(row['corner'], row['temperature_c'], row['measured']['vin_v']): row['measured']
+                 for row in observations}
+        missing = ('fs', -40, .95)
+        shifted = ('ff', 125, .95)
+
+        def diagnostic(key, detail):
+            return f'comparator corner observation {key}: {detail}'
+
+        for field in ('rising_edges', 'falling_edges'):
+            with self.subTest(changed=field):
+                wanted = trips[shifted][field]
+                trips[shifted][field] = wanted + 1
+                self.assertEqual(compare_comparator_record(edges, observations, expected), [
+                    diagnostic(shifted, f'{field} expected {wanted}, found {wanted + 1}')
+                ])
+                trips[shifted][field] = wanted
+
+        with self.subTest(changed='offset sign'):
+            trips[shifted]['offset_v'] *= -1
+            self.assertEqual(compare_comparator_record(edges, observations, expected), [
+                diagnostic(shifted, 'offset class expected negative, found positive')
+            ])
+        trips[shifted]['offset_v'] *= -1
+
+        with self.subTest(changed='missing trip replaced with shifted trip'):
+            trips[missing].update(trips[shifted])
+            self.assertEqual(compare_comparator_record(edges, observations, expected), [
+                diagnostic(missing, 'rising_edges expected 0, found 1'),
+                diagnostic(missing, 'offset class expected absent, found negative'),
+            ])
 
     def test_sections_and_conditions(self):
         for corner in schematic.CORNERS:
@@ -247,10 +342,163 @@ class AnalogSimTests(unittest.TestCase):
                     self.assertEqual(meta['temperature_c'], temp)
                     self.assertEqual(meta['section'], corner)
                     self.assertEqual(text.count('.lib '), 2)
-                    self.assertEqual(text.count('.temp '), 1)
+                    directives = re.findall(r'(?im)^[ \t]*\.temp\b[^\r\n]*', text)
+                    self.assertEqual(directives, [f".temp {meta['temperature_c']}"])
                     with self.assertRaises(ValueError): benches.lint(text+'\n.lib zpdk45_mc.lib tt\n', corner, temp)
         with self.assertRaises(ValueError): schematic.selectors('invalid')
         with self.assertRaises(ValueError): benches.deck('inv_dc', '', temperature=28)
+
+    def test_deck_refuses_extra_temperature_directives(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n'
+        for directive in ('.TeMp 125', '.temp 27', '.temp', '.temp 27 125', '.temp=125'):
+            with self.subTest(directive=directive):
+                with self.assertRaisesRegex(ValueError, '^EXPECTED_TEMPERATURE$'):
+                    benches.deck('inv_dc', circuit+directive)
+
+    def test_lint_requires_one_expected_temperature(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n* .temp 125\n'
+        text, _ = benches.deck('inv_dc', circuit)
+        self.assertIn('* .temp 125\n', text)
+        for directive in ('', '.temp 125\n', '.temp 27\n+ 125\n',
+                          '.temp 27\n* continuation comment\n\n  + 125\n',
+                          '.temp 27\n// continuation comment\n+ 125\n',
+                          '.temp 27 \\\\\n125\n'):
+            with self.subTest(directive=directive):
+                changed = text.replace('.temp 27\n', directive, 1)
+                with self.assertRaisesRegex(ValueError, '^EXPECTED_TEMPERATURE$'):
+                    benches.lint(changed)
+        continued = text.replace('.temp 27\n', '.TeMp\n+ 27\n', 1)
+        self.assertEqual(benches.lint(continued), continued)
+
+    def test_temperature_cards_cannot_be_hidden_by_continuation(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n'
+        hidden = '\n'.join((r'.title synthetic \\', '.temp 125'))
+        with self.subTest(continuation='backslash'), self.assertRaisesRegex(
+                ValueError, '^EXPECTED_TEMPERATURE$'):
+            benches.deck('inv_dc', circuit + hidden)
+
+        text, _ = benches.deck('inv_dc', circuit)
+        changed = text.replace('.temp 27\n', '.temp 27\n# comment\n+ 125\n', 1)
+        with self.subTest(continuation='plus'), self.assertRaisesRegex(
+                ValueError, '^EXPECTED_TEMPERATURE$'):
+            benches.lint(changed)
+        changed = text.replace('.temp 27\n', '.temp\n# comment\n+ 27\n', 1)
+        self.assertEqual(benches.lint(changed), changed)
+
+    def test_deck_refuses_continuations_without_a_circuit_card(self):
+        circuit = '.subckt INV VDD VSS IN OUT\nRload IN OUT 1k\n.ends INV\n'
+        transistor = '.lib "./zpdk45_mc.lib" tt\n'
+        passive = '.lib "./zpdk45_passive.lib" typ\n'
+        for prefix in ('+\n', '# comment\n* comment\n  + 125\n',
+                       '.title example\n+ 125\n', '.end\n+ 125\n',
+                       '.TiTlE example\n# comment\n* comment\n\n  + 125\n',
+                       transistor + '+ 125\n' + passive, transistor + passive + '+ 125\n'):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(
+                    ValueError, '^EXPECTED_TEMPERATURE$'):
+                benches.deck('inv_dc', prefix + circuit, temperature=-40, library_dir='.')
+
+        continued = circuit.replace('Rload IN OUT 1k\n', 'Rload IN OUT\n* comment\n+ 1k\n')
+        text, meta = benches.deck('inv_dc', continued, temperature=-40)
+        self.assertIn(continued, text)
+        self.assertEqual(meta['temperature_c'], -40)
+
+    def test_deck_refuses_include_prefixes(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n'
+        for directive in ('.inc', '.incl', '.InClUdE', '.includer'):
+            with self.subTest(directive=directive), self.assertRaisesRegex(
+                    ValueError, '^UNSUPPORTED_BENCH_DIRECTIVE$'):
+                benches.deck('inv_dc', circuit + f'{directive} "hot.inc"')
+
+    def test_supplied_library_selectors_require_configured_paths(self):
+        circuit = ('.subckt INV VDD VSS IN OUT\n.ends INV\n'
+                   '.lib "./zpdk45_mc.lib" tt\n.lib ./zpdk45_passive.lib typ\n')
+        for changed in (circuit.replace('./zpdk45_mc.lib', './override/zpdk45_mc.lib'),
+                        circuit.replace('./zpdk45_passive.lib', './override/zpdk45_passive.lib'),
+                        circuit + '.library "./override/zpdk45_mc.lib" tt'):
+            with self.subTest(circuit=changed), self.assertRaisesRegex(
+                    ValueError, '^EXPECTED_ONE_TRANSISTOR_AND_ONE_PASSIVE_SECTION$'):
+                benches.deck('inv_dc', changed, library_dir='.')
+
+        text, _ = benches.deck('inv_dc', circuit, library_dir='.')
+        self.assertIn(circuit, text)
+
+    def test_deck_uses_caller_supplied_kit_library_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            libraries = Path(temp)/'kit/libs.tech/ngspice'
+            circuit = ('.subckt INV VDD VSS IN OUT\n.ends INV\n'
+                       f'.lib "{libraries}/zpdk45_corner.lib" ss\n'
+                       f'.lib "{libraries}/zpdk45_passive.lib" typ\n')
+            text, _ = benches.deck('inv_dc', circuit, 'ss', library_dir=libraries)
+            self.assertIn(circuit, text)
+
+            other_libraries = Path(temp)/'other-kit/libs.tech/ngspice'
+            with self.assertRaisesRegex(ValueError, '^EXPECTED_ONE_TRANSISTOR_AND_ONE_PASSIVE_SECTION$'):
+                benches.deck('inv_dc', circuit, 'ss', library_dir=other_libraries)
+
+    def test_benches_refuse_circuit_supplied_control_commands(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n'
+        text, _ = benches.deck('inv_dc', circuit)
+        for directive in ('*# option temp=125', '.control\nset temp=125\n.endc',
+                          '.ConTroLLer\nset temp=125\n.endcontrol'):
+            with self.subTest(directive=directive, entry='deck'), self.assertRaisesRegex(
+                    ValueError, '^UNSUPPORTED_BENCH_DIRECTIVE$'):
+                benches.deck('inv_dc', circuit + directive)
+            with self.subTest(directive=directive, entry='lint'), self.assertRaisesRegex(
+                    ValueError, '^UNSUPPORTED_BENCH_DIRECTIVE$'):
+                benches.lint(text + directive)
+
+    def test_deck_refuses_temperature_options_after_folding(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n'
+        for directive in ('.opt temp=125', '.option temp=125', '.optextra "temp"=125',
+                          '.OpTiOnS\n* comment\n+ TEMP = 125',
+                          '.opt reltol=0.001 ; comment\n+ temp=125',
+                          r'.opt reltol=0.001 \\' + '\ntemp=125',
+                          '.opt reltol="0.001 ; temp=125"',
+                          ".opt reltol='0.001 $ temp=125'"):
+            with self.subTest(directive=directive), self.assertRaisesRegex(
+                    ValueError, '^EXPECTED_TEMPERATURE$'):
+                benches.deck('inv_dc', circuit + directive)
+        with self.assertRaisesRegex(ValueError, '^FORBIDDEN_BENCH_OPTION$'):
+            benches.deck('inv_dc', circuit + '.options tnom=125')
+
+    def test_temperature_options_ignore_unquoted_inline_comments(self):
+        circuit = '.subckt INV VDD VSS IN OUT\n.ends INV\n'
+        for directive in ('.opt reltol=0.001 ; temp=125', '.opt reltol=0.001 $temp=125',
+                          '.opt reltol=0.001,$ temp=125', '.opt reltol=0.001\n+ ; temp=125',
+                          '.opt reltol=0.001\n+ $ temp=125'):
+            with self.subTest(directive=directive):
+                text, meta = benches.deck('inv_dc', circuit + directive, temperature=-40)
+                self.assertIn(directive + '\n', text)
+                self.assertEqual(meta['temperature_c'], -40)
+                self.assertEqual(benches.lint(text, temperature=-40), text)
+
+    def test_inline_comment_does_not_create_a_backslash_continuation(self):
+        circuit = '\n'.join(('.subckt INV VDD VSS IN OUT', '.ends INV',
+                             r'.opt reltol=0.001 \\ ; comment',
+                             'Rlocal in out 1k temp=125', 'Rload out vss 1k'))
+        text, meta = benches.deck('inv_dc', circuit, temperature=-40)
+        self.assertIn(circuit + '\n', text)
+        self.assertEqual(meta['temperature_c'], -40)
+        self.assertEqual(benches.lint(text, temperature=-40), text)
+
+    def test_bench_generates_the_title_temperature_and_control_commands(self):
+        for bench in benches.BENCHES:
+            with self.subTest(bench=bench):
+                circuit = netlist.render(netlist.load(bench.split('_', 1)[0]))
+                text, _ = benches.deck(bench, circuit, temperature=-40)
+                header, separator, _ = text.partition(circuit.rstrip() + '\n')
+                self.assertTrue(separator)
+                title, *preamble = header.splitlines()
+                self.assertTrue(title.startswith('* '))
+                self.assertIn('.temp -40', preamble)
+                self.assertEqual(re.findall(r'(?im)^\s*\.temp\b[^\r\n]*', text), ['.temp -40'])
+
+                _, separator, controls = text.partition('\n.control\n')
+                self.assertTrue(separator)
+                self.assertEqual(re.findall(r'(?im)^set\b[^\r\n]*', controls),
+                                 ['set noaskquit', 'set wr_singlescale',
+                                  'set wr_vecnames', 'set numdgt=17'])
+                self.assertNotRegex(controls, r'(?im)^\s*(?:options\b|dc\b[^\r\n]*\btemp\b)')
 
     def test_transfer_bounds_and_error_controls(self):
         rows = [[i*.005, i*.005, 1-i*.005] for i in range(201)]
@@ -280,6 +528,48 @@ class AnalogSimTests(unittest.TestCase):
             nodes[0][7] = value
             self.assertEqual(assess('ota5t_op', nodes)['failed_checks'], ['ota_node_outside_rails'])
 
+    def test_ota_operating_point_common_mode(self):
+        target = benches.BENCH_SAMPLING['ota_common_mode_v']
+        nodes = [0, 1, 0, target, .55, .55, .5, .5, .2, target]
+        good = assess('ota5t_op', [nodes])
+        check_ota_common_mode(good, deepcopy(good))
+
+        for node, column in (('INP', 3), ('CM', 9)):
+            changed = nodes.copy()
+            changed[column] = .4
+            bad = assess('ota5t_op', [changed])
+            self.assertEqual(bad['errors'], [])
+            self.assertEqual(bad['failed_checks'], [])
+            duplicate = deepcopy(bad)
+            self.assertEqual(waveforms.compare_paths([bad], [duplicate]), 0)
+            for case, installed, native, path in (
+                    ('installed only', bad, good, 'installed'),
+                    ('Xschem only', good, bad, 'Xschem'),
+                    ('both', bad, duplicate, 'installed')):
+                with self.subTest(case=case, node=node), self.assertRaisesRegex(
+                        AssertionError, f'{path}/ota5t_op/{node}: voltage differs'):
+                    check_ota_common_mode(installed, native)
+
+        tolerance = waveforms.PATH_RELATIVE_TOLERANCE
+        close = nodes.copy()
+        close[3] = target * (1 + .5*tolerance)
+        check_ota_common_mode(assess('ota5t_op', [close]), good)
+        close[3] = target * (1 + 1.5*tolerance)
+        with self.assertRaisesRegex(AssertionError, 'installed/ota5t_op/INP: voltage differs'):
+            check_ota_common_mode(assess('ota5t_op', [close]), good)
+
+        missing = deepcopy(good)
+        del missing['measured']['node_voltages_v']['CM']
+        with self.assertRaisesRegex(AssertionError, 'installed/ota5t_op/CM: missing'):
+            check_ota_common_mode(missing, good)
+
+        nonfinite = deepcopy(good)
+        for value in (float('nan'), float('inf'), -float('inf')):
+            nonfinite['measured']['node_voltages_v']['INP'] = value
+            with self.subTest(value=value), self.assertRaisesRegex(
+                    AssertionError, 'Xschem/ota5t_op/INP: expected a finite voltage'):
+                check_ota_common_mode(good, nonfinite)
+
     def test_interpolated_measurements(self):
         rows = []
         for i in range(221):
@@ -295,6 +585,38 @@ class AnalogSimTests(unittest.TestCase):
                                    [1.4e-9,1,0],[1.6e-9,0,0],[1.8e-9,0,1]], 'inv_tran')
         self.assertAlmostEqual(delays['tphl_s_mean']/1e-9, .2)
         self.assertAlmostEqual(delays['tplh_s_mean']/1e-9, .2)
+
+    def test_inverter_transient_requires_input_pulses(self):
+        sampling = benches.BENCH_SAMPLING
+        step = sampling['tran_max_step_s']
+        stop = round(sampling['tran_stop_s']/step)
+        delay = round(sampling['pulse_delay_s']/step)
+        period = round(sampling['pulse_period_s']/step)
+        edge = round(sampling['pulse_edges_s']/step)
+        inputs = [0.0]*(stop+1)
+        for start in range(delay, stop, period):
+            for phase in range(period//2+edge):
+                inputs[start+phase] = min(1, phase/edge, (period//2+edge-phase)/edge)
+        points = [(i*step, vin, 1) for i, vin in enumerate(inputs)]
+        result = assess('inv_tran', points)
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(result['failed_checks'], [])
+        for name in ('tphl_s', 'tplh_s'):
+            self.assertEqual(result['measured'][name], [None]*4)
+            self.assertIsNone(result['measured'][name+'_mean'])
+
+        missing = inputs.copy()
+        missing[delay:delay+period] = [0.0]*period
+        extra = inputs.copy()
+        extra_start = delay+3*period//4
+        extra[extra_start:extra_start+3*edge] = [1.0]*(3*edge)
+        for fault, stimulus in (('flat', [0.0]*len(inputs)), ('missing pulse', missing),
+                                ('extra pulse', extra), ('falling first', [1-v for v in inputs])):
+            with self.subTest(fault=fault):
+                changed = [(t, vin, vout) for (t, _, vout), vin in zip(points, stimulus, strict=True)]
+                result = assess('inv_tran', changed)
+                self.assertEqual(result['errors'], ['inverter_stimulus'])
+                self.assertEqual(result['failed_checks'], [])
 
     def test_expected_outcome_changes_fail_both_ways(self):
         expected = json.loads((netlist.ROOT/'checks/examples/expected.json').read_text())
@@ -371,6 +693,46 @@ class AnalogSimTests(unittest.TestCase):
                 waveforms.compare_paths(bad, rows)
         for bad in ([], rows+rows):
             with self.assertRaises(AssertionError): waveforms.compare_paths(bad, rows)
+
+    def test_installed_ota_dc_curve_comparison(self):
+        meta = metadata('ota5t_dc')
+        start, _, step = benches.BENCH_SAMPLING['dc_v']
+        inputs = [start+i*step for i in range(meta['points'])]
+        rows = [[vin, vin, vin] for vin in inputs]
+        native = waveform_text(meta, rows)
+        self.assertEqual(waveforms.compare_ota_dc(native, native, meta), 0)
+
+        changed = deepcopy(rows)
+        changed[100][2] += .100
+        installed = waveform_text(meta, changed)
+        measurements = [waveforms.assess(0, '', text, meta) for text in (installed, native)]
+        for measurement in measurements:
+            self.assertEqual(measurement['errors'], [])
+            self.assertEqual(measurement['failed_checks'], [])
+            self.assertEqual(measurement['measured'], {})
+        self.assertEqual(waveforms.compare_paths(measurements[:1], measurements[1:]), 0)
+        with self.assertRaisesRegex(AssertionError, r'ota5t_dc/output_v at input 0\.500 V'):
+            waveforms.compare_ota_dc(installed, native, meta)
+
+        changed[100][2] = rows[100][2]*(1+2e-10)
+        changed[150][2] = rows[150][2]*(1-5e-10)
+        largest = waveforms.compare_ota_dc(waveform_text(meta, changed), native, meta)
+        self.assertAlmostEqual(largest/5e-10, 1, places=5)
+
+        changed[0][2] = 1e-30
+        with self.assertRaisesRegex(AssertionError, r'ota5t_dc/output_v at input 0\.000 V'):
+            waveforms.compare_ota_dc(waveform_text(meta, changed), native, meta)
+
+        missing = waveform_text(meta, rows[:100]+rows[101:])
+        with self.assertRaisesRegex(AssertionError, r'ota5t_dc: invalid installed waveform \(point_count\)'):
+            waveforms.compare_ota_dc(missing, native, meta)
+        with self.assertRaisesRegex(AssertionError, r'ota5t_dc: invalid Xschem waveform \(point_count\)'):
+            waveforms.compare_ota_dc(native, missing, meta)
+
+        off_grid = deepcopy(rows)
+        off_grid[100][1] += step
+        with self.assertRaisesRegex(AssertionError, r'ota5t_dc: invalid installed waveform \(dc_grid\)'):
+            waveforms.compare_ota_dc(waveform_text(meta, off_grid), native, meta)
 
     def test_limits_read_known_failure_and_refuse_its_removal(self):
         from models.fit.limits import analog_lines

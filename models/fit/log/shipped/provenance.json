@@ -1,6 +1,9 @@
 {
   "method": "Runtime BSIM4 defaults; physical oxide 1.5 nm; minimum completed loss selects S2 independently for each polarity.",
   "import": "Product rename, header cleanup and privacy redaction only; no refit or parameter changes.",
+  "verification_inputs": {
+    "models/fit/spice.py": "68874b421404fb4dd0d7b65f7a5db59078f9a9745144ceb1356a4335366e07ba"
+  },
   "selected_logs": {
     "n-S2.json": {
       "sha256": "ba287afabf415ed169162c3116118d6b9f530d43da072d9efe877a5797f9f16f",

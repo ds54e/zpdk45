@@ -28,6 +28,23 @@ Global corners describe threshold shifts, not measured process spread.
 Local mismatch interpolation and passive approximations need separate
 validation for a particular design.
 
+## High-threshold transistors
+
+The high-threshold nMOS and pMOS are qualified at the typical corner,
+27 °C and 1.0 V. The project threshold magnitude targets shift by
+95 mV at 50 nm and 1 µm drawn length for each polarity. Temperature,
+process corners, mismatch, noise and peak transition frequency are
+outside this qualification. The optimizer used a 5% inward margin
+in the fit loss only. The shipped checks use the original acceptance bands.
+
+### Transconductance at zero drain bias
+
+At Vds = 0 there is no channel current. The source current comes from
+gate leakage, so the gm/Is check measures the gate-current response.
+The shipped standard-threshold nMOS and pMOS models both fail this
+check at zero drain bias. High-threshold model acceptance excludes
+only this drain-bias line from the gm/Is check.
+
 ## Simulator multipliers
 
 In ngspice 44.2, using `M` on any instance of a subcircuit causes
@@ -344,6 +361,210 @@ Routing directions are project conventions. Exact parse-back and
 KLayout reading are checked. The digital smoke check reads technology and cell
 LEF in OpenROAD and compares layer, via, library-cell and instance counts.
 It checks no routing or rules in OpenROAD.
+
+## SRAM read timing
+
+The routed 4-word, 2-bit SRAM samples on the rising clock edge. The
+predictive simulations include resistance and capacitance estimated from
+the routed wires and a capacitive load on each output bit. In the tests,
+row 0 represents addresses near the column periphery and
+row 3 represents addresses at the far end. Their adjacent words are in rows
+1 and 2, respectively.
+The write flips the target word from binary 01 to 10 or from 10 to 01.
+The next two edges read the target and neighbor. The neighbor has either
+the same new word or its complement, so consecutive reads can switch
+between 01 and 10 in both directions.
+
+At legal loads, each bit of both words must stay at or below 0.1 VDD
+for low or at or above 0.9 VDD for high, from 700 ps after its
+launching CLK 50% crossing until the next rising edge. The window comes
+from the 800 ps cycle used to qualify the core. It reserves 50 ps for
+DFF_X1 setup, rounded up from 49.5 ps across the three maximum timing libraries.
+It also reserves 50 ps for clock and data uncertainty (project value).
+
+The first sampled load is 0.25 fF.
+There is no lower load check. At zero load, the capacitance check reports
+`MET` and the read tables extrapolate to a shorter delay than at the first sampled load.
+Each DOUT bit supports a maximum load of 4 fF. Liberty stores the limit
+as `max_capacitance`. For a larger load, put a buffer after DOUT and keep
+the wire and buffer input within that limit.
+The read-window requirement applies at loads up to 4 fF.
+
+In the SS pilot with 1,000 ps between edges, row 3 read 10 and
+row 2 read 01. In DOUT[0], DOUT[1] order, the rail crossings were
+671.269 and 643.033 ps after the target launch and
+644.490 and 669.909 ps after the neighbor launch.
+At SS with 160 ps clock slew and 4 fF load, the settling margin is 28.7 ps.
+
+The propagation tables cross clock slews of 2, 5, 10, 20, 40, 80, 160 ps with
+output loads of 0.25, 0.5, 1, 2, 4, 8, 16 fF. The read grid has
+49 combinations per corner, with 35 legal and 14 overload points.
+Keep CLK and input slews at the macro pins within 2–160 ps.
+OpenSTA extrapolates the read tables without a warning. Compare the pin
+reports with both ends of the measured range even when STA reports a path.
+The example uses `set_max_transition` to check the upper bound on data pins
+and propagated clocks. For an ideal clock, compare the `Slew` column at
+`mem/CLK` with the measured range by hand.
+STA gives no diagnostic below the first sampled slew.
+[Inspect pin slews in the read example](guide/digital-flow.md#use-an-explicit-sram-instance).
+
+The early and late bounds are selected independently for each bit,
+polarity and quantity. Delay runs from CLK 50% to DOUT 50%. Output
+transitions run from 20% to 80% on a rise and 80% to 20% on a fall.
+
+Each bit of DOUT supports at most 4 fF of combined wire and receiver load.
+The 8 and 16 fF points use a 2,000 ps read cycle to measure delays and
+transitions beyond that limit.
+
+A stronger output stage could raise the load limit in a later release.
+Measure write timing again, including cases in which a stronger output
+stage also changes the routing or the write path.
+
+Setup and hold measurements use 5 slew pairs, with clock slew first
+and input slew second, in ps. The sampled pairs are (2, 2), (2, 160), (160, 2), (160, 160), (20, 20).
+The other 44 combinations of the seven clock and seven input slews
+were left unmeasured.
+Both outputs carry 2 fF during these measurements. The follow-up reads
+use 20 ps clock slew. Each setup or hold value in Liberty is the largest
+signed passing requirement across the sampled pairs for that pin, mode
+and input edge. Address checks apply in read and write, data checks on
+writes, WE checks when CS is high, and CS checks in all modes. Both
+timing views use the same scalar values, including negative hold times.
+Changing the pin slew leaves these scalar requirements unchanged.
+
+At each corner, the Liberty minimum period uses the longest measured passing
+bound among access pairs that include a read. It preserves the 700 ps
+readback window. Write-only minimum periods are reported separately as
+measurements. STA checks the Liberty period and the high and low pulse
+widths against the clock waveform.
+
+| Corner | Liberty minimum (ps) | Limiting access pair | Write-only minimum (ps) |
+| --- | ---: | --- | ---: |
+| TT | 700.5859375 | read/read | 392.057291667 |
+| SS | 779.1015625 | read/read | 557.259114583 |
+| FF | 700.5859375 | read/read | 320.3125 |
+
+The 700.586 ps TT/FF read period reflects the 700 ps readback-window floor, and faster operation is unmeasured.
+
+The timing was measured in circuit simulations. The provisional flag only
+marks that the raw data file was written during collection.
+
+The timing check runs 30 independent electrical replay decks
+from the original collection of 4,680 cases. The samples check
+verifies that inventory, the compact record’s 32,322 deck receipts
+and its stored evidence, including the replay references, without running
+electrical decks.
+[Run the timing and samples checks](guide/digital-flow.md#use-an-explicit-sram-instance).
+
+### Clock measurements
+
+Clock pulse widths and periods were measured with 4 fF on each output. For
+each high or low width, both Liberty views use the largest passing value
+across clock slews, rows, histories and the four ordered read/write pairs.
+
+| Corner | Minimum high width (ps) | Minimum low width (ps) |
+| --- | ---: | ---: |
+| TT | 268.04296875 | 277.7890625 |
+| SS | 389.869140625 | 384.021484375 |
+| FF | 197.87109375 | 218.337890625 |
+
+The write/write measurements below give the passing minimum period for
+each clock slew.
+
+| CLK slew (ps) | TT (ps) | SS (ps) | FF (ps) |
+| ---: | ---: | ---: | ---: |
+| 2 | 386.393229167 | 549.70703125 | 288.216145833 |
+| 5 | 386.393229167 | 549.70703125 | 288.216145833 |
+| 10 | 386.393229167 | 550.651041667 | 288.216145833 |
+| 20 | 385.44921875 | 550.651041667 | 286.328125 |
+| 40 | 381.673177083 | 548.763020833 | 282.552083333 |
+| 80 | 378.841145833 | 544.986979167 | 280.6640625 |
+| 160 | 392.057291667 | 557.259114583 | 320.3125 |
+
+After stressing two consecutive accesses at cycles 5 and 6, the clock
+tests read back the priming, target and neighbor words at normal spacing
+in cycles 7 through 9. An unsettled or wrong follow-up word fails the
+trial. The limits use the passing endpoint of each fail/pass bracket.
+Simulator errors, invalid rail readings and unreadable initial priming
+reads are excluded from these endpoints.
+
+The table gives the endpoints for the high and low pulse widths, the
+read-inclusive periods and the longest write/write period at each corner.
+
+| Corner | Limit | Access pair | CLK slew (ps) | Target row | Failed (ps) | Passing (ps) | What failed |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| TT | High width | read/read | 2 | 0 | 267.068359375 | 268.04296875 | cycle 5, expected `01` (observed `00`) |
+| TT | Low width | write/read | 160 | 0 | 276.814453125 | 277.7890625 | cycle 6, expected `01` (observed `00`), cycle 9, expected `01` (observed `00`) |
+| TT | Read-inclusive period | read/read | 2 | 0 | 700 | 700.5859375 | cycle 5, expected `01` (read window closed) |
+| TT | Write/write period | write/write | 160 | 0 | 391.11328125 | 392.057291667 | cycle 8, expected `11` (observed `01`) |
+| SS | High width | read/read | 20 | 0 | 388.89453125 | 389.869140625 | cycle 5, expected `01` (unsettled) |
+| SS | Low width | read/read | 160 | 0 | 383.046875 | 384.021484375 | cycle 6, expected `10` (unsettled) |
+| SS | Read-inclusive period | read/read | 20 | 0 | 778.515625 | 779.1015625 | cycle 5, expected `01` (unsettled) |
+| SS | Write/write period | write/write | 160 | 3 | 556.315104167 | 557.259114583 | cycle 8, expected `11` (observed `01`) |
+| FF | High width | read/read | 2 | 0 | 196.896484375 | 197.87109375 | cycle 5, expected `01` (observed `00`) |
+| FF | Low width | write/read | 160 | 0 | 217.36328125 | 218.337890625 | cycle 6, expected `10` (observed `11`), cycle 9, expected `10` (observed `11`) |
+| FF | Read-inclusive period | read/read | 2 | 0 | 700 | 700.5859375 | cycle 5, expected `01` (read window closed) |
+| FF | Write/write period | write/write | 160 | 0 | 319.368489583 | 320.3125 | clock missed its 20–80% swing |
+
+### Input capacitance and standby leakage
+
+Input capacitance is the measured charge divided by the voltage step.
+For each pin and edge, both Liberty views use the maximum across the
+seven measured slews. The pin capacitance is the larger of the two
+edge values.
+
+| Input | TT rise / fall (fF) | SS rise / fall (fF) | FF rise / fall (fF) |
+| --- | ---: | ---: | ---: |
+| `CLK` | 21.7889390876 / 21.0861463911 | 21.5715856363 / 20.9070595903 | 22.0164053297 / 21.2772678984 |
+| `CS` | 2.42936397554 / 2.42940468279 | 2.41038328374 / 2.41038533957 | 2.45098817814 / 2.45100785494 |
+| `WE` | 2.42701760996 / 2.42705859437 | 2.40803727616 / 2.40803929413 | 2.44864176037 / 2.44866057791 |
+| `A[1]` | 2.62874940498 / 2.62879082619 | 2.60976901682 / 2.60977160708 | 2.65037362839 / 2.65039281065 |
+| `A[0]` | 2.66042446143 / 2.66046552455 | 2.6414436364 / 2.64144627184 | 2.68204874308 / 2.68206863466 |
+| `DIN[1]` | 2.82891598361 / 2.82895852223 | 2.80994335557 / 2.80993151086 | 2.85054003017 / 2.85056058762 |
+| `DIN[0]` | 2.83008974669 / 2.83013178875 | 2.81110885736 / 2.8111125852 | 2.85171400482 / 2.85173487708 |
+
+`CLK` loads its driver by about 22 fF (21.79 fF at TT, 21.57 fF at SS, 22.02 fF at FF),
+above the 16 fF maximum for standard-cell outputs with characterized drive.
+The constant outputs `TIEHI/Y` and `TIELO/Y` lack both a load rating and
+switching timing arcs and cannot drive a clock. Release 1.1 has no
+characterized kit driver for this load.
+
+Standby is an average over 1 ns in idle with all four rows set to the same word.
+Both Liberty views store the largest standby power among the four word
+patterns at each corner as `cell_leakage_power` in µW.
+
+| Corner | Maximum standby power (µW) | Supply current (µA) | Stored word |
+| --- | ---: | ---: | --- |
+| TT | 0.338883353551 | 0.338883353551 | `11` |
+| SS | 1.59659934975 | 1.7739992775 | `11` |
+| FF | 0.138216913721 | 0.125651739747 | `11` |
+
+### Supply energy per access
+
+The `bounds.access_energy` entries give gross energy in the measurement
+record. Each range covers both target rows, both neighbor histories,
+both target words and the measured slew/load points. Energy is the time
+integral of power drawn from VDD over one access cycle,
+including standby and output load. The write interval updates the
+target to the word shown. The read interval is the next access, which
+reads the updated target. Each interval is 1,000 ps at legal loads
+and 2,000 ps at overloads.
+[Measurement record](../sram/liberty/record.json).
+
+| Corner | Operation | Output load | Range (fJ/access) | Minimum measured with | Maximum measured with |
+| --- | --- | --- | ---: | --- | --- |
+| TT | read | Legal | 99.3406032351–116.21097523 | 0.25 fF, 10 ps, row 0, matching, word `01` | 4 fF, 160 ps, row 3, complementary, word `10` |
+| TT | read | Overload | 107.737149543–129.020586181 | 8 fF, 10 ps, row 0, matching, word `01` | 16 fF, 160 ps, row 3, complementary, word `10` |
+| TT | write | Legal | 98.386701698–108.49699974 | 1 fF, 10 ps, row 0, matching, word `01` | 2 fF, 160 ps, row 3, complementary, word `10` |
+| TT | write | Overload | 98.7103276531–108.811188097 | 8 fF, 10 ps, row 0, matching, word `01` | 8 fF, 160 ps, row 3, complementary, word `10` |
+| SS | read | Legal | 80.9081036617–91.5181811088 | 0.25 fF, 10 ps, row 0, matching, word `01` | 4 fF, 160 ps, row 3, complementary, word `10` |
+| SS | read | Overload | 89.0312079331–103.210823542 | 8 fF, 10 ps, row 0, matching, word `01` | 16 fF, 160 ps, row 3, complementary, word `10` |
+| SS | write | Legal | 80.1284143013–85.2826247728 | 4 fF, 10 ps, row 0, matching, word `01` | 0.25 fF, 160 ps, row 3, complementary, word `10` |
+| SS | write | Overload | 81.6369362739–86.7819882912 | 16 fF, 10 ps, row 0, matching, word `01` | 8 fF, 160 ps, row 3, complementary, word `10` |
+| FF | read | Legal | 121.752569456–152.761636141 | 0.25 fF, 5 ps, row 0, matching, word `01` | 4 fF, 160 ps, row 3, complementary, word `10` |
+| FF | read | Overload | 131.706895074–168.09789762 | 8 fF, 5 ps, row 0, matching, word `01` | 16 fF, 160 ps, row 3, complementary, word `10` |
+| FF | write | Legal | 120.819274437–143.088228369 | 4 fF, 5 ps, row 0, matching, word `01` | 4 fF, 160 ps, row 3, complementary, word `10` |
+| FF | write | Overload | 120.952593391–143.215112984 | 8 fF, 5 ps, row 0, matching, word `01` | 16 fF, 160 ps, row 3, complementary, word `10` |
 
 ## OpenROAD platform
 
@@ -898,13 +1119,37 @@ Each output pad drives 2 pF. The ramp, bias, input and clock use ideal
 external sources. The bench uses one ramp slope of 12.5 mV/ns and
 one 2.5 ns clock. The controller timing constraint is 2 ns.
 
-With this ramp and clock the converter can return codes 3 through 14
+At typical, this ramp and clock can give codes 3 through 14
 and timeout code 15 (at or above range). The timeout region starts at about
 0.92 V and includes the 0.95 V end point.
 
 These conversions establish no linearity, noise or speed specification.
-Extracted wiring, other corners and temperatures, and synchronizer
-metastability are outside the simulation.
+Extracted wiring and synchronizer metastability are outside the simulation.
+
+### Slow and fast corners
+
+The 2.5 ns clock and ramp settings were chosen at typical.
+The same ten inputs, ramp, clock, pad loads and 1.0 V supply were used
+at the slow transistor corner (125 °C) and fast transistor corner (−40 °C).
+The table gives the pad code and completion edge (start is edge 0). The delay
+uses the first rising crossing of ramp equality and of 0.5 V at the comparator
+output. A negative delay means the comparator crossed first.
+The pad readings use samples three quarters of a cycle after each buffered
+clock edge. Code 15 with `done` asserted counts as a completion. A dash
+marks a missing observation. The corner measurements are descriptive.
+
+| Input (V) | Slow code | Slow done edge | Slow delay (ps) | Slow completed | Fast code | Fast done edge | Fast delay (ps) | Fast completed |
+| ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| 0.55 | 3 | 4 | 1609.6 | Yes | 3 | 4 | 1499.0 | Yes |
+| 0.625 | 5 | 6 | 1296.1 | Yes | 5 | 6 | 1177.1 | Yes |
+| 0.7 | 8 | 9 | 1036.8 | Yes | 8 | 9 | 985.7 | Yes |
+| 0.775 | 10 | 11 | 798.8 | Yes | 10 | 11 | 843.5 | Yes |
+| 0.85 | 12 | 13 | 511.7 | Yes | 12 | 13 | 693.6 | Yes |
+| 0.8577 | 12 | 13 | 473.4 | Yes | 12 | 13 | 676.3 | Yes |
+| 0.875 | 13 | 14 | 366.5 | Yes | 13 | 14 | 628.5 | Yes |
+| 0.91 | 14 | 15 | 174.6 | Yes | 14 | 15 | 575.5 | Yes |
+| 0.93 | 15 | 15 | 20.4 | Yes | 15 | 15 | 565.5 | Yes |
+| 0.95 | 15 | 15 | -100.4 | Yes | 15 | 15 | 657.2 | Yes |
 
 ### Converter die layout
 
@@ -1026,12 +1271,12 @@ solved matrices across extractions.
 No coefficient interpolation or precomputed extraction tables are used.
 The default limit is 5,000 distinct sections (project value); raise it
 with `--section-limit`. The report gives solves, time, clamps and width notices.
-Extracting the three analog layouts together took 160 solves and 13.85 seconds
+Extracting the three analog layouts together took 160 solves and 13.02 seconds
 of solve time in the recorded batch with 6 processes sharing solved sections.
 The command extracts one layout at a time. With 6 processes and no named store,
-the inverter took 106 solves and 8.55 seconds of solve time,
-the current mirror 112 solves and 8.60 seconds, and the OTA 160 solves and 12.86 seconds.
-The three separate commands took 42.09 seconds of wall time in total.
+the inverter took 106 solves and 9.66 seconds of solve time,
+the current mirror 112 solves and 9.20 seconds, and the OTA 160 solves and 14.71 seconds.
+The three separate commands took 39.13 seconds of wall time in total.
 Cost depends on geometry and hardware.
 
 Conductors on different layers couple only where their projections overlap.
@@ -1208,14 +1453,28 @@ LEF and the OpenROAD platform need no separate fill purpose.
 The [top assembler](../generators/top/README.md) places blocks in an IO ring
 and draws straight metal segments and vias from explicit waypoints.
 The whole top has DRC and LVS checks. LVS against the generated CDL
-checks the wiring in the description. Analog and logic pads carry explicit
-port names on their plates. LVS against a separately written CDL shows which
-circuit each named port connects to. With `--reference`, the assembler also
-compares power and ground pad counts by cell type throughout the CDL hierarchy.
+checks the wiring in the description. Analog, logic and core supply pads
+carry explicit port names on their plates. LVS against a separately written
+CDL shows which circuit each named port connects to. With `--reference`, the
+assembler compares placed supply pad counts with the counts in the CDL hierarchy.
+It counts each ring supply pad type separately and counts each core supply
+pad type separately on each plate net.
 Each port's slot comes from the description alone. Compare the pad list in
 `placement.json` with the bonding plan. The assembler refuses a signal net
 on two plates, such as separate force and sense pads.
 DRC counts the density warnings that remain on the example die.
+
+Core supply pads use separate metal nets at the same nominal 1.0 V and ground
+as the ring. Pads of the same core supply type may share one port when the
+top wires join all their contacts. Core supply pads have no protection device.
+The analog and logic pad diodes clamp to the ring rails. The core supplies
+have no clamps to those rails. LVS reports separately routed core and ring
+grounds as distinct nets. It omits the p-type substrate that joins them.
+The routed OTA example with core supply pads passes whole-die DRC and
+matches a separately written CDL with four distinct supply nets.
+Its core supply wires use minimum width and single-cut vias. The example
+shows connectivity and gives no current rating.
+
 The fill command accepts only flat layouts within its size limit.
 There is no routing search, timing across blocks, power analysis or
 electromigration check.
@@ -1231,14 +1490,17 @@ for bonding, probing or bumps, electrostatic discharge, or latch-up.
 
 ## Supply pad resistance
 
-The plate feeds the matching metal1 core contact and metal3 rail through
-wide metal and via arrays. The resistance estimates use the drawn metal
+All four supply pads feed a metal1 core contact through wide metal and via arrays.
+In `IO_VDD` and `IO_VSS` the plate also feeds the matching metal3 ring rail.
+In `IO_CVDD` and `IO_CVSS` both ring rails are isolated from the plate.
+Feed the ring with `IO_VDD` and `IO_VSS` even when the core has its own pads.
+The resistance estimates use the drawn metal
 and cuts, the nominal stack values and ideal contacts.
 Tiles measure at most 0.5 µm on each side, or 0.15 µm on metal1.
 Halving both sizes changes each estimate by less than 0.01 Ω.
 The rail estimate ends at the rail inside the pad. The pads have no
 current rating or electromigration qualification.
-See the [supply pad resistance table](../generators/io/README.md#supply-path-resistance).
+See “Supply path resistance” in the installed IO notes at `libs.ref/zpdk45_io/README.md`.
 
 ## IO signal pads
 
@@ -1255,9 +1517,40 @@ Each plate has the same two clamp diodes and their contacted guard rings
 as the analog pad. Both output devices have 32 fingers, each 0.20 µm wide.
 The nMOS and pMOS wells connect through taps to VSS and VDD respectively.
 
+### Functional Verilog
+
 The library installs GDS, LEF, CDL and functional Verilog for these cells.
 The Verilog models logic and high impedance without timing or power-state
 behavior. The IO library has no Liberty timing data.
+
+Load `libs.ref/zpdk45_io/verilog/zpdk45_io.v` from the installed kit to
+use the signal-pad models. Put this instance inside your Verilog module.
+
+```verilog
+IO_BIDIR board_pad (
+    .VSS(ground),
+    .VDD(power),
+    .PAD(board_io),
+    .A(drive_data),
+    .OE(drive_enable),
+    .Y(readback)
+);
+```
+
+Declare and connect these nets in your module.
+
+- `ground` connects to ground.
+- `power` connects to the positive supply.
+- `board_io` is the shared wire to the board.
+- `drive_data` carries the value to drive.
+- `drive_enable` controls when the pad drives the wire.
+- `readback` carries the value read from the shared wire.
+
+When `OE` is low, the pad releases the wire and `Y` reads the value the
+external driver puts on `PAD`. If both drivers release the wire, the
+functional model shows `z` on `PAD` and `z` on `Y`. When `OE` is high,
+the pad drives the value from `A` onto the wire and the external driver
+should release it.
 
 ### Simulated signal-pad behavior
 
@@ -1445,3 +1738,6 @@ At the worst points (pMOS +0.74 to +0.80 V), the card is close to
 accumulation while the shifted varactor is still depleted. Most of that
 difference is a flat-band offset between the card and the work-function
 estimate, rather than a difference in the depletion level.
+
+<a name="thick-oxide-transistors"></a>
+The source tree includes the spiral inductor (release 1.2) and the thick-oxide transistors (release 1.2), which release 1.1 omits and which cannot be used with it.

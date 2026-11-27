@@ -252,3 +252,53 @@ static versus native evidence explicitly. Its new negative controls mutate
 only temporary own receipt copies, never native evidence, targets or benches.
 No worker or fitting code changed after [historical revision redacted]; only reporting/tests and final
 evidence were completed. All J0-of-record receipt files remain unchanged.
+
+## 1.1 verification reads
+
+With `-n` alone, ngspice 44.2 still looks for the system startup script,
+`spinit`, when running a bench and executes it if found. The 1.0 read
+inventory did not describe this lookup. The pinned tool recipe installs
+only the ngspice binary, so it supplies no `spinit`. In replays with the
+1.0 launcher and pinned tools, ngspice only warned that it could not find
+the script. The 1.1 launcher passes `-Dno_spinit` to both the version
+query and the batch bench to disable the lookup.
+
+A control placed a script that only printed a marker in `SPICE_SCRIPTS`.
+The old batch command opened the script and printed the marker. The new
+batch command and version query opened no startup script, and the batch
+commands wrote identical measurement data. The shipped card and fit
+values are unaffected.
+
+The 1.1 verification evaluated the retained checkpoints and the shipped
+card with ngspice 44.2, Python 3.12.15, NumPy 2.5.4 and SciPy 1.18.1.
+It read the following repository files.
+
+| Files | Read scope |
+| --- | --- |
+| `checks/common.py`, `checks/models/tt_targets.py`, `checks/models/tt_targets.expected.json` | Shipped-card verification, including both controls and the expected rows |
+| `env/python_requirement.py` | Python version check |
+| `models/fit/__init__.py`, `models/fit/config.py`, `models/fit/measure.py`, `models/fit/physical_oxide.py`, `models/fit/run.py`, `models/fit/scoring.py`, `models/fit/spice.py` | Defaults, starts, and measurement and scoring at the retained parameters |
+| `models/fit/shipped.py`, `models/fit/junction_geometry.py`, `models/lib/zpdk45.lib` | Regenerate the shipped card and compare it to the published bytes |
+| `models/fit/log/shipped/n-S2.json`, `models/fit/log/shipped/p-S2.json`, `models/fit/log/shipped/starts.json`, `models/fit/log/shipped/provenance.json` | Retained parameters, defaults, starts, and post-fit steps |
+| `models/targets/nmos.json`, `models/targets/pmos.json` | Frozen target rows and scoring bands |
+| `devices/nfet_core.json`, `devices/pfet_core.json`, `tech/layers.json`, `tech/rules.json`, `tech/stack.json` | Device contracts and technology data for the drawn junction geometry step |
+| `generators/pcells/__init__.py`, `generators/pcells/contracts.py`, `generators/pcells/hvt_rules.py`, `generators/pcells/mos.py`, `generators/pcells/passive.py`, `generators/pcells/tapvia.py` | Code used to derive the post-fit junction geometry |
+
+Runtime reads include the installed executables, Python modules and shared
+libraries, their system configuration, and process memory counters used by
+ngspice. ngspice read the generated `bench.cir` decks. Python read their
+generated measurement files and the verification results in the build
+directory. The comparisons also read build copies of the original launcher,
+checkpoints, expected rows and card. The adapter's SHA-256 is in the
+[provenance record](provenance.json).
+
+The regenerated card and all 56 shipped target rows, including their
+verdicts, matched the 1.0 bytes. Replays with the two launchers produced
+identical checkpoint measurements, computed losses and control results.
+The saved loss and trace fields in both checkpoints retain their original
+bytes. The nMOS checkpoint loss replayed to `1.1380206283491086` with
+both launchers, compared with the historical `1.1380206283491103`.
+The cause of the roughly `1.8e-15` difference is unknown. Both builds
+reported ngspice 44.2. The replay used the build created on 2026-11-16
+at 18:25:53 UTC, and the checkpoint records a build created on 2026-10-31
+at 06:02:54 UTC.

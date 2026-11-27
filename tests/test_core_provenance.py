@@ -18,6 +18,12 @@ LOG=ROOT/'models/fit/log/shipped'
 
 
 class ProvenanceTests(unittest.TestCase):
+    def test_svt_verification_pins_the_simulator_adapter(self):
+        ledger = json.loads((LOG/'provenance.json').read_text())
+        adapter = 'models/fit/spice.py'
+        digest = hashlib.sha256((ROOT/adapter).read_bytes()).hexdigest()
+        self.assertEqual(ledger['verification_inputs'][adapter], digest)
+
     def test_selected_checkpoints_reproduce_every_shipped_parameter(self):
         vectors=parse_library((ROOT/'models/lib/zpdk45.lib').read_text())
         ledger=json.loads((LOG/'provenance.json').read_text())

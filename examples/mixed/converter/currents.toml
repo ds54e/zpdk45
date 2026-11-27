@@ -6,7 +6,7 @@ corner = "tt"
 temperature_c = 27
 duration_ps = 60500
 step_ps = 10
-values_sha256 = "6c77a5f727cdbada77dfd238b9fd03e96ab210c1b184b1f887c0b8767cae928e"
+values_sha256 = "50890fbeb4ce10cda85d4e5ccb6ca427267e425ec5c7489bb99868e030ccb269"
 
 [[runs]]
 input_v = 0.55
@@ -111,7 +111,7 @@ input_v = 0.95
 [input_hashes]
 "routed_cdl" = "8702d8b717b34d06d0ba7e8ad836b1517d17afe10a7c551524635e65cb297e34"
 "comparator_cdl" = "c592c4cc8764a40edd68ad3b5172d2c32a875cf845c41696cc13a03364279025"
-"io_cdl" = "f72f743a0940b6f14bcd2bfcc57cbcae7c42aa14ae03d0bb105274f3b7f9699d"
+"io_cdl" = "f7c58f6ea0994bc4d2fed604f9a0109e3218b093f1c9d73a20c51280d9cfbc35"
 "converter_deck" = "a900d4d19f203da2e182924769762d31e18690961096c9100d403df37a1e9a5f"
 "connections" = "8178d850e40f5871167373901cf7ba97bc2c575872b62b9d456191caf4587648"
 "measurement_code" = "5b781db9a499e1a765d3211a61ecd0c1fde83d4dd8ffd5d98426a2d81da71de5"

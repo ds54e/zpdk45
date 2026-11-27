@@ -1,10 +1,15 @@
-"""Core MOS rectangles; isolated geometry only, without a layout-tool dependency."""
+"""Thin-oxide MOS rectangles without a layout-tool dependency."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
+from .contracts import load_contracts
+from .hvt_rules import threshold_rules
 from .tapvia import Inputs, Rectangle, ROOT
+
+SVT_DEVICES = ("nfet_core", "pfet_core")
+MOS_DEVICES = (*SVT_DEVICES, "nfet_hvt", "pfet_hvt")
 
 # Layout-only choices: never electrical contract or netlist parameters.
 LAYOUT_OPTIONS = MappingProxyType({"drawn_m": ("off", "on"), "dummies": ("off", "on")})
@@ -32,20 +37,37 @@ def mos(device, *, W, L, NF, M, drawn_m="off", dummies="off", root=ROOT):
     for key, value in (("drawn_m", drawn_m), ("dummies", dummies)):
         if type(value) is not str or value not in LAYOUT_OPTIONS[key]:
             raise ValueError(f"Invalid layout option {key}: {value!r}")
-    if device not in ("nfet_core", "pfet_core"):
+    if device not in MOS_DEVICES:
         raise ValueError(f"Unknown MOS device: {device}")
     inputs = Inputs(root)
-    contract, p = inputs.parameters(device, dict(W=W, L=L, NF=NF, M=M))
+    supplied = dict(W=W, L=L, NF=NF, M=M)
+    hvt = device not in SVT_DEVICES
+    if hvt:
+        contract = load_contracts(root)[device]
+        p = inputs.validate_parameters(contract, supplied)
+        body, implant, marker = contract["class_key"]
+        rules = threshold_rules(inputs).rules
+        marker_min = inputs.rule_dbu(rules["PRJ.VTH.1"])
+        marker_space = inputs.rule_dbu(rules["PRJ.VTH.2"])
+        marker_enclosure = inputs.rule_dbu(rules["PRJ.VTH.3"])
+    else:
+        contract, p = inputs.parameters(device, supplied)
+        # The opposite tap supplies the source/drain implant.
+        body = inputs.tap_layers("ptap" if device == "nfet_core" else "ntap")["well"]
+        implant = inputs.tap_layers("ntap" if device == "nfet_core" else "ptap")["implant"]
+        marker = "vtg"
+        marker_space = 0
     w, length, nf = p["W"], p["L"], p["NF"]
-    # Opposite tap polarity supplies the MOS implant; its well is the body.
-    body = inputs.tap_layers("ptap" if device == "nfet_core" else "ntap")["well"]
-    implant = inputs.tap_layers("ntap" if device == "nfet_core" else "ptap")["implant"]
     cut = inputs.rule("CONTACT.1")
     border = max(inputs.rule("CONTACT.4"), inputs.rule("IMPLANT.2"))
     lobe_width = max(inputs.rule("ACTIVE.1"), cut + 2 * border)
     clearance = max(inputs.rule("POLY.5"), inputs.rule("CONTACT.6"))
     end = max(inputs.rule("POLY.4"), clearance + lobe_width)
     gap = max(inputs.rule("POLY.2"), inputs.rule("POLY.6"), 2 * clearance + lobe_width)
+    if hvt:
+        marker_width = max(length + 2 * marker_enclosure, marker_min)
+        marker_height = max(w + 2 * marker_enclosure, marker_min)
+        gap = max(gap, marker_width - length + marker_space)
     # A narrow contact lobe extends below the channel, never under a gate.
     bottom = min(0, w - lobe_width)
     total = 2 * end + nf * length + (nf - 1) * gap
@@ -72,7 +94,6 @@ def mos(device, *, W, L, NF, M, drawn_m="off", dummies="off", root=ROOT):
              head_y - poly_enclosure + head_height)
     poly = [(x, -inputs.rule("POLY.3"), x + length, strap[3]) for x in gate_x] + [strap]
     gate_metal = inputs.landing("metal1", [("contact", head_cut)])
-    bounds = (0, bottom, total, w)
     margin = max(inputs.rule("IMPLANT.1"), inputs.rule("IMPLANT.2"))
     implant_box = (-margin, bottom - margin, total + margin, w + margin)
     well_margin = inputs.rule("ACTIVE.3")
@@ -80,8 +101,18 @@ def mos(device, *, W, L, NF, M, drawn_m="off", dummies="off", root=ROOT):
     well_box = (-well_margin, bottom - well_margin,
                 max(total + well_margin, well_width - well_margin),
                 max(w + well_margin, bottom + well_width - well_margin))
+    if hvt:
+        # Mark the channel of each finger, including the all-sided enclosure.
+        marker_boxes = [(x - marker_enclosure, -marker_enclosure,
+                         x - marker_enclosure + marker_width, marker_height - marker_enclosure)
+                        for x in gate_x]
+        x1, y1, x2, y2 = well_box
+        well_box = (min(x1, marker_boxes[0][0]), min(y1, marker_boxes[0][1]),
+                    max(x2, marker_boxes[-1][2]), max(y2, marker_boxes[0][3]))
+    else:
+        marker_boxes = [(0, bottom, total, w)]
     shapes = ([("active", b) for b in active] + [("poly", b) for b in poly]
-              + [(implant, implant_box), (body, well_box), ("vtg", bounds)]
+              + [(implant, implant_box), (body, well_box)] + [(marker, b) for b in marker_boxes]
               + [("contact", b) for b in cuts + [head_cut]]
               + [("metal1", b) for b in sd_metal + [gate_metal]])
     rectangles = tuple(inputs.rectangle(layer, box) for layer, box in shapes)
@@ -94,7 +125,7 @@ def mos(device, *, W, L, NF, M, drawn_m="off", dummies="off", root=ROOT):
     result = MOSGeometry(rectangles, MappingProxyType(terminals))
     copies = p["M"] if drawn_m == "on" else 1
     if copies > 1 or dummies == "on":
-        return _parallel(inputs, result, copies, dummies == "on")
+        return _parallel(inputs, result, copies, dummies == "on", marker, marker_space)
     return result
 
 
@@ -117,7 +148,7 @@ def _copy_pitch(inputs, grouped):
     return -(-pitch // inputs.grid) * inputs.grid
 
 
-def _parallel(inputs, original, copies, dummies):
+def _parallel(inputs, original, copies, dummies, marker, marker_space):
     """Route alternating diffusions without a source/drain crossing on M1."""
     names = {(v["gds_layer"], v["purposes"]["drawing"]): k for k, v in inputs.layers.items()}
     grouped = {}
@@ -149,6 +180,9 @@ def _parallel(inputs, original, copies, dummies):
             grouped["metal1"].append(pad)
             source.append(pad)
     pitch = _copy_pitch(inputs, grouped)
+    if marker_space:
+        marks = grouped[marker]
+        pitch = max(pitch, marks[-1].x2 - marks[0].x1 + marker_space)
     body = names[original.terminals["B"][0].layer, original.terminals["B"][0].datatype]
     implant = next(k for k in grouped if k in inputs.operands("implant", "OR"))
     shapes = [replace(r, x1=int(r.x1+j*pitch), x2=int(r.x2+j*pitch))
@@ -204,3 +238,11 @@ def nfet_core(**parameters):
 
 def pfet_core(**parameters):
     return mos("pfet_core", **parameters)
+
+
+def nfet_hvt(**parameters):
+    return mos("nfet_hvt", **parameters)
+
+
+def pfet_hvt(**parameters):
+    return mos("pfet_hvt", **parameters)

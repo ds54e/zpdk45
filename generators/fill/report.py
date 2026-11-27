@@ -15,13 +15,33 @@ if __name__ == '__main__':
 from generators.fill import DEFAULT_RULES, FillEngine  # noqa: E402
 
 
+def _decode_layout(text):
+    repeated_name = None
+
+    def decode_object(pairs):
+        nonlocal repeated_name
+        repeated_name = None
+        obj = {}
+        for name, value in pairs:
+            if repeated_name is None and name in obj:
+                repeated_name = name
+            obj[name] = value
+        return obj
+
+    layout = json.loads(text, object_pairs_hook=decode_object)
+    # The hook visits the root object after all its nested objects.
+    if isinstance(layout, dict) and repeated_name is not None:
+        raise ValueError(f"layout: repeated field {repeated_name!r}")
+    return layout
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("layout", type=Path)
     parser.add_argument("--rules", type=Path, default=DEFAULT_RULES)
     args = parser.parse_args(argv)
     try:
-        doc = json.loads(args.layout.read_text())
+        doc = _decode_layout(args.layout.read_text())
         if not isinstance(doc, dict) or set(doc) - {"layer", "rects", "die", "tile_nm", "gap_nm"}:
             raise ValueError("layout: expected layer, rects, die and optional tile_nm/gap_nm")
         if not {"layer", "rects", "die"} <= set(doc):

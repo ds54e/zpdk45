@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+from generators.klayout import lvs
 from generators.klayout.manifest import executable
 from generators.pex.extract import application_version
 from generators.pex.rules import NETLIST_BYTE_LIMIT
@@ -31,12 +32,51 @@ def os_reason(exc):
     return str(exc.args[0]) if exc.args else 'Operating-system error'
 
 
+def _reject_report_constant(constant):
+    raise ValueError(f'Invalid JSON report constant {constant}')
+
+
 def native_timeout(section_limit):
     # Reserve startup time and a serial budget even when only one process is
     # allocated. Each pair section can require three field solves.
     seconds = 60 + 10 * section_limit
     # The subprocess poll timeout is limited by a signed millisecond count.
     return seconds if seconds < (2**31-1)//1000 else None
+
+
+def io_mask_check(folder, tech):
+    """Run a marker-only layout read in the pinned application before extraction."""
+    markers = lvs.excluded_markers(tech)
+    if not markers:
+        return []
+    marker, = markers
+    layer = next(row for row in tech['layers.json']['layers'] if row['name'] == marker)
+    script = folder/'check_io_mask.py'
+    script.write_text(f'''import json
+from pathlib import Path
+import pya
+
+job = json.loads(Path(request).read_text())
+try:
+    drawing = pya.LayerInfo({layer['gds_layer']}, {layer['purposes']['drawing']})
+    mapping = pya.LayerMap()
+    mapping.map(drawing, 0)
+    options = pya.LoadLayoutOptions()
+    options.set_layer_map(mapping, False)
+    options.text_enabled = False
+    layout = pya.Layout()
+    layout.read(job['layout'], options)
+    index = layout.find_layer(drawing)
+    if index is not None and any(not cell.shapes(index).is_empty() for cell in layout.each_cell()):
+        raise ValueError('PEX_UNSUPPORTED_THICK_OXIDE_IO_MASK: '+{marker!r})
+except Exception as error:
+    try:
+        Path(job['error']).write_text(json.dumps(dict(error=str(error))))
+    finally:
+        # An exception in a KLayout startup macro alone does not stop the main script.
+        pya.Application.instance().exit(2)
+''')
+    return ['-rm', str(script)]
 
 
 def run(layout, design, output, application, section_limit=5000, section_store=None):
@@ -71,7 +111,12 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
     if output in (layout, design):
         raise ValueError(f'Output {typed["Output"]}: must differ from both inputs')
     try:
-        specification(json.loads(design.read_text()))
+        circuit = specification(json.loads(design.read_text()))
+        tech = lvs.load_tech()
+        for device in circuit['devices']:
+            model = device['device']
+            if model in tech.get('io_devices', {}):
+                raise ValueError('PEX_UNSUPPORTED_THICK_OXIDE_IO: '+model)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         cause = os_reason(exc) if isinstance(exc, OSError) else diagnostic(str(exc))
         raise ValueError(f'Design input {typed["Design input"]}: {cause}') from exc
@@ -82,10 +127,11 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
     if not present:
         raise ValueError(f'Application {typed["Application"]}: set TOOLS_PREFIX or --klayout to the pinned application')
     env = {**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}
+    command = [str(app)]
 
     def invoke(arguments, timeout):
         try:
-            return subprocess.run([str(app), *arguments], env=env,
+            return subprocess.run([*command, *arguments], env=env,
                                   capture_output=True, text=True, timeout=timeout, check=True)
         except OSError as exc:
             raise ValueError(f'Application {typed["Application"]}: {os_reason(exc)}') from exc
@@ -101,12 +147,14 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
             raise ValueError(f'Output {typed["Output"]}: parent path is not a directory')
         with tempfile.TemporaryDirectory(prefix='zpdk45-pex-', dir=ancestor) as folder:
             folder = Path(folder)
+            command.extend(io_mask_check(folder, tech))
             destination = folder/'netlist.spice'
             request = folder/'request.json'
             error = folder/'error.json'
+            report = folder/'report.json'
             request.write_text(json.dumps(dict(layout=str(layout), design=str(design),
                                               output=str(destination), error=str(error),
-                                              section_limit=section_limit,report=str(folder/'report.json'),
+                                              section_limit=section_limit, report=str(report),
                                               section_store=str(Path(section_store).resolve()) if section_store else None)))
             try:
                 invoke(['-b', '-r', str(ROOT/'generators/pex/command.py'),
@@ -124,6 +172,10 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
                 raise
             if not destination.is_file() or not 0 < destination.stat().st_size < NETLIST_BYTE_LIMIT:
                 raise ValueError('Native extraction did not write a valid netlist')
+            report_text = None
+            if os.path.lexists(report):
+                report_data = json.loads(report.read_text(), parse_constant=_reject_report_constant)
+                report_text = json.dumps(report_data, sort_keys=True)
             missing, created = [], []
             parent = output.parent
             while not parent.exists():
@@ -139,9 +191,8 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
                     else:
                         created.append(parent)
                 destination.replace(output)
-                if (folder/'report.json').exists():
-                    report=json.loads((folder/'report.json').read_text())
-                    print(json.dumps(report,sort_keys=True),file=sys.stderr)
+                if report_text is not None:
+                    print(report_text, file=sys.stderr)
             except OSError:
                 for parent in reversed(created):
                     try:

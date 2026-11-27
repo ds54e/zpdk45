@@ -4,7 +4,7 @@
 from copy import deepcopy
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
-from functools import partial
+from functools import cache, partial
 import json
 import multiprocessing
 import os
@@ -198,6 +198,11 @@ class SectionStoreTests(unittest.TestCase):
             self.assertEqual([process.exitcode for process in processes], [0,0])
 
     def test_faults_neither_mask_a_changed_answer_nor_publish_one(self):
+        from checks.pex import qualification
+
+        # The controls change the live identities while the qualification
+        # record on disk stays fixed.
+        self.enterContext(patch.object(qualification, 'load_record', cache(qualification.load_record)))
         request = dict(shapes=[dict(net='A',layer='metal1',rect=[0,0,65,650])],
                        substrate='body',order=['metal1'],section_limit=1)
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, ZPDK45_JOBS='1'):

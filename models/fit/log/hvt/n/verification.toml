@@ -1,0 +1,554 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"selected" = "S0"
+"qualified" = true
+"excluded_check" = "gm-over-Is on Vds = 0 (W-141)"
+"loss" = 0.2524734567829234
+"acceptance_loss" = 0.2549733012510573
+"objective_margin" = 0.05
+"acceptance_margin" = 0
+"failed_rows" = []
+"failed_physical" = []
+"identical_to_fit" = true
+"identical_repeat" = true
+"threshold_control_V" = 0.12
+"control_failed" = ["N-S-01", "N-S-02", "N-S-03", "N-S-04", "N-L-01", "N-L-03", "N-S-09"]
+"control_new_threshold_failures" = ["N-L-01", "N-S-01", "N-S-02"]
+"control_parameters" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.5890717402161239, "dvt0" = 1.087024538557551, "eta0" = 0.09051195215910783, "nfactor" = 3.8414079540855037, "lnfactor" = 0.15511767045471506, "voff" = -0.15712464197085416, "u0" = 0.030079583905052224, "ua" = 6.102790002740374e-10, "vsat" = 123412.37758100874, "rdsw" = 204.3327594814293, "prwg" = 0.9204989954080619, "toxe" = 2.248660666747838e-09, "ngate" = 4.4146430887226876e+19, "aigc" = 0.009328765071777254, "pdiblc1" = 4.298498050755861e-05, "pdiblc2" = 0.0024964295160431944, "pigcd" = 0.9996852456677093, "toxm" = 2.248660666747838e-09 }
+
+[row.G-01]
+"unit" = "nm"
+"criterion" = { "kind" = "exact", "value" = 1.5 }
+"value" = 1.5
+"repeat" = 1.5
+"control" = 1.5
+"residuals" = []
+"objective_residuals" = []
+"passed" = true
+
+[row.G-02]
+"unit" = "nm"
+"criterion" = { "kind" = "band", "centre" = 2.15, "min" = 2.05, "max" = 2.25 }
+"value" = 2.150386970302522
+"repeat" = 2.150386970302522
+"control" = 2.1482831617802485
+"residuals" = [0.003869703025221046]
+"objective_residuals" = [0.003869703025221046]
+"passed" = true
+
+[row.G-03]
+"unit" = "fF/µm²"
+"criterion" = { "kind" = "band", "centre" = 23.02088831328, "min" = 23.0185862244487, "max" = 23.0231904021113 }
+"value" = 23.020888313280004
+"repeat" = 23.020888313280004
+"control" = 23.020888313280004
+"residuals" = []
+"objective_residuals" = []
+"passed" = true
+
+[row.G-04]
+"unit" = "fF/µm²"
+"criterion" = { "kind" = "band", "centre" = 16.0610848697302, "min" = 15.2580306262437, "max" = 16.8641391132167 }
+"value" = 16.058194616507578
+"repeat" = 16.058194616507578
+"control" = 16.073920367790077
+"residuals" = [-0.0035990759603932304]
+"objective_residuals" = [-0.0035990759603932304]
+"passed" = true
+
+[row.N-S-01]
+"unit" = "V"
+"criterion" = { "kind" = "band", "centre" = 0.415, "min" = 0.385, "max" = 0.445 }
+"value" = 0.4083994480910933
+"repeat" = 0.4083994480910933
+"control" = 0.5312605169248191
+"residuals" = [-0.2200183969635563]
+"objective_residuals" = [-0.2200183969635563]
+"passed" = true
+
+[row.N-S-02]
+"unit" = "V"
+"criterion" = { "kind" = "band", "centre" = 0.315, "min" = 0.285, "max" = 0.345 }
+"value" = 0.3109020770427566
+"repeat" = 0.3109020770427566
+"control" = 0.4339254090366896
+"residuals" = [-0.13659743190811413]
+"objective_residuals" = [-0.13659743190811413]
+"passed" = true
+
+[row.N-S-03]
+"unit" = "µA/µm"
+"criterion" = { "kind" = "band", "centre" = 675.716846263707, "min" = 574.359319324151, "max" = 743.288530890077 }
+"value" = 676.3600892319921
+"repeat" = 676.3600892319921
+"control" = 498.3020008017046
+"residuals" = [0.009519415889093887]
+"objective_residuals" = [0.009519415889093887]
+"passed" = true
+
+[row.N-S-04]
+"unit" = "nA/µm"
+"criterion" = { "kind" = "band", "centre" = 2.0, "min" = 1.0, "max" = 4.0 }
+"value" = { "Is_A" = 1.5592092027133952e-09, "Id_A" = -1.560209202713395e-09, "Ig_A" = 0.0, "floor_A" = 1e-15 }
+"repeat" = { "Is_A" = 1.5592092027133952e-09, "Id_A" = -1.560209202713395e-09, "Ig_A" = 0.0, "floor_A" = 1e-15 }
+"control" = { "Is_A" = 8.16857568678351e-11, "Id_A" = -8.26857568678351e-11, "Ig_A" = 0.0, "floor_A" = 1e-15 }
+"residuals" = [-0.3591854892390984]
+"objective_residuals" = [-0.3591854892390984]
+"passed" = true
+
+[row.N-S-05]
+"unit" = "mV/V"
+"criterion" = { "kind" = "band", "centre" = 100, "min" = 80, "max" = 120 }
+"value" = 102.62881162982814
+"repeat" = 102.62881162982814
+"control" = 102.45800830329426
+"residuals" = [0.13144058149140675]
+"objective_residuals" = [0.13144058149140675]
+"passed" = true
+
+[row.N-S-06]
+"unit" = "mV/dec"
+"criterion" = { "kind" = "band", "centre" = 95, "min" = 90, "max" = 100 }
+"value" = 95.98140463503401
+"repeat" = 95.98140463503401
+"control" = 95.60590377406174
+"residuals" = [0.19628092700680214]
+"objective_residuals" = [0.19628092700680214]
+"passed" = true
+
+[row.N-L-01]
+"unit" = "V"
+"criterion" = { "kind" = "band", "centre" = 0.445, "min" = 0.415, "max" = 0.475 }
+"value" = 0.44456936372182904
+"repeat" = 0.44456936372182904
+"control" = 0.5672848250705411
+"residuals" = [-0.014354542605699004]
+"objective_residuals" = [-0.014354542605699004]
+"passed" = true
+
+[row.N-L-02]
+"unit" = "V"
+"criterion" = { "kind" = "relative_min", "reference" = "N-L-01", "offset" = -0.015 }
+"value" = 0.4317531904019248
+"repeat" = 0.4317531904019248
+"control" = 0.5543872050938536
+"residuals" = [0.0]
+"objective_residuals" = [0.0]
+"passed" = true
+
+[row.N-L-03]
+"unit" = "µA/µm"
+"criterion" = { "kind" = "band", "centre" = 36.4526627218935, "min" = 30.9847633136095, "max" = 41.9205621301775 }
+"value" = 36.43238126827015
+"repeat" = 36.43238126827015
+"control" = 21.00244858937051
+"residuals" = [-0.0037091855773037337]
+"objective_residuals" = [-0.0037091855773037337]
+"passed" = true
+
+[row.N-L-04]
+"unit" = "nA/µm"
+"criterion" = { "kind" = "max", "max" = 0.00324690815788106 }
+"value" = { "Is_A" = 8.562076489496906e-13, "Id_A" = -1.8562076489496907e-12, "Ig_A" = 0.0, "floor_A" = 1e-15 }
+"repeat" = { "Is_A" = 8.562076489496906e-13, "Id_A" = -1.8562076489496907e-12, "Ig_A" = 0.0, "floor_A" = 1e-15 }
+"control" = { "Is_A" = 2.5460086352142592e-14, "Id_A" = -1.0254600863521427e-12, "Ig_A" = 0.0, "floor_A" = 1e-15 }
+"residuals" = [0.0]
+"objective_residuals" = [0.0]
+"passed" = true
+
+[row.N-L-05]
+"unit" = "mV/V"
+"criterion" = { "kind" = "max", "max" = 15 }
+"value" = 13.490708757793955
+"repeat" = 13.490708757793955
+"control" = 13.576442080723663
+"residuals" = [0.0]
+"objective_residuals" = [0.0]
+"passed" = true
+
+[row.N-L-06]
+"unit" = "mV/dec"
+"criterion" = { "kind" = "band", "centre" = 80, "min" = 75, "max" = 85 }
+"value" = 79.95706004218896
+"repeat" = 79.95706004218896
+"control" = 79.88714312190685
+"residuals" = [-0.008587991562208686]
+"objective_residuals" = [-0.008587991562208686]
+"passed" = true
+
+[row.N-S-09]
+"unit" = "Ω·µm"
+"criterion" = { "kind" = "band", "centre" = 180, "min" = 135.0, "max" = 180 }
+"value" = 177.75006998933972
+"repeat" = 177.75006998933972
+"control" = 236.95168480499953
+"residuals" = [-0.04999844468133953]
+"objective_residuals" = [1.5553186604696142e-06]
+"passed" = true
+
+[row.N-L-07]
+"unit" = "cm²/(V·s)"
+"criterion" = { "kind" = "band", "centre" = 250, "min" = 212.5, "max" = 287.5 }
+"value" = 249.61741157322476
+"repeat" = 249.61741157322476
+"control" = 236.2497092187603
+"residuals" = [-0.010202358047339809]
+"objective_residuals" = [-0.010202358047339809]
+"passed" = true
+
+[row.N-P-01]
+"unit" = "A/cm²"
+"criterion" = { "kind" = "band", "centre" = 3, "min" = 0.948683298050514, "max" = 9.48683298050514, "ceiling" = 220 }
+"value" = 3.000235939815519
+"repeat" = 3.000235939815519
+"control" = 1.9632999397740238
+"residuals" = [6.830888719826751e-05]
+"objective_residuals" = [6.830888719826751e-05]
+"passed" = true
+
+[row.N-P-02]
+"unit" = "fF/µm per edge"
+"criterion" = { "kind" = "band", "centre" = 0.1, "min" = 0.075, "max" = 0.125 }
+"value" = { "source" = 0.10019797447979675, "drain" = 0.10000330547334854 }
+"repeat" = { "source" = 0.10019797447979675, "drain" = 0.10000330547334854 }
+"control" = { "source" = 0.10021494126358683, "drain" = 0.10000018342746413 }
+"residuals" = [0.007918979191869903, 0.0001322189339414415]
+"objective_residuals" = [0.007918979191869903, 0.0001322189339414415]
+"passed" = true
+
+[row.N-P-03]
+"unit" = "fF/µm²"
+"criterion" = { "kind" = "band", "centre" = 1.2, "min" = 0.96, "max" = 1.44 }
+"value" = { "source" = 1.1999999999999993, "drain" = 1.1999999999999993 }
+"repeat" = { "source" = 1.1999999999999993, "drain" = 1.1999999999999993 }
+"control" = { "source" = 1.1999999999999997, "drain" = 1.1999999999999997 }
+"residuals" = [-2.7755575615628914e-15, -2.7755575615628914e-15]
+"objective_residuals" = [-2.7755575615628914e-15, -2.7755575615628914e-15]
+"passed" = true
+
+[row.N-P-04]
+"unit" = "fF/µm"
+"criterion" = { "kind" = "band", "centre" = 0.08, "min" = 0.056, "max" = 0.104 }
+"value" = { "source" = 0.07999999999999999, "drain" = 0.07999999999999999 }
+"repeat" = { "source" = 0.07999999999999999, "drain" = 0.07999999999999999 }
+"control" = { "source" = 0.07999999999999999, "drain" = 0.07999999999999999 }
+"residuals" = [-5.782411586589357e-16, -5.782411586589357e-16]
+"objective_residuals" = [-5.782411586589357e-16, -5.782411586589357e-16]
+"passed" = true
+
+[row.N-P-05]
+"unit" = "fF/µm"
+"criterion" = { "kind" = "band", "centre" = 0.2, "min" = 0.14, "max" = 0.26 }
+"value" = { "source" = 0.19980542680081867, "drain" = 0.20000610220296386 }
+"repeat" = { "source" = 0.19980542680081867, "drain" = 0.20000610220296386 }
+"control" = { "source" = 0.1997852575770595, "drain" = 0.20000033763680747 }
+"residuals" = [-0.003242886653022359, 0.00010170338273080004]
+"objective_residuals" = [-0.003242886653022359, 0.00010170338273080004]
+"passed" = true
+
+[physical_residuals]
+"GATE-1" = 0.0
+"OFF-1-S" = 0.0
+"OFF-1-L" = 0.0
+"injection-velocity" = 0.0
+"monotonic-5e-08" = 0.0
+"gm-over-Is-5e-08" = 0.0
+"derivative-continuity-5e-08" = 0.0
+"source-drain-zero-5e-08" = 0.0
+"monotonic-1e-06" = 0.0
+"gm-over-Is-1e-06" = 0.0
+"derivative-continuity-1e-06" = 0.0
+"source-drain-zero-1e-06" = 0.0
+"monotonic-2e-06" = 0.0
+"gm-over-Is-2e-06" = 0.0
+"derivative-continuity-2e-06" = 0.0
+"source-drain-zero-2e-06" = 0.0
+"monotonic-1e-05" = 0.0
+"gm-over-Is-1e-05" = 0.0
+"derivative-continuity-1e-05" = 0.0
+"source-drain-zero-1e-05" = 0.0
+
+[physical.GATE-1]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=1 exceeds 1% by 0.99; Ig=2.24749069e-23 A, I=2.24749069e-23 A"
+"maximum_ceiling_ratio" = 0.023504496385179905
+"maximum_split_A" = 2.4613810514010683e-07
+"points" = 586092
+"coverage" = "W=1um; L=0.05,1,2,10um; Vgs,Vds=0..1.1V step5mV; T=-40,27,125C"
+
+[physical.monotonic-5e-08]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.38893295 exceeds 1% by 2.37893295; Ig=3.00211921e-21 A, I=1.25667789e-21 A"
+"L_m" = 5e-08
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 1.2566778861741802e-21
+"minimum_dIs_dVd_step_A" = 4.07030988989425e-12
+
+[physical.gm-over-Is-5e-08]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 24.106289734044804
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical.derivative-continuity-5e-08]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000023 exceeds 1% by 1.99000023; Ig=1.61044054e-09 A, I=8.05220178e-10 A"
+"maximum_relative_refinement_error" = 2.277245006263011e-05
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical.source-drain-zero-5e-08]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.38893295 exceeds 1% by 2.37893295; Ig=3.00211921e-21 A, I=1.25667789e-21 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 6.763716109561573e-11
+
+[physical.monotonic-1e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35643899 exceeds 1% by 2.34643899; Ig=5.85281045e-20 A, I=2.48375217e-20 A"
+"L_m" = 1e-06
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 2.4837521691772433e-20
+"minimum_dIs_dVd_step_A" = 4.921896163468292e-16
+
+[physical.gm-over-Is-1e-06]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 28.897233748369125
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical.derivative-continuity-1e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000014 exceeds 1% by 1.99000014; Ig=3.00023594e-08 A, I=1.50011786e-08 A"
+"maximum_relative_refinement_error" = 8.085613860440501e-07
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical.source-drain-zero-1e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35643899 exceeds 1% by 2.34643899; Ig=5.85281045e-20 A, I=2.48375217e-20 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 3.646716303046349e-12
+
+[physical.monotonic-2e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35917862 exceeds 1% by 2.34917862; Ig=1.17314201e-19 A, I=4.9726714e-20 A"
+"L_m" = 2e-06
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 4.9726714022301013e-20
+"minimum_dIs_dVd_step_A" = 2.2248298172027437e-16
+
+[physical.gm-over-Is-2e-06]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 29.040672291961943
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical.derivative-continuity-2e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000015 exceeds 1% by 1.99000015; Ig=6.03864397e-08 A, I=3.01932176e-08 A"
+"maximum_relative_refinement_error" = 1.5395985559242508e-06
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical.source-drain-zero-2e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35917862 exceeds 1% by 2.34917862; Ig=1.17314201e-19 A, I=4.9726714e-20 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 1.8622582424058624e-12
+
+[physical.monotonic-1e-05]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.36140481 exceeds 1% by 2.35140481; Ig=5.87617288e-19 A, I=2.48842251e-19 A"
+"L_m" = 1e-05
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 2.4884225103433744e-19
+"minimum_dIs_dVd_step_A" = 4.0389685288685925e-17
+
+[physical.gm-over-Is-1e-05]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 29.160327232842917
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical.derivative-continuity-1e-05]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000016 exceeds 1% by 1.99000016; Ig=3.03484987e-07 A, I=1.51742482e-07 A"
+"maximum_relative_refinement_error" = 5.6323647384987546e-05
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical.source-drain-zero-1e-05]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.36140481 exceeds 1% by 2.35140481; Ig=5.87617288e-19 A, I=2.48842251e-19 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 3.917720379469899e-13
+
+[physical.OFF-1-S]
+"verdict" = "PASS"
+"cause" = ""
+"excess_nA" = 0.0009999999999998899
+"ceiling_nA" = 0.52
+
+[physical.OFF-1-L]
+"verdict" = "PASS"
+"cause" = ""
+"excess_nA" = 0.001
+"ceiling_nA" = 0.52
+
+[physical.injection-velocity]
+"verdict" = "PASS"
+"cause" = ""
+"value_cm_s" = 6696378.649814272
+"ceiling_cm_s" = 16000000.0
+
+[physical_repeat.GATE-1]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=1 exceeds 1% by 0.99; Ig=2.24749069e-23 A, I=2.24749069e-23 A"
+"maximum_ceiling_ratio" = 0.023504496385179905
+"maximum_split_A" = 2.4613810514010683e-07
+"points" = 586092
+"coverage" = "W=1um; L=0.05,1,2,10um; Vgs,Vds=0..1.1V step5mV; T=-40,27,125C"
+
+[physical_repeat.monotonic-5e-08]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.38893295 exceeds 1% by 2.37893295; Ig=3.00211921e-21 A, I=1.25667789e-21 A"
+"L_m" = 5e-08
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 1.2566778861741802e-21
+"minimum_dIs_dVd_step_A" = 4.07030988989425e-12
+
+[physical_repeat.gm-over-Is-5e-08]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 24.106289734044804
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical_repeat.derivative-continuity-5e-08]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000023 exceeds 1% by 1.99000023; Ig=1.61044054e-09 A, I=8.05220178e-10 A"
+"maximum_relative_refinement_error" = 2.277245006263011e-05
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical_repeat.source-drain-zero-5e-08]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.38893295 exceeds 1% by 2.37893295; Ig=3.00211921e-21 A, I=1.25667789e-21 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 6.763716109561573e-11
+
+[physical_repeat.monotonic-1e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35643899 exceeds 1% by 2.34643899; Ig=5.85281045e-20 A, I=2.48375217e-20 A"
+"L_m" = 1e-06
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 2.4837521691772433e-20
+"minimum_dIs_dVd_step_A" = 4.921896163468292e-16
+
+[physical_repeat.gm-over-Is-1e-06]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 28.897233748369125
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical_repeat.derivative-continuity-1e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000014 exceeds 1% by 1.99000014; Ig=3.00023594e-08 A, I=1.50011786e-08 A"
+"maximum_relative_refinement_error" = 8.085613860440501e-07
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical_repeat.source-drain-zero-1e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35643899 exceeds 1% by 2.34643899; Ig=5.85281045e-20 A, I=2.48375217e-20 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 3.646716303046349e-12
+
+[physical_repeat.monotonic-2e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35917862 exceeds 1% by 2.34917862; Ig=1.17314201e-19 A, I=4.9726714e-20 A"
+"L_m" = 2e-06
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 4.9726714022301013e-20
+"minimum_dIs_dVd_step_A" = 2.2248298172027437e-16
+
+[physical_repeat.gm-over-Is-2e-06]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 29.040672291961943
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical_repeat.derivative-continuity-2e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000015 exceeds 1% by 1.99000015; Ig=6.03864397e-08 A, I=3.01932176e-08 A"
+"maximum_relative_refinement_error" = 1.5395985559242508e-06
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical_repeat.source-drain-zero-2e-06]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.35917862 exceeds 1% by 2.34917862; Ig=1.17314201e-19 A, I=4.9726714e-20 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 1.8622582424058624e-12
+
+[physical_repeat.monotonic-1e-05]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.36140481 exceeds 1% by 2.35140481; Ig=5.87617288e-19 A, I=2.48842251e-19 A"
+"L_m" = 1e-05
+"current_floor_A" = 1e-15
+"minimum_dIs_dVg_step_A" = 2.4884225103433744e-19
+"minimum_dIs_dVd_step_A" = 4.0389685288685925e-17
+
+[physical_repeat.gm-over-Is-1e-05]
+"verdict" = "PASS"
+"cause" = ""
+"maximum_per_V" = 29.160327232842917
+"current_floor_A" = 1e-15
+"peak_Vds_V" = 0.005
+"minimum_Vds_V" = 0.005
+"maximum_Vds_V" = 1.0
+
+[physical_repeat.derivative-continuity-1e-05]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.00000016 exceeds 1% by 1.99000016; Ig=3.03484987e-07 A, I=1.51742482e-07 A"
+"maximum_relative_refinement_error" = 5.6323647384987546e-05
+"coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+
+[physical_repeat.source-drain-zero-1e-05]
+"verdict" = "PASS"
+"cause" = "FLAGGED: Ig/I=2.36140481 exceeds 1% by 2.35140481; Ig=5.87617288e-19 A, I=2.48842251e-19 A"
+"maximum_difference_A" = 0.0
+"ceiling_A" = 3.917720379469899e-13
+
+[physical_repeat.OFF-1-S]
+"verdict" = "PASS"
+"cause" = ""
+"excess_nA" = 0.0009999999999998899
+"ceiling_nA" = 0.52
+
+[physical_repeat.OFF-1-L]
+"verdict" = "PASS"
+"cause" = ""
+"excess_nA" = 0.001
+"ceiling_nA" = 0.52
+
+[physical_repeat.injection-velocity]
+"verdict" = "PASS"
+"cause" = ""
+"value_cm_s" = 6696378.649814272
+"ceiling_cm_s" = 16000000.0

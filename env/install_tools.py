@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-from lock import DEFAULT_LOCK, load_lock, verify_cache
+from lock import (DEFAULT_LOCK, LIBRELANE_LOCK, LIBRELANE_WHEEL_DIR, librelane_wheel_inputs,
+                  load_lock, verify_cache, verify_input)
 import digital_tools
 
 ENV_DIR = Path(__file__).resolve().parent
@@ -85,6 +86,21 @@ def install_klayout(cache, pins, prefix):
     launcher.chmod(0o755)
 
 
+def install_librelane_wheels(cache, wheels, prefix):
+    destination = prefix / LIBRELANE_WHEEL_DIR
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    # Validate every staged copy before publishing any wheel.
+    with tempfile.TemporaryDirectory(prefix=".librelane-wheels-", dir=destination.parent) as scratch:
+        staging = Path(scratch)
+        for item in wheels:
+            filename = item["filename"]
+            shutil.copyfile(cache / filename, staging / filename)
+            verify_input(item, staging / filename)
+        destination.mkdir(exist_ok=True)
+        for wheel in staging.iterdir():
+            wheel.replace(destination / wheel.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", required=True, type=Path)
@@ -95,17 +111,27 @@ def main():
                         default=os.environ.get("TOOLS_DIGITAL", "required"))
     parser.add_argument("--clean-build", action="store_true",
                         help="remove this installation's build scratch after success")
+    parser.add_argument("--librelane-wheels-only", action="store_true",
+                        help="verify and copy just the LibreLane wheels from the cache")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     if args.digital not in ("required", "omit"):
         parser.error("TOOLS_DIGITAL must be required or omit")
     inputs = load_lock(args.lock)
+    wheel_inputs = load_lock(LIBRELANE_LOCK)
     cache, prefix = args.cache.resolve(), args.prefix.resolve()
     if prefix == cache or cache in prefix.parents or prefix in cache.parents:
         raise ValueError("prefix and cache must be separate directories")
+    if args.librelane_wheels_only:
+        wheels = librelane_wheel_inputs(inputs, wheel_inputs)
+        verify_cache(wheels, cache)
+        install_librelane_wheels(cache, wheels, prefix)
+        return
     # Verify ALL install inputs before creating a prefix or invoking a builder.
     verify_cache(inputs, cache, files_only=True)
+    verify_cache(wheel_inputs, cache, files_only=True)
+    wheels = librelane_wheel_inputs(inputs, wheel_inputs)
     pins = {item["name"]: item for item in inputs}
     python = pins["python"]["package"]
     result = run([python, "-I", "-c", "import platform; print(platform.python_version())"],
@@ -135,6 +161,7 @@ def main():
     run([prefix / "bin" / "python", "-I", "-m", "pip", "--isolated", "install",
          "--no-index", "--find-links", cache, "--require-hashes", "--only-binary=:all:",
          "--no-cache-dir", "--disable-pip-version-check", "-r", requirements])
+    install_librelane_wheels(cache, wheels, prefix)
     for name in ("ngspice", "xschem", "netgen"):
         source = extract_source(pins[name], cache, scratch / name)
         configure = ["./configure", "--prefix=" + str(prefix)]

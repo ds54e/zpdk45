@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+DESIGN_NAME: fracn
+VERILOG_FILES: [dir::fracn.v]
+PNR_SDC_FILE: dir::fracn.sdc
+CLOCK_PORT: clk
+HOLD_DONT_TOUCH: [reset_sample]

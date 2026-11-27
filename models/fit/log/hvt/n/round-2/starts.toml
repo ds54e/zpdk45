@@ -1,0 +1,192 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+"polarity" = "n"
+"wall_seconds" = 2700
+"selection" = "lowest finite final loss among completed starts; exact ties use start order"
+"excluded_check" = "gm-over-Is on Vds = 0 (W-141)"
+"default_count" = 888
+"default_deck_sha256" = "851e9adc95b5d3891103d682fc53b3ad04a79fdd8db2d7278bfc1597dcaf3d10"
+"ngspice" = "44.2"
+"python" = "3.12.16"
+"numpy" = "2.5.4"
+"scipy" = "1.18.1"
+"objective_cap" = 400
+"defaults_sha256" = "010f3ab46b484931bb80354c733608d15842b8897dddf7f1b7c1ae14418ee627"
+"showmod_sha256" = "1a5308892156e0711c317b5bb6818b47ed0235e8f65daac6a414a676ceada4f2"
+
+[tolerances]
+"ftol" = 0.0005
+"xtol" = 0.0005
+"gtol" = 0.001
+
+[defaults]
+"cf" = 1.07725e-10
+"igcmod" = 0.0
+"igbmod" = 0.0
+"epsrox" = 3.9
+"toxp" = 3e-09
+"cgdo" = 1.03594e-09
+"cgso" = 1.03594e-09
+"cjd" = 0.0005
+"cjs" = 0.0005
+"cjswd" = 5e-10
+"cjsws" = 5e-10
+"cjswgd" = 5e-10
+"cjswgs" = 5e-10
+"xj" = 1.5e-07
+"lpe0" = 1.74e-07
+"vth0" = 0.7
+"dvt0" = 2.2
+"eta0" = 0.08
+"nfactor" = 1.0
+"lnfactor" = 0.0
+"voff" = -0.08
+"u0" = 0.067
+"ua" = 1e-09
+"vsat" = 80000.0
+"rdsw" = 200.0
+"prwg" = 1.0
+"toxe" = 3e-09
+"ngate" = 0.0
+"aigc" = 0.0136
+"pdiblc1" = 0.39
+"pdiblc2" = 0.0086
+"pigcd" = 1.0
+"toxm" = 3e-09
+
+[bounds]
+"vth0" = [0.05, 1.2, "linear", "magnitude of zero-bias threshold"]
+"dvt0" = [0, 10, "linear", "short-channel charge-sharing strength"]
+"eta0" = [0, 1, "linear", "drain-induced barrier modulation"]
+"nfactor" = [0.3, 5, "linear", "subthreshold ideality correction"]
+"voff" = [-0.4, 0.2, "linear", "moderate-inversion offset"]
+"u0" = [0.002, 0.15, "log", "low-field mobility in m^2/Vs"]
+"ua" = [0, 1e-08, "linear", "vertical-field mobility degradation"]
+"vsat" = [20000.0, 160000.0, "linear", "electron injection ceiling; holes capped separately"]
+"rdsw" = [0, 1000, "linear", "nonnegative width-normalized parasitic resistance"]
+"prwg" = [-0.1, 2, "linear", "gate dependence of parasitic resistance"]
+"ngate" = [1e+19, 5e+20, "log", "degenerately doped poly gate in cm^-3; free G-02 poly-depletion control"]
+"aigc" = [0.001, 0.1, "log", "positive gate-channel tunnelling prefactor"]
+"pdiblc1" = [0, 2, "linear", "output resistance barrier coupling"]
+"pdiblc2" = [0, 0.1, "linear", "long-channel barrier coupling"]
+"pigcd" = [0.1, 10, "log", "finite gate-current source/drain partition"]
+"toxe" = [1.5e-09, 2.25e-09, "linear", "G-02 nonnegative additive electrical thickness; upper target band edge"]
+"lnfactor" = [0, 0.25, "linear", "Allow up to five extra slope-factor units at 50 nm with BINUNIT=1."]
+
+[start.S0]
+"seed" = "unperturbed"
+"initial" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.44499999999999995, "dvt0" = 2.2, "eta0" = 0.08, "nfactor" = 1.0, "lnfactor" = 0.0, "voff" = -0.08000000000000007, "u0" = 0.025000000000000012, "ua" = 1e-09, "vsat" = 80000.0, "rdsw" = 180.0, "prwg" = 1.0, "toxe" = 2.25e-09, "ngate" = 1e+19, "aigc" = 0.013599999999999998, "pdiblc1" = 0.39, "pdiblc2" = 0.0086, "pigcd" = 1.0, "toxm" = 2.25e-09 }
+"initial_coordinates" = [0.34347826086956523, 0.22000000000000003, 0.08, 0.14893617021276595, 0.0, 0.5333333333333332, 0.5849995594404812, 0.1, 0.42857142857142855, 0.18, 0.5238095238095238, 1.0, 0.0, 0.5667694541851087, 0.195, 0.086, 0.5]
+"status" = "completed"
+"evaluations" = 135
+"wall_seconds" = 1450.107
+"termination" = "`xtol` termination condition is satisfied."
+"solver_status" = 3
+"final" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.4680391557332986, "dvt0" = 1.078916180312946, "eta0" = 0.09619962161170362, "nfactor" = 3.8396809801110936, "lnfactor" = 0.1548184444830667, "voff" = -0.1568394785383417, "u0" = 0.02965610198149105, "ua" = 5.779802218074958e-10, "vsat" = 124737.62821021231, "rdsw" = 209.55975515125667, "prwg" = 0.9081419286306379, "toxe" = 2.248638544110535e-09, "ngate" = 4.40554245810738e+19, "aigc" = 0.009319265747640195, "pdiblc1" = 6.438637247184595e-05, "pdiblc2" = 0.0002740018513973116, "pigcd" = 0.9996905545958591, "toxm" = 2.248638544110535e-09 }
+"final_evaluation" = 135
+"loss" = 0.25217070410452486
+"failed_rows" = ["N-S-09"]
+"failed_physical" = []
+"residuals" = [0.012225553388911504, -0.011366144668320128, -0.20935052469454615, -0.13058919726023344, 0.022344559456981033, -0.36375975383610165, 0.13879790405108422, 0.19176332795387055, -0.035423631034083455, 0.0, -0.01625048266224387, 0.0, 0.0, -0.010564881811279746, 0.010533103457895423, -0.006831215773539346, 0.017058828430813265, 0.00791919683157727, 0.000130408231568957, -9.251858538542972e-16, 9.251858538542972e-16, -5.782411586589357e-16, -5.782411586589357e-16, -0.003242716525513519, 0.00010128177392645007, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+"measurements" = { "G-01" = 1.5, "G-02" = 2.151222555338891, "G-03" = 23.020888313280004, "G-04" = 16.051957239022226, "N-S-01" = 0.4087194842591636, "N-S-02" = 0.311082324082193, "N-S-03" = 677.2267057884493, "N-S-04" = { "Is_A" = 1.554273342865364e-09, "Id_A" = -1.555273342865364e-09, "Ig_A" = 0.0, "floor_A" = 1e-15 }, "N-S-05" = 102.77595808102168, "N-S-06" = 95.95881663976935, "N-L-01" = 0.4439372910689775, "N-L-02" = 0.43418343877509197, "N-L-03" = 36.36380671736029, "N-L-04" = { "Is_A" = 8.064662361487317e-13, "Id_A" = -1.8064662361487317e-12, "Ig_A" = 0.0, "floor_A" = 1e-15 }, "N-L-05" = 10.267212940932142, "N-L-06" = 79.9471755909436, "N-S-09" = 180.4739896556053, "N-L-07" = 249.74382940849227, "N-P-01" = 3.059501489279353, "N-P-02" = { "source" = 0.10019797992078944, "drain" = 0.10000326020578923 }, "N-P-03" = { "source" = 1.1999999999999997, "drain" = 1.2000000000000002 }, "N-P-04" = { "source" = 0.07999999999999999, "drain" = 0.07999999999999999 }, "N-P-05" = { "source" = 0.1998054370084692, "drain" = 0.2000060769064356 } }
+
+[start.S0.physical]
+"GATE-1" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=1 exceeds 1% by 0.99; Ig=2.32178803e-23 A, I=2.32178803e-23 A", "maximum_ceiling_ratio" = 0.023913039672503213, "maximum_split_A" = 2.509385269782486e-07, "points" = 586092, "coverage" = "W=1um; L=0.05,1,2,10um; Vgs,Vds=0..1.1V step5mV; T=-40,27,125C" }
+"monotonic-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.36775109 exceeds 1% by 2.35775109; Ig=3.1476814e-21 A, I=1.32939709e-21 A", "L_m" = 5e-08, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 1.3293970870426541e-21, "minimum_dIs_dVd_step_A" = 4.041490359788502e-12 }
+"gm-over-Is-5e-08" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 24.116690805013302, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000022 exceeds 1% by 1.99000022; Ig=1.63894681e-09 A, I=8.19473314e-10 A", "maximum_relative_refinement_error" = 2.1435388408144667e-05, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.36775109 exceeds 1% by 2.35775109; Ig=3.1476814e-21 A, I=1.32939709e-21 A", "maximum_difference_A" = 0.0, "ceiling_A" = 6.772382613692309e-11 }
+"monotonic-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.33786511 exceeds 1% by 2.32786511; Ig=6.14470703e-20 A, I=2.62834113e-20 A", "L_m" = 1e-06, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 2.628341126303489e-20, "minimum_dIs_dVd_step_A" = 1.5511927965134022e-16 }
+"gm-over-Is-1e-06" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 28.900826840002424, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000014 exceeds 1% by 1.99000014; Ig=3.05950149e-08 A, I=1.52975064e-08 A", "maximum_relative_refinement_error" = 7.84951278228309e-07, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.33786511 exceeds 1% by 2.32786511; Ig=6.14470703e-20 A, I=2.62834113e-20 A", "maximum_difference_A" = 0.0, "ceiling_A" = 3.639906934363736e-12 }
+"monotonic-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.34045958 exceeds 1% by 2.33045958; Ig=1.23158475e-19 A, I=5.26214917e-20 A", "L_m" = 2e-06, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 5.262149173479469e-20, "minimum_dIs_dVd_step_A" = 5.1376474115187874e-17 }
+"gm-over-Is-2e-06" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 29.044017019775275, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000015 exceeds 1% by 1.99000015; Ig=6.15795878e-08 A, I=3.07897916e-08 A", "maximum_relative_refinement_error" = 1.6083473124657015e-06, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.34045958 exceeds 1% by 2.33045958; Ig=1.23158475e-19 A, I=5.26214917e-20 A", "maximum_difference_A" = 0.0, "ceiling_A" = 1.85900307440491e-12 }
+"monotonic-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.3425678 exceeds 1% by 2.3325678; Ig=6.1686428e-19 A, I=2.63328251e-19 A", "L_m" = 1e-05, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 2.6332825069422794e-19, "minimum_dIs_dVd_step_A" = 5.7495643877514674e-18 }
+"gm-over-Is-1e-05" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 29.163622326125196, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000015 exceeds 1% by 1.99000015; Ig=3.09482613e-07 A, I=1.54741295e-07 A", "maximum_relative_refinement_error" = 5.731442018445894e-05, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.3425678 exceeds 1% by 2.3325678; Ig=6.1686428e-19 A, I=2.63328251e-19 A", "maximum_difference_A" = 0.0, "ceiling_A" = 3.9138872677064784e-13 }
+"OFF-1-S" = { "verdict" = "PASS", "cause" = "", "excess_nA" = 0.0009999999999998899, "ceiling_nA" = 0.52 }
+"OFF-1-L" = { "verdict" = "PASS", "cause" = "", "excess_nA" = 0.001, "ceiling_nA" = 0.52 }
+"injection-velocity" = { "verdict" = "PASS", "cause" = "", "value_cm_s" = 6720167.296135113, "ceiling_cm_s" = 16000000.0 }
+
+[start.S1]
+"seed" = 16901
+"initial" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.46913969130067346, "dvt0" = 2.540026951029242, "eta0" = 0.04132270167598716, "nfactor" = 0.9089732655890368, "lnfactor" = 0.00125, "voff" = -0.09932305965678423, "u0" = 0.02723299032102772, "ua" = 8.719770255025347e-10, "vsat" = 83567.90648789078, "rdsw" = 206.05030095223674, "prwg" = 0.9237729391131863, "toxe" = 2.237656761977575e-09, "ngate" = 1.019752667477378e+19, "aigc" = 0.015429514020729675, "pdiblc1" = 0.4011635768936558, "pdiblc2" = 0.006214180388735442, "pigcd" = 1.114931644439195, "toxm" = 2.237656761977575e-09 }
+"initial_coordinates" = [0.36446929678319434, 0.2540026951029242, 0.04132270167598716, 0.129568779912561, 0.005, 0.5011282339053595, 0.6048150842756269, 0.08719770255025347, 0.4540564749135056, 0.20605030095223673, 0.48751092338723157, 0.9835423493034338, 0.005, 0.5941761237107962, 0.2005817884468279, 0.062141803887354415, 0.5236241209777972]
+"status" = "completed"
+"evaluations" = 152
+"wall_seconds" = 1019.718
+"termination" = "`xtol` termination condition is satisfied."
+"solver_status" = 3
+"final" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.47295618782224896, "dvt0" = 1.0735725382055707, "eta0" = 0.08804659860918768, "nfactor" = 3.8463358240437597, "lnfactor" = 0.15371192027764774, "voff" = -0.16548897699320034, "u0" = 0.024327040853592566, "ua" = 1.7108171342199792e-10, "vsat" = 128007.50963583209, "rdsw" = 198.9582268307551, "prwg" = 0.857100028011654, "toxe" = 2.2488410933180497e-09, "ngate" = 4.423354121094349e+19, "aigc" = 0.009322088160310783, "pdiblc1" = 0.0015152025414660354, "pdiblc2" = 0.0033593025294388714, "pigcd" = 1.1159095404387533, "toxm" = 2.2488410933180497e-09 }
+"final_evaluation" = 135
+"loss" = 0.23909750375479025
+"failed_rows" = ["N-L-05", "N-S-09"]
+"failed_physical" = []
+"residuals" = [-0.006636488315416849, 0.0061753836823654085, -0.20355333591066876, -0.1210029681513568, 0.0013417256937272744, -0.35997703375890155, 0.13281520880108602, 0.17916379786993558, -0.03229130703505572, 0.0, -0.035359395728540056, 0.0, 0.0004422427486781011, -0.001842172177333623, 0.0031188606789088326, 0.0351238311271527, -0.0012066145264398155, 0.00792259771467685, 0.00011420875065171201, -9.251858538542972e-16, -9.251858538542972e-16, 1.7347234759768075e-15, -5.782411586589357e-16, -0.0032520441014168475, 8.757015842371837e-05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+"measurements" = { "G-01" = 1.5, "G-02" = 2.1493363511684582, "G-03" = 23.020888313280004, "G-04" = 16.066044037801483, "N-S-01" = 0.4088933999226799, "N-S-02" = 0.3113699109554593, "N-S-03" = 675.8075089291386, "N-S-04" = { "Is_A" = 1.558353966537378e-09, "Id_A" = -1.5593539665373778e-09, "Ig_A" = 0.0, "floor_A" = 1e-15 }, "N-S-05" = 102.65630417602172, "N-S-06" = 95.89581898934968, "N-L-01" = 0.44403126078894833, "N-L-02" = 0.4297749588297797, "N-L-03" = 36.25932110291214, "N-L-04" = { "Is_A" = 9.60099591622408e-13, "Id_A" = -1.960099591622408e-12, "Ig_A" = 0.0, "floor_A" = 1e-15 }, "N-L-05" = 15.00663364123017, "N-L-06" = 79.99078913911333, "N-S-09" = 180.1403487305509, "N-L-07" = 251.31714366726823, "N-P-01" = 2.995835394402274, "N-P-02" = { "source" = 0.10019806494286693, "drain" = 0.1000028552187663 }, "N-P-03" = { "source" = 1.1999999999999997, "drain" = 1.1999999999999997 }, "N-P-04" = { "source" = 0.08000000000000004, "drain" = 0.07999999999999999 }, "N-P-05" = { "source" = 0.199804877353915, "drain" = 0.20000525420950543 } }
+
+[start.S1.physical]
+"GATE-1" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=1 exceeds 1% by 0.99; Ig=2.04427752e-23 A, I=2.04427752e-23 A", "maximum_ceiling_ratio" = 0.023452108981211556, "maximum_split_A" = 2.4618012976538505e-07, "points" = 586092, "coverage" = "W=1um; L=0.05,1,2,10um; Vgs,Vds=0..1.1V step5mV; T=-40,27,125C" }
+"monotonic-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.4408154 exceeds 1% by 2.4308154; Ig=2.66112114e-21 A, I=1.09025908e-21 A", "L_m" = 5e-08, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 1.0902590761095854e-21, "minimum_dIs_dVd_step_A" = 4.013658342922715e-12 }
+"gm-over-Is-5e-08" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 24.13033539601138, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000021 exceeds 1% by 1.99000021; Ig=1.60321587e-09 A, I=8.01607852e-10 A", "maximum_relative_refinement_error" = 2.1676975318882047e-05, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.4408154 exceeds 1% by 2.4308154; Ig=2.66112114e-21 A, I=1.09025908e-21 A", "maximum_difference_A" = 0.0, "ceiling_A" = 6.758189920613741e-11 }
+"monotonic-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.40549521 exceeds 1% by 2.39549521; Ig=5.18603712e-20 A, I=2.15591247e-20 A", "L_m" = 1e-06, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 2.1559124729485097e-20, "minimum_dIs_dVd_step_A" = 6.783607498035769e-16 }
+"gm-over-Is-1e-06" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 28.884934821957632, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.14, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000014 exceeds 1% by 1.99000014; Ig=2.99583539e-08 A, I=1.49791759e-08 A", "maximum_relative_refinement_error" = 8.638019471094247e-07, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.40549521 exceeds 1% by 2.39549521; Ig=5.18603712e-20 A, I=2.15591247e-20 A", "maximum_difference_A" = 0.0, "ceiling_A" = 3.6293567936898523e-12 }
+"monotonic-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.40862168 exceeds 1% by 2.39862168; Ig=1.03963989e-19 A, I=4.31632703e-20 A", "L_m" = 2e-06, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 4.31632703186796e-20, "minimum_dIs_dVd_step_A" = 3.1497452197600944e-16 }
+"gm-over-Is-2e-06" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 29.026705793680527, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000014 exceeds 1% by 1.99000014; Ig=6.0297115e-08 A, I=3.01485553e-08 A", "maximum_relative_refinement_error" = 1.1507637656574884e-06, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.40862168 exceeds 1% by 2.39862168; Ig=1.03963989e-19 A, I=4.31632703e-20 A", "maximum_difference_A" = 0.0, "ceiling_A" = 1.8518157198317812e-12 }
+"monotonic-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.4111623 exceeds 1% by 2.4011623; Ig=5.20806653e-19 A, I=2.15998174e-19 A", "L_m" = 1e-05, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 2.1599817404143892e-19, "minimum_dIs_dVd_step_A" = 5.877356736635958e-17 }
+"gm-over-Is-1e-05" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 29.14419888318715, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.00000015 exceeds 1% by 1.99000015; Ig=3.03033222e-07 A, I=1.515166e-07 A", "maximum_relative_refinement_error" = 4.618674375880437e-05, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=2.4111623 exceeds 1% by 2.4011623; Ig=5.20806653e-19 A, I=2.15998174e-19 A", "maximum_difference_A" = 0.0, "ceiling_A" = 3.891978616870322e-13 }
+"OFF-1-S" = { "verdict" = "PASS", "cause" = "", "excess_nA" = 0.0009999999999998899, "ceiling_nA" = 0.52 }
+"OFF-1-L" = { "verdict" = "PASS", "cause" = "", "excess_nA" = 0.001, "ceiling_nA" = 0.52 }
+"injection-velocity" = { "verdict" = "PASS", "cause" = "", "value_cm_s" = 6700703.912674019, "ceiling_cm_s" = 16000000.0 }
+
+[start.S2]
+"seed" = 16902
+"initial" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.41467847754354853, "dvt0" = 2.0350101639509868, "eta0" = 0.04050638665555915, "nfactor" = 0.8481181726618978, "lnfactor" = 0.0072823594830073255, "voff" = -0.09265001658505534, "u0" = 0.025993154461461342, "ua" = 9.245167029525501e-10, "vsat" = 81242.98399475901, "rdsw" = 208.98129538624013, "prwg" = 0.9513810994427373, "toxe" = 2.2462499999999998e-09, "ngate" = 1.1474411027111086e+19, "aigc" = 0.011519693749177329, "pdiblc1" = 0.4661197973909668, "pdiblc2" = 0.011506262921899017, "pigcd" = 1.178119039850875, "toxm" = 2.2462499999999998e-09 }
+"initial_coordinates" = [0.3171117196030857, 0.20350101639509868, 0.04050638665555915, 0.1166208878004038, 0.029129437932029302, 0.5122499723582411, 0.5940227200186108, 0.092451670295255, 0.43744988567685006, 0.20898129538624013, 0.5006576664013035, 0.995, 0.035156831856831626, 0.5307204667653722, 0.2330598986954834, 0.11506262921899016, 0.535594587389554]
+"status" = "completed"
+"evaluations" = 110
+"wall_seconds" = 1395.935
+"termination" = "`ftol` termination condition is satisfied."
+"solver_status" = 2
+"final" = { "cf" = 0.0, "igcmod" = 1.0, "igbmod" = 1.0, "epsrox" = 3.9, "toxp" = 1.5e-09, "cgdo" = 1.0000000000000002e-10, "cgso" = 1.0000000000000002e-10, "cjd" = 0.0012, "cjs" = 0.0012, "cjswd" = 8.000000000000001e-11, "cjsws" = 8.000000000000001e-11, "cjswgd" = 2.0000000000000003e-10, "cjswgs" = 2.0000000000000003e-10, "xj" = 5e-08, "lpe0" = 5e-08, "vth0" = 0.47363800469271694, "dvt0" = 1.0736726105008325, "eta0" = 0.08859447243491117, "nfactor" = 3.8445940792744313, "lnfactor" = 0.15423065908585504, "voff" = -0.16313011987443193, "u0" = 0.030638807229927626, "ua" = 6.136717999736804e-10, "vsat" = 126813.26850864523, "rdsw" = 197.65241177963736, "prwg" = 0.8226526829432217, "toxe" = 2.249467212767989e-09, "ngate" = 4.418135929407593e+19, "aigc" = 0.04990512017565995, "pdiblc1" = 0.0004738724465839846, "pdiblc2" = 0.0031058566405778596, "pigcd" = 2.378355491568776, "toxm" = 2.249467212767989e-09 }
+"final_evaluation" = 110
+"loss" = 3.7452001232516774
+"failed_rows" = ["N-P-01"]
+"failed_physical" = []
+"residuals" = [-0.0047639436054058805, 0.004432557607604567, -0.22199260585917835, -0.140843492396773, 0.02535148695241259, -0.3551093710530164, 0.1350277155856759, 0.18548616296080808, -0.042773715216802066, 0.0, 0.004169879324721663, 0.0, 0.0, -0.0032823507764135227, -0.0017410253367908504, 0.055668667926996325, -1.8685887693222494, 0.007926401169188748, 0.0001131074479066019, 9.251858538542972e-16, -9.251858538542972e-16, -5.782411586589357e-16, -5.782411586589357e-16, -0.0032540749043880046, 8.678514071917369e-05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+"measurements" = { "G-01" = 1.5, "G-02" = 2.1495236056394593, "G-03" = 23.020888313280004, "G-04" = 16.064644453926487, "N-S-01" = 0.40834022182422464, "N-S-02" = 0.3107746952280968, "N-S-03" = 677.429888944865, "N-S-04" = { "Is_A" = 1.5636207433046794e-09, "Id_A" = -1.5646207433046793e-09, "Ig_A" = 0.0, "floor_A" = 1e-15 }, "N-S-05" = 102.7005543117135, "N-S-06" = 95.92743081480404, "N-L-01" = 0.44371678854349594, "N-L-02" = 0.42993150476142206, "N-L-03" = 36.475463202585765, "N-L-04" = { "Is_A" = 9.264435298350371e-13, "Id_A" = -1.926443529835037e-12, "Ig_A" = 0.0, "floor_A" = 1e-15 }, "N-L-05" = 14.510825033761988, "N-L-06" = 79.98358824611793, "N-S-09" = 179.9216538598444, "N-L-07" = 252.08757504726236, "N-P-01" = 2.1241803817552468e-07, "N-P-02" = { "source" = 0.10019816002922972, "drain" = 0.10000282768619767 }, "N-P-03" = { "source" = 1.2000000000000002, "drain" = 1.1999999999999997 }, "N-P-04" = { "source" = 0.07999999999999999, "drain" = 0.07999999999999999 }, "N-P-05" = { "source" = 0.19980475550573673, "drain" = 0.20000520710844316 } }
+
+[start.S2.physical]
+"GATE-1" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=1 exceeds 1% by 0.99; Ig=2.4349579e-16 A, I=2.4349579e-16 A", "maximum_ceiling_ratio" = 5.26728706862977e-08, "maximum_split_A" = 6.002301794696271e-16, "points" = 586092, "coverage" = "W=1um; L=0.05,1,2,10um; Vgs,Vds=0..1.1V step5mV; T=-40,27,125C" }
+"monotonic-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=58893327.5 exceeds 1% by 58893327.5; Ig=4.76523916e-22 A, I=8.09130569e-30 A", "L_m" = 5e-08, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 8.09130569054297e-30, "minimum_dIs_dVd_step_A" = 4.0734183773636865e-12 }
+"gm-over-Is-5e-08" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 24.119941984901168, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.005, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=74.1720474 exceeds 1% by 74.1620474; Ig=1.73125423e-16 A, I=2.33410603e-18 A", "maximum_relative_refinement_error" = 2.215883009717617e-05, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-5e-08" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=58893327.5 exceeds 1% by 58893327.5; Ig=4.76523916e-22 A, I=8.09130569e-30 A", "maximum_difference_A" = 0.0, "ceiling_A" = 6.774398879448685e-11 }
+"monotonic-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=53555389.8 exceeds 1% by 53555389.8; Ig=8.66666061e-21 A, I=1.61826114e-28 A", "L_m" = 1e-06, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 1.6182611381085943e-28, "minimum_dIs_dVd_step_A" = 6.203277471426835e-16 }
+"gm-over-Is-1e-06" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 28.887564139095254, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.155, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=45.5030824 exceeds 1% by 45.4930824; Ig=2.12418038e-15 A, I=4.66821206e-17 A", "maximum_relative_refinement_error" = 1.3721597876094803e-06, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-1e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=53555389.8 exceeds 1% by 53555389.8; Ig=8.66666061e-21 A, I=1.61826114e-28 A", "maximum_difference_A" = 0.0, "ceiling_A" = 3.648546220264643e-12 }
+"monotonic-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=54025171 exceeds 1% by 54025171; Ig=1.74853669e-20 A, I=3.23652228e-28 A", "L_m" = 2e-06, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 3.2365222762171885e-28, "minimum_dIs_dVd_step_A" = 2.859896697770385e-16 }
+"gm-over-Is-2e-06" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 29.029886832383948, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.15, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=47.6162882 exceeds 1% by 47.6062882; Ig=4.44565862e-15 A, I=9.33642413e-17 A", "maximum_relative_refinement_error" = 1.3443744291303727e-06, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-2e-06" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=54025171 exceeds 1% by 54025171; Ig=1.74853669e-20 A, I=3.23652228e-28 A", "maximum_difference_A" = 0.0, "ceiling_A" = 1.8608181098948696e-12 }
+"monotonic-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=54407283.3 exceeds 1% by 54407283.3; Ig=8.80451922e-20 A, I=1.61826114e-27 A", "L_m" = 1e-05, "current_floor_A" = 1e-15, "minimum_dIs_dVg_step_A" = 1.6182611381085947e-27, "minimum_dIs_dVd_step_A" = 5.297953970452466e-17 }
+"gm-over-Is-1e-05" = { "verdict" = "PASS", "cause" = "", "maximum_per_V" = 29.1447161369925, "current_floor_A" = 1e-15, "peak_Vds_V" = 0.15, "minimum_Vds_V" = 0.005, "maximum_Vds_V" = 1.0 }
+"derivative-continuity-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=49.3995181 exceeds 1% by 49.3895181; Ig=2.30607426e-14 A, I=4.66821206e-16 A", "maximum_relative_refinement_error" = 1.5758873702037283e-06, "coverage" = "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite" }
+"source-drain-zero-1e-05" = { "verdict" = "PASS", "cause" = "FLAGGED: Ig/I=54407283.3 exceeds 1% by 54407283.3; Ig=8.80451922e-20 A, I=1.61826114e-27 A", "maximum_difference_A" = 0.0, "ceiling_A" = 3.7865038109788083e-13 }
+"OFF-1-S" = { "verdict" = "PASS", "cause" = "", "excess_nA" = 0.0009999999999998899, "ceiling_nA" = 0.52 }
+"OFF-1-L" = { "verdict" = "PASS", "cause" = "", "excess_nA" = 0.001, "ceiling_nA" = 0.52 }
+"injection-velocity" = { "verdict" = "PASS", "cause" = "", "value_cm_s" = 6711781.697027181, "ceiling_cm_s" = 16000000.0 }

@@ -1,0 +1,377 @@
+{
+  "polarity": "pmos",
+  "common_conditions": {
+    "supply_V": 1.8,
+    "temperature_C": 27,
+    "source_and_body_net": "VDDIO",
+    "well": "nwell",
+    "VBS_V": 0,
+    "current_convention": "Signed current into D, normalized by drawn W where specified. NF = M = 1.",
+    "provenance": "Nominal supply from row 01. Bench conditions, geometry choices and tolerances are project values."
+  },
+  "context": {
+    "source_ids": [
+      "itrs-2009-wireless",
+      "arxiv-1811-11497"
+    ],
+    "locators": [
+      "Wireless 2009 PDF pp. 7, 15, application context.",
+      "Li v3 section 2 Table 1, PDF p. 3, 5 V device context."
+    ]
+  },
+  "holdout": {
+    "W_nm": 1250,
+    "repeat_rows": [
+      "P-TO-05",
+      "P-TO-06",
+      "P-TO-07",
+      "P-TO-08",
+      "P-TO-09",
+      "P-TO-10",
+      "P-TO-11"
+    ],
+    "method": "Repeat the signed DC bounds with actual W at each row’s stated L. Withhold this width and all check rows from fitting and start selection."
+  },
+  "rows": [
+    {
+      "id": "P-TO-01",
+      "quantity": "Nominal supply",
+      "value": 1.8,
+      "unit": "V",
+      "condition": "All allowed DC slices and geometries at 27 °C.",
+      "tolerance": {
+        "kind": "exact",
+        "min": 1.8,
+        "max": 1.8
+      },
+      "method": "Check the settled bench supply.",
+      "use": "check",
+      "class": "ROADMAP",
+      "source_ids": [
+        "itrs-2007-wireless",
+        "itrs-2005-wireless"
+      ],
+      "reason": "Nominal operating point for the unloaded pair.",
+      "locator": "Precision Analog/RF Driver, 2010 column. ITRS Wireless 2007 Table RFAMS1a, printed p. 9 (PDF p. 13), and Wireless 2005 Table 46a, printed p. 10 (PDF p. 14)."
+    },
+    {
+      "id": "P-TO-02",
+      "quantity": "Reported Tox",
+      "value": 3,
+      "unit": "nm",
+      "condition": "Descriptive, independent of bias, W/L and temperature.",
+      "tolerance": {
+        "kind": "exact",
+        "min": 3,
+        "max": 3
+      },
+      "method": "Check the reported entry.",
+      "use": "check",
+      "class": "ROADMAP",
+      "source_ids": [
+        "itrs-2007-wireless",
+        "itrs-2005-wireless"
+      ],
+      "reason": "The roadmap leaves stack material and relation to EOT open.",
+      "locator": "Precision Analog/RF Driver, 2010 column. ITRS Wireless 2007 Table RFAMS1a, printed p. 9 (PDF p. 13), and Wireless 2005 Table 46a, printed p. 10 (PDF p. 14)."
+    },
+    {
+      "id": "P-TO-03",
+      "quantity": "Nominal gate length",
+      "value": 180,
+      "unit": "nm",
+      "condition": "Descriptive at any W, independent of bias and temperature.",
+      "tolerance": {
+        "kind": "exact",
+        "min": 180,
+        "max": 180
+      },
+      "method": "Check the entry and the drawn length on the nominal coupon.",
+      "use": "check",
+      "class": "ROADMAP",
+      "source_ids": [
+        "itrs-2007-wireless",
+        "itrs-2005-wireless"
+      ],
+      "reason": "Equating nominal gate length to drawn L is a project choice.",
+      "locator": "Precision Analog/RF Driver, 2010 column. ITRS Wireless 2007 Table RFAMS1a, printed p. 9 (PDF p. 13), and Wireless 2005 Table 46a, printed p. 10 (PDF p. 14)."
+    },
+    {
+      "id": "P-TO-04",
+      "quantity": "Electrical oxide thickness (TOXE)",
+      "value": 3,
+      "unit": "nm",
+      "condition": {
+        "bias": "none",
+        "geometry": "all",
+        "EPSROX": 3.9
+      },
+      "tolerance": {
+        "kind": "exact",
+        "min": 3,
+        "max": 3
+      },
+      "method": "Inspect resolved BSIM4 TOXE and EPSROX. Both are fixed inputs.",
+      "use": "fit_fixed",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Set a common electrostatic scale by assuming a SiO2-equivalent dielectric with electrical thickness equal to reported Tox."
+    },
+    {
+      "id": "P-TO-05",
+      "quantity": "Vth,lin",
+      "value": -0.55,
+      "unit": "V",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          180
+        ],
+        "VGS_sweep_V": [
+          0,
+          -1.8
+        ],
+        "gate_step_magnitude_V": 0.01,
+        "VDS_V": -0.1,
+        "criterion_A_per_W_L": 1e-07
+      },
+      "tolerance": {
+        "kind": "abs",
+        "amount": 0.05,
+        "min": -0.6,
+        "max": -0.5
+      },
+      "method": "Find the unique rising crossing of abs(ID) = 100 nA * W/L on the low-drain sweep. Interpolate signed VGS linearly in log(abs(ID)) between positive magnitudes.",
+      "use": "fit",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Place turn-on between off and core drive. The same target at both lengths avoids assuming threshold roll-off."
+    },
+    {
+      "id": "P-TO-06",
+      "quantity": "Vth,lin",
+      "value": -0.55,
+      "unit": "V",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          1800
+        ],
+        "VGS_sweep_V": [
+          0,
+          -1.8
+        ],
+        "gate_step_magnitude_V": 0.01,
+        "VDS_V": -0.1,
+        "criterion_A_per_W_L": 1e-07
+      },
+      "tolerance": {
+        "kind": "abs",
+        "amount": 0.05,
+        "min": -0.6,
+        "max": -0.5
+      },
+      "method": "Find the unique rising crossing of abs(ID) = 100 nA * W/L on the low-drain sweep. Interpolate signed VGS linearly in log(abs(ID)) between positive magnitudes.",
+      "use": "fit",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Place turn-on between off and core drive. The same target at both lengths avoids assuming threshold roll-off."
+    },
+    {
+      "id": "P-TO-07",
+      "quantity": "Full-drive ID/W",
+      "value": -150,
+      "unit": "µA/µm",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          180
+        ],
+        "VGS_V": -1.8,
+        "VDS_V": -1.8
+      },
+      "tolerance": {
+        "kind": "rel",
+        "percent": 25,
+        "min": -187.5,
+        "max": -112.5
+      },
+      "method": "Divide signed drain current by actual drawn width.",
+      "use": "fit",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Round scales give weaker hole drive and lower long-gate drive. The broad band reflects missing measurements."
+    },
+    {
+      "id": "P-TO-08",
+      "quantity": "Full-drive ID/W",
+      "value": -25,
+      "unit": "µA/µm",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          1800
+        ],
+        "VGS_V": -1.8,
+        "VDS_V": -1.8
+      },
+      "tolerance": {
+        "kind": "rel",
+        "percent": 25,
+        "min": -31.25,
+        "max": -18.75
+      },
+      "method": "Divide signed drain current by actual drawn width.",
+      "use": "fit",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Round scales give weaker hole drive and lower long-gate drive. The broad band reflects missing measurements."
+    },
+    {
+      "id": "P-TO-09",
+      "quantity": "Core-drive ID",
+      "value": "ID(full) < ID(core) < 0",
+      "unit": "A",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          180,
+          1800
+        ],
+        "VGS_V": [
+          -1.0,
+          -1.8
+        ],
+        "VDS_V": -1.8
+      },
+      "tolerance": {
+        "kind": "order",
+        "lower": "ID(full)",
+        "upper": "0",
+        "inclusive": false
+      },
+      "method": "Compare signed currents at the same geometry and drain bias.",
+      "use": "check",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Check gate control at core drive."
+    },
+    {
+      "id": "P-TO-10",
+      "quantity": "abs(ID(off))/abs(ID(core))",
+      "value": 0.1,
+      "unit": "1",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          180,
+          1800
+        ],
+        "VGS_V": [
+          0,
+          -1.0
+        ],
+        "VDS_V": -1.8
+      },
+      "tolerance": {
+        "kind": "order",
+        "min": 0,
+        "max": 0.1,
+        "inclusive": true
+      },
+      "method": "Divide the off magnitude by the nonzero core-drive magnitude. Log signed ID, IG, IS and IB for both probes.",
+      "use": "check",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Require at least a tenfold reduction at gate off. Absolute leakage remains open."
+    },
+    {
+      "id": "P-TO-11",
+      "quantity": "Output plateau",
+      "value": 0.9,
+      "unit": "1",
+      "condition": {
+        "W_nm": 1000,
+        "L_nm": [
+          1800
+        ],
+        "VGS_V": -1.8,
+        "VDS_V": [
+          -1.35,
+          -1.8
+        ]
+      },
+      "tolerance": {
+        "kind": "abs",
+        "amount": 0.1,
+        "min": 0.8,
+        "max": 1.0
+      },
+      "method": "Require drive polarity at both points and divide the first magnitude by the second.",
+      "use": "check",
+      "class": "PROJECT_VALUE",
+      "source_ids": [],
+      "reason": "Check flattening on the long comparison coupon."
+    },
+    {
+      "id": "P-TO-12",
+      "quantity": "Normalized output shape",
+      "value": "increasing magnitude and smaller final mean slope",
+      "unit": "1",
+      "condition": {
+        "W_nm": 1250,
+        "L_nm": [
+          1800
+        ],
+        "VGS_V": -1.8,
+        "VDS_V": [
+          -0.45,
+          -0.9,
+          -1.8
+        ]
+      },
+      "tolerance": {
+        "kind": "order",
+        "strict": true
+      },
+      "method": "Compare successive normalized magnitudes and slopes per volt over the two unequal drain intervals.",
+      "use": "check",
+      "class": "PREPRINT",
+      "source_ids": [
+        "arxiv-1811-09987"
+      ],
+      "reason": "Independent measured shape in a different process. See comparison.json for trace identity, coordinate mapping and limits.",
+      "locator": "Luo et al. v1, Fig. 5(b), PDF p. 8, room-temperature measured traces."
+    },
+    {
+      "id": "P-TO-13",
+      "quantity": "Low-drain transfer shape",
+      "value": "increasing magnitude",
+      "unit": "A",
+      "condition": {
+        "W_nm": 1250,
+        "L_nm": [
+          1800
+        ],
+        "VGS_V": [
+          -0.2,
+          -1.0,
+          -1.8
+        ],
+        "VDS_V": -0.1
+      },
+      "tolerance": {
+        "kind": "order",
+        "strict": true
+      },
+      "method": "Compare the three signed-device current magnitudes in increasing gate magnitude.",
+      "use": "check",
+      "class": "PREPRINT",
+      "source_ids": [
+        "arxiv-1811-09987"
+      ],
+      "reason": "Independent measured shape in a different process. See comparison.json for trace identity, coordinate mapping and limits.",
+      "locator": "Luo et al. v1, Fig. 5(a), PDF p. 8, room-temperature measured traces."
+    }
+  ]
+}

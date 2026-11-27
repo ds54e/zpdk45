@@ -56,7 +56,7 @@ def write_cdl(top, cells, pins, ports, library, target):
     public = sorted({p[0] for p in ports})
     nets = {n for ps in pins.values() for n in ps.values()} | set(public)
     mapping = {n:n if n in public else 'N'+n.encode().hex() for n in nets}
-    if len(set(mapping.values())) != len(mapping):
+    if len({n.lower() for n in mapping.values()}) != len(mapping):
         raise ValueError('CDL net-name collision')
     lines = [text, '.subckt '+top+' '+' '.join(public)]
     for name, master in sorted(cells.items()):

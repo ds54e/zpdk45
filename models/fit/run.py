@@ -10,15 +10,19 @@ if __name__ == '__main__':
     require_python()
 
 import argparse
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import hashlib
+from io import StringIO
 import json
 import math
 import os
+from platform import python_version
 import random
 import resource
 import time
 
+from env.lock import DEFAULT_LOCK, load_lock
 from models.fit.config import (ROOT,RANGE,EPS0,FIXED_INPUTS,DETERMINED_ROWS,
     FIX_OXIDE_RELATION,OWNER_OXIDE_DECISION,OXIDE_MAPPING_LIMITATION,OXIDE_MAPPING_REASON,G02_FREE_CONTROLS,
     bounds,flavour,library,validate_fixed,input_audit)
@@ -58,13 +62,26 @@ def write_json(path, data, *, compact=False):
 
 
 def versions(sim):
+    # The tool checker imports its helpers as scripts from env/.
+    sys.path.insert(0, str(DEFAULT_LOCK.parent))
+    try:
+        from check_tools import compare
+    finally:
+        sys.path.pop(0)
+
     import numpy as np
     import scipy
-    if sys.version_info[:3]!=(3,12,14):raise MeasurementError('pinned Python 3.12.14 required')
-    if np.__version__!='2.5.4' or scipy.__version__!='1.18.1':
-        raise MeasurementError('pinned numpy 2.5.4 and scipy 1.18.1 required')
-    return {'ngspice':sim.version(),'python':sys.version.split()[0],
-            'numpy':np.__version__,'scipy':scipy.__version__}
+
+    pins = {pin['name']: pin for pin in load_lock()}
+    observed = {'python': python_version(), 'numpy': np.__version__, 'scipy': scipy.__version__}
+    # Keep the fit's stdout quiet while using the tool checker's comparison.
+    with redirect_stdout(StringIO()):
+        for name, actual in observed.items():
+            pin = pins[name]
+            if not compare(name, actual, pin):
+                label = 'Python' if name == 'python' else name
+                raise MeasurementError(f"pinned {label} {pin['version']} required (found {actual})")
+    return {'ngspice': sim.version(), **observed}
 
 
 def measure(sim, polarity, parameters, analog=True, defaults=None):

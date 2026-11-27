@@ -16,7 +16,7 @@ import tarfile
 import tempfile
 import uuid
 
-from image import IMAGE_TAG, LOCK_LABEL
+from image import IMAGE_TAG, LOCK_LABELS
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKDIR = "/opt/zpdk45/check"
@@ -41,7 +41,7 @@ def snapshot(root, stream):
         environment.pop(variable, None)
     listing = subprocess.run(["git", "ls-files", "--cached", "-z"], cwd=root, env=environment,
                              check=True, stdout=subprocess.PIPE).stdout
-    lock_digest = None
+    lock_digests = {}
     with tarfile.open(fileobj=stream, mode="w", dereference=True) as archive:
         for raw in sorted(set(listing.split(b"\0")) - {b""}):
             name = os.fsdecode(raw)
@@ -64,37 +64,39 @@ def snapshot(root, stream):
             member.mode = 0o755 if member.mode & 0o111 else 0o644
             if member.isfile():
                 with path.open("rb") as source:
-                    if name == "env/tools.lock.json":
+                    if name in LOCK_LABELS:
                         payload = source.read()
-                        lock_digest = hashlib.sha256(payload).hexdigest()
+                        lock_digests[name] = hashlib.sha256(payload).hexdigest()
                         member.size = len(payload)
                         archive.addfile(member, io.BytesIO(payload))
                     else:
                         archive.addfile(member, source)
             else:
                 archive.addfile(member)
-    if lock_digest is None:
-        raise ValueError("env/tools.lock.json must be a tracked regular file")
+    missing = LOCK_LABELS.keys() - lock_digests.keys()
+    if missing:
+        raise ValueError("tracked regular lock files required: " + ", ".join(sorted(missing)))
     stream.seek(0)
-    return lock_digest
+    return lock_digests
 
 
-def matching_image(digest):
+def matching_image(lock_digests):
     result = subprocess.run(["podman", "image", "inspect", IMAGE_TAG],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    rebuild = "Rebuild with make image using this tree's env/tools.lock.json."
+    rebuild = "Rebuild with make image using this tree's tool and LibreLane locks."
     if result.returncode:
         raise ValueError("tool image is missing or cannot be inspected. " + rebuild)
     try:
         image = json.loads(result.stdout)[0]
-        label = (image["Config"].get("Labels") or {}).get(LOCK_LABEL)
+        labels = image["Config"].get("Labels") or {}
         identity = image["Id"]
-        if not isinstance(identity, str) or not identity:
-            raise ValueError("missing image identity")
-    except (ValueError, KeyError, IndexError, TypeError) as error:
+        if not isinstance(labels, dict) or not isinstance(identity, str) or not identity:
+            raise ValueError("invalid image labels or identity")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
         raise ValueError("invalid tool image metadata. " + rebuild) from error
-    if label != digest:
-        raise ValueError("tool image lock label is missing or differs from the tree. " + rebuild)
+    for path, label in LOCK_LABELS.items():
+        if labels.get(label) != lock_digests[path]:
+            raise ValueError("tool image lock label is missing or differs for " + path + ". " + rebuild)
     # Use the inspected identity so a concurrent retag cannot change the tools.
     return identity
 
@@ -121,8 +123,8 @@ def run_checks(root, output):
     build = root / "build"
     # The archive goes over stdin, never through a working-tree bind mount.
     with tempfile.TemporaryFile(dir=build) as stream:
-        digest = snapshot(root, stream)
-        identity = matching_image(digest)
+        lock_digests = snapshot(root, stream)
+        identity = matching_image(lock_digests)
         name = "zpdk45-check-" + uuid.uuid4().hex
         interrupted = False
         try:
@@ -149,8 +151,9 @@ def run_checks(root, output):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
             if copied.returncode or not status_path.is_file():
                 raise ValueError("container could not start or finish the check command")
-            status = int(status_path.read_text().strip())
-            if not 0 <= status <= 255 or result.returncode != status:
+            record = status_path.read_bytes()
+            status = result.returncode
+            if not 0 <= status <= 255 or record != f"{status}\n".encode("ascii"):
                 raise ValueError("container runtime and check exit status disagree")
             copy_failed = False
             for source, destination in (("build/checks", "checks"),

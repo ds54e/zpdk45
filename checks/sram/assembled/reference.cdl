@@ -1,0 +1,20 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Top intent. Append the routed controller, installed SRAM and IO definitions for LVS.
+* One pad clocks both blocks. Keep the bus indices through write, read and capture.
+* CVDD and CVSS power both blocks. VDD and VSS power the IO ring.
+.subckt SRAM_CHIP VDD VSS CVDD CVSS CLK_IN RESET_IN DATA_1 DATA_0
++ core_clk core_reset mem_cs mem_we addr_1 addr_0 write_1 write_0 read_1 read_0 result_1 result_0
+Xsram core_clk mem_cs mem_we addr_1 addr_0 write_1 write_0 read_1 read_0 CVDD CVSS ZPDK45_SRAM_4X2
+* The digital flow emits controller terminals in lexical order, including VDD and VSS.
+Xcontroller CVDD CVSS core_clk result_0 result_1 core_reset
++ addr_0 addr_1 mem_cs write_0 write_1 read_0 read_1 mem_we sram_controller
+Xring_power VSS VDD IO_VDD
+Xring_ground VSS VDD IO_VSS
+Xcore_power VSS VDD CVDD IO_CVDD
+Xcore_ground VSS VDD CVSS IO_CVSS
+Xclock_input VSS VDD CLK_IN core_clk IO_IN
+Xreset_input VSS VDD RESET_IN core_reset IO_IN
+Xdata_high VSS VDD DATA_1 result_1 IO_OUT
+Xdata_low VSS VDD DATA_0 result_0 IO_OUT
+.ends SRAM_CHIP

@@ -38,6 +38,18 @@ class CellLef(unittest.TestCase):
             cells = tuple(build(n,Wn=wn,Wp=wp) for n in NAMES)
             check_lef(generate(cells),cells)
 
+    def test_core_site_symmetry(self):
+        cells = (build('INV_X1'),)
+        text = generate(cells)
+        check_lef(text, cells)
+        site_clause = '  SYMMETRY Y ;\n'
+        self.assertEqual(text.count(site_clause), 1)
+        for clause in ('  SYMMETRY X ;\n', '  SYMMETRY X Y ;\n', ''):
+            with self.subTest(clause=clause):
+                broken = text.replace(site_clause, clause, 1)
+                with self.assertRaisesRegex(AssertionError, r'^SITE zpdk45_core SYMMETRY mismatch\b'):
+                    check_lef(broken, cells)
+
     def test_shifted_pin_negative(self):
         cells = (build('INV_X1'),)
         text = generate(cells)

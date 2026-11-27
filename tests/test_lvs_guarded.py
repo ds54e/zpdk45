@@ -5,6 +5,7 @@ import contextlib
 from decimal import Decimal
 import io
 import itertools
+import json
 from pathlib import Path
 import random
 import re
@@ -86,17 +87,23 @@ class GuardedReference(unittest.TestCase):
         rng = random.Random(110045)
         for contract in n.contracts():
             axes = resolved_specifications(contract, n.ROOT)
-            # Contract nm ranges; expected per-finger geometry is never obtained
-            # from the parser, its helper, or the guarded call renderer.
-            bounds = {k: tuple(Decimal(str(v[b])) for b in ('min', 'max', 'grid'))
-                      for k, v in axes.items()}
-            points = list(itertools.product(*[(a, b) for a, b, _ in bounds.values()]))
-            points += [tuple(rng.randint(int(lo/step), int(hi/step))*step
-                             for lo, hi, step in bounds.values()) for _ in range(12)]
-            for count in range(1, 101):
-                points.append((Decimal('92.5'), Decimal('52.5'), min(count, 64), count))
+            if 'values' in axes['L']:
+                w = axes['W']
+                points = itertools.product(
+                    (w['min'], w['min'] + w['grid'], w['max']), axes['L']['values'],
+                    (axes['NF']['min'],), (axes['M']['min'],))
+            else:
+                # Contract nm ranges; expected per-finger geometry is never obtained
+                # from the parser, its helper, or the guarded call renderer.
+                bounds = {k: tuple(Decimal(str(v[b])) for b in ('min', 'max', 'grid'))
+                          for k, v in axes.items()}
+                points = list(itertools.product(*[(a, b) for a, b, _ in bounds.values()]))
+                points += [tuple(rng.randint(int(lo/step), int(hi/step))*step
+                                 for lo, hi, step in bounds.values()) for _ in range(12)]
+                for count in range(1, 101):
+                    points.append((Decimal('92.5'), Decimal('52.5'), min(count, 64), count))
             for point in points:
-                expected = dict(zip(bounds, point))
+                expected = dict(zip(axes, point))
                 w, length, nf, m = (expected[k] for k in ('W', 'L', 'NF', 'M'))
                 text = (f'.subckt TOP D G S B\nX0 D G S B {contract["spice_model"]}_x '
                         f'w={w*nf}n l={length}n nf={nf} m={m}\n.ends\n')
@@ -327,8 +334,11 @@ class XschemSelectors(unittest.TestCase):
 
     def test_inventory_comes_from_library_section_headers(self):
         # Independent expectation: only section declarations, never selector calls.
+        from generators.klayout.release import includes
         expected = {}
         for path in (n.ROOT/'models/lib').glob('*.lib'):
+            if not includes(path.relative_to(n.ROOT).as_posix()):
+                continue
             expected[path.name] = sorted(re.findall(r'^\.lib\s+(\w+)\s*$', path.read_text(), re.M | re.I))
         self.assertEqual(self.selectors, expected)
 
@@ -344,3 +354,31 @@ class XschemSelectors(unittest.TestCase):
                 expected[identity[-1]] = Decimal('1002.5')
             self.assertEqual(actual['devices'][0]['parameters'], expected)
             self.assertEqual(actual['devices'][1]['parameters'], dict(W=1000, L=1000, NF=1, M=1))
+
+
+class InstalledKitSelectors(unittest.TestCase):
+    def test_flat_and_hierarchical_read_only_the_installed_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory)/'renamed-kit'
+            inventory = kit/n.SELECTOR_INVENTORY_PATH
+            inventory.parent.mkdir(parents=True)
+            inventory.write_text(json.dumps({'installed.lib': ['nominal']}))
+            library = kit/'absent directory/installed.lib'
+            card = f'.lib "{library}" nominal'
+            selected = BASE.replace('.ends', card+'\n.ends')
+            original_open = Path.open
+
+            def check_open(path, *args, **kwargs):
+                self.assertNotEqual(path, library)
+                self.assertNotEqual(path, n.SELECTOR_INVENTORY)
+                return original_open(path, *args, **kwargs)
+
+            for reader, text in ((n.parse, selected), (n.parse_hierarchical, nested(selected))):
+                with self.subTest(reader=reader.__name__), patch.object(Path, 'open', check_open):
+                    spec, ignored = reader(text, 'TOP', kit=kit)
+                    self.assertEqual(spec['devices'][0]['device'], 'nfet_core')
+                    self.assertEqual(ignored, [card])
+
+            inventory.write_text(json.dumps({'installed.lib': 'nominal'}))
+            with self.assertRaisesRegex(ValueError, 'MISSING_LIBRARY_SELECTOR_INVENTORY.*'+re.escape(str(kit))):
+                n.parse(selected, 'TOP', kit=kit)

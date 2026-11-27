@@ -8,8 +8,9 @@ from generators.klayout.netlist_ref import hierarchy_name
 from generators.pcells import via_stack
 
 from generators.io.cells import Cell, shift
-from generators.io.frame import CORE_METAL, PAD_METAL, RAIL_METAL, Frame
+from generators.io.frame import CORE_METAL, CORE_SUPPLIES, PAD_METAL, RAIL_METAL, SUPPLIES, Frame
 from generators.io.logic import LOGIC_PORTS
+from generators.io.resistance import supply_resistances
 
 
 def rotation(x, y, turns):
@@ -49,9 +50,21 @@ def ring(cells, *, logic=False):
             if logic else [plain] * 4)
     sides = [[corner, *(cells[name] for name in (*side, 'IO_FILL_1', 'IO_FILL_5'))]
              for side in pads]
+    top = 'IO_LOGIC_RING' if logic else 'IO_RING'
+    return _assemble_ring(top, sides)
+
+
+def supply_ring(cells):
+    """One pad per side. Probe each plate as well as the cell's own contacts."""
+    sides = [[cells['IO_CORNER'], plate_label(cells[f'IO_{net}'], net)]
+             for net in ('VDD', 'VSS', 'CVDD', 'CVSS')]
+    return _assemble_ring('IO_SUPPLY_RING', sides, label_all_supplies=True)
+
+
+def _assemble_ring(top, sides, *, label_all_supplies=False):
+    corner = sides[0][0]
     size = sum(c.width for c in sides[0]) + corner.width
     assert all(sum(c.width for c in side) + corner.width == size for side in sides)
-    top = 'IO_LOGIC_RING' if logic else 'IO_RING'
     circuit, shapes, labels, paths = [], [], [], []
     nets = ['VSS', 'VDD']
     for turn, side in enumerate(sides):
@@ -67,10 +80,10 @@ def ring(cells, *, logic=False):
             for pin in cell.terminals:
                 if pin.name not in bindings:
                     prefix = f'{cell.name}_' if cell.name in LOGIC_PORTS else ''
-                    bindings[pin.name] = f'{prefix}{pin.name}_{turn*90}'
+                    bindings[pin.name] = pin.name if label_all_supplies else f'{prefix}{pin.name}_{turn*90}'
                     nets.append(bindings[pin.name])
             for layer, dtype, net, px, py in placed.labels:
-                if net not in ('VSS', 'VDD') or turn == index == 0:
+                if label_all_supplies or net not in ('VSS', 'VDD') or turn == index == 0:
                     label = bindings.get(net, hierarchy_name((tag,), net))
                     labels.append((layer, dtype, label, px, py))
             pins = ' '.join(bindings[pin.name] for pin in cell.terminals)
@@ -85,6 +98,25 @@ def drawn(cell, layer, frame):
     spec = frame.inputs.layers[layer]
     return tuple(r for r in cell.rectangles
                  if (r.layer, r.datatype) == (spec['gds_layer'], spec['purposes']['drawing']))
+
+
+def supply_measurements(cell):
+    """Probe the drawn core path and the rail contacts using the three-port solver."""
+    net = cell.name.removeprefix('IO_')
+    if net not in CORE_SUPPLIES:
+        return supply_resistances(cell)
+    pins = {pin.name: pin for pin in cell.terminals}
+    paths = {}
+    for rail in SUPPLIES:
+        # Select the physical plate, core and one rail as solver electrodes.
+        # Grouping contacts selects their shapes only. All conductance comes
+        # from the original metal and cuts, including any accidental short.
+        electrodes = replace(pins[rail], ports=(*pins[net].ports, *pins[rail].ports))
+        probe = replace(cell, name=f'IO_{rail}', terminals=(electrodes,))
+        measured = supply_resistances(probe)
+        paths['core'] = measured['core']
+        paths[rail] = measured['rail']
+    return paths
 
 
 def single_supply_core_cut(cell, frame):
@@ -135,13 +167,22 @@ def rail_pair(cell, *, broken=False):
                    labels=labels, terminals=())
 
 
-def plate_label(cell):
+def plate_label(cell, name='PAD'):
     frame = Frame()
     plate, = drawn(cell, PAD_METAL, frame)
     spec = frame.inputs.layers[PAD_METAL]
-    anchor = (spec['gds_layer'], spec['purposes']['label'], 'PAD',
+    anchor = (spec['gds_layer'], spec['purposes']['label'], name,
               (plate.x1+plate.x2)//2, (plate.y1+plate.y2)//2)
     return replace(cell, labels=cell.labels+(anchor,))
+
+
+def short_core_to_ground(cell, frame):
+    """Extend the core via array's metal3 landing down to the VSS rail."""
+    rail, = frame.rail_boxes('VSS', cell.width)
+    landing, = (r for r in drawn(cell, RAIL_METAL, frame) if r.x1 > 0)
+    assert landing.y1 > rail[3]
+    bridge = replace(landing, y1=rail[3], y2=landing.y1)
+    return replace(cell, rectangles=(*cell.rectangles, bridge))
 
 
 def diode_fault(cell, *, remove=(), exchange=False):

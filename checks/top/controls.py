@@ -6,7 +6,41 @@ from copy import deepcopy
 from generators.io.frame import Frame, PAD_METAL
 
 
-def check_lvs_fault(kind, report):
+def ota_body_nets(physical):
+    return sorted((d.device_class().name, d.net_for_terminal('B').name)
+                  for d in physical.each_device() if d.device_class().name in ('pfet_core', 'nfet_core'))
+
+
+def check_core_supplies(report):
+    physical = report.netlist().top_circuit()
+    clusters = set()
+    for name in ('VDD', 'VSS', 'CVDD', 'CVSS'):
+        net, = physical.nets_by_name(name)
+        matched = report.xref().other_net_for(report.reference.top_circuit().net_by_name(name))
+        assert matched is not None and matched.cluster_id == net.cluster_id, name
+        clusters.add(net.cluster_id)
+    return dict(supply_conductors=len(clusters), ota_bodies=ota_body_nets(physical),
+                power_terminals=sum(1 for _ in report.reference.top_circuit().net_by_name('CVDD').each_terminal()))
+
+
+def check_core_results(counts, measurements, evidence):
+    assert {'core_drc', 'core_generated_lvs'} <= measurements.keys(), 'Missing core die measurement'
+    assert counts['core_devices'] > 0 and counts['core_drc_violations'] == 0, counts
+    assert 'clean' in evidence, 'Missing core supply comparison'
+    clean = evidence['clean']
+    assert clean['supply_conductors'] == 4 and clean['power_terminals'] > 0, clean
+    assert clean['ota_bodies'] == [('nfet_core', 'CVSS')]*4 + [('pfet_core', 'CVDD')]*2, clean
+    expected = {
+        'core-supply-cut': [0, clean['power_terminals']],
+        'unjoined-core-plates': 2,
+        'core-ring-bridge': [['CVSS', 'VSS']],
+        'exchanged-core-supplies': [('nfet_core', 'CVDD')]*4 + [('pfet_core', 'CVSS')]*2,
+    }
+    for fault, observation in expected.items():
+        assert evidence.get(fault) == observation, f'{fault}: expected {observation}, got {evidence.get(fault)}'
+
+
+def check_lvs_fault(kind, report, pads=()):
     physical = report.netlist().top_circuit()
     reference = report.reference.top_circuit()
     xref = report.xref()
@@ -14,6 +48,20 @@ def check_lvs_fault(kind, report):
         terminals = sorted(sum(1 for _ in net.each_terminal()) for net in physical.nets_by_name('drive'))
         original = sum(1 for _ in reference.net_by_name('drive').each_terminal())
         assert terminals == [1, original-1], f'Open wire did not split drive: {terminals}'
+    elif kind == 'core-supply-cut':
+        # The pads stay joined. All the OTA power terminals move to the isolated landing.
+        return sorted(sum(1 for _ in net.each_terminal()) for net in physical.nets_by_name('CVDD'))
+    elif kind == 'unjoined-core-plates':
+        import klayout.db as db
+        layer = report.layer_by_name(PAD_METAL)
+        plates = [report.probe_net(layer, db.Point(*pad['plate_center_dbu']))
+                  for pad in pads if pad['port'] == 'CVDD']
+        assert len(plates) == 2 and all(net is not None and net.name == 'CVDD' for net in plates)
+        return len({net.cluster_id for net in plates})
+    elif kind == 'core-ring-bridge':
+        return [sorted(net.name.split(',')) for net in physical.each_net() if ',' in net.name]
+    elif kind == 'exchanged-core-supplies':
+        return ota_body_nets(physical)
     elif kind == 'short':
         assert any(set(net.name.split(',')) == {'drive', 'sense'} for net in physical.each_net()), (
             'Short did not merge drive and sense')
@@ -76,10 +124,28 @@ def layout_fault(source, target, kind, record):
             original, = (s for s in shapes.each() if s.is_box() and s.box == wire)
             original.delete()
             shapes.insert(db.Box(wire.left + 20000, wire.bottom, wire.right, wire.top))
-    elif kind == 'open':
-        # Break the long horizontal drive wire while keeping both end vias.
-        metal, coords = next((m, b) for m, b in record['routes']['drive']
-                             if m == 'metal3' and b[2]-b[0] > frame.pitch//2)
+    elif kind == 'core-supply-cut':
+        ota, = (p for p in record['placements'] if p['cell'] == 'OTA5T')
+        (_, x, y), = ota['pins']['VDD']
+        via, = (s for s in drawing('via1').each()
+                if s.is_box() and s.box.contains(db.Point(x, y)))
+        via.delete()
+    elif kind == 'core-ring-bridge':
+        coreg, = (p for p in record['placements'] if p['instance'] == 'coreg')
+        (metal, x, y), = coreg['pins']['VSS']
+        wire, = (db.Box(*b) for m, b in record['routes']['CVSS']
+                 if m == metal and b[0] < x < b[2] and b[2]-b[0] > frame.pitch//2)
+        drawing(metal).insert(db.Box(x, wire.center().y, x + wire.height(), y))
+    elif kind in ('open', 'unjoined-core-plates'):
+        if kind == 'open':
+            metal, coords = next((m, b) for m, b in record['routes']['drive']
+                                 if m == 'metal3' and b[2]-b[0] > frame.pitch//2)
+        else:
+            east, = (p for p in record['placements'] if p['instance'] == 'east')
+            (metal, x, y), = east['pins']['CVDD']
+            coords, = (b for m, b in record['routes']['CVDD'] if m == metal
+                       and b[2]-b[0] > frame.pitch//2 and db.Box(*b).contains(db.Point(x, y)))
+        # Break the horizontal wire while keeping both ends and their labels.
         shapes = drawing(metal)
         box = db.Box(*coords)
         wire, = (s for s in shapes.each() if s.is_box() and s.box == box)
@@ -185,16 +251,17 @@ def invalid_descriptions(description):
     yield 'wrong-pad-net', bad, 'wrong: route to analog.ANA must use pad port sense'
 
 
-def exchanged_inputs(description, names=('drive', 'sense')):
+def exchanged_ota_routes(description, names=('drive', 'sense')):
     changed = deepcopy(description)
     nets = {net['name']: net for net in changed['nets']}
     left, right = (nets[name] for name in names)
-    first, = left['paths']
-    second, = right['paths']
+    first, = (p for p in left['paths'] if p['to'].startswith('ota.'))
+    second, = (p for p in right['paths'] if p['to'].startswith('ota.'))
     # Both final approaches are horizontal from the left of the OTA.
     first['to'], second['to'] = second['to'], first['to']
     first['points'][-1], second['points'][-1] = second['points'][-1], first['points'][-1]
     for net, path in ((left, first), (right, second)):
-        net['pins'][-1] = path['to']
+        index, = (i for i, pin in enumerate(net['pins']) if pin.startswith('ota.'))
+        net['pins'][index] = path['to']
         path['points'][-2][1] = path['points'][-1][1]
     return changed

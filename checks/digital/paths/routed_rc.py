@@ -45,8 +45,11 @@ def read_geometry(text):
     if key != 'DBU' or int(units) <= 0:
         raise ValueError('Invalid OpenDB distance unit')
     routes = {}
+    pin = via = None
     for row in rows:
         tag, *fields = row.split('\t')
+        if tag not in ('BOX', 'VBOX'):
+            pin = via = None
         if tag == 'NET':
             name, kind, wired = fields
             if name in routes:
@@ -59,6 +62,8 @@ def read_geometry(text):
             pin = route.pins[name] = Pin({'INPUT': 'I', 'OUTPUT': 'O',
                                           'INOUT': 'B'}[direction], master)
         elif tag == 'BOX':
+            if pin is None:
+                raise ValueError('Orphan OpenDB BOX row')
             layer, *box = fields
             pin.boxes.append((layer, *map(int, box)))
         elif tag == 'SEG':
@@ -69,6 +74,8 @@ def read_geometry(text):
             via = Via(lower, upper, int(x), int(y))
             route.vias.append(via)
         elif tag == 'VBOX':
+            if via is None:
+                raise ValueError('Orphan OpenDB VBOX row')
             layer, kind, *box = fields
             via.boxes.append((layer, kind, *map(int, box)))
         else:

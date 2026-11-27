@@ -4,5 +4,6 @@ build/
 logs/
 *.pyc
 __pycache__/
+review/
 reviews/
 .venv/

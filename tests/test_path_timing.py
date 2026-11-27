@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from checks.digital.paths.clock_wires import write_routed_models
+from checks.digital.paths.clock_wires import annotation_counts, write_routed_models
 from checks.digital.paths.compare import paired_view_order, select_setup_path
 from checks.digital.paths.combinational import cone_source, logical_slice, requirements
 from checks.digital.paths.hold import render, selected_vectors
@@ -21,7 +21,8 @@ from checks.digital.paths.physical import Liberty, Wire, checked_wire, read_cdl,
 from checks.digital.paths.results import arrival_interval, blocked_control, difference, load_control, partition
 from checks.digital.paths.routed_rc import Model, read_geometry
 from checks.digital.paths.slice import Circuit, audit_network, make_network, prepare
-from checks.digital.paths.spice import LAUNCH, MIN_RAMP_PS, Trace, clock, full_trace, path_edges, wave
+from checks.digital.paths.spice import (LAUNCH, MIN_RAMP_PS, Simulator, Trace, clock,
+                                        full_trace, path_edges, wave)
 from checks.digital.paths.timing import (Arc, canonical_port_loads, check_same_path,
                                          read_lookup, read_path, sensitized_lookup)
 from checks.digital.paths.vector import NoStableSensitization, find_block
@@ -123,7 +124,40 @@ CLOCK_REFERENCE = SPEF.replace(
 ).replace('q O\n*D_NET', 'q O\nclk I\n*D_NET')
 
 
+def annotation_log(*lines):
+    return '\n'.join(('OpenROAD timing report', *lines, 'Clock clk', ''))
+
+
 class ClockWireTests(unittest.TestCase):
+    def test_annotation_counts_accept_both_orders(self):
+        lines = ('Found 7 unannotated drivers.', 'Found 2 partially unannotated drivers.')
+        for report in (lines, lines[::-1]):
+            with self.subTest(first_line=report[0]):
+                counts = annotation_counts(annotation_log(*report))
+                self.assertEqual(counts, {'unannotated': 7, 'partially_unannotated': 2})
+                for count in counts.values():
+                    self.assertIs(type(count), int)
+
+    def test_annotation_counts_reject_duplicate_labels(self):
+        for label, other in (('unannotated', 'partially unannotated'),
+                             ('partially unannotated', 'unannotated')):
+            for last in (7, 0):
+                with self.subTest(label=label, last=last):
+                    log = annotation_log(f'Found 7 {label} drivers.',
+                                         f'Found 0 {other} drivers.',
+                                         f'Found {last} {label} drivers.')
+                    with self.assertRaisesRegex(
+                        ValueError, rf'^Duplicate OpenSTA parasitic annotation count for {label}$'
+                    ):
+                        annotation_counts(log)
+
+    def test_annotation_counts_reject_missing_labels(self):
+        for label in ('unannotated', 'partially unannotated'):
+            with self.subTest(present_label=label):
+                log = annotation_log(f'Found 0 {label} drivers.')
+                with self.assertRaisesRegex(ValueError, '^Missing OpenSTA parasitic annotation counts$'):
+                    annotation_counts(log)
+
     def test_tiny_clock_spef(self):
         route = """DBU\t2000
 NET\tclk\tCLOCK\t1
@@ -264,6 +298,7 @@ def timing_report(detailed):
         '0.000 2.000 clock reconvergence pessimism',
         '-0.025 1.975 library setup time',
         '1.975 data required time',
+        '-0.230 data arrival time',
         '1.745 slack (MET)',
         'SUMMARY min',
     ]
@@ -285,6 +320,53 @@ class TimingReportTests(unittest.TestCase):
             check_same_path(compact, changed)
         with self.assertRaisesRegex(ValueError, 'do not reconcile'):
             read_path(timing_report(True).replace('1.745 slack', '1.747 slack'), detailed=True)
+
+    def test_setup_rejects_disagreeing_arrival_subtotal(self):
+        for detailed in (False, True):
+            with self.subTest(detailed=detailed):
+                report = timing_report(detailed).replace('0.230 data arrival time',
+                                                         '9.230 data arrival time', 1)
+                with self.assertRaisesRegex(ValueError, 'data arrival time does not reconcile'):
+                    read_path(report, detailed=detailed)
+
+    def test_arrival_subtotal_reconciliation_limit(self):
+        for detailed in (False, True):
+            for subtotal, within_limit in (('0.229998', True), ('0.230002', True),
+                                           ('0.229997999', False), ('0.230002001', False)):
+                with self.subTest(detailed=detailed, subtotal=subtotal):
+                    report = timing_report(detailed).replace('0.230 data arrival time',
+                                                             f'{subtotal} data arrival time', 1)
+                    if within_limit:
+                        self.assertEqual(read_path(report, detailed=detailed).arrival_ps, 230.)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'data arrival time does not reconcile'):
+                            read_path(report, detailed=detailed)
+
+    def test_arrival_subtotal_uses_absolute_pin_time(self):
+        report = """Startpoint: l (rising edge-triggered flip-flop clocked by clk)
+Endpoint: c (rising edge-triggered flip-flop clocked by clk)
+Path Group: clk
+Path Type: max
+0.125 0.125 clock clk (rise edge)
+0.000 0.125 ^ clk (in)
+0.020 0.145 ^ l/CLK (DFF_X1)
+0.230 0.375 ^ l/Q (DFF_X1)
+0.000 0.375 ^ c/D (DFF_X1)
+0.375 data arrival time
+2.125 2.125 clock clk (rise edge)
+0.000 2.125 ^ clk (in)
+0.020 2.145 ^ c/CLK (DFF_X1)
+0.000 2.145 clock reconvergence pessimism
+-0.025 2.120 library setup time
+2.120 data required time
+-0.375 data arrival time
+1.745 slack (MET)
+"""
+        path = read_path(report, detailed=False)
+        self.assertEqual((path.origin_ps, path.data[-1].time_ps, path.arrival_ps), (125., 375., 250.))
+        altered = report.replace('0.375 data arrival time', '0.250 data arrival time', 1)
+        with self.assertRaisesRegex(ValueError, 'data arrival time does not reconcile'):
+            read_path(altered, detailed=False)
 
     def test_setup_fallback_uses_the_first_stable_path_and_keeps_the_worst(self):
         worst = read_path(timing_report(True), detailed=True)
@@ -354,6 +436,133 @@ class PhysicalSliceTests(unittest.TestCase):
         self.ports = canonical_port_loads('set_load -pin_load 0.004 [get_ports {q}]',
                                           self.design.ports)
         self.retained = {'g/A'}
+
+    def test_spef_units_accept_both_orders(self):
+        cap_unit, res_unit = '*C_UNIT 1 FF\n', '*R_UNIT 1 KOHM\n'
+        expected = Wire(
+            terminals={'q': 'O', 'l/Q': 'O', 'g/A': 'I', 'o/A': 'I'},
+            masters={'l/Q': 'DFF_X1', 'g/A': 'NAND2_X1', 'o/A': 'INV_X1'},
+            capacitors={'q/1': 1.35},
+            resistors=[('l/Q', 'q/1', 10.), ('g/A', 'q/1', 1.),
+                       ('o/A', 'q/1', 2.), ('q', 'q/1', 3.)],
+        )
+        for first, second in ((cap_unit, res_unit), (res_unit, cap_unit)):
+            with self.subTest(first=first.strip()):
+                spef = read_spef(SPEF.replace(cap_unit + res_unit, first + second))
+                self.assertEqual(spef.wires, {'q': expected})
+                loaded = read_spef(spef.with_load('q', 'l/Q', 4.)).wires['q']
+                self.assertEqual(loaded, replace(expected, capacitors={'q/1': 1.35, 'l/Q': 4.}))
+                self.assertAlmostEqual(sum(loaded.capacitors.values()), 5.35)
+
+    def test_spef_accepts_compact_unit_header(self):
+        declarations = '*C_UNIT 1 FF\n*R_UNIT 1 KOHM\n'
+        for header in ('*T_UNIT 1 NS *C_UNIT 1 PF\n*R_UNIT 1 KOHM\n',
+                       '*R_UNIT\n1 KOHM *C_UNIT 1 PF '):
+            with self.subTest(header=header):
+                source = SPEF.replace(declarations, header).replace('1.35', '0.00135')
+                spef = read_spef(source)
+                self.assertEqual(spef.wires, self.spef.wires)
+                loaded = read_spef(spef.with_load('q', 'l/Q', 4.)).wires['q']
+                self.assertAlmostEqual(sum(loaded.capacitors.values()), 5.35)
+
+    def test_spef_rejects_repeated_units_in_compact_header(self):
+        for key, declaration, conflict in (('*C_UNIT', '1 FF', '1 PF'),
+                                            ('*R_UNIT', '1 KOHM', '1 OHM')):
+            unit = f'{key} {declaration}'
+            repeat = f'{key} {conflict}'
+            for source in (SPEF.replace(unit, f'*T_UNIT 1 NS {repeat}\n{unit}'),
+                           SPEF.replace(unit, f'{unit} {repeat}'),
+                           SPEF.rstrip() + f' {repeat}\n'):
+                with self.subTest(unit=key, source=source):
+                    with self.assertRaisesRegex(ValueError, rf'^Duplicate SPEF {re.escape(key)}$'):
+                        read_spef(source)
+
+    def test_spef_ignores_commented_unit_declarations(self):
+        source = SPEF.replace('*R_UNIT 1 KOHM\n',
+                              '*R_UNIT 1 KOHM\n/* ignored units\n*C_UNIT 1 PF\n*/\n'
+                              '// *R_UNIT 1 OHM\n')
+        with_inline_comments = source.replace(
+            '*DESIGN_FLOW', '*DESIGN "/* // *R_UNIT 1 OHM */" *DESIGN_FLOW',
+        ).replace(
+            '*R_UNIT 1 KOHM', '*R_UNIT /* *R_UNIT 1 OHM */ 1 KOHM',
+        ).replace(
+            '*D_NET *1 1.35', '*D_NET *1 1.35 // *C_UNIT 1 PF',
+        ).replace(
+            '*CAP\n', '*CAP\n// *C_UNIT 1 PF\n',
+        ).replace(
+            '*RES\n', '/*\n*C_UNIT 1 PF\n*/ *RES\n',
+        )
+        for case, text in (('header comments', source), ('inline and net comments', with_inline_comments)):
+            with self.subTest(case=case):
+                spef = read_spef(text)
+                self.assertEqual(spef.wires, self.spef.wires)
+                loaded_text = spef.with_load('q', 'l/Q', 4.)
+                self.assertIn('/* ignored units\n*C_UNIT 1 PF\n*/', loaded_text)
+                loaded = read_spef(loaded_text).wires['q']
+                self.assertEqual(loaded.capacitors, {'q/1': 1.35, 'l/Q': 4.})
+                self.assertAlmostEqual(sum(loaded.capacitors.values()), 5.35)
+
+    def test_spef_adds_load_after_form_feed_in_comment(self):
+        comment = '/* header\fcomment */'
+        source = SPEF.replace('*C_UNIT', f'{comment}\n*C_UNIT')
+        spef = read_spef(source)
+        self.assertEqual(spef.wires, self.spef.wires)
+        loaded_text = spef.with_load('q', 'l/Q', 4.)
+        self.assertAlmostEqual(sum(read_spef(loaded_text).wires['q'].capacitors.values()), 5.35)
+        expected = source.replace('*D_NET *1 1.35', '*D_NET *1 5.35').replace('*RES\n', '2 *2:Q 4\n*RES\n')
+        self.assertEqual(loaded_text, expected)
+
+    def test_spef_adds_load_with_comment_before_net_total(self):
+        comment = '/* net total\n*C_UNIT 1 PF\n*/'
+        source = SPEF.replace('*D_NET *1 1.35', f'*D_NET *1 {comment} 1.35')
+        spef = read_spef(source)
+        self.assertEqual(spef.wires, self.spef.wires)
+        loaded_text = spef.with_load('q', 'l/Q', 4.)
+        loaded = read_spef(loaded_text).wires['q']
+        self.assertEqual(loaded, replace(self.spef.wires['q'], capacitors={'q/1': 1.35, 'l/Q': 4.}))
+        self.assertAlmostEqual(sum(loaded.capacitors.values()), 5.35)
+        self.assertIn(f'*D_NET *1 {comment} 5.35', loaded_text)
+        with self.assertRaisesRegex(ValueError, 'Unexpected SPEF record after net total'):
+            read_spef(source.replace('*/ 1.35', '*/ 1.35 2.7'))
+
+    def test_spef_rejects_unterminated_quote_before_net_total(self):
+        source = SPEF.replace('*D_NET *1 1.35', '*D_NET *1 "1.35')
+        with self.assertRaisesRegex(ValueError, 'Invalid SPEF net total'):
+            read_spef(source)
+
+    def test_spef_rejects_unterminated_block_comment_before_units(self):
+        source = SPEF.replace('*C_UNIT', '/* unterminated\n*C_UNIT')
+        with self.assertRaisesRegex(ValueError, 'Unterminated SPEF block comment'):
+            read_spef(source)
+
+    def test_spef_rejects_surplus_unit_operands(self):
+        for declaration, surplus in (('*C_UNIT 1 FF', '1 PF'), ('*R_UNIT 1 KOHM', '1 OHM')):
+            key = declaration.split()[0]
+            for separator in (' ', '\n'):
+                with self.subTest(unit=key, separator=separator):
+                    source = SPEF.replace(declaration, declaration + separator + surplus)
+                    with self.assertRaisesRegex(ValueError, rf'Invalid SPEF {re.escape(key)} declaration'):
+                        read_spef(source)
+
+    def test_spef_rejects_repeated_units(self):
+        for key, original, conflicting in (('*C_UNIT', '1 FF', '1 PF'),
+                                           ('*R_UNIT', '1 KOHM', '1 OHM')):
+            declaration = f'{key} {original}\n'
+            conflict = f'{key} {conflicting}\n'
+            for case, source in (
+                ('identical before nets', SPEF.replace(declaration, declaration + declaration)),
+                ('conflicting before nets', SPEF.replace(declaration, declaration + conflict)),
+                ('conflicting after nets', SPEF + conflict),
+            ):
+                with self.subTest(unit=key, case=case):
+                    with self.assertRaisesRegex(ValueError, rf'^Duplicate SPEF {re.escape(key)}$'):
+                        read_spef(source)
+
+    def test_spef_requires_both_units_before_first_net(self):
+        for declaration in ('*C_UNIT 1 FF\n', '*R_UNIT 1 KOHM\n'):
+            with self.subTest(unit=declaration.strip()):
+                with self.assertRaisesRegex(ValueError, 'Missing SPEF units'):
+                    read_spef(SPEF.replace(declaration, '') + declaration)
 
     def test_cdl_spef_cross_check(self):
         wire = checked_wire('q', 'l/Q', self.nets['q'], self.spef)
@@ -478,6 +687,49 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(broken['edges_50_percent'], {output: 1, 'c/D': 1})
 
 
+class IsolatedMeasurementTests(unittest.TestCase):
+    edge_log = ('  delay = 2e-11 targ= 1.02e-09 trig= 1.00e-09\n'
+                'slew = 1e-11 targ= 1.025e-09 trig= 1.015e-09\n'
+                'before = 0 at= 9e-10\n'
+                'settled = 1 at= 4e-09\n'
+                'late = 1 at= 4.9e-09\n')
+
+    def measure(self, log, *, required):
+        with TemporaryDirectory() as directory:
+            sim = Simulator(Path(directory)/'spice', 'model.lib', CDL, None)
+            with patch.object(sim, 'run', return_value=log):
+                return sim.measure('isolated-rise', Circuit(), 'in', True, 'out', True,
+                                   sequential=False, required=required)
+
+    def test_annotated_measurements_are_returned_in_picoseconds(self):
+        log = ('Circuit: isolated rising edge\n\n'
+               'No. of Data Rows : 50008\n\n'
+               '  Measurements for Transient Analysis\n\n'
+               + self.edge_log + '\nTotal analysis time (seconds) = 0.01\n')
+        self.assertEqual(self.measure(log, required=True), {'delay': 20., 'slew': 10.})
+
+    def test_optional_trial_without_a_measured_edge_returns_none(self):
+        log = ('Error: measure delay trig(TARG) : out of interval\n'
+               'Error: measure slew trig(TRIG) : out of interval\n'
+               'before = 0 at= 9e-10\n'
+               'settled = 0 at= 4e-09\n'
+               'late = 0 at= 4.9e-09\n')
+        self.assertIsNone(self.measure(log, required=False))
+
+    def test_duplicate_measurements_are_rejected(self):
+        cases = (('delay', '2e-11', True), ('slew', '-1e-11', True),
+                 ('before', '1', True), ('settled', '0', True),
+                 ('settled', '0', False), ('late', '0', True))
+        for name, value, prepend in cases:
+            duplicate = f'{name} = {value}\n'
+            log = duplicate + self.edge_log if prepend else self.edge_log + duplicate
+            for required in (True, False):
+                with self.subTest(name=name, prepend=prepend, required=required):
+                    with self.assertRaisesRegex(ValueError,
+                                                rf'Duplicate SPICE measurement {name} in isolated-rise'):
+                        self.measure(log, required=required)
+
+
 class MeasurementTests(unittest.TestCase):
     def capture_clock_args(self, path, *, shared, phase):
         design = read_cdl(ROUTED, 'tiny', CDL)
@@ -596,8 +848,8 @@ class MeasurementTests(unittest.TestCase):
 
 
 class HoldTimingTests(unittest.TestCase):
-    def reports(self, port):
-        text = timing_report(True).split('SUMMARY min')[0]
+    def reports(self, port, *, detailed=True):
+        text = timing_report(detailed).split('SUMMARY min')[0]
         start = text.index('Startpoint: l ')
         text = text[start:].replace('Path Type: max', 'Path Type: min')
         text = (text.replace('2.000', '0.000')
@@ -609,8 +861,9 @@ class HoldTimingTests(unittest.TestCase):
             start, rest = text.split('0.000 0.000 clock clk (rise edge)\n', 1)
             head, tail = rest.split('l/Q (DFF_X1)\n', 1)
             self.assertIn('l/CLK', head)
+            columns = '2 .002 .010 ' if detailed else ''
             text = (start + '0.000 0.000 clock clk (rise edge)\n'
-                    '2 .002 .010 .100 .100 ^ q (in)\n' + tail)
+                    f'{columns}.100 .100 ^ q (in)\n' + tail)
         return text
 
     def test_min_hold_path_and_port(self):
@@ -628,6 +881,32 @@ class HoldTimingTests(unittest.TestCase):
         register = read_path(text, detailed=True, mode='min', registers=True)
         self.assertEqual(register.data[0].pin, 'l/Q')
         self.assertEqual(register.slack_ps, 255.)
+
+    def test_hold_rejects_disagreeing_arrival_subtotal(self):
+        for detailed in (False, True):
+            for port in (False, True):
+                with self.subTest(detailed=detailed, port=port):
+                    report = self.reports(port, detailed=detailed)
+                    self.assertEqual(read_path(report, detailed=detailed, mode='min').arrival_ps, 230.)
+                    altered = report.replace('0.230 data arrival time', '9.230 data arrival time', 1)
+                    with self.assertRaisesRegex(ValueError, 'data arrival time does not reconcile'):
+                        read_path(altered, detailed=detailed, mode='min')
+
+    def test_paths_require_one_finite_arrival_subtotal(self):
+        subtotals = ('', 'data arrival time\n', '1e309 data arrival time\n',
+                     '0.230 data arrival time\n0.230 data arrival time\n',
+                     '0.230 data arrival time\ndata arrival time\n',
+                     '0.230 data arrival time\nNaN data arrival time\n')
+        for detailed in (False, True):
+            reports = (('max', 'register', timing_report(detailed)),
+                       ('min', 'register', self.reports(False, detailed=detailed)),
+                       ('min', 'port', self.reports(True, detailed=detailed)))
+            for mode, start, report in reports:
+                for subtotal in subtotals:
+                    with self.subTest(detailed=detailed, mode=mode, start=start, subtotal=subtotal):
+                        altered = report.replace('\n0.230 data arrival time\n', '\n'+subtotal, 1)
+                        with self.assertRaisesRegex(ValueError, 'Expected one finite data arrival time'):
+                            read_path(altered, detailed=detailed, mode=mode)
 
     def test_hold_check_uses_the_minimum_constraint_table(self):
         text = LIBERTY.replace('pin (D) { direction : input; capacitance : 0.001; }', '''

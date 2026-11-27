@@ -30,7 +30,7 @@ def check_pad_ports(top, cdl, record, description):
         expected = pad.get('port', SPECS[pad['cell']][2])
         actual = [text.string for text in labels if text.trans.disp == point]
         assert actual == [expected], f"{pad['instance']}: expected plate label {expected}, got {actual}"
-        assert expected in top_ports, f"{pad['instance']}: missing CDL top port {expected}"
+        assert top_ports.count(expected) == 1, f"{pad['instance']}: expected one CDL top port {expected}"
         pads.append(dict(port=expected, cell=pad['cell'], side=pad['side'], slot=pad['slot'],
                          plate_center_dbu=[point.x, point.y]))
     assert record['pads'] == pads, 'Pad list differs from the described slots and plate centres'

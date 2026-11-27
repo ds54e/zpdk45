@@ -43,11 +43,32 @@ class DividerResetTests(unittest.TestCase):
         self.assertTrue(reset_timing_met(good, {'ff'}))
         self.assertFalse(reset_timing_met(good, {'ff', 'other_ff'}))
         self.assertFalse(reset_timing_met({}, {'ff'}))
-        bad = reset_paths(recovery + removal.replace('0.005 slack (MET)', '-0.005 slack (VIOLATED)'))
-        self.assertFalse(reset_timing_met(bad, {'ff'}))
         missing = ''.join(f'RESET_{kind}_BEGIN\nNo paths found.\nRESET_{kind}_END\n'
                           for kind in ('recovery', 'removal'))
         self.assertFalse(reset_timing_met(reset_paths(missing), {'ff'}))
+
+    def test_nonnegative_violated_reset_slack_is_rejected(self):
+        report = section('recovery', 'max', '2.0') + section('removal', 'min', '0.005')
+        for check, original in (('recovery', '2.0'), ('removal', '0.005')):
+            for slack, reason in (('0.005000000', 'contradictory positive slack'),
+                                  ('0.000000000', 'insufficient precision to record the violation'),
+                                  ('-0.000000000', 'insufficient precision to record the violation')):
+                message = rf'Reset {check} endpoint ff reports VIOLATED .*{reason}'
+                with self.subTest(check=check, slack=slack), self.assertRaisesRegex(ValueError, message):
+                    changed = report.replace(f'{original} slack (MET)', f'{slack} slack (VIOLATED)')
+                    reset_paths(changed)
+
+    def test_zero_met_and_negative_violated_slack_reach_timing_verdict(self):
+        report = section('recovery', 'max', '2.0') + section('removal', 'min', '0.005')
+        for check, original in (('recovery', '2.0'), ('removal', '0.005')):
+            for slack, verdict, met in (('0.000000000', 'MET', True),
+                                        ('-0.000000000', 'MET', True),
+                                        ('-0.005000000', 'VIOLATED', False)):
+                with self.subTest(check=check, slack=slack, verdict=verdict):
+                    changed = report.replace(f'{original} slack (MET)', f'{slack} slack ({verdict})')
+                    paths = reset_paths(changed)
+                    self.assertEqual(paths[check], {'ff': float(slack)})
+                    self.assertEqual(reset_timing_met(paths, {'ff'}), met)
 
     def test_malformed_reset_reports_are_rejected(self):
         recovery = section('recovery', 'max', '2.0')

@@ -3,6 +3,7 @@
 """Exact cell diffusion integration, allocation, and deliberate wrong geometry."""
 from dataclasses import replace
 from fractions import Fraction
+from functools import cache
 import hashlib
 import itertools
 import json
@@ -10,9 +11,11 @@ from pathlib import Path
 import random
 import re
 import unittest
+from unittest.mock import patch
 
 from checks.cells.junction_geometry import compare, measure, GeometryError
 from checks.cells.junction import agrees, without_terms
+from generators.digital.stdcells import generate as cell_generator
 from generators.digital.stdcells.generate import ALL_NAMES, build, cdl
 from generators.digital.stdcells.junction import decimal, divide
 from generators.digital.stdcells.gds import encode
@@ -41,9 +44,10 @@ class CellJunctionTests(unittest.TestCase):
         for name in ALL_NAMES:
             with self.subTest(cell=name):
                 cell = build(name)
-                compare(cell,cdl(cell))
-                self.assertEqual(cdl(cell),cdl(build(name)))
-                self.assertEqual(hashlib.sha256(cdl(cell).encode()).hexdigest(),frozen[name]['cdl'])
+                netlist = cdl(cell)
+                compare(cell,netlist)
+                self.assertEqual(netlist,cdl(build(name)))
+                self.assertEqual(hashlib.sha256(netlist.encode()).hexdigest(),frozen[name]['cdl'])
                 self.assertEqual(hashlib.sha256(encode(cell)).hexdigest(),frozen[name]['gds'])
                 # The LEF oracle checks each antenna statement independently
                 # from the transistor list and drawn diffusion. This hash
@@ -57,6 +61,8 @@ class CellJunctionTests(unittest.TestCase):
         samples = points(itertools.product((115,250),repeat=2),
                          [(w,200) for w in axis]+[(200,w) for w in axis],
                          [(rng.choice(axis),rng.choice(axis)) for _ in range(32)])
+        self.enterContext(patch.object(cell_generator, 'load', cache(cell_generator.load)))
+        self.enterContext(patch.object(cell_generator, 'rail_width', cache(cell_generator.rail_width)))
         for name in ALL_NAMES:
             for wn,wp in samples:
                 with self.subTest(cell=name,wn=wn,wp=wp):

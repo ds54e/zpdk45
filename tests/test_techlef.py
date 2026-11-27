@@ -41,6 +41,92 @@ class TechLEFTest(unittest.TestCase):
         self.assertEqual(result['width_forced_landings'],
                          ['via1/metal2', 'via3/metal4', 'via6/metal7', 'via8/metal9'])
 
+    def test_library_terminator(self):
+        text = self.gen.generate()
+        self.assertEqual(check_lef(text + '\n# END LIBRARY\n  \n'), check_lef(text))
+
+        early = text.replace('LAYER poly\n', 'END LIBRARY\nLAYER poly\n', 1)
+        repeated = text + 'END LIBRARY\n'
+        missing = text.removesuffix('END LIBRARY\n')
+        for changed, diagnostic in ((early, 'early END LIBRARY'),
+                                    (repeated, 'repeated END LIBRARY'),
+                                    (missing, 'missing END LIBRARY')):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertNotEqual(changed, text)
+                with self.assertRaisesRegex(AssertionError, f'^{diagnostic}$'):
+                    check_lef(changed)
+
+    def test_database_units_block(self):
+        text = self.gen.generate()
+        declaration = '  DATABASE MICRONS 2000 ;\n'
+        block = 'UNITS\n' + declaration + 'END UNITS\n'
+        commented = text.replace(block, 'UNITS\n  # Database scale\n\n' + declaration + 'END UNITS\n', 1)
+        self.assertNotEqual(commented, text)
+        self.assertEqual(check_lef(commented), check_lef(text))
+
+        cases = (
+            ('conflicting declarations', text.replace(declaration, '  DATABASE MICRONS 100 ;\n' + declaration, 1),
+             'duplicate DATABASE MICRONS declaration'),
+            ('declaration without block', text.replace(block, declaration, 1),
+             'DATABASE MICRONS declaration outside UNITS block'),
+            ('declaration after block', text.replace(block, block + declaration, 1),
+             'DATABASE MICRONS declaration outside UNITS block'),
+            ('repeated block', text.replace(block, block * 2, 1), 'repeated UNITS block'),
+            ('missing declaration', text.replace(declaration, '', 1), 'missing DATABASE MICRONS declaration'),
+            ('missing terminator', text.replace('END UNITS\n', '', 1), 'unexpected statement in UNITS block'),
+            ('late block', text.replace(block, '', 1).replace('END poly\n', 'END poly\n' + block, 1),
+             'missing UNITS block before LAYER or VIA'),
+            ('missing semicolon', text.replace(declaration, '  DATABASE MICRONS 2000\n', 1),
+             'invalid DATABASE MICRONS declaration'),
+            ('invalid scale', text.replace(declaration, '  DATABASE MICRONS NaN ;\n', 1),
+             'invalid DATABASE MICRONS value'),
+            ('wrong scale', text.replace(declaration, '  DATABASE MICRONS 100 ;\n', 1), 'database_unit_nm'),
+        )
+        for case, changed, diagnostic in cases:
+            with self.subTest(case=case):
+                self.assertNotEqual(changed, text)
+                with self.assertRaisesRegex(AssertionError, diagnostic):
+                    check_lef(changed)
+
+    def test_spacing_table_structure(self):
+        text = self.gen.generate()
+        layer_start = text.index('LAYER metal1\n')
+        end = text.index('END metal1\n', layer_start)
+        start = text.index('  SPACINGTABLE\n', layer_start, end)
+        heading, axis, first, *middle, last = text[start:end].splitlines(keepends=True)
+        intermediate = ''.join(middle)
+        remaining = intermediate + last
+
+        expected = check_lef(text)
+        commented = heading + axis + first.rstrip() + ' # comment with ;\n\n' + remaining
+        self.assertEqual(check_lef(text[:start] + commented + text[end:]), expected)
+
+        width_start = text.index('  WIDTH ', layer_start, start)
+        width_end = text.index('\n', width_start, start) + 1
+        width = text[width_start:width_end]
+        moved_width = text[:width_start] + text[width_end:end] + width + text[end:]
+        self.assertEqual(check_lef(moved_width), expected)
+
+        cases = (
+            (axis + first + intermediate + last.removesuffix(' ;\n') + '\n',
+             'missing semicolon at end of last WIDTH row'),
+            (axis + first.rstrip() + ' ;\n' + remaining, 'semicolon before last WIDTH row'),
+            (axis + first + remaining + last, 'semicolon before last WIDTH row'),
+            ('    PARALLELRUNLENGTH 9\n' + axis + first + remaining,
+             'duplicate PARALLELRUNLENGTH axis'),
+            (first + axis + remaining, 'WIDTH row before PARALLELRUNLENGTH axis'),
+            (axis + first + intermediate + last.rstrip() + ';\n',
+             'misplaced or repeated semicolon in WIDTH row'),
+            (axis + first.replace('WIDTH ', 'WIDTH ;', 1) + remaining,
+             'misplaced or repeated semicolon in WIDTH row'),
+        )
+        for body, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                changed = text[:start] + heading + body + text[end:]
+                self.assertNotEqual(changed, text)
+                with self.assertRaisesRegex(AssertionError, f'^metal1 SPACINGTABLE: {diagnostic}$'):
+                    check_lef(changed)
+
     def test_counts_follow_parsed_layers_and_stack(self):
         text = self.gen.generate()
         got = parse_lef(text)

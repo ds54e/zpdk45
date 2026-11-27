@@ -4,6 +4,7 @@
 
 import json
 import copy
+import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -11,12 +12,70 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = ("id", "status", "decision", "license", "attribution", "provides")
 TOOL_KINDS = ("TOOL_DISTRIBUTION", "DISTRIBUTION_PACKAGE")
+LIBRELANE = "librelane-3.0.17"
+WHEEL_IDENTITY = ("filename", "url", "bytes", "sha256")
+# SHA-256 of the compact JSON array of sorted WHEEL_IDENTITY tuples from the
+# PyPI file capture, cross-checked against the downloaded wheels and manifest.
+LIBRELANE_WHEEL_IDENTITIES = "c05aeeb8826b08f495c8fd022f0d6e3042cdb9e927cb427c2b1e8e2d2a74e013"
+
+
+def validate_librelane_wheels(check, record, records):
+    check.assertEqual(record.get("kind"), "TOOL_DISTRIBUTION")
+    check.assertEqual(record["status"], "ADMITTED")
+    packages = record.get("packages")
+    check.assertIsInstance(packages, list)
+    check.assertEqual(len(packages), 29)
+    identities = []
+    by_name = {}
+    for package in packages:
+        for field in ("name", "version", "filename", "url", "sha256", "license", "attribution"):
+            value = package.get(field)
+            check.assertIsInstance(value, str, field)
+            check.assertTrue(value.strip(), field)
+        name, version = package["name"], package["version"]
+        normalized = re.sub(r"[-_.]+", "_", name).lower()
+        check.assertNotIn(normalized, by_name)
+        by_name[normalized] = package
+        stem = f"{normalized}-{version}"
+        filename = package["filename"]
+        check.assertTrue(filename.startswith(stem + "-") and filename.endswith(".whl"), filename)
+        check.assertTrue(package["url"].startswith("https://files.pythonhosted.org/packages/"), filename)
+        check.assertTrue(package["url"].endswith("/" + filename), filename)
+        check.assertIs(type(package.get("bytes")), int, filename)
+        check.assertGreater(package["bytes"], 0, filename)
+        check.assertRegex(package["sha256"], r"^[0-9a-f]{64}$", filename)
+        evidence = package.get("wheel_license_evidence")
+        check.assertIsInstance(evidence, dict, filename)
+        check.assertEqual(evidence.get("metadata_path"), stem + ".dist-info/METADATA")
+        check.assertIn(evidence.get("field"), ("License-Expression", "License", "Classifier", "Description"))
+        declaration = evidence.get("declaration")
+        check.assertIsInstance(declaration, str, filename)
+        check.assertTrue(declaration.strip(), filename)
+        if evidence["field"] == "License-Expression":
+            check.assertEqual(package["license"], declaration, filename)
+        identities.append(tuple(package[field] for field in WHEEL_IDENTITY))
+    payload = json.dumps(sorted(identities), separators=(",", ":")).encode()
+    check.assertEqual(hashlib.sha256(payload).hexdigest(), LIBRELANE_WHEEL_IDENTITIES,
+                      "wheel file identities differ from the verified PyPI capture")
+
+    primary, klayout = by_name["librelane"], by_name["klayout"]
+    check.assertEqual(primary["version"], "3.0.17")
+    check.assertEqual(klayout["version"], "0.30.7")
+    check.assertEqual(record.get("klayout_record"), "sources/klayout-0.30.7.json")
+    for field in (*WHEEL_IDENTITY, "license"):
+        check.assertEqual(record.get(field), primary[field], field)
+        check.assertEqual(records["klayout-0.30.7"][field], klayout[field], field)
 
 
 def validate_record(check, path, record, records):
     """One admission schema; distribution packages inherit a base-image identity."""
     for key in REQUIRED:
         check.assertTrue(record.get(key), f"{path.name}: {key}")
+    provides = record["provides"]
+    check.assertIsInstance(provides, list, f"{path.name}: provides must be a list")
+    for index, description in enumerate(provides):
+        check.assertTrue(isinstance(description, str) and description.strip(),
+                         f"{path.name}: provides[{index}] must be a nonblank string")
     check.assertEqual(record["id"], path.stem)
     check.assertIn(record["status"], ("ADMITTED", "PROPOSED", "REJECTED", "RECORDED"))
     date = "recorded" if record["status"] == "RECORDED" else "admitted"
@@ -59,6 +118,8 @@ def validate_record(check, path, record, records):
         check.assertRegex(record["sha256"], r"^[0-9a-f]{64}$")
     if "commit" in record:
         check.assertRegex(record["commit"], r"^[0-9a-f]{40}$")
+    if path.stem == LIBRELANE:
+        validate_librelane_wheels(check, record, records)
 
 # The admission records supply these pins for the measurements and PDF identity.
 HART = {
@@ -245,7 +306,41 @@ class SourcesTest(unittest.TestCase):
             record = json.loads(path.read_text())
             if record['status'] == 'ADMITTED':
                 with self.subTest(source=path.stem):
-                    self.assert_admitted_source_decision(decisions, record)
+                    if path.stem == LIBRELANE:
+                        # The trial admission is published beside its wheel credits.
+                        self.assert_librelane_trial_admission((ROOT/'NOTICE').read_text(), record)
+                    else:
+                        self.assert_admitted_source_decision(decisions, record)
+
+    def assert_librelane_trial_admission(self, notice, record):
+        separator = '-' * 79
+        heading = f'LibreLane 3.0.17 (sources/{LIBRELANE}.json)\n{separator}\n'
+        self.assertEqual(notice.count(heading), 1)
+        section = notice.split(heading, 1)[1].split('\n' + separator + '\n', 1)[0]
+        decision = (f"Admitted on {record['admitted']} for the counter example's "
+                    "interface trial in a separate Python environment.")
+        self.assertIn(decision, ' '.join(section.split()))
+
+    def test_librelane_trial_admission_rejects_wrong_date(self):
+        record = json.loads((ROOT/'sources'/f'{LIBRELANE}.json').read_text())
+        notice = (ROOT/'NOTICE').read_text()
+        with self.assertRaises(AssertionError):
+            self.assert_librelane_trial_admission(notice.replace(record['admitted'], '2026-11-23'), record)
+
+    def test_librelane_wheel_identity_negative_controls(self):
+        paths = [ROOT/'sources'/f'{source}.json' for source in (LIBRELANE, 'klayout-0.30.7')]
+        records = {path.stem: json.loads(path.read_text()) for path in paths}
+        record = records[LIBRELANE]
+        for field, replacement in (("sha256", "0" * 64), ("bytes", 1)):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(record)
+                changed["packages"][0][field] = replacement
+                with self.assertRaisesRegex(AssertionError, "wheel file identities differ"):
+                    validate_record(self, paths[0], changed, records)
+        changed = copy.deepcopy(record)
+        del changed["packages"][0]["wheel_license_evidence"]
+        with self.assertRaises(AssertionError):
+            validate_record(self, paths[0], changed, records)
 
     def test_source_decision_check_detects_missing_duplicate_and_misdated_entries(self):
         record = {'id': 'example', 'admitted': '2026-10-30'}
@@ -318,6 +413,29 @@ class SourcesTest(unittest.TestCase):
         for path in paths:
             with self.subTest(record=path.stem):
                 validate_record(self, path, records[path.stem], records)
+
+    def test_provides_requires_a_nonempty_list_of_nonblank_strings(self):
+        path = ROOT / "sources/open-pdks-packaging.json"
+        record = json.loads(path.read_text())
+        validate_record(self, path, record, {})
+
+        descriptions = record["provides"]
+        padded = f" \t{descriptions[0]}\n "
+        changed = dict(record, provides=[padded, *descriptions[1:]])
+        validate_record(self, path, changed, {})
+        self.assertEqual(changed["provides"], [padded, *descriptions[1:]])
+
+        for replacement, field in (
+            ([], "provides"),
+            (descriptions[0], "provides"),
+            (["   "], "provides[0]"),
+            ([False], "provides[0]"),
+            ([*descriptions, ""], f"provides[{len(descriptions)}]"),
+        ):
+            with self.subTest(provides=replacement):
+                changed = dict(record, provides=replacement)
+                with self.assertRaisesRegex(AssertionError, re.escape(f"{path.name}: {field}")):
+                    validate_record(self, path, changed, {})
 
     def test_missing_required_field_is_detected_for_every_record(self):
         records = {path.stem: json.loads(path.read_text())

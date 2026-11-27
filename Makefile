@@ -23,7 +23,7 @@ tools-check:
 	python3 env/check_tools.py --prefix "$(TOOLS_PREFIX)" --lock "$(TOOLS_LOCK)"
 
 check-fast: python-check
-	"$(PYTHON)" tests/run_tests.py --mode fast
+	TOOLS_PREFIX="$(TOOLS_PREFIX)" "$(PYTHON)" tests/run_tests.py --mode fast
 
 check-in-container:
 	python3 env/check_in_container.py
@@ -34,7 +34,7 @@ python-check:
 
 .PHONY: pdk check check-full-tests
 check-full-tests: python-check
-	"$(PYTHON)" tests/run_tests.py --mode full
+	TOOLS_PREFIX="$(TOOLS_PREFIX)" "$(PYTHON)" tests/run_tests.py --mode full
 pdk: python-check
 	"$(PYTHON)" -m generators.klayout.pdk --out build/pdk
 
@@ -44,3 +44,7 @@ check: pdk
 .PHONY: liberty
 liberty: python-check
 	TOOLS_PREFIX="$(TOOLS_PREFIX)" "$(PYTHON)" -m generators.digital.liberty.characterize --publish-shipped
+
+.PHONY: kit-version
+kit-version: python-check
+	"$(PYTHON)" -m generators.klayout.set_version "$(VERSION)"

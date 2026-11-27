@@ -19,7 +19,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "env"))
 import check_in_container as runner
-from image import LOCK_LABEL
+from image import LOCK_LABELS
 
 
 PODMAN = r'''
@@ -36,10 +36,11 @@ if args[:2] == ['image', 'inspect']:
         time.sleep(1)
     if mode == 'missing':
         sys.exit(125)
-    digest = os.environ['FAKE_DIGEST']
-    labels = {} if mode == 'unlabelled' else {os.environ['FAKE_LABEL']: digest}
+    labels = {} if mode == 'unlabelled' else json.loads(os.environ['FAKE_LABELS'])
     if mode == 'different':
-        labels[os.environ['FAKE_LABEL']] = '0' * 64
+        labels['org.zpdk45.tools-lock-sha256'] = '0' * 64
+    if mode == 'old-tool-image':
+        del labels['org.zpdk45.librelane-lock-sha256']
     config = None if mode == 'null-config' else {'Labels': labels}
     print(json.dumps([{'Id': 'sha256:test-image', 'Config': config}]))
 elif args[0] == 'run':
@@ -149,7 +150,8 @@ class ContainerCheckTests(unittest.TestCase):
         (self.project / "env").mkdir(parents=True)
         (self.project / "docs").mkdir()
         (self.project / "build").mkdir()
-        for name in ("check_in_container.py", "image.py", "lock.py", "tools.lock.json"):
+        for name in ("check_in_container.py", "image.py", "lock.py", "tools.lock.json",
+                     "librelane.lock.json"):
             shutil.copyfile(ROOT / "env" / name, self.project / "env" / name)
         shutil.copyfile(ROOT / "Makefile", self.project / "Makefile")
         for name in ("tracked.txt", "a file with spaces.txt", "docs/status.md", "docs/limits.md"):
@@ -165,11 +167,15 @@ class ContainerCheckTests(unittest.TestCase):
         binary.mkdir()
         executable(binary / "podman", PODMAN)
         executable(binary / "make", MAKE)
+        self.lock_digests = {
+            name: hashlib.sha256((self.project / name).read_bytes()).hexdigest()
+            for name in LOCK_LABELS
+        }
         self.environment = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
                                 FAKE_BASE=str(self.base), FAKE_WORKDIR=runner.WORKDIR,
-                                FAKE_LABEL=LOCK_LABEL, TOOLS_PREFIX="/opt/zpdk45/image-tools",
-                                FAKE_DIGEST=hashlib.sha256(
-                                    (self.project / "env/tools.lock.json").read_bytes()).hexdigest())
+                                TOOLS_PREFIX="/opt/zpdk45/image-tools",
+                                FAKE_LABELS=json.dumps({label: self.lock_digests[name]
+                                                        for name, label in LOCK_LABELS.items()}))
         self.environment.pop("ZPDK45_PODMAN_ARGS", None)
 
     def invoke(self, **environment):
@@ -182,6 +188,12 @@ class ContainerCheckTests(unittest.TestCase):
 
     def assert_outcome(self, expected):
         self.assertEqual((self.project / "build/container/outcome").read_text(), expected + "\n")
+
+    def assert_copied_results(self):
+        output = self.project / "build/container"
+        self.assertEqual((output / "checks/results.json").read_text(), "project check results\n")
+        self.assertEqual((output / "status.md").read_text(), "regenerated status\n")
+        self.assertEqual((output / "limits.md").read_text(), "regenerated limits\n")
 
     def test_pass_arguments_archive_and_results(self):
         result = self.invoke(ZPDK45_PODMAN_ARGS='--cgroup-parent "shared group" --memory=2g')
@@ -206,6 +218,7 @@ class ContainerCheckTests(unittest.TestCase):
         with tarfile.open(self.base / "sent.tar") as archive:
             names = archive.getnames()
             self.assertIn("env/tools.lock.json", names)
+            self.assertIn("env/librelane.lock.json", names)
             self.assertIn("a file with spaces.txt", names)
             self.assertNotIn("untracked.txt", names)
             self.assertFalse(any(name.startswith(("build/", ".git/")) for name in names))
@@ -215,10 +228,7 @@ class ContainerCheckTests(unittest.TestCase):
         for stage in stages:
             self.assertEqual(stage["prefix"], "/opt/zpdk45/image-tools")
             self.assertEqual(stage["home"], stage["cwd"])
-        output = self.project / "build/container"
-        self.assertEqual((output / "checks/results.json").read_text(), "project check results\n")
-        self.assertEqual((output / "status.md").read_text(), "regenerated status\n")
-        self.assertEqual((output / "limits.md").read_text(), "regenerated limits\n")
+        self.assert_copied_results()
         self.assertEqual((self.project / "docs/status.md").read_text(), "project fixture\n")
         self.assert_outcome("pass")
 
@@ -226,7 +236,7 @@ class ContainerCheckTests(unittest.TestCase):
         result = self.invoke(FAKE_CHECK_STATUS="7")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assert_outcome("fail")
-        self.assertTrue((self.project / "build/container/checks/results.json").is_file())
+        self.assert_copied_results()
         self.assertEqual(self.calls()[-1][0], "rm")
 
     @unittest.skipUnless(shutil.which('python3.9'), 'python3.9 is not available on PATH')
@@ -245,6 +255,7 @@ class ContainerCheckTests(unittest.TestCase):
         result = self.invoke(FAKE_CHECK_STATUS="125")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assert_outcome("fail")
+        self.assert_copied_results()
 
     def test_pdk_failure_prevents_checks_and_propagates(self):
         result = self.invoke(FAKE_PDK_STATUS="9")
@@ -272,12 +283,36 @@ class ContainerCheckTests(unittest.TestCase):
                 self.assertIn("make image", result.stderr)
                 self.assertTrue(all(call[:2] == ["image", "inspect"] for call in self.calls()))
 
-    def test_label_is_compared_to_archived_working_lock(self):
-        with (self.project / "env/tools.lock.json").open("a") as stream:
-            stream.write("\n")
+    def test_image_with_only_the_tool_lock_label_is_refused(self):
+        result = self.invoke(FAKE_IMAGE="old-tool-image")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("missing or differs for env/librelane.lock.json", result.stderr)
+        self.assertIn("make image", result.stderr)
+        self.assert_outcome("could-not-run")
+        self.assertEqual([call[:2] for call in self.calls()], [["image", "inspect"]])
+
+    def test_labels_are_compared_to_archived_working_locks(self):
+        for name in ("env/tools.lock.json", "env/librelane.lock.json"):
+            with self.subTest(name=name):
+                path = self.project / name
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                try:
+                    result = self.invoke()
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn("differs for " + name, result.stderr)
+                    self.assert_outcome("could-not-run")
+                finally:
+                    path.write_bytes(original)
+        self.assertEqual([call[:2] for call in self.calls()], [["image", "inspect"]] * 2)
+
+    def test_missing_librelane_lock_is_refused_before_inspection(self):
+        (self.project / "env/librelane.lock.json").unlink()
         result = self.invoke()
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("differs", result.stderr)
+        self.assertIn("tracked regular lock files required: env/librelane.lock.json", result.stderr)
+        self.assert_outcome("could-not-run")
+        self.assertFalse((self.base / "calls.jsonl").exists())
 
     def test_copy_failure_cannot_pass(self):
         result = self.invoke(FAKE_COPY_FAIL="1")
@@ -325,8 +360,7 @@ class ContainerCheckTests(unittest.TestCase):
     def test_deleted_tracked_files_are_absent_from_archive(self):
         (self.project / "docs/limits.md").unlink()
         stream = io.BytesIO()
-        digest = runner.snapshot(self.project, stream)
-        self.assertEqual(digest, self.environment["FAKE_DIGEST"])
+        self.assertEqual(runner.snapshot(self.project, stream), self.lock_digests)
         with tarfile.open(fileobj=stream) as archive:
             self.assertNotIn("docs/limits.md", archive.getnames())
 
@@ -404,6 +438,7 @@ class ContainerCheckTests(unittest.TestCase):
         self.assertTrue(runner.COMMAND.startswith("set -eu\n"))
         result = self.invoke(FAKE_TRUNCATE_ARCHIVE="1")
         self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("could not start or finish the check command", result.stderr)
         self.assertFalse((self.base / "make-calls.jsonl").exists())
         self.assert_outcome("could-not-run")
         self.assertEqual(self.calls()[-1][0], "rm")
@@ -424,7 +459,7 @@ class ContainerCheckTests(unittest.TestCase):
         output.mkdir()
         for status in (-9, 256):
             with self.subTest(status=status):
-                (output / ".container-check-status").write_text(str(status))
+                (output / ".container-check-status").write_text(f"{status}\n")
 
                 def process(args, **kwargs):
                     if args[1] == "run":
@@ -432,16 +467,44 @@ class ContainerCheckTests(unittest.TestCase):
                     return subprocess.CompletedProcess(args, 0,
                                                        '[{"Image": "sha256:test-image"}]')
 
-                with patch.object(runner, "snapshot", return_value="digest"), \
+                with patch.object(runner, "snapshot", return_value=self.lock_digests), \
                      patch.object(runner, "matching_image", return_value="sha256:test-image"), \
                      patch.object(runner.subprocess, "run", side_effect=process):
                     with self.assertRaisesRegex(ValueError, "disagree"):
                         runner.run_checks(self.project, output)
 
-    def test_invalid_recorded_status_is_could_not_run(self):
-        result = self.invoke(FAKE_RECORDED_STATUS="invalid")
+    def assert_rejects_record(self, record):
+        result = self.invoke(FAKE_RECORDED_STATUS=record)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assert_outcome("could-not-run")
+        copied = self.project / "build/container/.container-check-status"
+        self.assertEqual(copied.read_bytes(), record.encode("ascii"))
+        calls = self.calls()
+        run = next(call for call in calls if call[0] == "run")
+        name = run[run.index("--name") + 1]
+        self.assertEqual(calls[-1], ["rm", "--force", name])
+        self.assertFalse((self.base / "container-running").exists())
+
+    def test_invalid_recorded_status_is_could_not_run(self):
+        self.assert_rejects_record("invalid")
+
+    def test_recorded_status_with_digit_separator_is_could_not_run(self):
+        self.assert_rejects_record("0_0\n")
+
+    def test_recorded_status_with_sign_is_could_not_run(self):
+        self.assert_rejects_record("+0\n")
+
+    def test_recorded_status_with_leading_blank_line_is_could_not_run(self):
+        self.assert_rejects_record("\n0\n")
+
+    def test_recorded_status_missing_final_lf_is_could_not_run(self):
+        self.assert_rejects_record("0")
+
+    def test_recorded_status_with_crlf_is_could_not_run(self):
+        self.assert_rejects_record("0\r\n")
+
+    def test_recorded_status_with_leading_zero_is_could_not_run(self):
+        self.assert_rejects_record("00\n")
 
     def test_archive_normalizes_modes_and_owners(self):
         (self.project / "tracked.txt").chmod(0o666)

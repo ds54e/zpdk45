@@ -44,7 +44,7 @@ THIRD_PARTY = {
     **{f'models/fit/log/shipped/{name}.json': ('BSD-3-Clause', NGSPICE)
        for name in ('n-S2', 'p-S2', 'starts')},
 }
-HASH_SUFFIXES = {'.py', '.sh', '.tcl', '.rb', '.sdc', '.toml'}
+HASH_SUFFIXES = {'.py', '.sh', '.tcl', '.rb', '.sdc', '.toml', '.yaml'}
 HASH_NAMES = {'Containerfile', 'Makefile', '.gitattributes', '.gitignore'}
 BLOCK_COMMENTS = {'.md': ('<!--', '-->'), '.lib': ('/*', '*/')}
 
@@ -220,6 +220,19 @@ class LicenceHeaderTests(unittest.TestCase):
 
     def test_valid_header_and_annotation(self):
         validate(self.root)
+
+    def test_yaml_requires_a_commented_spdx_header(self):
+        config = self.root/'librelane.yaml'
+        config.write_text(self.header + 'DESIGN_NAME: my_core\n')
+        validate(self.root)
+
+        config.write_text('DESIGN_NAME: my_core\n')
+        with self.assertRaisesRegex(ValueError, r'librelane\.yaml: expected exactly one SPDX statement'):
+            validate(self.root)
+
+        config.write_text(f'DESIGN_NAME: "{LICENCE_TAG}: {APACHE}"\n')
+        with self.assertRaisesRegex(ValueError, r'librelane\.yaml:1: .*outside the SPDX header'):
+            validate(self.root)
 
     def test_only_top_level_hidden_directories_are_exempt(self):
         local = self.root/'.local-tool'

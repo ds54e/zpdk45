@@ -1,10 +1,19 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check the wide divider stimulus at the serial register interface."""
+"""Check the fractional-N stimulus and qualification decisions."""
+import json
+from pathlib import Path
+import resource
+import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from checks import common
 from checks.digital.fracn import functional, qualification
+from generators.digital.flow import choices
+from tests.librelane_steps import check_fracn_control_inventory, check_fracn_resident_memory
 
 
 class WideDividerTest(unittest.TestCase):
@@ -26,29 +35,60 @@ class WideDividerTest(unittest.TestCase):
 
 
 class QualificationReportTest(unittest.TestCase):
-    def test_fracn_uses_shared_limits_and_reports_resources_as_measurements(self):
-        with patch.object(qualification, 'ProcessMemory') as monitor, patch.object(
-                qualification, 'run_example', return_value={'counts': {}, 'measurements': {}}) as example:
-            resources = {'peak_process_rss_kib': 1, 'sampled_tool_peak_rss_kib': {'klayout': 1}}
-            monitor.return_value.__enter__.return_value.measurements.return_value = resources
-            result = qualification.run(None)
-        self.assertEqual(example.call_args.kwargs, {'hold_dont_touch': ('reset_sample',)})
-        self.assertEqual(result['counts'], {})
-        self.assertEqual(result['measurements'], resources)
+    def test_librelane_handoff_requires_control_inventory(self):
+        check_fracn_control_inventory(self)
+
+    def test_librelane_checks_resident_memory_at_the_kib_boundary(self):
+        with patch.dict(sys.modules, {
+            'checks.digital.librelane.handoffs': SimpleNamespace(verify_handoffs=None),
+            'generators.digital.librelane.flow': SimpleNamespace(load_flow=None, start_flow=None),
+        }):
+            check_fracn_resident_memory(self)
+
+    def test_fracn_checks_resident_memory_at_the_kib_boundary(self):
+        passing_kib = choices.FRACN_PEAK_RSS_LIMIT_BYTES // 1024
+        address_limit = choices.FRACN_ADDRESS_SPACE_BYTES
+        for peak, status in ((passing_kib, 'pass'), (passing_kib + 1, 'fail')):
+            with self.subTest(peak_process_rss_kib=peak), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                report = work/'result.json'
+                resources = {'peak_process_rss_kib': peak, 'sampled_tool_peak_rss_kib': {'klayout': peak}}
+                with (patch.object(common, 'BUILD', work/'checks'),
+                      patch('sys.argv', ['check.py', '--out', str(report)]),
+                      patch.object(resource, 'getrlimit', return_value=(resource.RLIM_INFINITY,) * 2),
+                      patch.object(resource, 'setrlimit') as set_limit,
+                      patch.object(qualification, 'ProcessMemory') as monitor,
+                      patch.object(qualification, 'run_example') as example):
+                    monitor.return_value.__enter__.return_value.measurements.return_value = resources
+                    example.return_value = {'counts': {}, 'measurements': {}, 'tool_versions': {}}
+                    self.assertEqual(qualification.main(), 0 if status == 'pass' else 1)
+                result = json.loads(report.read_text())
+                set_limit.assert_called_once_with(resource.RLIMIT_AS, (address_limit, address_limit))
+                self.assertEqual(example.call_args.kwargs, {'hold_dont_touch': ('reset_sample',)})
+                self.assertEqual(result['status'], status)
+                self.assertEqual(result['counts'], {})
+                self.assertEqual(result['measurements'], resources)
+                if status == 'fail':
+                    self.assertRegex(result['error'], 'exceeded .* of resident memory')
 
     def test_hold_qualification_requires_each_margin_and_protected_net(self):
         repair = 'HOLD_PROTECTED_NET reset_sample\nHOLD_BEFORE\nworst slack min 0.020\nHOLD_BUFFERS 0\n'
-        check = ('HOLD_AFTER\nworst slack min 0.020\nHOLD_DIRECT 0.020 launch/Q capture/D\n'
+        direct = 'HOLD_DIRECT 0.020 launch/Q capture/D\n'
+        check = (f'HOLD_AFTER\nworst slack min 0.020\n{direct}'
                  'HOLD_OTHER\nworst slack min 0.031\n')
         counts = qualification.hold_margins(repair, check, 0)
         self.assertEqual(counts['estimated_hold_direct_ns'], 0.020)
         self.assertEqual(counts['estimated_hold_other_ns'], 0.031)
+        self.assertEqual(qualification.hold_margins(
+            repair + 'HOLD_DIRECT none\n',
+            check + 'HOLD_DIRECT_REPAIR_BEFORE 0.010\nnote HOLD_DIRECT none\n', 0), counts)
         protection = 'HOLD_PROTECTED_NET reset_sample\n'
         controls = (
             (repair.removeprefix(protection), check, 0, 'synchronizer hold protection'),
             (protection + repair, check, 0, 'synchronizer hold protection'),
             (repair.replace('reset_sample', 'running'), check, 0, 'synchronizer hold protection'),
-            (repair, check.replace('HOLD_DIRECT 0.020', 'HOLD_DIRECT 0.013'), 0, 'direct hold margin'),
+            (repair, check.replace('HOLD_DIRECT 0.020', 'HOLD_DIRECT 0.013'), 0,
+             'Estimated fast-corner direct hold margin missed'),
             (repair, check.replace('0.031', '0.024'), 0, 'fast-corner hold margin'),
             (repair, check.replace('HOLD_DIRECT', 'OMITTED'), 0, 'direct hold margin report'),
             (repair, check, 1, 'buffer report disagrees'),
@@ -56,3 +96,11 @@ class QualificationReportTest(unittest.TestCase):
         for repair_log, check_log, buffers, reason in controls:
             with self.subTest(reason=reason), self.assertRaisesRegex(AssertionError, reason):
                 qualification.hold_margins(repair_log, check_log, buffers)
+
+        for records in ('HOLD_DIRECT none\n' + direct, direct + 'HOLD_DIRECT none\n',
+                        direct + '  HOLD_DIRECT\n', 'HOLD_DIRECT none\n',
+                        'HOLD_DIRECT 0.020 launch/Q\n', 'HOLD_DIRECT 1e999 launch/Q capture/D\n',
+                        'HOLD_DIRECT 0.02e launch/Q capture/D\n'):
+            with (self.subTest(records=records),
+                  self.assertRaisesRegex(AssertionError, 'direct hold margin report')):
+                qualification.hold_margins(repair, check.replace(direct, records), 0)

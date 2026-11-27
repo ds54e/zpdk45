@@ -169,19 +169,56 @@ class AnalogLayoutTest(unittest.TestCase):
         self.assertEqual((b.x1,b.y1,b.x2,b.y2),(a.x1,a.y1-i.grid,a.x2,a.y2-i.grid))
         self.assertEqual(len(negative(l,'tap_removed').rectangles),len(l.rectangles)-len(l.taps[0]))
 
+    def assert_bus_text(self, layout, pin_names):
+        inputs = Inputs()
+        bus = inputs.layers['metal2']
+        layer = bus['gds_layer']
+        purposes = bus['purposes']
+        groups = components(r for r in layout.rectangles
+                            if (r.layer, r.datatype) == (layer, purposes['drawing']))
+        self.assertTrue(groups)
+        self.assertEqual(Counter(pin[2] for pin in layout.pins), Counter(pin_names))
+
+        bus_labels = {}
+        for purpose, entries in (('label', layout.labels), ('pin', layout.pins)):
+            self.assertTrue(entries)
+            for text_layer, datatype, net, x, y in entries:
+                self.assertEqual((text_layer, datatype), (layer, purposes[purpose]))
+                self.assertEqual((x % inputs.grid, y % inputs.grid), (0, 0))
+                group = next((index for index, rectangles in enumerate(groups)
+                              if any(r.x1 < x < r.x2 and r.y1 < y < r.y2 for r in rectangles)), None)
+                self.assertIsNotNone(group, f'{purpose} {net} is outside the interior of metal2 drawing')
+                if purpose == 'label':
+                    bus_labels.setdefault(group, set()).add(net)
+                else:
+                    self.assertEqual(bus_labels.get(group, set()), {net},
+                                     f'pin {net} is misplaced at ({x}, {y}) on metal2')
+
     def test_bus_text_purposes_and_strict_inside(self):
-        i=Inputs(); bus=i.layers['metal2']
         for name in DESIGN_NAMES:
-            layout=build(load(name))
-            conductors=[r for r in layout.rectangles
-                        if (r.layer,r.datatype)==(bus['gds_layer'],bus['purposes']['drawing'])]
-            self.assertTrue(conductors)
-            for purpose,entries in (('label',layout.labels),('pin',layout.pins)):
-                self.assertTrue(entries)
-                for layer,datatype,net,x,y in entries:
-                    self.assertEqual((layer,datatype),(bus['gds_layer'],bus['purposes'][purpose]))
-                    self.assertEqual((x%i.grid,y%i.grid),(0,0))
-                    self.assertTrue(any(r.x1<x<r.x2 and r.y1<y<r.y2 for r in conductors),net)
+            with self.subTest(design=name):
+                design = load(name)
+                self.assert_bus_text(build(design), design['pins'])
+
+    def test_bus_text_rejects_swapped_pin_anchors(self):
+        design = load('inv')
+        layout = build(design)
+        anchors = {net: (x, y) for _, _, net, x, y in layout.pins}
+        swapped = {'IN': anchors['OUT'], 'OUT': anchors['IN']}
+        pins = tuple(pin[:3] + swapped.get(pin[2], pin[3:]) for pin in layout.pins)
+        with self.assertRaisesRegex(AssertionError, r'pin (IN|OUT) is misplaced'):
+            self.assert_bus_text(replace(layout, pins=pins), design['pins'])
+
+    def test_bus_text_accepts_pin_shifted_along_its_bus(self):
+        design = load('inv')
+        layout = build(design)
+        grid = int(Inputs().grid)
+        pins = tuple((layer, datatype, net, x + grid, y) if net == 'IN' else (layer, datatype, net, x, y)
+                     for layer, datatype, net, x, y in layout.pins)
+        pin_anchor = next(pin[3:] for pin in pins if pin[2] == 'IN')
+        label_anchor = next(label[3:] for label in layout.labels if label[2] == 'IN')
+        self.assertNotEqual(pin_anchor, label_anchor)
+        self.assert_bus_text(replace(layout, pins=pins), design['pins'])
 
     def test_bus_text_rejects_legacy_text_layer(self):
         i=Inputs(); bus=i.layers['metal2']; layout=build(load('inv'))

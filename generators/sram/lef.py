@@ -1,0 +1,255 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Generate the fixed SRAM abstract from the macro's GDS."""
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import TYPE_CHECKING
+
+from generators.digital.stdcells.junction import decimal
+from generators.digital.stdcells.lef import difference
+from generators.pcells.tapvia import Inputs
+from generators.sram.contract import load_contract
+
+if TYPE_CHECKING:
+    import klayout.db as db
+
+
+@dataclass(frozen=True)
+class MacroLayout:
+    outline: db.Box
+    markers: dict[str, tuple[db.Box, ...]]
+    conductors: dict[str, dict[str, db.Region]]
+    occupied: dict[str, db.Region]
+
+
+def _bounds(box):
+    return box.left, box.bottom, box.right, box.top
+
+
+def rectangle_line(bounds, units):
+    coordinates = (decimal(Fraction(value, units)) for value in bounds)
+    return '      RECT ' + ' '.join(coordinates) + ' ;'
+
+
+def _top_shapes(layout, cell, layer, purpose):
+    index = layout.find_layer(layer['gds_layer'], layer['purposes'][purpose])
+    return () if index is None else cell.shapes(index).each()
+
+
+def _region(layout, cell, layer, purpose):
+    import klayout.db as db
+
+    region = db.Region()
+    index = layout.find_layer(layer['gds_layer'], layer['purposes'][purpose])
+    if index is not None:
+        region.insert(cell.begin_shapes_rec(index))
+    return region.merged()
+
+
+def metal_vias(stack):
+    return [(lower['layer'], cut['via_layer'], upper['layer'])
+            for lower, cut, upper in zip(stack, stack[1:], stack[2:])
+            if lower.get('layer', '').startswith('metal') and upper.get('layer', '').startswith('metal')]
+
+
+def extract_wiring(name, dbu, layers, vias):
+    """Extract metal components through the stack. The extractor owns its regions."""
+    import klayout.db as db
+
+    extractor = db.LayoutToNetlist(name, dbu)
+    for layer, region in layers.items():
+        extractor.register(region, layer)
+        extractor.connect(region)
+    for lower, cut, upper in vias:
+        if cut in layers:
+            for metal in (lower, upper):
+                if metal in layers:
+                    extractor.connect(layers[metal], layers[cut])
+    extractor.extract_netlist()
+    extractor.check_extraction_errors()
+    return extractor
+
+
+def _metal_nets(layout, cell, metal, vias, drawing, contract, inputs):
+    import klayout.db as db
+
+    # Keep the drawing for obstruction generation after extraction.
+    layers = {name: region.dup() for name, region in drawing.items()}
+    extractor = extract_wiring(cell.name, layout.dbu, layers, vias)
+    labelled, owners = {}, {}
+    expected = set(contract.terminals)
+    for name in metal:
+        for shape in _top_shapes(layout, cell, inputs.layers[name], 'label'):
+            if not shape.is_text():
+                raise ValueError(f'GDS {name}: expected text on label purpose')
+            text = shape.text
+            pin = text.string
+            if pin not in expected:
+                continue
+            if pin in labelled:
+                raise ValueError(f'GDS {pin}: duplicate metal label')
+            net = extractor.probe_net(layers[name], db.Point(text.x, text.y))
+            if net is None:
+                raise ValueError(f'GDS {pin}: label is off its {name} conductor')
+            if net.cluster_id in owners:
+                raise ValueError(f'GDS {pin}: conductor also carries {owners[net.cluster_id]}')
+            labelled[pin] = net
+            owners[net.cluster_id] = pin
+    missing = expected - labelled.keys()
+    if missing:
+        raise ValueError(f'GDS missing metal label for {", ".join(sorted(missing))}')
+
+    return {
+        pin: {layer: extractor.shapes_of_net(net, layers[layer]).merged()
+              for layer in metal}
+        for pin, net in labelled.items()
+    }
+
+
+def read_layout(path, *, outline_layer, contract, inputs):
+    """Read GDS geometry in integer DBU.
+
+    The handoff supplies the GDS (layer, datatype) of a top-level outline box.
+    Top-level port markers use the metal pin purposes. Routed geometry may
+    be hierarchical, while external label and marker ownership stays at top.
+    """
+    import klayout.db as db
+
+    layout = db.Layout()
+    layout.read(str(path))
+    tops = layout.top_cells()
+    if len(tops) != 1 or tops[0].name != contract.data['master']:
+        raise ValueError(f'GDS must have one top cell named {contract.data["master"]}')
+    cell = tops[0]
+    if Fraction(str(layout.dbu)) * 1000 != inputs.dbu_nm:
+        raise ValueError('GDS database unit differs from the technology')
+
+    index = layout.find_layer(*outline_layer)
+    outlines = [] if index is None else list(cell.shapes(index).each())
+    if len(outlines) != 1 or not outlines[0].is_box() or outlines[0].box.area() <= 0:
+        raise ValueError('GDS requires one nonempty rectangular top-level outline')
+    outline = outlines[0].box
+
+    stack = inputs.stack
+    metal = [row['layer'] for row in stack if row.get('layer', '').startswith('metal')]
+    vias = metal_vias(stack)
+    drawing = {name: _region(layout, cell, inputs.layers[name], 'drawing')
+               for name in [*metal, *(cut for _, cut, _ in vias)]}
+    conductors = _metal_nets(layout, cell, metal, vias, drawing, contract, inputs)
+
+    markers = {}
+    occupied = dict(drawing)
+    boundary = db.Region(outline)
+    for layer in metal:
+        spec = inputs.layers[layer]
+        shapes = []
+        for shape in _top_shapes(layout, cell, spec, 'pin'):
+            if not shape.is_box() or shape.box.area() <= 0:
+                raise ValueError(f'GDS {layer}: expected a nonempty pin rectangle')
+            shapes.append(shape.box)
+        if shapes:
+            markers[layer] = tuple(shapes)
+        if 'fill' in spec['purposes']:
+            occupied[layer] = drawing[layer] | _region(layout, cell, spec, 'fill')
+    for layer, region in occupied.items():
+        if not (region - boundary).is_empty():
+            raise ValueError(f'GDS {layer}: occupied geometry extends outside the outline')
+    return MacroLayout(outline, markers, conductors, occupied)
+
+
+def _accesses(physical, contract):
+    import klayout.db as db
+
+    pins = defaultdict(lambda: defaultdict(list))
+    for layer, markers in physical.markers.items():
+        for marker in markers:
+            area = db.Region(marker)
+            owners = [pin for pin, conductor in physical.conductors.items()
+                      if (area - conductor[layer]).is_empty()]
+            if len(owners) != 1:
+                raise ValueError(f'GDS {layer}: pin rectangle {marker} is off its labelled conductor')
+            pins[owners[0]][layer].append(_bounds(marker))
+    missing = set(contract.terminals) - pins.keys()
+    if missing:
+        raise ValueError(f'GDS missing access rectangle for {", ".join(sorted(missing))}')
+    return pins
+
+
+def _obstruction_groups(layer, occupied, exposed, inputs):
+    """Preserve drawn wire widths before clipping access windows or slicing bends."""
+    import klayout.db as db
+
+    if not occupied.non_rectilinear().is_empty():
+        raise ValueError(f'GDS {layer}: nonorthogonal obstruction geometry')
+    remaining = occupied.merged()
+    wide = defaultdict(db.Region)
+    if layer.startswith('metal'):
+        nominal = inputs.value('width', layer)
+        # A horizontal slice can split a vertical rail at each side branch,
+        # and vice versa. Keep the widest drawn section covering each point.
+        for direction in (db.Polygon.TD_htrapezoids, db.Polygon.TD_vtrapezoids):
+            for piece in remaining.decompose_trapezoids_to_region(direction).each():
+                box = piece.bbox()
+                width = min(box.width(), box.height())
+                if width > nominal:
+                    wide[width].insert(box)
+    for width in [*sorted(wide, reverse=True), None]:
+        region = remaining if width is None else remaining & wide[width]
+        if width is not None:
+            remaining = remaining - region
+        rectangles = [_bounds(p.bbox()) for p in region.decompose_trapezoids_to_region().each()]
+        blocked = difference(rectangles, exposed)
+        if blocked:
+            yield width, sorted(blocked)
+
+
+def generate(gds_path, *, outline_layer, contract=None):
+    """Return a one-macro LEF in its drawn orientation (DEF N)."""
+    contract = load_contract() if contract is None else contract
+    inputs = Inputs()
+    physical = read_layout(gds_path, outline_layer=outline_layer, contract=contract, inputs=inputs)
+    pins = _accesses(physical, contract)
+    uses = {'primary_power': 'POWER', 'primary_ground': 'GROUND'}
+    units = 1000 / inputs.dbu_nm
+    if units.denominator != 1:
+        raise ValueError('Technology database unit cannot be represented in LEF')
+    units = int(units)
+
+    def um(dbu):
+        return decimal(Fraction(dbu, units))
+
+    def rect(bounds):
+        return rectangle_line(bounds, units)
+
+    name = contract.data['master']
+    outline = physical.outline
+    # The LEF placement origin shifts GDS coordinates to the lower-left.
+    out = ['# Project-generated predictive SRAM abstract.', 'VERSION 5.8 ;',
+           'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;',
+           'UNITS', f'  DATABASE MICRONS {units} ;', 'END UNITS',
+           f'MACRO {name}', '  CLASS BLOCK ;',
+           f'  ORIGIN {um(-outline.left)} {um(-outline.bottom)} ;',
+           f'  SIZE {um(outline.width())} BY {um(outline.height())} ;']
+    exposed = defaultdict(list)
+    for port in contract.data['ports_in_order']:
+        for pin in contract.port_bits[port['name']]:
+            out += [f'  PIN {pin}', f'    DIRECTION {port["direction"].upper()} ;',
+                    f'    USE {uses.get(port["role"], "SIGNAL")} ;', '    PORT']
+            for layer, boxes in pins[pin].items():
+                out += [f'      LAYER {layer} ;', *map(rect, sorted(set(boxes)))]
+                exposed[layer].extend(boxes)
+            out += ['    END', f'  END {pin}']
+
+    # As with the IO views, obstruct drawn routing outside the exported
+    # access windows. Decompose paths and orthogonal polygons exactly.
+    obstructions = []
+    for layer, occupied in physical.occupied.items():
+        for width, boxes in _obstruction_groups(layer, occupied, exposed[layer], inputs):
+            rule = '' if width is None else f' DESIGNRULEWIDTH {um(width)}'
+            obstructions += [f'    LAYER {layer}{rule} ;', *map(rect, boxes)]
+    if obstructions:
+        out += ['  OBS', *obstructions, '  END']
+    return '\n'.join([*out, f'END {name}', 'END LIBRARY', ''])

@@ -30,6 +30,138 @@ class CLILVS(unittest.TestCase):
         self.assertIn('Within-net swaps and whole-net renames cannot be detected.\n\n'
                       'For a top joining routed and analog blocks, --mixed-netlist', output.getvalue())
 
+    def test_help_covers_library_selectors_in_mixed_mode(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_:
+            cli.main(['--help'])
+        self.assertEqual(exit_.exception.code, 0)
+        help_text = ' '.join(output.getvalue().split())
+        self.assertIn('Inside a subcircuit, --netlist and --mixed-netlist accept '
+                      '.lib <file> <section> selectors', help_text)
+        self.assertIn('Routed LVS refuses all selectors, including kit selectors '
+                      'inside the top subcircuit', help_text)
+
+    def test_mixed_reference_ignores_listed_library_selector(self):
+        from generators.klayout import netlist_ref
+
+        library = self.base/'absent'/'zpdk45.lib'
+        self.assertFalse(library.exists())
+        inventory = self.base/'selectors.json'
+        inventory.write_text(json.dumps({library.name: ['tt']}))
+        baseline = ('.subckt TOP D G S B\n'
+                    'M1 D G S B nfet_core W=1u L=1u\n'
+                    '.ends TOP\n')
+        selector = f'.lib "{library}" tt'
+        with_selector = baseline.replace('.ends TOP', selector+'\n.ends TOP')
+        with patch.object(netlist_ref, 'SELECTOR_INVENTORY', inventory):
+            expected, expected_public, _ = cli.mixed_reference(baseline, 'TOP')
+            actual, public, ignored = cli.mixed_reference(with_selector, 'TOP')
+            self.assertEqual(actual['devices'], expected['devices'])
+            self.assertEqual(actual['expected_nets'], expected['expected_nets'])
+            self.assertEqual(public, expected_public)
+            self.assertEqual(ignored, [selector])
+            with self.assertRaisesRegex(ValueError, '^UNSUPPORTED_LIBRARY_SELECTOR$'):
+                cli.mixed_reference(with_selector.replace(selector, f'.lib "{library}" unknown'), 'TOP')
+
+    def test_cli_uses_selected_inventory_for_spice_and_mixed_cdl(self):
+        from generators.klayout import netlist_ref
+
+        kit = self.base/'installations'/'renamed-kit'
+        moved = kit/netlist_ref.SELECTOR_INVENTORY_PATH
+        moved.parent.mkdir(parents=True)
+        default = self.base/'default-selectors.json'
+        default.write_text(json.dumps({'models.lib': ['tt', 'fallback']}))
+        self.source.write_text('.subckt TOP D G S B\n'
+                               'M1 D G S B nfet_core W=1u L=1u\n'
+                               '.lib /private/models.lib SECTION\n.ends TOP\n')
+        reference = self.source.read_text()
+        for mode in ('--netlist', '--mixed-netlist'):
+            args = ['--layout', str(self.layout), mode, str(self.source), '--cell', 'TOP',
+                    '--report', str(self.report)]
+            with (self.subTest(mode=mode), patch.dict(os.environ),
+                  patch.object(netlist_ref, 'SELECTOR_INVENTORY', default),
+                  patch.object(cli, 'run', return_value=0) as run,
+                  patch.object(cli, 'lvs_invoke'), contextlib.redirect_stderr(io.StringIO()) as errors):
+                os.environ.pop('PDK_ROOT', None)
+                os.environ.pop('PDK', None)
+                self.source.write_text(reference.replace('SECTION', 'tt'))
+                self.assertEqual(cli.main(args), 0)
+
+                os.environ.update(PDK_ROOT=str(kit.parent), PDK=kit.name)
+                moved.write_text(json.dumps({'models.lib': ['tt']}))
+                self.assertEqual(cli.main(args), 0)
+                self.assertEqual(run.call_count, 2)
+                run.reset_mock()
+
+                moved.unlink()
+                self.assertEqual(cli.main(args), 2)
+                self.assertIn('MISSING_LIBRARY_SELECTOR_INVENTORY', errors.getvalue())
+                self.assertIn(str(moved), errors.getvalue())
+                self.assertNotIn('/private/models.lib', errors.getvalue())
+
+                errors.truncate(0)
+                errors.seek(0)
+                moved.write_text(json.dumps({'models.lib': ['tt']}))
+                self.source.write_text(reference.replace('SECTION', 'fallback'))
+                self.assertEqual(cli.main(args), 2)
+                self.assertEqual(errors.getvalue(), 'Error: UNSUPPORTED_LIBRARY_SELECTOR\n')
+                run.assert_not_called()
+
+    def test_routed_lvs_names_the_missing_selected_inventory(self):
+        from generators.klayout import netlist_ref
+
+        kit = self.base/'installations'/'renamed-kit'
+        inventory = kit/netlist_ref.SELECTOR_INVENTORY_PATH
+        inventory.parent.mkdir(parents=True)
+        (inventory.parent/'zpdk45_setup.tcl').touch()
+        self.source.write_text('.subckt TOP D G S B\n'
+                               'M1 D G S B nfet_core W=1u L=1u\n'
+                               '.lib /private/models.lib tt\n.ends TOP\n')
+        args = ['--layout', str(self.layout), '--routed-netlist', str(self.source),
+                '--cell', 'TOP', '--report', str(self.report)]
+        with (patch.dict(os.environ, PDK_ROOT=str(kit.parent), PDK=kit.name),
+              contextlib.redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(cli.main(args), 2)
+            self.assertIn('MISSING_LIBRARY_SELECTOR_INVENTORY', errors.getvalue())
+            self.assertIn(str(inventory), errors.getvalue())
+            self.assertNotIn('/private/models.lib', errors.getvalue())
+
+        inventory.write_text(json.dumps({'models.lib': ['tt']}))
+        with (patch.dict(os.environ, PDK_ROOT=str(kit.parent), PDK=kit.name),
+              contextlib.redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(cli.main(args), 2)
+            self.assertEqual(errors.getvalue(), 'Error: EXTERNAL_ROUTED_REFERENCE_CARD\n')
+        self.assertFalse(self.report.exists())
+
+    def test_incomplete_kit_selection_refuses_before_reading_checkout_kit(self):
+        from generators.klayout import netlist_ref
+
+        kit = self.base/'build/pdk'
+        inventory = kit/netlist_ref.SELECTOR_INVENTORY_PATH
+        inventory.parent.mkdir(parents=True)
+        inventory.write_text(json.dumps({'models.lib': ['tt']}))
+        self.source.write_text('.subckt TOP D G S B\n'
+                               'M1 D G S B nfet_core W=1u L=1u\n'
+                               '.lib /private/models.lib tt\n.ends TOP\n')
+        args = ['--layout', str(self.layout), '--netlist', str(self.source),
+                '--cell', 'TOP', '--report', str(self.report)]
+        for supplied, value, missing in (('PDK_ROOT', str(kit.parent), 'PDK'),
+                                         ('PDK', kit.name, 'PDK_ROOT')):
+            with (self.subTest(supplied=supplied), patch.dict(os.environ),
+                  patch.object(cli, 'ROOT', self.base),
+                  patch.object(netlist_ref, 'SELECTOR_INVENTORY', inventory),
+                  patch.object(netlist_ref, 'parse_hierarchical',
+                               wraps=netlist_ref.parse_hierarchical) as parse,
+                  patch.object(cli, 'run', return_value=0) as run,
+                  contextlib.redirect_stderr(io.StringIO()) as errors):
+                os.environ.pop(missing, None)
+                os.environ[supplied] = value
+                self.assertEqual(cli.main(args), 2)
+                self.assertIn(f'{supplied}={value!r}', errors.getvalue())
+                self.assertIn(f'Set {missing} too', errors.getvalue())
+                parse.assert_not_called()
+                run.assert_not_called()
+
     def test_candidate_module_sources(self):
         self.assertEqual(Path(cli.__file__).resolve(), CANDIDATE_ROOT/'tools/zpdk45_lvs.py')
         self.assertEqual(Path(cli.generator().__file__).resolve(), CANDIDATE_ROOT/'generators/klayout/lvs.py')
@@ -87,6 +219,168 @@ sys.exit({code})
                 self.stub(text)
                 self.assertEqual(self.call(),
                                  (expected, f'LVS: {outcome} (connectivity and drawn device parameters)\n'))
+
+    def copy_kit(self):
+        from generators.klayout.pdk import install_inputs
+
+        kit = self.base/'kit'
+        (kit/'libs.tech').mkdir(parents=True)
+        install_inputs(kit)
+        return kit
+
+    def kit_error(self, kit):
+        self.stub()
+        args = ['--layout', str(self.layout), '--reference', str(self.source),
+                '--report', str(self.report), '--klayout', str(self.app)]
+        deck = cli.deck
+        with (patch.object(cli, 'ROOT', kit),
+              patch.object(cli, 'deck', side_effect=lambda cache: deck(cache, kit/'tech')),
+              contextlib.redirect_stderr(io.StringIO()) as stderr):
+            self.assertEqual(cli.main(args), 2)
+        return stderr.getvalue()
+
+    def test_missing_kit_devices_names_the_path(self):
+        kit = self.copy_kit()
+        (kit/'devices').rename(self.base/'removed-devices')
+        self.assertIn("(missing 'devices')", self.kit_error(kit))
+
+    def test_kit_without_views_does_not_fall_back_to_checkout_devices(self):
+        kit = self.copy_kit()
+        lvs = cli.generator()
+        tech = kit/'tech'
+        complete = lvs.fingerprint(lvs.load_tech(tech))
+        (kit/'libs.tech').rmdir()
+        self.assertEqual(lvs.fingerprint(lvs.load_tech(tech)), complete)
+        (kit/'devices').rename(self.base/'removed-devices')
+        with self.assertRaises(FileNotFoundError) as refusal:
+            lvs.load_tech(tech)
+        self.assertEqual(Path(refusal.exception.filename), kit/'devices')
+
+    def test_kit_without_views_requires_each_passive_contract(self):
+        kit = self.copy_kit()
+        (kit/'libs.tech').rmdir()
+        missing = kit/'devices/res_poly.json'
+        missing.unlink()
+        with self.assertRaises(FileNotFoundError) as refusal:
+            cli.generator().load_tech(kit/'tech')
+        self.assertEqual(Path(refusal.exception.filename), missing)
+
+    def test_kit_without_marker_requires_each_passive_contract(self):
+        kit = self.copy_kit()
+        (kit/'tech/kit.json').unlink()
+        missing = kit/'devices/res_poly.json'
+        missing.unlink()
+        with self.assertRaises(FileNotFoundError) as refusal:
+            cli.generator().load_tech(kit/'tech')
+        self.assertEqual(Path(refusal.exception.filename), missing)
+
+    def test_kit_without_views_names_missing_hvt_contract(self):
+        kit = self.copy_kit()
+        (kit/'libs.tech').rmdir()
+        missing = kit/'devices/hvt/pfet_hvt.json'
+        missing.unlink()
+        with self.assertRaises(FileNotFoundError) as refusal:
+            cli.generator().load_tech(kit/'tech')
+        self.assertEqual(Path(refusal.exception.filename), missing)
+
+    def test_missing_passive_contract_names_the_relative_path(self):
+        kit = self.copy_kit()
+        (kit/'devices/res_poly.json').unlink()
+        self.assertEqual(self.kit_error(kit),
+                         'Error: invalid technology, manifest, reference or generated LVS source'
+                         " (missing 'devices/res_poly.json')\n")
+
+    def test_missing_oxide_policy_names_the_relative_path(self):
+        from generators.klayout import pdk, release
+
+        kit = self.base/'kit'
+        pdk.install_inputs(kit, release.Projection(selected=(1, 2)))
+        (kit/'tech/thkox.json').unlink()
+        self.assertEqual(self.kit_error(kit),
+                         'Error: invalid technology, manifest, reference or generated LVS source'
+                         " (missing 'tech/thkox.json')\n")
+
+    def test_missing_mos_contract_names_the_path(self):
+        kit = self.copy_kit()
+        for name in ('nfet_core.json', 'pfet_core.json', 'hvt/nfet_hvt.json', 'hvt/pfet_hvt.json'):
+            with self.subTest(name=name):
+                missing = kit/'devices'/name
+                if missing.parent == kit/'devices':
+                    detail = (f'missing device contract {missing.stem!r}, '
+                              f"searched 'devices/{name}' and 'devices/hvt/{name}'")
+                else:
+                    detail = f"missing 'devices/{name}'"
+                original = missing.read_bytes()
+                missing.unlink()
+                try:
+                    self.assertEqual(self.kit_error(kit),
+                                     'Error: invalid technology, manifest, reference or generated LVS source'
+                                     f' ({detail})\n')
+                finally:
+                    missing.write_bytes(original)
+
+    def test_ambiguous_missing_hvt_contract_keeps_loader_error(self):
+        kit = self.copy_kit()
+        hvt = kit/'devices/hvt'
+        nfet = hvt/'nfet_hvt.json'
+        spec = json.loads(nfet.read_text())
+        spec['name'] = 'renamed_nfet_hvt'
+        nfet.unlink()
+        (hvt/'renamed_nfet_hvt.json').write_text(json.dumps(spec))
+        (hvt/'pfet_hvt.json').unlink()
+        self.assertEqual(self.kit_error(kit), 'Error: Expected one HVT variant of each core MOS\n')
+
+    def test_unknown_interface_reference_names_the_referenced_file(self):
+        kit = self.copy_kit()
+        hvt = kit/'devices/hvt'
+        nfet = hvt/'nfet_hvt.json'
+        spec = json.loads(nfet.read_text())
+        spec['interface_from'] = 'missing_core'
+        nfet.write_text(json.dumps(spec))
+        expected = self.kit_error(kit)
+        (hvt/'pfet_hvt.json').unlink()
+        self.assertEqual(self.kit_error(kit), expected)
+        self.assertIn("'devices/missing_core.json'", expected)
+
+    def test_missing_referenced_core_with_hvt_suffix_names_both_locations(self):
+        kit = self.copy_kit()
+        core = kit/'devices/nfet_core.json'
+        custom = kit/'devices/custom_hvt.json'
+        spec = json.loads(core.read_text())
+        spec.update(name='custom_hvt', release='1.1')
+        core.unlink()
+        custom.write_text(json.dumps(spec))
+
+        variant = kit/'devices/hvt/nfet_hvt.json'
+        spec = json.loads(variant.read_text())
+        spec['interface_from'] = 'custom_hvt'
+        variant.write_text(json.dumps(spec))
+        self.assertIn('custom_hvt', cli.generator().load_tech(kit/'tech')['devices'])
+
+        custom.unlink()
+        self.assertEqual(self.kit_error(kit),
+                         'Error: invalid technology, manifest, reference or generated LVS source'
+                         " (missing device contract 'custom_hvt', searched 'devices/custom_hvt.json'"
+                         " and 'devices/hvt/custom_hvt.json')\n")
+
+    def test_invalid_parameter_reference_keeps_loader_error(self):
+        kit = self.copy_kit()
+        nfet = kit/'devices/nfet_core.json'
+        spec = json.loads(nfet.read_text())
+        spec['parameters']['W'] = {'reference': {'device': 'pfet_core', 'parameter': 'L'}}
+        nfet.write_text(json.dumps(spec))
+        (kit/'devices/hvt/pfet_hvt.json').unlink()
+        self.assertEqual(self.kit_error(kit), 'Error: Invalid parameter reference: nfet_core.W\n')
+
+    def test_missing_user_netlist_keeps_generic_error(self):
+        missing = self.base/'tech'/'user.spice'
+        args = ['--layout', str(self.layout), '--netlist', str(missing), '--cell', 'TOP',
+                '--report', str(self.report), '--klayout', str(self.app)]
+        with (patch.object(cli, 'ROOT', self.base),
+              contextlib.redirect_stderr(io.StringIO()) as stderr):
+            self.assertEqual(cli.main(args), 2)
+        self.assertEqual(stderr.getvalue(),
+                         'Error: invalid technology, manifest, reference or generated LVS source\n')
 
     def test_netlist_application_and_preflight(self):
         self.stub()
@@ -438,6 +732,30 @@ class RoutedNormalizerHierarchy(unittest.TestCase):
 
 
 class RoutedRunnerControls(unittest.TestCase):
+    def test_default_netgen_setup_comes_from_selected_kit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            kit = Path(directory)/'renamed-kit'
+            layout = Path(directory)/'layout.gds'
+            source = Path(directory)/'reference.cdl'
+            report = Path(directory)/'report'
+            layout.touch()
+            source.touch()
+            args = ['--layout', str(layout), '--routed-netlist', str(source),
+                    '--cell', 'TOP', '--report', str(report)]
+            with (patch.dict(os.environ, PDK_ROOT=str(kit.parent), PDK=kit.name),
+                  patch.object(cli, 'netgen_reference_spice', side_effect=ValueError('INVALID_SUBCKT')) as parse,
+                  contextlib.redirect_stderr(io.StringIO()) as errors):
+                self.assertEqual(cli.main(args), 2)
+                self.assertIn(str(kit/'libs.tech/klayout/lvs/zpdk45_setup.tcl'), errors.getvalue())
+                parse.assert_not_called()
+
+                setup = kit/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
+                setup.parent.mkdir(parents=True)
+                setup.touch()
+                self.assertEqual(cli.main(args), 2)
+                parse.assert_called_once_with('', 'TOP', kit=kit)
+                self.assertIn('Error: INVALID_SUBCKT\n', errors.getvalue())
+
     def test_count_padding_and_exactly_one_count_line(self):
         prefix = ('Subcircuit summary:\nCircuit 1: INV |Circuit 2: INV\n'
                   'Number of devices: 1 |Number of devices: 1\n'

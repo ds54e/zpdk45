@@ -5,8 +5,8 @@
 Usage:
     python3 sources/fetch_sources.py DEST_DIR [SOURCE_ID ...]
 
-For each record in sources/ that has a "url", the file is downloaded into
-DEST_DIR (under build/) and checked:
+Selected URL captures in sources/ require a digest. They are downloaded into
+DEST_DIR (outside the repository) and checked:
 
 - "sha256": exact bytes. Some pages (the NCSU FreePDK45 page) embed CMS
   nonces, so their byte hash changes between retrievals.
@@ -14,7 +14,11 @@ DEST_DIR (under build/) and checked:
   table_text(). This is the check that matters for HTML pages.
 
 Records identified by a Git commit are not downloaded; check them with git.
-Exit status is non-zero if any check fails.
+Distribution packages inherit their identity from their base-image record and
+are reported as skipped.
+An unknown source ID stops the command before any download.
+Exit status is non-zero if any source ID is unknown, a capture is missing a
+digest, or any check fails.
 """
 
 import hashlib
@@ -87,11 +91,30 @@ def main(argv):
         print("DEST_DIR must be outside the repository")
         return 2
     wanted = set(argv[1:])
+    records = [
+        json.loads(path.read_text())
+        for path in sorted((ROOT / "sources").glob("*.json"))
+    ]
+    unknown = sorted(wanted.difference(record["id"] for record in records))
+    if unknown:
+        unknown_ids = ", ".join(repr(source_id) for source_id in unknown)
+        print(f"Unknown source IDs: {unknown_ids}", file=sys.stderr)
+        return 2
+
     dest.mkdir(parents=True, exist_ok=True)
     failed = False
-    for path in sorted((ROOT / "sources").glob("*.json")):
-        record = json.loads(path.read_text())
-        if wanted and record["id"] not in wanted or "url" not in record or "commit" in record:
+    for record in records:
+        if wanted and record["id"] not in wanted:
+            continue
+        if record.get("kind") == "DISTRIBUTION_PACKAGE":
+            print(f"{record['id']}: SKIP ({record['package']} inherits identity "
+                  f"from {record['origin_record']})")
+            continue
+        if "url" not in record or "commit" in record:
+            continue
+        if "sha256" not in record and "content_sha256" not in record:
+            failed = True
+            print(f"{record['id']}: FAIL (missing sha256 or content_sha256 digest)")
             continue
         request = urllib.request.Request(record["url"], headers={"User-Agent": "zpdk45"})
         try:

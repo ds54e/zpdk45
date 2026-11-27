@@ -88,6 +88,58 @@ class CornerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     render(ROOT)
 
+    def test_render_refuses_failed_calibration_run(self):
+        record, _ = calibration()
+        row = next(row for row in record["receipt"]["native_decks"] if row["label"] == "n_0_0.05")
+        row.update(exit_status=1, passed=False)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "failed.json"
+            path.write_text(json.dumps(record))
+            with patch("models.corner.loader.CALIBRATION", path):
+                with self.assertRaisesRegex(ValueError, r"calibration run n_0_0\.05"):
+                    render(ROOT)
+
+    def test_calibration_requires_successful_native_runs(self):
+        original, _ = calibration()
+        with tempfile.TemporaryDirectory() as temp:
+            for field, value in (("exit_status", 1), ("exit_status", False), ("exit_status", 0.0),
+                                 ("passed", False), ("passed", 1)):
+                with self.subTest(field=field, value=value):
+                    record = copy.deepcopy(original)
+                    row = next(row for row in record["receipt"]["native_decks"]
+                               if row["label"] == "n_0_0.05")
+                    row[field] = value
+                    path = Path(temp) / f"{field}-{value}.json"
+                    path.write_text(json.dumps(record))
+                    with self.assertRaisesRegex(ValueError, rf"calibration run n_0_0\.05.*{field}"):
+                        calibration(path)
+
+    def test_calibration_requires_each_native_run_exactly_once(self):
+        original, _ = calibration()
+        decks = original["receipt"]["native_decks"]
+        case = next(row for row in decks if row["label"] == "n_0_0.05")
+        remaining = [row for row in decks if row["label"] != case["label"]]
+        with tempfile.TemporaryDirectory() as temp:
+            for fault, rows, diagnostic in (
+                    ("missing", remaining, r"missing calibration runs for n_0_0\.05"),
+                    ("duplicate", [dict(case, label="n_0_1"), *remaining], "duplicate calibration run n_0_1"),
+                    ("unexpected", [dict(case, label="n_0_0.5"), *remaining], r"unexpected.*n_0_0\.5")):
+                with self.subTest(fault=fault):
+                    record = copy.deepcopy(original)
+                    record["receipt"]["native_decks"] = rows
+                    path = Path(temp) / f"{fault}.json"
+                    path.write_text(json.dumps(record))
+                    with self.assertRaisesRegex(ValueError, diagnostic):
+                        calibration(path)
+
+    def test_calibration_accepts_reordered_native_runs(self):
+        record, gains = calibration()
+        record["receipt"]["native_decks"].reverse()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "reordered.json"
+            path.write_text(json.dumps(record))
+            self.assertEqual(calibration(path), (record, gains))
+
     def test_calibration_refuses_mutated_records_and_missing_file(self):
         original = json.loads((ROOT / 'models/corner/calibration.json').read_text())
         with tempfile.TemporaryDirectory() as temp:

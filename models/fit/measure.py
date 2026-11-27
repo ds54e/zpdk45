@@ -6,6 +6,7 @@ from .config import EPS0, LENGTHS, TEMPERATURES
 from .scoring import gate_annotation, gate_cause, bound_cause
 from .spice import MeasurementError, ExtractionError, DependencyError, Deadline
 
+CURRENT_FLOOR_A = 1e-15  # Numerical floor used by the terminal-current checks.
 
 def threshold(v, current, level):
     """Interpolate only an in-window ascending log-current crossing."""
@@ -69,6 +70,7 @@ class Measurements:
         self.error_kinds = {}
         self.execution_errors = []
         self.iv_data, self.iv_errors = {}, {}
+        self.off_points = {}
         self.details = {'gate_flags': [], 'gate_flag_count': 0, 'extraction_points': []}
         self.devices = [{'l': length} for length in LENGTHS]
         self.meshes = {}
@@ -218,10 +220,10 @@ class Measurements:
         for i,device in enumerate(devices):
             self.record_gate(['G-02','G-04'],device,1,0,dc[3*i:3*i+3],note='DC bias diagnostic for AC capacitance, not channel transport')
 
-    def iv(self):
+    def iv(self, *, nominal_only=False):
         import numpy as np
         prefix = self.prefix
-        for temp in TEMPERATURES:
+        for temp in ((27,) if nominal_only else TEMPERATURES):
             for vd in (0.05,1):
                 try:
                     data=self.sim.dc(self.p,self.parameters,self.devices[:2],vd=vd,temp=temp)
@@ -254,6 +256,10 @@ class Measurements:
                             'Vds_magnitude':vd,'Is_A':1e-7*1e-6/length,
                             'Ig_A':float(np.interp(vt,vg,current[:,2]))})
                     if temp==27 and vd==1:
+                        off = data[0,2+3*i:5+3*i]
+                        self.off_points[f'{prefix}-{group}-04'] = dict(
+                            Is_A=float(off[0]), Id_A=float(off[1]),
+                            Ig_A=float(off[2]), floor_A=CURRENT_FLOOR_A)
                         self.values[f'{prefix}-{group}-03']=float(current[-1,1]*1e6)
                         self.values[f'{prefix}-{group}-04']=float(current[0,0]*1e9)
                         self.record_gate([f'{prefix}-{group}-03'],length,vg[-1],vd,current[-1],terminal='drain')
@@ -289,19 +295,22 @@ class Measurements:
                     'Vgs_magnitude':float(vg[at]),'Vds_magnitude':1,'temperature_C':27,
                     'Is_A':float(sat[at,0]),'Id_A':float(sat[at,1]),'Ig_A':float(sat[at,2])})
             self.safe([base+'06'],subthreshold)
+            if nominal_only:
+                continue
             def thermal(group=group,base=base):
                 thresholds=[self.required_iv(group,t,0.05)[2] for t in TEMPERATURES]
                 identifier=base+('07' if group=='S' else '09')
                 self.values[identifier]=float(np.polyfit(TEMPERATURES,thresholds,1)[0]*1e3)
                 self.gates[identifier]=[self.iv_gates[(group,t,0.05)] for t in TEMPERATURES]
             self.safe([base+('07' if group=='S' else '09')],thermal)
-        self.safe([prefix+'-L-07',prefix+'-L-08'],self.mobility)
+        mobility_rows = [prefix+'-L-07'] if nominal_only else [prefix+'-L-07', prefix+'-L-08']
+        self.safe(mobility_rows, lambda: self.mobility(nominal_only=nominal_only))
 
-    def mobility(self):
+    def mobility(self, *, nominal_only=False):
         import numpy as np
         mobility={}; ext_values={}
         cinv=self.required_value('G-04')*1e-3
-        for temp in TEMPERATURES:
+        for temp in ((27,) if nominal_only else TEMPERATURES):
             def extract(temp=temp):
                 vg,lin,vt=self.required_iv('L',temp,0.05)
                 gm=(lin[2:,0]-lin[:-2,0])/0.01
@@ -322,12 +331,14 @@ class Measurements:
                 mobility[temp]=float(source/(qinv*0.05)*1e4)
             self.safe([self.prefix+'-L-'+('07' if temp==27 else '08')],extract)
         if 27 in mobility:self.values[self.prefix+'-L-07']=mobility[27]
+        self.details['Vth_ext_V']=ext_values
+        if nominal_only:
+            return
         if len(mobility)==len(TEMPERATURES):
             self.values[self.prefix+'-L-08']=float(-np.polyfit(np.log((np.array(TEMPERATURES)+273.15)/300.15),np.log([mobility[t] for t in TEMPERATURES]),1)[0])
         if len(mobility)!=len(TEMPERATURES) and self.prefix+'-L-08' not in self.errors:
             self.errors[self.prefix+'-L-08']='requires mobility at all five U2 temperatures; missing '+','.join(str(t) for t in TEMPERATURES if t not in mobility)
             self.error_kinds[self.prefix+'-L-08']='DEPENDENCY_FAIL'
-        self.details['Vth_ext_V']=ext_values
 
     def ft(self):
         import numpy as np
@@ -451,7 +462,7 @@ class Measurements:
             current=np.abs(mesh[:,2+5*i]).reshape(n,n)[:201,:201]
             # Outer sweep is Vd, inner sweep is Vg. Numerical current floor is
             # explicitly stated, never used to hide an extraction failure.
-            floor=1e-15
+            floor=CURRENT_FLOOR_A
             def meshpoint(row,col,terminal='source'):
                 index=int(row)*n+int(col)
                 return self.record_gate([],length,col*0.005,row*0.005,mesh[index,2+5*i:5+5*i],terminal=terminal)

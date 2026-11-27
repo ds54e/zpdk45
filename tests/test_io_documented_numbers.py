@@ -1,7 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check the hand-written signal-pad figures against the guide's IO record."""
+"""Check signal-pad table headings and figures against the guide's IO record."""
 
+from itertools import zip_longest
 from math import floor
 from pathlib import Path
 import re
@@ -18,11 +19,34 @@ NUMBER = re.compile(
     r'|\b(?P<count>four|five)(?= (?:other MOS process )?corners\b)'
 )
 CORNER_COUNTS = {'four': '4', 'five': '5'}
+DELAY_FIELDS = ('delay_rise_ns', 'delay_fall_ns')
+DRIVER_COLUMNS = (
+    ('Low / high (V)', ('vol_v', 'voh_v')),
+    ('Rising / falling delay from A (ns)', DELAY_FIELDS),
+    ('Rising / falling edge (ns)', ('edge_rise_ns', 'edge_fall_ns')),
+)
+CLAMP_COLUMNS = (
+    ('Pad voltage below / above (V)', 'pad_v', 1),
+    ('Source current below / above (µA)', 'source_a', 1e6),
+    ('Diode current below / above (nA)', 'diode_a', 1e9),
+)
+TABLE_HEADINGS = {
+    'Driver': ('driver', tuple(heading for heading, _ in DRIVER_COLUMNS)),
+    'Cell': ('clamp', tuple(heading for heading, _, _ in CLAMP_COLUMNS)),
+}
 
 
 def span(values):
     values = tuple(values)
     return min(values), max(values)
+
+
+def measurement_label(table, column, heading, row):
+    return f'{table} table, column {column} ({heading}), row {row}'
+
+
+def table_cells(line):
+    return tuple(cell.strip() for cell in line.strip().removeprefix('|').removesuffix('|').split('|'))
 
 
 def expected_numbers(record):
@@ -49,7 +73,6 @@ def expected_numbers(record):
     other = [corner for name, corner in corners.items() if name != 'tt']
     other_rx = [row for corner in other for row in corner['receivers'].values()]
     other_tx = [row for corner in other for row in corner['drivers'].values()]
-    delay = ('delay_rise_ns', 'delay_fall_ns')
     rx = [tt['receivers'][cell] for cell in ('IO_IN', 'IO_BIDIR')]
     oe = tt['enable']
     leakage = tt['leakage']
@@ -65,7 +88,7 @@ def expected_numbers(record):
             pad_load, core_load, drive_current, drive_current, None, None, None, None, None, None),
         'both receivers switch': (
             tuple(row['threshold_v'] for row in rx), supply / 2, core_load,
-            *(tuple(row[key] * 1_000 for row in rx) for key in delay)),
+            *(tuple(row[key] * 1_000 for row in rx) for key in DELAY_FIELDS)),
         'With `OE` low and either data value': (
             None, (-leakage['a0_pad0_a'] * 1e9, -leakage['a1_pad0_a'] * 1e9),
             supply, (leakage['a0_pad1_a'] * 1e9, leakage['a1_pad1_a'] * 1e9),
@@ -84,17 +107,17 @@ def expected_numbers(record):
             *clamp_field('IO_BIDIR', 'diode_a', 1e9)),
         'the receiver switching voltages spanned': (
             len(other), *span(row['threshold_v'] for row in other_rx),
-            *span(row[key] * 1_000 for row in other_rx for key in delay),
-            *span(row[key] for row in other_tx for key in delay),
+            *span(row[key] * 1_000 for row in other_rx for key in DELAY_FIELDS),
+            *span(row[key] for row in other_tx for key in DELAY_FIELDS),
             max(abs(value) * 1e9 for corner in other for value in corner['leakage'].values())),
     }
     for cell, label in (('IO_OUT', '`IO_OUT`'), ('IO_BIDIR', '`IO_BIDIR`, enabled')):
-        expected[f'Low / high (V): {label}'] = tuple(
-            tt['drivers'][cell][key] for key in ('vol_v', 'voh_v', *delay, 'edge_rise_ns', 'edge_fall_ns'))
+        for column, (heading, keys) in enumerate(DRIVER_COLUMNS, 2):
+            expected[measurement_label('driver', column, heading, label)] = tuple(
+                tt['drivers'][cell][key] for key in keys)
     for cell in ('IO_IN', 'IO_OUT', 'IO_BIDIR'):
-        expected[f'Pad voltage below / above (V): `{cell}`'] = (
-            *clamp_field(cell, 'pad_v'), *clamp_field(cell, 'source_a', 1e6),
-            *clamp_field(cell, 'diode_a', 1e9))
+        for column, (heading, key, scale) in enumerate(CLAMP_COLUMNS, 2):
+            expected[measurement_label('clamp', column, heading, f'`{cell}`')] = clamp_field(cell, key, scale)
     return expected
 
 
@@ -107,23 +130,32 @@ def io_section(path):
     return body.split(f'\n{heading} ', 1)[0]
 
 
-def passages(body):
-    for block in re.split(r'\n\s*\n', body.strip()):
-        if block.startswith('|'):
-            header, _, *rows = block.splitlines()
-            column = header.split('|')[2].strip()
-            for row in rows:
-                cell = row.split('|')[1].strip()
-                yield f'{column}: {cell}', row
-        else:
-            paragraph = ' '.join(block.split())
-            yield paragraph, paragraph
-
-
 class IODocumentedNumbers(unittest.TestCase):
+    def passages(self, body):
+        for block in re.split(r'\n\s*\n', body.strip()):
+            if block.startswith('|'):
+                header, _, *lines = block.splitlines()
+                rows = [table_cells(line) for line in lines]
+                # The connections table has no measured figures.
+                if not any(NUMBER.search(cell) for row in rows for cell in row):
+                    continue
+                row_heading, *headings = table_cells(header)
+                self.assertIn(row_heading, TABLE_HEADINGS, 'IO table, column 1 (row heading)')
+                table, expected_headings = TABLE_HEADINGS[row_heading]
+                for position, (actual, expected) in enumerate(zip_longest(headings, expected_headings), 2):
+                    self.assertEqual(actual, expected, f'{table} table, column {position} ({expected or actual})')
+                for cell, *measurements in rows:
+                    self.assertEqual(len(measurements), len(expected_headings),
+                                     f'{table} table, row {cell}: number of measurement cells')
+                    for column, (heading, measurement) in enumerate(zip(expected_headings, measurements), 2):
+                        yield measurement_label(table, column, heading, cell), measurement
+            else:
+                paragraph = ' '.join(block.split())
+                yield paragraph, paragraph
+
     def assert_numbers_match(self, body, record):
         remaining = expected_numbers(record)
-        for label, passage in passages(body):
+        for label, passage in self.passages(body):
             numbers = list(NUMBER.finditer(passage))
             anchor = next((key for key in remaining if key in label), None)
             if anchor is None:
@@ -152,10 +184,39 @@ class IODocumentedNumbers(unittest.TestCase):
             with self.subTest(page=path):
                 self.assert_numbers_match(io_section(path), record)
 
+    def test_changed_table_headings_are_rejected(self):
+        record = read_io_measurements(ROOT)
+        body = io_section(README)
+        delay = 'Rising / falling delay from A (ns)'
+        edge = 'Rising / falling edge (ns)'
+        controls = (
+            (delay, 'Rising / falling delay from A (ps)', r'driver table, column 3\b'),
+            ('Diode current below / above (nA)', 'Diode current below / above (µA)',
+             r'clamp table, column 4\b'),
+            (f'{delay} | {edge}', f'{edge} | {delay}', r'driver table, column 3\b'),
+        )
+        for original, changed, diagnostic in controls:
+            with self.subTest(heading=changed):
+                self.assertEqual(body.count(original), 1)
+                with self.assertRaisesRegex(AssertionError, diagnostic):
+                    self.assert_numbers_match(body.replace(original, changed), record)
+
+    def test_moved_clamp_cell_separator_is_rejected(self):
+        record = read_io_measurements(ROOT)
+        original = '−0.0493 / +0.0524 | '
+        changed = '−0.0493 / | +0.0524 '
+        for path in (README, LIMITS):
+            with self.subTest(page=path):
+                body = io_section(path)
+                self.assertEqual(body.count(original), 1)
+                with self.assertRaisesRegex(AssertionError, r'clamp table, column 3\b.*IO_IN'):
+                    self.assert_numbers_match(body.replace(original, changed), record)
+
     def test_changed_record_is_rejected(self):
         record = read_io_measurements(ROOT)
         record['corners']['tt']['drivers']['IO_OUT']['delay_rise_ns'] += 1
-        with self.assertRaisesRegex(AssertionError, r'IO_OUT.*, figure 3: .* differs from record'):
+        with self.assertRaisesRegex(AssertionError,
+                                    r'driver table, column 3\b.*IO_OUT.*, figure 1: .* differs from record'):
             self.assert_numbers_match(io_section(README), record)
 
     def test_changed_upper_bound_is_rejected(self):

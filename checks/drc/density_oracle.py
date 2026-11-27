@@ -131,6 +131,9 @@ def rectangle_from_marker(item, dbu_um):
     xs,ys = sorted({p[0] for p in points}),sorted({p[1] for p in points})
     if len(xs)!=2 or len(ys)!=2 or set(points)!={(x,y) for x in xs for y in ys}:
         raise AssertionError('Merged/nonrectangular density marker')
+    for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]):
+        if x1 != x2 and y1 != y2:
+            raise AssertionError('Merged/nonrectangular density marker')
     return xs[0],ys[0],xs[1],ys[1]
 
 

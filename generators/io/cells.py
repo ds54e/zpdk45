@@ -7,13 +7,14 @@ from generators.digital.stdcells.lef import box, intersection
 from generators.pcells import dio_np, dio_pn, via_stack
 from generators.pcells.tapvia import Rectangle, ROOT
 
-from .frame import CORE_METAL, DIODE_METAL, PAD_METAL, RAIL_METAL, SUPPLIES, Frame
+from .frame import CORE_METAL, CORE_SUPPLIES, DIODE_METAL, PAD_METAL, RAIL_METAL, SUPPLIES, Frame
 from .logic import LOGIC_PORTS, Mos, place_logic
 from .supply import place_supply
 
 SPECS = {
     'IO_VDD': (1, 'POWER', 'VDD'),
     'IO_VSS': (1, 'POWER', 'VSS'),
+    **{f'IO_{net}': (1, 'POWER', net) for net in CORE_SUPPLIES},
     'IO_ANA': (1, 'INOUT', 'ANA'),
     'IO_CORNER': (1, 'SPACER', None),
     'IO_FILL_1': (1, 'SPACER', None),
@@ -76,7 +77,7 @@ def build(name, *, root=ROOT, _logic_fault=None):
     metals = {layer['gds_layer']: name for name, layer in inputs.layers.items()
               if name.startswith('metal')}
     ports = {net: [] for net in SUPPLIES}
-    if pad == 'ANA':
+    if pad == 'ANA' or pad in CORE_SUPPLIES:
         ports[pad] = []
     elif name in LOGIC_PORTS:
         ports.update((net, []) for net in LOGIC_PORTS[name])
@@ -109,11 +110,12 @@ def build(name, *, root=ROOT, _logic_fault=None):
         for bounds in frame.rail_boxes(net, width, corner=name == 'IO_CORNER'):
             port(net, RAIL_METAL, add(RAIL_METAL, bounds))
 
-    if pad in SUPPLIES:
-        other, = (net for net in SUPPLIES if net != pad)
-        landing = stack(RAIL_METAL, frame.core_x[other], frame.rail_center(other))[CORE_METAL]
-        core_pin(other, landing)
-        add(CORE_METAL, (landing.x1, 0, landing.x2, landing.y2))
+    if pad in (*SUPPLIES, *CORE_SUPPLIES):
+        if pad in SUPPLIES:
+            other, = (net for net in SUPPLIES if net != pad)
+            landing = stack(RAIL_METAL, frame.core_x[other], frame.rail_center(other))[CORE_METAL]
+            core_pin(other, landing)
+            add(CORE_METAL, (landing.x1, 0, landing.x2, landing.y2))
         core_pin(pad, place_supply(frame, pad, add))
         port(pad, PAD_METAL, add(PAD_METAL, frame.plate_box))
         add('pad', frame.opening_box)

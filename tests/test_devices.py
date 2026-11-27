@@ -158,12 +158,29 @@ def validate(device, stem, layers, rules, derived):
         assert specs['W']['max'] == {'tap_reach_maximum': True}
         assert specs['L']['max'] == 100000
         assert all(t['layer'] == 'metal1' for t in terminals)
+        terminal_names = [t["name"] for t in terminals]
+        assert terminal_names == ["A", "K"], (
+            f"{stem} terminal order is {terminal_names!r}, expected ['A', 'K']"
+        )
+    if stem == "via_stack":
+        assert isinstance(device.get("connections"), dict), "via_stack connections must be a map"
     if "connections" in device:
-        assert set(device["connections"]) == set(specs["bottom"]["values"])
-        for bottom, tops in device["connections"].items():
+        connections = device["connections"]
+        assert set(connections) == set(specs["bottom"]["values"])
+        for bottom, tops in connections.items():
             assert bottom in used and tops and len(set(tops)) == len(tops)
             assert all(type(t) is int and resolve(specs["top"]["min"], rules) <= t <= resolve(specs["top"]["max"], rules)
                        and f"metal{t}" in used for t in tops)
+        if stem == "via_stack":
+            highest_metal = int(resolve(specs["top"]["max"], rules))
+            expected_connections = {
+                "active": {1},
+                "poly": {1},
+                "metal1": set(range(2, highest_metal + 1)),
+            }
+            assert {bottom: set(tops) for bottom, tops in connections.items()} == expected_connections, (
+                "via_stack connections must match the contact and metal stack policy"
+            )
 
 
 class DeviceContractsTest(unittest.TestCase):
@@ -174,6 +191,56 @@ class DeviceContractsTest(unittest.TestCase):
         for path in entries:
             with self.subTest(device=path.stem):
                 validate(json.loads(path.read_text()), path.stem, layers, rules, derived)
+
+    def test_diode_terminal_order_negative_controls(self):
+        inputs = load_inputs()
+        for name in ("dio_np", "dio_pn"):
+            with self.subTest(device=name):
+                original = json.loads((ROOT / f"devices/{name}.json").read_text())
+                validate(original, name, *inputs)
+                reversed_order = copy.deepcopy(original)
+                reversed_order["terminals"].reverse()
+                missing_cathode = copy.deepcopy(original)
+                missing_cathode["terminals"].pop()
+
+                for mutation, bad, observed_order in (
+                    ("reversed order", reversed_order, ["K", "A"]),
+                    ("missing cathode", missing_cathode, ["A"]),
+                ):
+                    with self.subTest(mutation=mutation):
+                        with self.assertRaises(AssertionError) as error:
+                            validate(bad, name, *inputs)
+                        self.assertEqual(
+                            str(error.exception),
+                            f"{name} terminal order is {observed_order!r}, expected ['A', 'K']",
+                        )
+
+    def test_via_stack_connections(self):
+        inputs = load_inputs()
+        original = json.loads((ROOT / "devices/via_stack.json").read_text())
+        validate(original, "via_stack", *inputs)
+        reversed_destinations = copy.deepcopy(original)
+        reversed_destinations["connections"]["metal1"].reverse()
+        validate(reversed_destinations, "via_stack", *inputs)
+
+        missing_map = copy.deepcopy(original)
+        del missing_map["connections"]
+        same_layer = copy.deepcopy(original)
+        same_layer["connections"]["metal1"].append(1)
+        contact_above_metal1 = copy.deepcopy(original)
+        contact_above_metal1["connections"]["active"].append(2)
+        missing_interior = copy.deepcopy(original)
+        metal1_tops = missing_interior["connections"]["metal1"]
+        metal1_tops.remove(sorted(metal1_tops)[1])
+
+        for mutation, bad in (
+            ("missing map", missing_map),
+            ("same-layer stack", same_layer),
+            ("contact above metal1", contact_above_metal1),
+            ("missing interior destination", missing_interior),
+        ):
+            with self.subTest(mutation=mutation), self.assertRaisesRegex(AssertionError, "via_stack connections"):
+                validate(bad, "via_stack", *inputs)
 
     def test_width_semantics_negative_controls(self):
         layers, rules, derived = load_inputs()

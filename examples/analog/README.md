@@ -1,13 +1,14 @@
 # Analog examples
 
 The inverter, NMOS current mirror, five-transistor OTA and comparator each
-have a design file in `examples/analog/design/`. The OTA also has a
-diode-connected bias transistor, for six devices in total. Sizes, supply,
-stimuli and acceptance bounds are project values. These predictive examples
-have no silicon comparison or manufacturing or sign-off use.
+have a design file in the source checkout's `examples/analog/design/`. The OTA
+also has a diode-connected bias transistor, for six devices in total. Sizes,
+supply, stimuli and acceptance bounds are project values. These predictive
+examples have no silicon comparison or manufacturing or sign-off use.
 
-`make pdk` generates the Xschem schematics, guarded transistor netlists,
-simulation decks and canonical layout geometry in `build/pdk/examples/analog/`.
+`make pdk` installs the generated Xschem schematics, guarded transistor
+netlists, simulation decks and canonical layout geometry in the kit's
+`examples/analog/` directory.
 The layouts compose the kit's MOS, tap and via PCells. Every device
 has one finger and one drawn copy. The spacious routing is intended for
 inspection, with no area or matching-performance claim. Net labels and pins
@@ -25,25 +26,52 @@ layout JSON records the geometry. Generating GDS requires the pinned KLayout
 Python package. `make check` writes and checks all four GDS layouts under
 `build/checks/examples/`.
 
-To netlist a generated schematic, set `PDK_ROOT` to the absolute directory
-containing `pdk`, set `PDK=pdk`, and run Xschem with the generated
-`schematic/xschemrc`. That configuration selects a subcircuit top level and
-finds both the example port symbol and the installed device symbols. Device
-symbols use the guarded `nfet_core_x` and `pfet_core_x` subcircuits. Exactly
-one transistor selector and one passive selector are present. The typical
-transistor section is `tt` in `zpdk45_mc.lib`; shifted corners use
-`zpdk45_corner.lib`. Passive selection stays `typ`.
+Set `PDK_ROOT` to the absolute parent directory of the installed kit and
+`PDK` to the kit's directory name. Use its new parent and name if you move
+or rename it. To netlist a generated schematic, run Xschem with
+`$PDK_ROOT/$PDK/examples/analog/schematic/xschemrc`. That configuration selects
+a subcircuit top level and finds the example port symbol and the installed
+device symbols. Device symbols use the guarded `nfet_core_x` and
+`pfet_core_x` subcircuits. Exactly one transistor selector and one passive
+selector are present. The typical transistor section is `tt` in
+`zpdk45_mc.lib`. Shifted corners use `zpdk45_corner.lib`. Passive selection
+stays `typ`.
 
-Run a generated deck from its `sim` directory, for example:
+Start in a writable directory outside the installed kit. The following
+commands run the installed inverter DC deck in a new directory there.
+The `-n` option skips your ngspice startup file so its commands cannot alter
+the deck.
 
 ```sh
-cd build/pdk/examples/analog/sim
-"$TOOLS_PREFIX/bin/ngspice" -b inv_dc.cir
+(
+  kit_dir=$(cd -P -- "$PDK_ROOT/$PDK" && pwd -P) || exit
+  work_dir=$(pwd -P) || exit
+  case "$work_dir/" in
+    "${kit_dir%/}/"*)
+      printf '%s\n' 'Start in a writable directory outside the installed kit.' >&2
+      exit 1
+      ;;
+  esac
+
+  bench=inv_dc
+  mkdir -p build/analog-runs &&
+  run_dir=$(mktemp -d "$work_dir/build/analog-runs/$bench.XXXXXX") &&
+  sim_dir="$run_dir/examples/analog/sim" &&
+  mkdir -p "$sim_dir" &&
+  cd "$sim_dir" &&
+  printf 'Run directory: %s\n' "$sim_dir" &&
+  "$TOOLS_PREFIX/bin/ngspice" -n -b "$kit_dir/examples/analog/sim/$bench.cir"
+)
 ```
 
-The decks write `wave.dat` in the current directory, so use separate copies
-of the directory for concurrent simulations. The library paths are relative
-to this directory and remain valid when the generated kit is moved.
+Set `bench` to another installed deck's filename without the `.cir` suffix
+to run that deck. The pinned ngspice checks relative library paths from its
+working directory first, then from the installed deck's directory. The
+`examples/analog/sim` subdirectory keeps the first lookup inside the new
+run, so ngspice loads the selected kit's libraries. A copy of just `sim/`
+loses the path from the deck to `libs.tech/ngspice`. Each invocation writes
+its own `wave.dat` in the printed directory, so concurrent runs keep
+separate waveforms.
 
 The native check compares the installed netlists with the Xschem output.
 It verifies that each installed deck contains its netlist unchanged and runs

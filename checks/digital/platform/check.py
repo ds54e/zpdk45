@@ -61,12 +61,17 @@ def power_grid_control(out, pdk, counts):
     assert removed > 0, 'No supply via1 instances removed'
     (out/'disconnected.def').write_text(before+'SPECIALNETS '+special+'END SPECIALNETS'+after)
     result = native(out, 'power-control', power_grid_readback(pdk, 'disconnected.def'), allow_failure=True)
-    control_text = diagnostics(result)
     assert result.returncode == 0, 'Disconnected-grid control did not finish'
-    assert all(re.search(r'^DISCONNECTED '+net+r' PSM-0069$', control_text, re.M)
-               for net in ('VDD', 'VSS')), 'Tool missed disconnected supply vias'
-    assert all(f'[ERROR PSM-0069] Check connectivity failed on {net}.' in control_text.splitlines()
-               for net in ('VDD', 'VSS')), 'Missing tool connectivity failure'
+    lines = result.stdout.splitlines() + result.stderr.splitlines()
+    for net in ('VDD', 'VSS'):
+        for verdict in (f'[INFO PSM-0040] All shapes on net {net} are connected.',
+                        f'POWER_GRID_OK {net}'):
+            assert verdict not in lines, f'{net} has a conflicting connected verdict ({verdict})'
+        for verdict in (f'[ERROR PSM-0069] Check connectivity failed on {net}.',
+                        f'DISCONNECTED {net} PSM-0069'):
+            count = lines.count(verdict)
+            assert count > 0, f'{net} is missing a disconnection verdict ({verdict})'
+            assert count == 1, f'{net} has a repeated disconnection verdict ({verdict})'
     counts['power_grid_disconnection_controls'] = 2
     counts['removed_power_via1_instances'] = removed
 

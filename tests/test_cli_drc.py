@@ -63,6 +63,16 @@ if {xml!r} is not None:
         rules = {'clean': None, 'metal-width': 'METAL1.1', 'via-enclosure': 'METAL1.4'}
         return self.xml(rules[name], int(name != 'clean')).encode()
 
+    def misplaced_marker_reports(self, xml):
+        for placement in ('root', 'second items list'):
+            root = ET.fromstring(xml)
+            items = root.find('items')
+            marker = items.find('item')
+            items.remove(marker)
+            target = root if placement == 'root' else ET.SubElement(root, 'items')
+            target.append(marker)
+            yield placement, ET.tostring(root, encoding='unicode')
+
     def call(self, *extra, layout=None, report=None, application=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -72,6 +82,18 @@ if {xml!r} is not None:
         self.assertNotIn(str(self.base), text)
         self.assertNotIn('host.example', text)
         return code, text
+
+    def test_unreadable_top_names_only_an_active_drawing_rule(self):
+        from generators.klayout import release
+        self.stub()
+        self.app.write_text(self.app.read_text().replace(
+            "if 'selected' in values:", "if 'selected' in values:\n"
+            "    print('ZPDK45_UNREADABLE_STREAM', file=sys.stderr)\n    sys.exit(1)"))
+        for selected, message in [((1, 1), 'unverifiable input stream'),
+                                  ((1, 2), 'PRJ.THKOX.7: unverifiable input stream')]:
+            doc = cli.generate.load_tech(projection=release.Projection(selected=selected))
+            with self.subTest(selected=selected), patch.object(cli.generate, 'load_tech', return_value=doc):
+                self.assertEqual(self.call('--top', 'TOP'), (2, 'Error: '+message+'\n'))
 
     def test_wrong_version(self):
         self.stub(version='KLayout 0.30.6')
@@ -86,6 +108,7 @@ if {xml!r} is not None:
         self.assertEqual(code, 2)
         self.assertFalse(self.report.exists())
         self.assertIn('did not write', text)
+        self.assertEqual(self.layout.read_bytes(), b'fake geometry')
 
     def test_two_violations(self):
         self.stub(self.xml('METAL1.1', 2))
@@ -94,8 +117,11 @@ if {xml!r} is not None:
         self.assertIn('METAL1.1: 2', text)
 
     def test_clean(self):
-        self.stub(self.xml())
+        xml = self.xml()
+        self.stub(xml)
         self.assertEqual(self.call()[0], 0)
+        self.assertEqual(self.report.read_text(), xml)
+        self.assertEqual(self.layout.read_bytes(), b'fake geometry')
 
     def test_density_warnings(self):
         rule = next(r['id'] for r in cli.generate.reached_rules(cli.generate.load_tech())
@@ -105,19 +131,29 @@ if {xml!r} is not None:
         self.assertEqual(code, 0)
         self.assertIn(f'{rule}: 2 (warning)', text)
 
-    def test_report_severity_follows_applied_release(self):
+    def test_report_severity_follows_latest_entry(self):
         doc = cli.generate.load_tech()
-        rule = dict(id='PRJ.TEST.SEVERITY', kind='width', layers=['pad'], value=40000, unit='nm',
-                    severity={'v1.0': 'warning', 'v1.1': 'error'})
+        rule = dict(id='PRJ.TEST.SEVERITY', applies_from='v0.5', kind='width', layers=['pad'], value=40000, unit='nm',
+                    severity={'v1.0': 'warning'})
         doc['rules.json']['rules'].append(rule)
         with patch.object(cli.generate, 'load_tech', return_value=doc):
+            for identifier in ('PRJ.DENSITY.1', 'PRJ.DENSITY.2'):
+                with self.subTest(rule=identifier):
+                    self.stub(self.xml(identifier, 1))
+                    code, output = self.call()
+                    self.assertEqual(code, 0)
+                    self.assertIn(f'{identifier}: 1 (warning)', output)
+                    self.assertIn('DRC: 0 violations, 1 warnings', output)
+
             self.stub(self.xml(rule['id'], 1))
-            for release, code, summary in (((1, 0), 0, '0 violations, 1 warnings'),
-                                           ((1, 1), 1, '1 violations, 0 warnings')):
-                with self.subTest(release=release), patch.object(cli.generate, 'SEVERITY_RELEASE', release):
-                    actual_code, output = self.call()
-                    self.assertEqual(actual_code, code)
-                    self.assertIn(f'DRC: {summary}', output)
+            code, output = self.call()
+            self.assertEqual(code, 0)
+            self.assertIn('DRC: 0 violations, 1 warnings', output)
+
+            rule['severity']['v1.1'] = 'error'
+            code, output = self.call()
+            self.assertEqual(code, 1)
+            self.assertIn('DRC: 1 violations, 0 warnings', output)
 
     def test_missing_layout(self):
         self.stub()
@@ -125,6 +161,7 @@ if {xml!r} is not None:
 
     def test_malformed_reports(self):
         for xml in ('garbage', '<report-database/>', self.xml('UNKNOWN.1', 1),
+                    '<report-database><categories/></report-database>',
                     '<report-database><categories/><items><unexpected/></items></report-database>',
                     '<report-database><categories/><items><item><category>METAL1.1</category></item></items></report-database>'):
             with self.subTest(xml=xml):
@@ -147,10 +184,38 @@ if {xml!r} is not None:
         self.stub(self.xml())
         self.assertEqual(self.call(report=self.base / 'missing' / 'out.lyrdb')[0], 2)
 
+    def test_report_samefile_permission_error(self):
+        self.stub(self.xml())
+        self.report.touch()
+        with patch.object(Path, 'samefile', side_effect=PermissionError):
+            self.assertEqual(self.call(), (2, 'Error: Report is not writable\n'))
+
     def test_report_cannot_overwrite_layout(self):
         self.stub(self.xml())
         self.assertEqual(self.call(report=self.layout)[0], 2)
         self.assertEqual(self.layout.read_bytes(), b'fake geometry')
+
+    def test_hard_link_report_cannot_overwrite_layout(self):
+        self.stub(self.xml())
+        original = self.layout.read_bytes()
+        self.assertTrue(original)
+        self.report.hardlink_to(self.layout)
+
+        self.assertEqual(self.call(), (2, 'Error: Report must differ from layout\n'))
+        self.assertEqual(self.layout.read_bytes(), original)
+        self.assertEqual(self.report.read_bytes(), original)
+        self.assertTrue(self.report.samefile(self.layout))
+
+    def test_distinct_report_with_same_bytes_is_replaced(self):
+        xml = self.xml()
+        self.stub(xml)
+        original = self.layout.read_bytes()
+        self.report.write_bytes(original)
+        self.assertFalse(self.report.samefile(self.layout))
+
+        self.assertEqual(self.call()[0], 0)
+        self.assertEqual(self.report.read_text(), xml)
+        self.assertEqual(self.layout.read_bytes(), original)
 
     def test_no_implicit_search_or_wheel(self):
         self.assertEqual(self.call(application='wheel')[0], 2)
@@ -252,7 +317,13 @@ if {xml!r} is not None:
                         self.assertIn('Incomplete DRC report', text)
                         self.assertIn(identifier, text)
 
-    def test_existing_report_counts_accepts_partial_reports(self):
+    def test_misplaced_markers_exit_two(self):
+        for placement, xml in self.misplaced_marker_reports(self.fixture_report('metal-width')):
+            with self.subTest(placement=placement):
+                self.stub(xml)
+                self.assertEqual(self.call(), (2, 'Error: Invalid DRC report structure\n'))
+
+    def test_report_counts_with_partial_inventory(self):
         doc = cli.generate.load_tech()
         self.report.write_text('<report-database><categories/><items/></report-database>')
         counts, warnings = cli.report_counts(self.report, doc)
@@ -262,8 +333,15 @@ if {xml!r} is not None:
         for node in list(root.find('categories')):
             if node.findtext('name') != 'METAL1.1':
                 root.find('categories').remove(node)
-        self.report.write_text(ET.tostring(root, encoding='unicode'))
+        ET.SubElement(root, 'description').text = 'DRC report'
+        xml = ET.tostring(root, encoding='unicode')
+        self.report.write_text(xml)
         self.assertEqual(cli.report_counts(self.report, doc), ({'METAL1.1': 1}, warnings))
+        for placement, malformed in self.misplaced_marker_reports(xml):
+            with self.subTest(placement=placement):
+                self.report.write_text(malformed)
+                with self.assertRaisesRegex(cli.CLIError, '^Invalid DRC report structure$'):
+                    cli.report_counts(self.report, doc)
 
     def test_duplicate_categories_and_invalid_references_still_rejected(self):
         for mutation in ('duplicate', 'reference', 'two-references', 'category-child'):

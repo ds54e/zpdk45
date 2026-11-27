@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Library contract and exact rectangle checks without importing KLayout."""
 from collections import Counter
+from functools import cache
 import importlib
 import json
 from pathlib import Path
@@ -11,15 +12,17 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from generators.pcells import zpdk45_pcells as library
 from generators.pcells import nfet_core, pfet_core, res_poly, var_nmos, cap_mom, dio_np, dio_pn, tap, via_stack
+from generators.pcells.inductor import ind_spiral
 from generators.pcells.tapvia import Inputs
 from generators.pcells.tapvia import guard_ring
 from generators.pcells.mos import LAYOUT_OPTIONS
 from checks.pcells.sampling import samples, invalids, specs, documents, registration, ROOT
 
-APIS = {f.__name__: f for f in (nfet_core, pfet_core, res_poly, var_nmos, cap_mom, dio_np, dio_pn, tap, via_stack, guard_ring)}
+APIS = {f.__name__: f for f in (nfet_core, pfet_core, res_poly, var_nmos, cap_mom, dio_np, dio_pn, tap, via_stack, guard_ring, ind_spiral)}
 
 
 class Parameter:
@@ -114,13 +117,34 @@ class PCellLibraryTests(unittest.TestCase):
     def setUp(self):
         self.lib = library.register(DB, ROOT)
 
+    def reuse_preflight_geometry(self):
+        geometry = library.geometry
+        previous = None
+        rectangles = ()
+
+        def reuse(root, device, parameters):
+            nonlocal previous, rectangles
+            # The wrapper and the declaration describe the same geometry with
+            # different parameter order. Keep types in the key for validation.
+            request = root, device, {name: (type(value), value) for name, value in parameters.items()}
+            if request != previous:
+                rectangles = geometry(root, device, parameters)
+                previous = request
+            return rectangles
+
+        self.enterContext(patch.object(library, 'geometry', reuse))
+
     def test_declarations_equal_contracts(self):
-        self.assertEqual(set(self.lib.declarations), set(documents()))
+        names = {path.stem for path in (ROOT / 'devices').glob('*.json')}
+        self.assertEqual(set(self.lib.declarations), names)
         self.assertEqual(self.lib.name, 'ZPDK45')
-        self.assertEqual(len({type(d) for d in self.lib.declarations.values()}), len(documents()))
+        self.assertEqual(len({type(d) for d in self.lib.declarations.values()}), len(names))
         mapping = {'enum': Helper.TypeString, 'integer': Helper.TypeInt, 'number': Helper.TypeDouble}
         for name, declaration in self.lib.declarations.items():
-            contract = specs(name)
+            if name == 'ind_spiral':
+                contract = json.loads((ROOT / 'devices/ind_spiral.json').read_text())['parameters']
+            else:
+                contract = specs(name)
             if name in ('nfet_core','pfet_core'):
                 contract = dict(contract,**{k:dict(type='enum',values=list(v)) for k,v in LAYOUT_OPTIONS.items()})
             self.assertEqual([p.name for p in declaration.params], list(contract))
@@ -132,6 +156,7 @@ class PCellLibraryTests(unittest.TestCase):
             self.assertEqual(Counter(library.create(Layout(), name, {}).rectangles), expected(name, defaults))
 
     def test_exact_rectangles_corners_grid_seeded_random(self):
+        self.reuse_preflight_geometry()
         counts = Counter()
         for row in samples(light=True):
             with self.subTest(id=row['id']):
@@ -202,7 +227,10 @@ class PCellLibraryTests(unittest.TestCase):
 
     def test_harness_substitution_removes_only_device_rectangles(self):
         from checks.pcells import common
-        from unittest.mock import patch
+        from checks.lvs.devices import fixtures
+
+        self.enterContext(patch.object(fixtures, 'via_stack', cache(fixtures.via_stack)))
+        self.enterContext(patch.object(fixtures, 'tap', cache(fixtures.tap)))
         with patch.object(common, 'D', ROOT):
             tested_negative = False
             for row in samples():
@@ -220,7 +248,6 @@ class PCellLibraryTests(unittest.TestCase):
                 # Corrupt the builder's declared raw rectangle: the harness must
                 # reject instead of silently leaving both old and new devices.
                 if row['device']=='nfet_core' and row['category']=='corner' and not tested_negative:
-                    from checks.lvs.devices import fixtures
                     from dataclasses import replace
                     original = fixtures.fixture
                     def broken(*args,**kwargs):
@@ -235,6 +262,7 @@ class PCellLibraryTests(unittest.TestCase):
 
     def test_layout_choices_equal_generator_and_are_not_device_parameters(self):
         import itertools
+        self.reuse_preflight_geometry()
         for name in ('nfet_core','pfet_core'):
             self.assertFalse(set(LAYOUT_OPTIONS) & set(specs(name)))
             for drawn,dummy,m,nf in itertools.product(('off','on'),('off','on'),(1,2,100),(1,64)):

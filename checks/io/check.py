@@ -19,15 +19,16 @@ import re
 import subprocess
 
 from checks.common import ROOT, CheckFailure, command, job_budget, main, write_json
-from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules,
-                                plate_label, rail_pair, ring, single_supply_core_cut, wrong_core_pin)
+from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules, plate_label,
+                                rail_pair, ring, short_core_to_ground, single_supply_core_cut,
+                                supply_measurements, supply_ring, wrong_core_pin)
 from checks.io.spice import characterize
 from checks.io.verilog import check_verilog
 from checks.io.views import check_installed_gds, check_views, rail_paths
 from env.lock import load_lock
 from generators.io.cells import Diode, SPECS, build
-from generators.io.frame import SUPPLIES, Frame
-from generators.io.resistance import SUPPLY_PATH_LIMIT_OHM, supply_resistances
+from generators.io.frame import CORE_SUPPLIES, SUPPLIES, Frame
+from generators.io.resistance import SUPPLY_PATH_LIMIT_OHM
 from generators.io.views import LIBRARY, write_gds
 from generators.klayout import generate, netlist_ref
 from generators.klayout.manifest import check_python, check_version, executable, validate_manifest
@@ -74,8 +75,9 @@ def fixtures(out, library, cells):
         cases.append(Case(name, gds, netlist=library/'cdl'/f'{name}.cdl', top=name))
 
     counts = {}
-    for identity, logic in (('ring', False), ('logic-ring', True)):
-        design, circuit, placements = ring(cells, logic=logic)
+    for identity, (design, circuit, placements) in (
+            ('ring', ring(cells)), ('logic-ring', ring(cells, logic=True)),
+            ('supply-ring', supply_ring(cells))):
         ring_gds = layout(identity, design)
         ring_cdl = out/f'{identity}.cdl'
         ring_cdl.write_text(installed.read_text()+circuit)
@@ -83,7 +85,7 @@ def fixtures(out, library, cells):
                   Case(identity, ring_gds, netlist=ring_cdl, top=design.name)]
         paths = rail_paths(ring_gds, design.name, frame)
         assert paths.keys() >= {'VSS', 'VDD'}, 'Missing ring rail'
-        if not logic:
+        if identity != 'logic-ring':
             assert paths.keys() == {'VSS', 'VDD'}, 'Unexpected rail label in the plain ring'
         ground, power = paths['VSS'], paths['VDD']
         assert ground[1] == power[1] == 1 and ground != power, (
@@ -95,6 +97,11 @@ def fixtures(out, library, cells):
             pads=len(drawn(design, 'pad', frame)),
             diodes=sum(isinstance(d, Diode) for _, name in placements for d in cells[name].devices),
             closed_rails=2).items()})
+        if identity == 'supply-ring':
+            shorted = short_core_to_ground(cells['IO_CVSS'], frame)
+            fault, _, _ = supply_ring({**cells, shorted.name: shorted})
+            cases.append(Case('core-plate-rail-short', layout('core-plate-rail-short', fault),
+                              netlist=ring_cdl, top=design.name, mismatch=True))
     for identity, cell, rule in pad_rules(ana):
         cases.append(Case(identity, layout(identity, cell), {rule: 1} if rule else None))
 
@@ -209,16 +216,21 @@ def clamp_voltage(out, pdk, library):
 def supply_paths(cells):
     frame = Frame()
     measured = {}
-    for net in SUPPLIES:
+    for net in (*SUPPLIES, *CORE_SUPPLIES):
         cell = cells[f'IO_{net}']
-        paths = supply_resistances(cell)
+        paths = supply_measurements(cell)
+        if net in CORE_SUPPLIES:
+            for rail in SUPPLIES:
+                assert paths.pop(rail) == float('inf'), f'{cell.name}: plate touches {rail}'
         for port, resistance in paths.items():
             assert 0 < resistance <= SUPPLY_PATH_LIMIT_OHM, (
                 f'{cell.name}: plate to {port} was {resistance:.3f} ohm')
-        control = supply_resistances(single_supply_core_cut(cell, frame))
-        assert (isfinite(control['core']) and control['core'] > SUPPLY_PATH_LIMIT_OHM
-                and 0 < control['rail'] <= SUPPLY_PATH_LIMIT_OHM), (
+        control = supply_measurements(single_supply_core_cut(cell, frame))
+        assert isfinite(control['core']) and control['core'] > SUPPLY_PATH_LIMIT_OHM, (
             f'{cell.name}: expected a connected, high-resistance core path with one via1, got {control}')
+        if net in SUPPLIES:
+            assert 0 < control['rail'] <= SUPPLY_PATH_LIMIT_OHM, (
+                f'{cell.name}: single core cut affected rail path: {control}')
         measured[cell.name] = dict(paths, single_core_cut=control['core'])
     return measured
 

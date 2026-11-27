@@ -103,6 +103,16 @@ Crossref metadata checked on 2026-11-04, and the PDFs are not redistributed.
 -------------------------------------------------------------------------------
 Additional cited facts (no paper text, tables, figures or PDFs redistributed)
 -------------------------------------------------------------------------------
+sources/arxiv-1811-09987.json: C. Luo, Z. Li, T.-T. Lu, J. Xu, and G.-P. Guo,
+MOSFET Characterization and Modeling at Cryogenic Temperatures,
+arXiv:1811.09987v1 (2018).
+sources/arxiv-1811-11497.json: Z. Li, C. Luo, T. Lu, J. Xu, W. Kong, and G. Guo,
+Cryogenic Characterization and Modeling of Standard CMOS down to Liquid
+Helium Temperature for Quantum Computing, arXiv:1811.11497v3 (2019).
+Both preprints carry the arXiv.org perpetual, non-exclusive license to
+distribute, version 1.0, as checked on the respective listings on 2026-11-23.
+Cited use is limited to room-temperature measurement facts.
+
 sources/arxiv-2405-17685.json: G. Kiene, S. Ilik, L. Mastrodomenico,
 M. Babaie, F. Sebastiano, Cryogenic Characterization of Low-Frequency Noise
 in 40-nm CMOS, arXiv:2405.17685v1 (2024), CC-BY-4.0.
@@ -115,6 +125,11 @@ Process Integration, Devices, and Structures. Semiconductor Industry
 Association. Copyrighted roadmap references; facts only. No new redistribution
 licence is asserted.
 
+sources/itrs-2005-wireless.json, sources/itrs-2007-wireless.json and
+sources/itrs-2009-wireless.json: International Technology Roadmap for
+Semiconductors, 2005, 2007 and 2009 Editions, Radio Frequency and
+Analog/Mixed-signal Technologies for Wireless Communications. Semiconductor
+Industry Association. Copyrighted roadmap chapters. Cited facts only.
 
 -------------------------------------------------------------------------------
 Sakurai capacitance formulas (sources/sakurai-spn-20000471-capacitance.json)
@@ -259,6 +274,49 @@ not redistributed.
 The kit's scripts that run inside KLayout or import its Python module are the
 project's own code and are licensed under Apache-2.0 like the rest of the
 kit. KLayout is not included; users install it under its own licence.
+
+
+-------------------------------------------------------------------------------
+LibreLane 3.0.17 (sources/librelane-3.0.17.json)
+-------------------------------------------------------------------------------
+LibreLane by UmbraLogic Technologies LLC and LibreLane contributors, https://librelane.org/
+Admitted on 2026-11-22 for the counter example's interface trial in a
+separate Python environment. The kit distributes no wheels.
+
+Wheel licences and credits
+
+anyio 4.16.0 (MIT) — Alex Grönholm and contributors
+certifi 2026.10.23 (MPL-2.0) — Kenneth Reitz and contributors
+ciel 2.6.1 (Apache-2.0) — Mohamed Gaber and contributors
+click 8.2.1 (BSD-3-Clause) — Pallets
+cloup 3.1.0 (BSD-3-Clause) — Gianluca Gippetto and contributors
+Deprecated 1.3.1 (MIT) — Laurent Laporte and contributors
+h11 0.16.0 (MIT) — Nathaniel J. Smith and contributors
+httpcore 1.0.9 (BSD-3-Clause) — Encode OSS Ltd
+httpx 0.28.1 (BSD-3-Clause) — Encode OSS Ltd
+idna 3.20 (BSD-3-Clause) — Kim Davies and contributors
+klayout 0.30.7 (GPL-3.0-or-later) — Matthias Koefferlein and contributors
+librelane 3.0.17 (Apache-2.0) — UmbraLogic Technologies LLC and LibreLane contributors
+lln-libparse 0.56.0 (Apache-2.0 AND ISC AND MIT) — Mohamed Gaber, Efabless Corporation, Claire Xenia Wolf, Google, Inc., and stdio_filebuf contributors
+lxml 6.1.3 (BSD-3-Clause) — Infrae and lxml contributors
+markdown-it-py 4.2.0 (MIT) — ExecutableBookProject, Vitaly Puzrin, Alex Kocharin and contributors
+mdurl 0.1.2 (MIT) — Vitaly Puzrin, Alex Kocharin, Taneli Hukkinen and contributors
+packaging 26.3 (Apache-2.0 OR BSD-2-Clause) — Python Packaging Authority contributors
+pcpp 1.30 (BSD-3-Clause) — Niall Douglas, David Beazley and contributors
+psutil 7.2.2 (BSD-3-Clause) — Jay Loden, Dave Daeschler and Giampaolo Rodola
+Pygments 2.21.0 (BSD-2-Clause) — Pygments authors
+PyYAML 6.0.3 (MIT) — Ingy döt Net and Kirill Simonov
+RapidFuzz 3.14.6 (MIT) — Max Bachmann and Adam Cohen
+rich 15.0.0 (MIT) — Will McGugan and contributors
+semver 3.1.0 (BSD-3-Clause) — Konstantine Rybnikov and contributors
+typing_extensions 4.16.0 (PSF-2.0) — Python Software Foundation and contributors
+wheel 0.48.0 (MIT) — Daniel Holth and contributors
+wrapt 2.5.2 (BSD-2-Clause) — Graham Dumpleton and contributors
+yamlcore 0.0.4 (MIT) — Tina Müller and contributors
+zstandard 0.25.0 (BSD-3-Clause) — Gregory Szorc and contributors
+
+The trial environment installs its own copy of the KLayout wheel identified
+in sources/klayout-0.30.7.json. That record details its bundled libraries.
 
 
 -------------------------------------------------------------------------------

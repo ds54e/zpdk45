@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Generated technology validation; no native tool is imported or executed."""
 import copy
+from itertools import permutations
 import json
 from pathlib import Path
 import re
@@ -59,13 +60,19 @@ class GeneratorTest(unittest.TestCase):
                 self.assertEqual(identifier in reported, reached)
                 self.assertEqual(f'# DEFERRED {identifier}: applies_from {release!r}' in header, not reached)
 
-    def test_rule_severity_uses_latest_applied_release(self):
-        fixture = dict(id='PRJ.TEST.SEVERITY', kind='width', layers=['pad'], value=40000, unit='nm',
-                       severity={'v1.10': 'error', 'v0.8': 'error', 'v1.2': 'warning'})
+    def test_rule_severity_uses_latest_entry(self):
+        fixture = dict(id='PRJ.TEST.SEVERITY', applies_from='v0.5', kind='width', layers=['pad'], value=40000, unit='nm')
         self.doc['rules.json']['rules'].append(fixture)
-        for release, severity in (((0, 5), 'error'), ((1, 2), 'warning'),
-                                  ((1, 9), 'warning'), ((1, 10), 'error'), ((2, 0), 'error')):
-            with self.subTest(release=release), patch('generators.klayout.generate.SEVERITY_RELEASE', release):
+        controls = (
+            ({}, 'error'),
+            ({'future': 'warning'}, 'error'),
+            ({'v0.8': 'error', 'v1.2': 'warning'}, 'warning'),
+            ({'v1.10': 'error', 'v0.8': 'error', 'v1.2': 'warning'}, 'error'),
+            ({'v1.2': 'error', 'v1.10': 'warning', 'v0.8': 'error'}, 'warning'),
+        )
+        for entries, severity in controls:
+            with self.subTest(entries=entries):
+                fixture['severity'] = entries
                 deck = render(self.doc)['drc/zpdk45.drc']
                 self.assertIn(f'errors.output("PRJ.TEST.SEVERITY", "{severity}: width")', deck)
 
@@ -260,15 +267,10 @@ class GeneratorTest(unittest.TestCase):
             audit({name: (path / name).read_text() for name in self.outputs}, self.doc)
 
     def test_built_kit_contains_unmodified_licence_texts(self):
-        from generators.digital.liberty import record
         from generators.klayout.pdk import build
-        from tests.library_fixture import file_inventory
 
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            receipt = file_inventory(root/'liberty')
-            with patch.object(record, 'verify', return_value=receipt):
-                kit = build(root/'pdk', liberty_root=root)
+            kit = build(Path(directory)/'pdk')
             licence_files = {path.relative_to(ROOT) for path in (ROOT/'LICENSES').rglob('*')
                              if path.is_file()}
             self.assertEqual({path.relative_to(kit) for path in (kit/'LICENSES').rglob('*')
@@ -512,6 +514,34 @@ class GeneratorTest(unittest.TestCase):
             compare_density(actual+[actual[0]],expected,self.doc,full_report=True)
         with self.assertRaises(AssertionError):
             compare_density(actual+[{'rule':'METAL1.1','values':[]}],expected,self.doc,full_report=True)
+
+    def test_density_report_requires_a_perimeter_walk(self):
+        from checks.drc.density_oracle import boundary_controls, compare_density, validate_boundary_hand_expectations
+
+        control = next(c for c in boundary_controls(self.doc) if c['case_id'] == 'C5a')
+        expected = validate_boundary_hand_expectations(control, self.doc)
+        [(rule, bounds_nm)] = control['hand_expected_nm']
+        x1, y1, x2, y2 = (value / 1000 for value in bounds_nm)
+        corners = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+        perimeter_walks = {
+            walk[start:] + walk[:start]
+            for walk in (corners, corners[::-1])
+            for start in range(len(corners))
+        }
+        # Start the permutations with KLayout's bow-tie readback order.
+        bow_tie = (corners[0], corners[1], corners[3], corners[2])
+        for order in permutations(bow_tie):
+            coordinates = ';'.join(f'{x:g},{y:g}' for x, y in order)
+            value = f'polygon: ({coordinates})'
+            items = [{'rule': rule, 'values': [value]}]
+            with self.subTest(value=value):
+                if order in perimeter_walks:
+                    self.assertEqual(compare_density(items, expected, self.doc, full_report=True), 1)
+                else:
+                    with self.assertRaisesRegex(
+                        AssertionError, r"'malformed': \['Merged/nonrectangular density marker'\]"
+                    ):
+                        compare_density(items, expected, self.doc, full_report=True)
 
 
     def test_formal_reviewer_named_injections_have_exact_fixture_sets(self):

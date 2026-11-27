@@ -10,6 +10,7 @@ from pathlib import Path
 import random
 import tempfile
 import unittest
+from generators.klayout import release
 from unittest.mock import patch
 
 from checks.models import libraries as check
@@ -40,6 +41,7 @@ class LibraryCheckTests(unittest.TestCase):
                 mixed_direct_and_subcircuit=[], top_level_models=[],
                 private_model_bindings=([], dict(unsuffixed_control_detected=True)),
                 computed_counts=([], dict(tolerance_removal_detected=True)),
+                passive_load_times=([], {}),
                 mismatch_load_time=([], dict(control_detected=True)),
                 mismatch_statistics=([], dict(doubled_random_control=dict(detected=True))))
             for name, value in stages.items():
@@ -133,9 +135,16 @@ class LibraryCheckTests(unittest.TestCase):
         self.assertEqual(len({c.name for c in cases}), len(cases))
         self.assertEqual([(c.name, c.params) for c in cases],
                          [(c.name, c.params) for c in check.range_cases()])
+        self.assertFalse(any(c.device == 'ind_spiral' for c in cases))
+        if release.includes('devices/ind_spiral.json'):
+            self.assertEqual(check.LIBRARIES['zpdk45_inductor.lib'], ('typ', 'high', 'low'))
+        else:
+            self.assertNotIn('zpdk45_inductor.lib', check.LIBRARIES)
+        passive_devices = {'res_poly', 'cap_mom', 'dio_np', 'dio_pn'}
         for filename, sections in check.LIBRARIES.items():
             devices = ('nfet_core', 'pfet_core') if filename == 'zpdk45.lib' else (
-                tuple(check.Inputs().contracts) if filename == 'zpdk45_passive.lib' else
+                passive_devices if filename == 'zpdk45_passive.lib' else
+                () if filename == 'zpdk45_inductor.lib' else
                 ('nfet_core_x', 'pfet_core_x'))
             for section in sections:
                 for device in devices:
@@ -579,7 +588,95 @@ class LibraryCheckTests(unittest.TestCase):
             self.assertIn('simulator-preflight', planned)
             self.assertTrue({c.name for c in check.range_cases()} <= planned)
             self.assertTrue({name for _, pair in check.load_pairs() for _, name in pair} <= planned)
+            self.assertIn('passive-load', planned)
+            for name in ('inductor-load', 'inductor-missing-library'):
+                self.assertEqual(name in planned, release.includes('devices/ind_spiral.json'))
             self.assertTrue(any(name.startswith('statistics-') for name in planned))
+
+    def test_passive_read_limit_and_missing_inductor_are_bound_to_simulator_output(self):
+        from types import SimpleNamespace
+        good_op = 'No. of Data Rows : 1\ni(vd) = -0.001\nv(d) = 1\n'
+        unknown = 'Error: unknown subckt: xcoil d 0 ind_spiral dout=80000\n'
+        elapsed = 'elapsed time since last call (seconds) = {} \n'
+        cpu = 'CPU time since last call (seconds) = {} \n'
+        includes_coil = release.includes('devices/ind_spiral.json')
+
+        def timed_log(source=elapsed.format('0.099'), op=elapsed.format('0.000'), extra=''):
+            return 'Total elapsed time (seconds) = 1.234 \n'+source+good_op+op+extra
+
+        coil_log = timed_log(cpu.format('0.700'), cpu.format('0.003'))
+        simulator_failure = 'missing a successful ngspice source and operating point timing'
+        cases = [
+            ('under limit', None, timed_log(), unknown, [], (.099, .0)),
+            ('at limit', None, timed_log(source=elapsed.format('0.100')), unknown,
+             ['passive-load: source took 0.100 s (must be under 0.1 s)'], (.100, .0)),
+            ('unrelated diagnostic', None, timed_log(), 'Error: unrelated component',
+             ['inductor-missing-library: expected ngspice to report an unknown ind_spiral subcircuit']
+             if includes_coil else [], (.099, .0)),
+            ('passive exit 1 without intervals', 'passive-load', '', unknown,
+             ['passive-load: '+simulator_failure], None),
+            ('passive exit 1 with valid intervals', 'passive-load', timed_log(), unknown,
+             ['passive-load: '+simulator_failure], None),
+        ]
+        if includes_coil:
+            cases.append(('coil exit 1 without intervals', 'inductor-load', timed_log(), unknown,
+                          ['inductor-load: '+simulator_failure], (.099, .0)))
+        bad_logs = {
+            'junk suffix': timed_log(source=elapsed.format('0.099junk')),
+            'double decimal point': timed_log(source=elapsed.format('0.1.2')),
+            'nonfinite': timed_log(source=elapsed.format('nan')),
+            'overflow': timed_log(source=elapsed.format('1e999')),
+            'negative': timed_log(source=elapsed.format('-0.001')),
+            'missing op interval': timed_log(op=''),
+            'third interval': timed_log(extra=elapsed.format('0.000')),
+            'malformed third interval': timed_log(extra=elapsed.format('unavailable')),
+        }
+        timing_failure = 'passive-load: unusable ngspice source and operating point timing'
+        cases.extend((name, None, log, unknown, [timing_failure], None) for name, log in bad_logs.items())
+        for name, failed_probe, log, refused, expected, seconds in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
+                scratch = Path(temp)
+                runner = check.Runner(Path('ngspice'), scratch)
+                outputs = {'passive-load': log,
+                           'inductor-load': '' if failed_probe == 'inductor-load' else coil_log}
+
+                def simulator(command, *, cwd, **kwargs):
+                    self.assertEqual(command[1:4], ['-n', '-Dno_spinit', '-b'])
+                    payload = (cwd/'payload.cir').read_text()
+                    self.assertIn('.lib "models/zpdk45_passive.lib" typ', payload)
+                    self.assertIn('.if (0)', payload)
+                    coil = cwd.name != 'passive-load'
+                    self.assertEqual('Xcoil d 0 ind_spiral' in payload, coil)
+                    self.assertEqual('.lib "models/zpdk45_inductor.lib" typ' in payload, cwd.name == 'inductor-load')
+                    if cwd.name == 'inductor-missing-library':
+                        self.assertEqual(command[-1], 'payload.cir')
+                        return SimpleNamespace(returncode=1, stdout=refused)
+                    self.assertEqual(command[-1], 'driver.cir')
+                    return SimpleNamespace(returncode=int(cwd.name == failed_probe), stdout=outputs[cwd.name])
+
+                with patch.object(check.subprocess, 'run', side_effect=simulator):
+                    failures, readings = check.passive_load_times(runner, Path('models'))
+                self.assertEqual(failures, expected)
+                self.assertEqual(runner.load_rows, list(readings.values()))
+                expected_seconds = {'passive-load': seconds}
+                if includes_coil:
+                    expected_seconds['inductor-load'] = None if failed_probe == 'inductor-load' else (.700, .003)
+                for probe, intervals in expected_seconds.items():
+                    row = readings[probe]
+                    self.assertEqual(row['exit_code'], int(probe == failed_probe))
+                    if intervals is None:
+                        self.assertNotIn('source_seconds', row)
+                        self.assertNotIn('op_seconds', row)
+                    else:
+                        self.assertEqual((row['source_seconds'], row['op_seconds']), intervals)
+                if not includes_coil:
+                    self.assertEqual(readings.keys(), {'passive-load'})
+                    continue
+                self.assertEqual(readings.keys(), {'passive-load', 'inductor-load', 'inductor-missing-library'})
+                refusal = readings['inductor-missing-library']
+                self.assertEqual(refusal['exit_code'], 1)
+                self.assertEqual(refusal['missing_subcircuit_detected'], refused == unknown)
+                self.assertEqual(refusal.get('diagnostic'), unknown.strip() if refused == unknown else None)
 
     def test_timeout_returns_two_with_named_case_and_keeps_completed_batch_counts(self):
         from types import SimpleNamespace
@@ -806,7 +903,6 @@ class LibraryCheckTests(unittest.TestCase):
             destination.mkdir(parents=True)
             for filename in check.LIBRARIES:
                 (destination/filename).write_text((check.ROOT/'models/lib'/filename).read_text())
-            # The first library is checked before passive contracts are needed.
             base = destination/'zpdk45.lib'
             original = base.read_text()
             base.write_text(original+'\n.lib extra\n.endl extra\n')
@@ -814,6 +910,11 @@ class LibraryCheckTests(unittest.TestCase):
                 check.inventory(root)
             base.write_text(original.replace('.endl tt', '.subckt unexpected a b\n.ends\n.endl tt'))
             with self.assertRaisesRegex(ValueError, 'device inventory'):
+                check.inventory(root)
+            base.write_text(original)
+            passive = destination/'zpdk45_passive.lib'
+            passive.write_text(passive.read_text().replace('.endl typ', '.subckt ind_spiral a b\n.ends\n.endl typ'))
+            with self.assertRaisesRegex(ValueError, 'zpdk45_passive.lib/typ: device inventory'):
                 check.inventory(root)
 
     def test_width_conversion_uses_total_width_and_decks_respect_polarity(self):
@@ -899,6 +1000,7 @@ class LibraryCheckTests(unittest.TestCase):
                  patch.object(check, 'top_level_models', return_value=[]), \
                  patch.object(check, 'private_model_bindings', return_value=([], dict(unsuffixed_control_detected=True))), \
                  patch.object(check, 'computed_counts', return_value=([], dict(tolerance_removal_detected=True))), \
+                 patch.object(check, 'passive_load_times', return_value=([], {})), \
                  patch.object(check, 'mismatch_load_time', return_value=([], dict(control_detected=True))), \
                  patch.object(check, 'mismatch_statistics', return_value=([], dict(doubled_random_control=dict(detected=True)))), \
                  patch.object(check, 'numerical_controls', return_value=dict(detected=True)), \

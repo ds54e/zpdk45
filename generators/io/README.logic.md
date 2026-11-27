@@ -18,9 +18,40 @@ Each plate has the same two clamp diodes and their contacted guard rings
 as the analog pad. Both output devices have 32 fingers, each 0.20 µm wide.
 The nMOS and pMOS wells connect through taps to VSS and VDD respectively.
 
+## Functional Verilog
+
 The library installs GDS, LEF, CDL and functional Verilog for these cells.
 The Verilog models logic and high impedance without timing or power-state
 behavior. The IO library has no Liberty timing data.
+
+Load `libs.ref/zpdk45_io/verilog/zpdk45_io.v` from the installed kit to
+use the signal-pad models. Put this instance inside your Verilog module.
+
+```verilog
+IO_BIDIR board_pad (
+    .VSS(ground),
+    .VDD(power),
+    .PAD(board_io),
+    .A(drive_data),
+    .OE(drive_enable),
+    .Y(readback)
+);
+```
+
+Declare and connect these nets in your module.
+
+- `ground` connects to ground.
+- `power` connects to the positive supply.
+- `board_io` is the shared wire to the board.
+- `drive_data` carries the value to drive.
+- `drive_enable` controls when the pad drives the wire.
+- `readback` carries the value read from the shared wire.
+
+When `OE` is low, the pad releases the wire and `Y` reads the value the
+external driver puts on `PAD`. If both drivers release the wire, the
+functional model shows `z` on `PAD` and `z` on `Y`. When `OE` is high,
+the pad drives the value from `A` onto the wire and the external driver
+should release it.
 
 ## Simulated signal-pad behavior
 

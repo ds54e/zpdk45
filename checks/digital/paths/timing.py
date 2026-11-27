@@ -4,6 +4,7 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass, replace
+from decimal import Decimal
 import math
 import re
 
@@ -131,25 +132,35 @@ def read_path(text, *, detailed, mode='max', registers=False):
     groups = re.findall(r'^Path Group: (\S+)\s*$', block, re.M)
     if len(groups) != 1:
         raise ValueError('Expected one path group')
-    launch, capture = block.split('data arrival time', 1)
-    required = scalar(capture.split('data required time', 1)[0], rf'^\s*({NUMBER})\s*$', 'required time')
-    capture = capture.split('data required time', 1)[0]
-    source_clocks, capture_clocks = CLOCK.findall(launch), CLOCK.findall(capture)
-    if len(source_clocks) != 1 or len(capture_clocks) != 1:
+    expanded = block.split('data required time', 1)[0]
+    clocks = list(CLOCK.finditer(expanded))
+    if len(clocks) != 2:
         raise ValueError('Expected one rise on each expanded clock path')
-    source_origin, source_clock = source_clocks[0]
-    target_origin, target_clock = capture_clocks[0]
+    source_edge, target_edge = clocks
+    launch, capture = expanded[:target_edge.start()], expanded[target_edge.start():]
+    # The subtraction at the end repeats the arrival with a sign.
+    arrivals = re.findall(r'^[ \t]*(?:(.*?)[ \t]+)?data arrival time[ \t]*\r?$',
+                          launch[source_edge.end():], re.M)
+    if (len(arrivals) != 1 or not re.fullmatch(NUMBER, arrivals[0])
+            or not math.isfinite(1000 * float(arrivals[0]))):
+        raise ValueError('Expected one finite data arrival time')
+    arrival_ns = Decimal(arrivals[0])
+    required = scalar(capture, rf'^\s*({NUMBER})\s*$', 'required time')
+    source_origin, source_clock = source_edge.groups()
+    target_origin, target_clock = target_edge.groups()
     if source_clock != target_clock:
         raise ValueError('The slice needs a common source clock')
 
     def points(section):
         result = []
+        last_time_ns = None
         for line in section.splitlines():
             match = POINT.match(line)
             if not match:
                 continue
             values, edge, pin, master = match.groups()
-            columns = [1000 * float(value) for value in values.split()]
+            values = values.split()
+            columns = [1000 * float(value) for value in values]
             if any(not math.isfinite(value) for value in columns):
                 raise ValueError('Nonfinite point in timing report')
             expected = (3, 5) if detailed else (2,)
@@ -158,9 +169,11 @@ def read_path(text, *, detailed, mode='max', registers=False):
             load = columns[1] if len(columns) == 5 else None
             slew = columns[-3] if detailed else None
             result.append(Point(pin, master, edge == '^', columns[-1], columns[-2], slew, load))
-        return tuple(result)
+            last_time_ns = values[-1]
+        return tuple(result), last_time_ns
 
-    source_points, capture_points = points(launch), points(capture)
+    source_points, last_data_time_ns = points(launch)
+    capture_points, _ = points(capture)
     boundary, = (i for i, point in enumerate(source_points)
                  if point.pin == (start if input_port else f'{start}/CLK'))
     if input_port:
@@ -172,6 +185,10 @@ def read_path(text, *, detailed, mode='max', registers=False):
                 (not capture_points or capture_points[-1].pin != f'{end}/CLK'))
             or (launch_points and capture_points and launch_points[0].pin != capture_points[0].pin)):
         raise ValueError('Unexpected launch or capture endpoints')
+    reconcile_ps = .002
+    # Use the printed decimals so both sides of the inclusive limit agree.
+    if abs(arrival_ns - Decimal(last_data_time_ns)) * 1000 > Decimal(str(reconcile_ps)):
+        raise ValueError('Path data arrival time does not reconcile with the last data pin')
     check = 'setup' if mode == 'max' else 'hold'
     constraint = (scalar(capture, rf'^\s*({NUMBER})\s+{NUMBER}\s+library {check} time\s*$', check)
                   if not output_port else None)
@@ -183,10 +200,11 @@ def read_path(text, *, detailed, mode='max', registers=False):
                       constraint if mode == 'min' else None,
                       required - float(source_origin)*1000 if mode == 'min' else None)
     calculated = required - data[-1].time_ps
-    if (mode == 'min' and (path.period_ps != 0 or abs(-calculated - slack) > .002
-            or (not output_port and abs(capture_points[-1].time_ps+crpr+constraint-required) > .002))
-            or mode == 'max' and (abs(calculated-slack) > .002
-                or abs(path.period_ps + path.capture_latency_ps + crpr - setup - path.arrival_ps - slack) > .002)):
+    if (mode == 'min' and (path.period_ps != 0 or abs(-calculated - slack) > reconcile_ps
+            or (not output_port and abs(capture_points[-1].time_ps+crpr+constraint-required) > reconcile_ps))
+            or mode == 'max' and (abs(calculated-slack) > reconcile_ps
+                or abs(path.period_ps + path.capture_latency_ps + crpr
+                       - setup - path.arrival_ps - slack) > reconcile_ps)):
         raise ValueError('Path arrival, constraint and slack do not reconcile')
     return path
 

@@ -64,6 +64,7 @@ the mapper never tries the scan cell, its exclusion has no refusal message.
 | A register clock pin left unbuffered while another clock tree is built | `Unbuffered clock endpoint` in `merge.log`. |
 | A clock net wired to a data pin | Wiring the same clock to `CLK` and `D` of `DFF_X1` can give `Hold repair inserted no buffers below the hold margin` in `hold-repair.log`. In this example, excluding `D` from timing let routing finish. The clock tree had moved `D` to a buffered net and the merge reported `Synthesized connectivity changed`. Other wirings can fail earlier; with an inverter on the clock, OpenROAD stopped during clock-tree synthesis. |
 | Two top-level outputs wired to the same bit | `Synthesized connectivity changed` in `merge.log`. |
+| One top-level output aliases a named register | With `assign carry = carry_q;`, the output `carry` aliases the internal register `carry_q`. In this example the layout merge reports `Synthesized connectivity changed` in `merge.log`. |
 
 <!-- guide: shift-register-rtl -->
 ```sh
@@ -144,12 +145,11 @@ SDC
 Use an empty or absent output directory and keep the RTL and SDC outside it.
 The flow refuses a populated directory with `Output directory must be empty`
 and nested inputs with `Inputs must be outside the output directory`.
-The command looks for the kit in `build/pdk`. Use `--pdk` to point to
-another installation.
+The `--pdk` option selects the kit directory from your installation settings.
 
 <!-- guide: shift-register-route -->
 ```sh
-python tools/zpdk45_flow.py --top shift_register \
+python tools/zpdk45_flow.py --pdk "$PDK_ROOT/$PDK" --top shift_register \
   --verilog build/shift-register/shift_register.v \
   --sdc build/shift-register/shift_register.sdc \
   --out build/shift-register/route
@@ -171,7 +171,9 @@ stage of routing reports the number of routing violations in
 when there are no markers.
 
 Each report loads the minimum Liberty file for early timing and the maximum
-Liberty file for late timing.
+Liberty file for late timing. To load the selected kit's libraries directly
+in OpenSTA or OpenROAD, use the
+[counter example](../../examples/digital/counter4/README.md#load-the-timing-libraries).
 
 | Report | Corner | Early and late Liberty files |
 | --- | --- | --- |
@@ -213,6 +215,7 @@ their connections with the routed reference. See the
 ```sh
 python tools/zpdk45_lvs.py --layout build/shift-register/route/merged.gds \
   --routed-netlist build/shift-register/route/routed.cdl \
+  --netgen-setup "$PDK_ROOT/$PDK/libs.tech/klayout/lvs/zpdk45_setup.tcl" \
   --cell shift_register --report build/shift-register/route/lvs.rpt
 ```
 
@@ -238,9 +241,22 @@ The flow stops at synthesis with this message.
 ERROR: Module `\missing_register' referenced in module `\shift_register' in cell `\u_register' is not part of the design.
 ```
 
+Run this block after writing the RTL and timing constraints above. Before
+retrying, move `build/shift-register/refused` to an unused path to keep its
+logs, for example with `mv build/shift-register/refused build/shift-register/refused-previous`.
+
 <!-- guide: shift-register-refusal -->
 ```sh
-cat > build/shift-register/missing_cell.v <<'VERILOG'
+(
+  out=build/shift-register/refused
+  if [ -e "$out" ] || [ -L "$out" ]; then
+    if [ ! -d "$out" ] || ! entries=$(ls -Aq "$out") || [ -n "$entries" ]; then
+      printf 'Output directory must be empty: %s\n' "$out" >&2
+      exit 1
+    fi
+  fi
+
+  cat > build/shift-register/missing_cell.v <<'VERILOG' || exit 1
 module shift_register(
   input wire clk,
   input wire enable,
@@ -250,13 +266,20 @@ module shift_register(
   missing_register u_register (.clk(clk), .enable(enable), .d(data_in), .q(q));
 endmodule
 VERILOG
-if python tools/zpdk45_flow.py --top shift_register \
-  --verilog build/shift-register/missing_cell.v \
-  --sdc build/shift-register/shift_register.sdc \
-  --out build/shift-register/refused; then
-  echo 'Expected synthesis to fail' >&2
-  false
-else
-  test "$?" -eq 2
-fi
+  status=0
+  python tools/zpdk45_flow.py --pdk "$PDK_ROOT/$PDK" --top shift_register \
+    --verilog build/shift-register/missing_cell.v \
+    --sdc build/shift-register/shift_register.sdc \
+    --out "$out" || status=$?
+  if [ "$status" -ne 2 ]; then
+    printf 'Expected flow exit status 2, got %s\n' "$status" >&2
+    exit 1
+  fi
+  if ! grep -Fxq \
+    "ERROR: Module \`\\missing_register' referenced in module \`\\shift_register' in cell \`\\u_register' is not part of the design." \
+    "$out/synthesis.log"; then
+    printf 'Expected the missing-register error in %s/synthesis.log\n' "$out" >&2
+    exit 1
+  fi
+)
 ```

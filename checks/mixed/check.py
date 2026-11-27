@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Run the complete pre-layout single-slope converter at typical, 27 °C."""
+"""Check the typical converter, its die layout and its published corner readings."""
 import json
 import os
 import re
@@ -16,16 +16,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, command, main, write_json
+from checks.common import ROOT, CheckFailure, command, main, write_json
 from checks.digital.paths.spice import Simulator
 from checks.digital.ramp.check import HOLD_NETS
-from checks.mixed import converter, layout_check
+from checks.mixed import converter, corners, layout_check
 from checks.mixed.measurement import assess
 from env.lock import load_lock
 from generators.klayout.manifest import check_version, executable
 
 
-def simulate(argv, directory, log):
+NGSPICE_TIMEOUT_S = 600
+
+
+class SimulationSignal(RuntimeError):
+    """The simulator process was terminated by a signal."""
+
+
+def simulate(argv, directory, log, *, timeout=NGSPICE_TIMEOUT_S):
     """Record the Linux wait4 peak RSS of this ngspice process, including on failure."""
     started = time.monotonic()
     timed_out = False
@@ -36,7 +43,7 @@ def simulate(argv, directory, log):
             pid, status, usage = os.wait4(process.pid, os.WNOHANG)
             if pid:
                 break
-            if time.monotonic() - started >= 600:
+            if time.monotonic() - started >= timeout:
                 timed_out = True
                 os.kill(process.pid, signal.SIGKILL)
                 _, status, usage = os.wait4(process.pid, 0)
@@ -47,7 +54,9 @@ def simulate(argv, directory, log):
                    exit_status=process.returncode)
     write_json(directory/'resources.json', metrics)
     if timed_out:
-        raise TimeoutError(f'ngspice exceeded 600 s, see {log}')
+        raise TimeoutError(f'ngspice exceeded {timeout:g} s, see {log}')
+    if process.returncode < 0:
+        raise SimulationSignal(f'ngspice exited with {process.returncode}, see {log}')
     if process.returncode:
         raise RuntimeError(f'ngspice exited with {process.returncode}, see {log}')
 
@@ -132,7 +141,23 @@ def run(out):
     result = dict(counts=dict(**summary['devices'], conversions=len(summary['conversions']),
                             controls=len(summary['controls']), max_step_ps=converter.STEP_PS),
                 measurements=summary, tool_versions={'ngspice': version})
-    return layout_check.add_layout(work, pdk, result)
+    result = layout_check.add_layout(work, pdk, result)
+    summary['corners'] = corners.sweep(work, pdk, module, simulate)
+    corner_rows = [(corner, row) for corner in corners.CORNERS
+                   for row in summary['corners'][corner]['conversions']]
+    errors = [f"{corner} VIN={row['input_v']:g} V: {row['note']}"
+              for corner, row in corner_rows if row['completed'] is not True]
+    result['counts'].update(corner_conversions=len(corner_rows),
+                            corner_completed=len(corner_rows) - len(errors))
+    control = summary['corners']['held_done_low']
+    if (control['completed'] is not False or control['done_edge'] is not None
+            or control['delay_ps'] is None):
+        errors.append(f'Held-low done pad did not produce the expected incomplete conversion: {control}')
+    write_json(work/'measurements.json', summary)
+    errors.extend(corners.record_errors(summary['corners']))
+    if errors:
+        raise CheckFailure(errors, result['counts'], result['tool_versions'], measurements=summary)
+    return result
 
 
 if __name__ == '__main__':

@@ -6,12 +6,14 @@ import io
 import itertools
 from decimal import Decimal
 from fractions import Fraction
+from functools import cache
 from pathlib import Path
 import random
 import subprocess
 import sys
 import tempfile
 import unittest
+from generators.klayout import release
 from unittest.mock import patch
 # Discovery may start in another checkout: candidate sources come first.
 CANDIDATE_ROOT = Path(__file__).resolve().parents[1]
@@ -76,21 +78,38 @@ M1 NEXT SHARED source Bulk nfet_core W=100n L=50n
         ])
 
     def test_contract_corners_and_seeded_random(self):
+        from generators.pcells.zpdk45_pcells import contracts
+        from generators.pcells.tapvia import Inputs
+
+        # Each fixture translates the same body taps and via stacks into its
+        # own drawing. Their unshifted rectangles only need to be built once.
+        self.enterContext(patch.object(fixtures, 'via_stack', cache(fixtures.via_stack)))
+        self.enterContext(patch.object(fixtures, 'tap', cache(fixtures.tap)))
+        inputs = Inputs()
+        device_contracts = contracts(CANDIDATE_ROOT)
+        ns = n.namespace()
         rng = random.Random(SEED)
-        for c in n.contracts():
-            from generators.pcells.zpdk45_pcells import contracts
-            from generators.pcells.tapvia import Inputs
-            specs = {k: dict(v, **{bound: Decimal(str(float(Inputs().resolve(v[bound])))) for bound in ('min','max','grid')}) for k,v in contracts(CANDIDATE_ROOT)[c['name']]['parameters'].items()}
+        netlist_contracts = n.contracts()
+        models = [c['name'] for c in netlist_contracts if 'layout_class' not in c]
+        self.assertCountEqual(models, [name for name, doc in device_contracts.items()
+                                       if doc.get('spice_model') and 'layout_class' not in doc])
+        # The checkout also holds PCell contracts for unselected releases.
+        io_pcells = {name for name, doc in device_contracts.items() if 'layout_class' in doc}
+        self.assertCountEqual([c['layout_class'] for c in netlist_contracts if 'layout_class' in c],
+                              io_pcells if release.includes('devices/thkox') else set())
+        for kind in models:
+            specs = {k: dict(v, **{bound: Decimal(str(float(inputs.resolve(v[bound]))))
+                                  for bound in ('min','max','grid')})
+                     for k,v in device_contracts[kind]['parameters'].items()}
             axes = [specs[k] for k in ('W','L','NF')]
             points = list(itertools.product(*[(a['min'],a['max']) for a in axes]))
             points += [tuple(Decimal(rng.randint(int(a['min']/a['grid']),int(a['max']/a['grid'])))*a['grid'] for a in axes) for _ in range(10)]
             for w,l,nf in points:
-                case = fixtures.single(kind=c['name'],W=float(w),L=float(l),NF=int(nf))
+                case = fixtures.single(kind=kind,W=float(w),L=float(l),NF=int(nf))
                 # Render using exact decimals rather than binary float text.
                 case['reference']['devices'][0]['parameters'].update(W=w,L=l,NF=int(nf))
                 actual = n.parse(render(case),case['name'])[0]
                 self.assertEqual(actual,case['reference'])
-                ns=n.namespace()
                 self.assertEqual(ns['canonical_parameters'](actual['devices'][0])['W'],int(Fraction(w)/Fraction(ns['MOS_SPEC']['dbu_nm'])))
 
     def test_comments_continuation_and_ignored_cards(self):
@@ -191,8 +210,10 @@ class PassiveNetlist(unittest.TestCase):
                 self.assertEqual(n.parse(self.render(case['reference']), case['name'])[0], case['reference'])
 
     def test_contract_corners_grid_and_seeded_random(self):
+        from generators.pcells.inductor import ind_spiral
         rng = random.Random(PASSIVE_SEED)
         count = 0
+        spiral_refusals = 0
         for kind, contract in self.contracts.items():
             stacks = contract.get('stacks', {None: contract})
             for stack, bounds in stacks.items():
@@ -202,7 +223,7 @@ class PassiveNetlist(unittest.TestCase):
                 points += list(itertools.product(*[(a['min'], ((a['min']+a['max'])//(2*a['grid']))*a['grid'], a['max']) for key, a in axes]))
                 points += [tuple(rng.randint(a['min']//a['grid'], a['max']//a['grid'])*a['grid'] for key, a in axes) for _ in range(10)]
                 def reference(point):
-                    params = {key: Decimal(self.ns['exact_nm'](v)) if key in ('W', 'L') else v
+                    params = {key: Decimal(self.ns['exact_nm'](v)) if key in ('W', 'L', 'DOUT', 'S') else v
                               for (key, a), v in zip(axes, point)}
                     if stack:
                         bottom, top = stack.split(':'); params.update(bottom=bottom, top=int(top))
@@ -211,6 +232,24 @@ class PassiveNetlist(unittest.TestCase):
                 for point in points:
                     with self.subTest(kind=kind, stack=stack, point=point):
                         ref = reference(point)
+                        if kind == 'ind_spiral':
+                            # Independent axis samples can close a spiral or violate
+                            # a wide-spacing tier. Check every refusal against the PCell.
+                            params = ref['devices'][0]['parameters']
+                            try:
+                                ind_spiral(**{k: Fraction(v) for k, v in params.items()})
+                            except ValueError as error:
+                                if str(error).startswith('Turn spacing violates'):
+                                    cause = 'IND_WIDE_SPACE'
+                                elif str(error) in ('Winding closes the inner opening',
+                                                   'Inner landing has no clearance from the upper bend'):
+                                    cause = 'IND_INNER_CLEARANCE'
+                                else:
+                                    raise
+                                with self.assertRaisesRegex(ValueError, cause):
+                                    n.parse(self.render(ref), 'TOP')
+                                spiral_refusals += 1
+                                continue
                         actual = n.parse(self.render(ref), 'TOP')[0]
                         self.assertEqual(actual, ref)
                         canonical = self.ns['canonical_parameters'](actual['devices'][0])
@@ -230,13 +269,38 @@ class PassiveNetlist(unittest.TestCase):
                         with self.subTest(kind=kind, stack=stack, key=key, boundary=boundary):
                             with self.assertRaisesRegex(ValueError, 'OUT_OF_RANGE'):
                                 n.parse(self.render(reference(point)), 'TOP')
-        self.assertEqual(count, 13*23+45)  # W/L and MOM axes plus W/L/NF varactor axes.
+        spiral_points = 0
+        if release.includes('devices/ind_spiral.json'):
+            spiral_points = 2**4 + 3**4 + 10
+            self.assertGreater(spiral_refusals, 0)
+            self.assertLess(spiral_refusals, spiral_points)
+        else:
+            self.assertEqual(spiral_refusals, 0)
+        self.assertEqual(count + spiral_refusals, 13*23 + 45 + spiral_points)
 
     def test_library_interface_consistency_and_negative_controls(self):
         import re
-        lines = [line for name in ('zpdk45_passive.lib','zpdk45_varactor.lib')
-                 for line in (CANDIDATE_ROOT/'models/lib'/name).read_text().splitlines()
-                 if line.lower().startswith('.subckt ')]
+        from checks.lvs.inductor import DEFAULT, REFERENCE
+
+        lines = []
+        for name in ('zpdk45_passive.lib', 'zpdk45_varactor.lib', 'zpdk45_inductor.lib'):
+            if not release.includes('models/lib/'+name):
+                continue
+            depth = 0
+            for line in (CANDIDATE_ROOT/'models/lib'/name).read_text().splitlines():
+                tag = line.split(' ', 1)[0].lower()
+                if tag == '.subckt':
+                    if depth == 0:
+                        lines.append(line)
+                    depth += 1
+                elif tag == '.ends':
+                    depth -= 1
+        references = {c['reference']['devices'][0]['device']: c['reference'] for c in self.baselines}
+        if release.includes('devices/ind_spiral.json'):
+            references['ind_spiral'] = dict(schema_version=2, circuit='TOP', expected_nets=[['P'], ['Q']], devices=[
+                dict(name='coil', device='ind_spiral', terminals={'A': 'P', 'B': 'Q'}, parameters=DEFAULT)])
+            self.assertEqual(self.render(references['ind_spiral']), REFERENCE)
+
         def check(lines):
             seen = set()
             for line in lines:
@@ -249,7 +313,7 @@ class PassiveNetlist(unittest.TestCase):
                 self.assertEqual(set(keys), set(contract['parameters']))
                 self.assertEqual(len(keys), len(set(keys)))
                 # Exercise the parser, rather than only checking helper metadata.
-                ref = next(c['reference'] for c in self.baselines if c['reference']['devices'][0]['device'] == kind)
+                ref = references[kind]
                 text = self.render(ref)
                 for key in keys:
                     self.assertRegex(text, r'\b'+re.escape(key)+'=')
@@ -257,7 +321,9 @@ class PassiveNetlist(unittest.TestCase):
                 seen.add(kind)
             self.assertEqual(seen, set(self.contracts))
         check(lines)
-        for before, after in (('A B', 'B A'), ('W=-1', 'width=-1')):
+        for before, after in (('A B', 'B A'), ('W=-1', 'width=-1'), ('DOUT=-1', 'diameter=-1')):
+            if before == 'DOUT=-1' and not release.includes('devices/ind_spiral.json'):
+                continue
             mutated = [line.replace(before, after, 1) for line in lines]
             self.assertNotEqual(mutated, lines)
             with self.assertRaises(AssertionError): check(mutated)

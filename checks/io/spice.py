@@ -16,6 +16,7 @@ TEMPERATURE_C = 27
 CORE_LOAD_FF = 10
 PAD_LOAD_PF = 2
 DRIVE_CURRENT_UA = 100
+DRIVER_LEVEL_SIGNALS = ('v(outlo)', 'v(outhi)', 'v(bilo)', 'v(bihi)')
 CLAMP_RESISTANCE_OHM = 10_000
 CLAMP_CURRENT_BAND_NA = (40, 60)
 # Project bands around the typical baseline junction currents after removing
@@ -29,11 +30,29 @@ RELEASE_RESISTANCE_OHM = 5_000
 TURN_OFF_CURRENT_FRACTION = 0.10
 STEP_PS = 10
 INPUT_EDGE_PS = 100
+RECEIVER_DC_SWEEP = (0, VDD, .005)
+RECEIVER_TRANSIENT_SIGNALS = ('v(pad)', 'v(yin)', 'v(ybi)')
 
 
 def bind_models(cdl):
     """Bind drawn MOS devices to the kit's guarded transistor subcircuits."""
     return re.sub(r'(?m)^M(\S+)( .*? )([np]fet_core)(?= )', r'X\1\2\3_x', cdl)
+
+
+def _read_wrdata(data, name, analysis, signals):
+    lines = data.read_text().splitlines()
+    assert lines, f'{name}: missing wrdata header'
+    header, *rows = lines
+    tokens = header.lower().split()
+    if analysis.split(maxsplit=1)[0] == 'tran':
+        assert tokens[:1] == ['time'], f"{name}: expected transient scale 'time' in header {header!r}"
+    assert tokens[1:] == list(signals), (name, header)
+    if analysis == 'op':
+        assert len(rows) == 1, f'{name}: expected one operating-point data row, got {len(rows)}'
+    vectors = tuple(zip(*(tuple(map(float, row.split())) for row in rows), strict=True))
+    assert len(vectors) == 1 + len(signals) and all(
+        isfinite(value) for vector in vectors for value in vector), name
+    return vectors
 
 
 class Spice:
@@ -62,12 +81,7 @@ class Spice:
         log = result.stdout + result.stderr
         assert not re.search(r'error|failed|aborted|timestep too small', log, re.I), (
             f'{name}: ngspice reported a failed analysis')
-        rows = data.read_text().splitlines()
-        assert rows[0].lower().split()[1:] == list(signals), (name, rows[0])
-        vectors = tuple(zip(*(tuple(map(float, row.split())) for row in rows[1:]), strict=True))
-        assert len(vectors) == 1 + len(signals) and all(
-            isfinite(value) for vector in vectors for value in vector), name
-        return vectors
+        return _read_wrdata(data, name, analysis, signals)
 
     def transient(self, name, circuit, stop_ns, signals):
         t, *vectors = self.run(name, circuit, f'tran {STEP_PS}p {stop_ns}n 0 {STEP_PS}p', signals)
@@ -114,20 +128,36 @@ def logic_levels(low, high, label):
     assert low < .2*VDD and high > .8*VDD, f'{label}: expected logic low and high, got {low:g}, {high:g}'
 
 
-def receivers(spice):
+def _check_receiver_dc_grid(pad):
+    start, stop, step = RECEIVER_DC_SWEEP
+    samples = round((stop-start)/step) + 1
+    assert len(pad) == samples, f'Receiver DC grid: expected {samples} samples, got {len(pad)}'
+    for index, voltage in enumerate(pad):
+        expected = start + index*step
+        assert abs(voltage-expected) < 1e-9, (
+            f'Receiver DC grid: sample {index} expected {expected:.15g} V, got {voltage:.15g} V')
+
+
+def _measure_receivers(spice):
     circuit = (pulse('pad', 1, 3) +
                f'\nXin 0 VDD pad yin IO_IN\nXbi 0 VDD pad 0 0 ybi IO_BIDIR\n'
                f'Cin yin 0 {CORE_LOAD_FF}f\nCbi ybi 0 {CORE_LOAD_FF}f')
-    signals = ('v(yin)', 'v(ybi)')
-    pad, *transfer = spice.run('receiver-dc', circuit, f'dc Vpad 0 {VDD} .005', signals)
-    assert len(pad) == 201 and abs(pad[-1]-VDD) < 1e-9, 'Incomplete receiver DC sweep'
+    start, stop, step = RECEIVER_DC_SWEEP
+    pad, *transfer = spice.run('receiver-dc', circuit, f'dc Vpad {start} {stop} {step}',
+                               RECEIVER_TRANSIENT_SIGNALS[1:])
+    _check_receiver_dc_grid(pad)
     results = {}
     for name, dc in zip(('IO_IN', 'IO_BIDIR'), transfer, strict=True):
         logic_levels(dc[0], dc[-1], f'{name} receiver')
         results[name] = {'threshold_v': crossing(pad, dc, VDD/2, 'rise', 0, VDD+1e-12)}
-    t, driven, *waveforms = spice.transient('receiver-transient', circuit, 7, ('v(pad)', *signals))
+    t, driven, *waveforms = spice.transient('receiver-transient', circuit, 7, RECEIVER_TRANSIENT_SIGNALS)
     for name, y in zip(results, waveforms, strict=True):
         results[name].update(data_timing(t, driven, y, (.9, 4), (4.05, 7)))
+    return results, pad
+
+
+def receivers(spice):
+    results, _ = _measure_receivers(spice)
     return results
 
 
@@ -146,7 +176,7 @@ def drivers(spice):
             dc += [f'X{node} 0 VDD {node} {control}{enable} {name}',
                    f'I{node} {node} 0 {direction}{DRIVE_CURRENT_UA}u']
     _, out_lo, out_hi, bi_lo, bi_hi = spice.run(
-        'driver-levels', '\n'.join(dc), 'op', ('v(outlo)', 'v(outhi)', 'v(bilo)', 'v(bihi)'))
+        'driver-levels', '\n'.join(dc), 'op', DRIVER_LEVEL_SIGNALS)
     results = {}
     for name, waveform, lo, hi in (('IO_OUT', out, out_lo, out_hi), ('IO_BIDIR', bidir, bi_lo, bi_hi)):
         logic_levels(lo[0], hi[0], f'{name} loaded driver')
@@ -265,10 +295,31 @@ def reject(function, expected):
 def characterize(out, pdk, library):
     cdl = (library/'cdl'/f'{LIBRARY}.cdl').read_text()
     results = {}
+    controls = {}
     for corner in CORNERS:
         spice = Spice(out/corner, pdk, corner, cdl)
-        rx = receivers(spice)
+        rx, pad = _measure_receivers(spice)
+        if corner == 'tt':
+            faulty_pad = list(pad)
+            midpoint = len(faulty_pad)//2
+            faulty_pad[midpoint] = faulty_pad[midpoint-1]
+            controls['receiver_dc_grid'] = reject(lambda: _check_receiver_dc_grid(faulty_pad),
+                                                  f'Receiver DC grid: sample {midpoint} expected')
+            waveform = spice.work/'receiver-transient.dat'
+            wrong_scale = out/'receiver-transient-wrong-scale.dat'
+            wrong_scale.write_bytes(re.sub(rb'^([ \t]*)time(?=\s)', rb'\g<1>frequency',
+                                           waveform.read_bytes(), count=1, flags=re.I))
+            controls['receiver_transient_scale'] = reject(
+                lambda: _read_wrdata(wrong_scale, 'receiver-transient', 'tran', RECEIVER_TRANSIENT_SIGNALS),
+                "receiver-transient: expected transient scale 'time'")
         tx = drivers(spice)
+        if corner == 'tt':
+            header, row = (spice.work/'driver-levels.dat').read_text().splitlines()
+            duplicate = out/'duplicate-driver-levels.dat'
+            duplicate.write_text(f'{header}\n{row}\n{row}\n')
+            controls['duplicate_driver_level_row'] = reject(
+                lambda: _read_wrdata(duplicate, 'driver-levels', 'op', DRIVER_LEVEL_SIGNALS),
+                'driver-levels: expected one operating-point data row, got 2')
         delays = {**enable(spice), **turn_off(spice)}
         leakage, clamps = leakage_and_clamps(spice)
         results[corner] = dict(receivers=rx, drivers=tx, enable=delays,
@@ -281,10 +332,10 @@ def characterize(out, pdk, library):
     assert cdl.count(receiver) == 1 and removed_count == 2, 'Cannot remove one receiver stage'
     removed_cdl = cdl.replace(receiver, single_stage.replace(' RXB ', ' Y '))
     removed = Spice(out/'missing-input-stage', pdk, 'tt', removed_cdl)
-    controls = {
-        'inverted_enable': reject(lambda: enable(inverted, inverted=True), 'release at OE low'),
-        'missing_input_stage': reject(lambda: receivers(removed), 'IO_IN receiver'),
-    }
+    controls.update(
+        inverted_enable=reject(lambda: enable(inverted, inverted=True), 'release at OE low'),
+        missing_input_stage=reject(lambda: receivers(removed), 'IO_IN receiver'),
+    )
     for name, side, key in (
         ('IO_IN', 'below', 'weak_clamp_below'),
         ('IO_IN', 'above', 'weak_clamp_above'),

@@ -29,15 +29,17 @@ ROOT_EXEMPTIONS = {
 }
 CACHE_DIR = '__pycache__'  # Ignored Python bytecode cache at any depth.
 BINARY_FILES = {
-    # Gzip-compressed extraction qualification record.
-    'generators/pex/qualification.json.gz': 'invalid text encoding',
+    # Flat rectangular gate layouts for the high-threshold marker tests.
+    'tests/fixtures/threshold-coupons.gds': 'invalid text encoding',
 }
+EXTRACTION_QUALIFICATION = 'generators/pex/qualification.json.gz'
 COMPRESSED_JSON = {'checks/pex/complete_reference.json.gz',
                    'checks/pex/complete_memory_trials.json.gz',
-                   'generators/pex/complete_qualification.json.gz'}
+                   'generators/pex/complete_qualification.json.gz',
+                   EXTRACTION_QUALIFICATION}
 
 
-def compressed_strings(path):
+def compressed_strings(path, *, single_object=False):
     """Scan decoded keys and string values, including JSON escape sequences."""
     strings = set()
     def visit(value):
@@ -51,8 +53,15 @@ def compressed_strings(path):
             for child in value:
                 visit(child)
     with gzip.open(path,'rt',encoding='utf-8') as stream:
-        for line in stream:
-            visit(json.loads(line))
+        if single_object:
+            line = stream.readline()
+            document = json.loads(line) if line else None
+            if not isinstance(document, dict) or stream.read(1):
+                raise ValueError(f'{path.name}: expected a single JSON object')
+            visit(document)
+        else:
+            for line in stream:
+                visit(json.loads(line))
     return '\n'.join(sorted(strings))
 
 
@@ -63,12 +72,15 @@ CONTROL_LINES = {
 }
 
 
-def text_files(root, skipped):
+def text_files(root, skipped, *, ignore=None):
     for directory, dirs, files in os.walk(root):
         folder = Path(directory)
         if folder == root:
             dirs[:] = [name for name in dirs if not name.startswith('.') and name not in ROOT_EXEMPTIONS]
             files = [name for name in files if name not in ROOT_EXEMPTIONS]
+        if ignore is not None:
+            dirs[:] = [name for name in dirs if not ignore(folder/name)]
+            files = [name for name in files if not ignore(folder/name)]
         # Inspect a symlink's recorded target without following it.
         links = [name for name in dirs if (folder/name).is_symlink()]
         dirs[:] = [name for name in dirs if name != CACHE_DIR and name not in links]
@@ -76,9 +88,11 @@ def text_files(root, skipped):
             path = folder/name
             if path.is_symlink():
                 yield path, os.readlink(path)
-            elif path.is_file() and path.relative_to(root).as_posix() in COMPRESSED_JSON:
-                yield path, compressed_strings(path)
             elif path.is_file():
+                relative = path.relative_to(root).as_posix()
+                if relative in COMPRESSED_JSON:
+                    yield path, compressed_strings(path, single_object=relative == EXTRACTION_QUALIFICATION)
+                    continue
                 data = path.read_bytes()
                 try:
                     if data.startswith((b'\xff\xfe\x00\x00', b'\x00\x00\xfe\xff')):
@@ -88,10 +102,10 @@ def text_files(root, skipped):
                     else:
                         text = data.decode('utf-8-sig')
                 except UnicodeDecodeError:
-                    skipped[path.relative_to(root).as_posix()] = 'invalid text encoding'
+                    skipped[relative] = 'invalid text encoding'
                     continue
                 if NON_TEXT.search(text):
-                    skipped[path.relative_to(root).as_posix()] = 'binary control bytes'
+                    skipped[relative] = 'binary control bytes'
                 else:
                     yield path, text
 
@@ -120,6 +134,9 @@ def privacy_scan(root):
     return sorted(findings), skipped
 
 
+SYNTHETIC_TOKEN = 'gh' + 'p_' + 'a' * 36
+
+
 class TreePrivacyTests(unittest.TestCase):
     def test_repository_text_has_no_paths_addresses_or_credentials(self):
         findings, skipped = privacy_scan(ROOT)
@@ -133,10 +150,53 @@ class TreePrivacyTests(unittest.TestCase):
             for name in COMPRESSED_JSON:
                 path = root/name
                 path.parent.mkdir(parents=True,exist_ok=True)
-                path.write_bytes(gzip.compress(json.dumps([{host:[host]}]).encode()))
+                record = {host: [host]}
+                document = record if name == EXTRACTION_QUALIFICATION else [record]
+                path.write_bytes(gzip.compress(json.dumps(document).encode()))
             findings,skipped = privacy_scan(root)
             self.assertEqual(findings,sorted(f'{name}:1: internal host name' for name in COMPRESSED_JSON))
             self.assertFalse(skipped)
+
+    def test_compressed_extraction_measurements_scan_keys_and_nested_values(self):
+        name = 'generators/pex/qualification.json.gz'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for label, document in (
+                ('object key', {SYNTHETIC_TOKEN: 1}),
+                ('nested value', {'measurements': [[SYNTHETIC_TOKEN]]}),
+            ):
+                with self.subTest(location=label):
+                    path.write_bytes(gzip.compress(json.dumps(document).encode('utf-8')))
+                    self.assertEqual(privacy_scan(root), ([f'{name}:1: token'], {}))
+
+            path.write_bytes(gzip.compress(json.dumps({'measurements': [[1, 'nominal']]}).encode('utf-8')))
+            self.assertEqual(privacy_scan(root), ([], {}))
+
+            path.write_bytes(b'broken gzip')
+            with self.assertRaises(gzip.BadGzipFile):
+                privacy_scan(root)
+
+    def test_compressed_extraction_measurements_require_one_object(self):
+        name = 'generators/pex/qualification.json.gz'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / name
+            path.parent.mkdir(parents=True)
+            for label, data in (
+                ('zero-byte file', b''),
+                ('empty gzip', gzip.compress(b'')),
+                ('array', gzip.compress(b'[]\n')),
+                ('multiple records', gzip.compress(b'{}\n{}\n')),
+            ):
+                with self.subTest(case=label):
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, 'expected a single JSON object'):
+                        privacy_scan(root)
+
+            path.write_bytes(gzip.compress(b'{}\n'))
+            self.assertEqual(privacy_scan(root), ([], {}))
 
     def test_text_scan_detects_paths_hosts_and_private_addresses(self):
         paths = [f'/{base}/example/project' for base in ('home', 'Users')]
@@ -175,7 +235,7 @@ class TreePrivacyTests(unittest.TestCase):
         names = ('email address', 'token', 'private-key header')
         controls = (
             ('<mailto:build+logs@' + 'mail.example.org.dev>', 'build@' + 'example.co.uk.'),
-            ('gh' + 'p_' + 'a' * 36, 'git' + 'hub_pat_' + 'a' * 82,
+            (SYNTHETIC_TOKEN, 'git' + 'hub_pat_' + 'a' * 82,
              'gl' + 'pat-' + 'A1' * 10, 'xo' + 'xb-' + '1' * 12 + '-abcd',
              'sk-' + 'proj-' + 'A1' * 15, 'sk_' + 'live_' + 'A1' * 12,
              'AK' + 'IA' + 'A1' * 8, 'AI' + 'za' + 'a' * 35,

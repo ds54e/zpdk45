@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from generators.klayout import lvs
+from generators.klayout import lvs, release
 from generators.pcells import mos
 from checks.lvs.devices import fixtures, oracle
 from tools import zpdk45_lvs as cli
@@ -246,8 +246,9 @@ class IndependentOracle(unittest.TestCase):
         self.enterContext(patch.object(fixtures, 'via_stack', cache(fixtures.via_stack)))
         self.enterContext(patch.object(fixtures, 'tap', cache(fixtures.tap)))
         cases=fixtures.fault_cases()
-        self.assertEqual(len(cases),29)
-        self.assertEqual(sum(c['expected']=='recognition' for c in cases),13)
+        oxide = release.includes('devices/thkox')
+        self.assertEqual(len(cases),28 + oxide)
+        self.assertEqual(sum(c['expected']=='recognition' for c in cases),12 + oxide)
         for row in cases:
             self.assertTrue(row['baseline']['shapes']);self.assertTrue(row['fault']['shapes'])
             self.assertEqual(row['fault']['name'],row['fault']['reference']['circuit'])
@@ -270,7 +271,7 @@ class F1ReferenceRegistration(unittest.TestCase):
                     'end\n')
 
     def check_registration(self, api):
-        parse = api.index('reference.from_s(File.read($reference_native))')
+        parse = api.index('reference.from_s(reference_native)')
         create = api.index('reference = RBA::Netlist.new', api.index('def zpdk45_mos_class'))
         self.assertLess(api.index('def zpdk45_mos_class'), create)
         self.assertLess(api.index('\nmos_spec = '), create)
@@ -287,8 +288,8 @@ class F1ReferenceRegistration(unittest.TestCase):
     def test_missing_or_late_registration_is_detected(self):
         api = lvs.render_api(lvs.load_tech())
         removed = api.replace(self.registration, '')
-        moved = removed.replace('reference.from_s(File.read($reference_native))\n',
-                                'reference.from_s(File.read($reference_native))\n'+self.registration)
+        moved = removed.replace('reference.from_s(reference_native)\n',
+                                'reference.from_s(reference_native)\n'+self.registration)
         for mutation in (removed, moved):
             with self.subTest(mutation='removed' if mutation is removed else 'late'), self.assertRaises(AssertionError):
                 self.check_registration(mutation)

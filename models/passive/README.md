@@ -5,9 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # First-order passive models
 
-Run `python3 -m models.passive.generate` to regenerate the library. Sections
-`typ`, `high` and `low` contain `res_poly A B`, `cap_mom A B`, `dio_np A K` and
-`dio_pn A K`. All contract parameters are required, in nm. SPICE MOM `bottom`
+Run `python3 -m models.passive.generate` to regenerate `zpdk45_passive.lib`
+and `zpdk45_inductor.lib`. Both provide `typ`, `high` and `low` sections.
+The passive library contains `res_poly A B`, `cap_mom A B`, `dio_np A K`
+and `dio_pn A K`. All contract parameters are required. SPICE MOM `bottom`
 is a numeric metal index; the Python interface uses a name such as `metal1`.
 The MOS varactor has its own corner library, described below.
 
@@ -19,8 +20,10 @@ used for these passives.
 Bounds and MOM bus clearance are resolved directly from `devices/` and `tech/`.
 Missing, invalid, off-grid or out-of-range inputs are refused. The SPICE
 subcircuits use instance-time guards so invalid values cannot silently simulate.
-Range guards allow relative rounding of 1e-12 (a project value) at inclusive
-limits. Passive numeric dimensions remain in nm, regardless of their notation.
+The resistor, MOM, diode and spiral range guards allow relative rounding of 1e-12
+(a project value) at inclusive limits. The spiral checks its resolved
+dimensions against the drawing grid and its turn count against whole turns.
+Passive numeric dimensions remain in nm, regardless of their notation.
 
 The poly resistor is sheet resistance times L/W plus two contact resistances.
 Temperature coefficients and section multipliers are project values, emitted
@@ -59,6 +62,40 @@ Area is W*L; the gate-free perimeter is entirely isolation sidewall. There is
 no gate-edge capacitance term. MOM and diodes are identical in all three
 passive sections. These models are predictive estimates, not extracted or
 silicon-validated values.
+
+## Square spiral inductor
+
+Use `ind_spiral A B DOUT=<nm> W=<nm> S=<nm> N=<turns>` with one section of
+`zpdk45_inductor.lib`. In Xschem, add the matching inductor selector.
+Enter the outside span, trace width and edge spacing in nm and a
+whole number of turns. The winding must fit with a clear inner landing.
+The model body is identical in `typ`, `high` and `low`. All three sections
+use the same nominal series resistance and inductance at DC and low frequency.
+
+In ngspice, a positive instance multiplier `m` divides both the series
+resistance and inductance by `m`. This gives the impedance of `m` identical
+uncoupled coils in parallel for a positive integer `m`.
+
+Resistance counts squares on metal10 and the metal9 underpass between the
+drawn pin centres and includes the nominal via9 resistance per cut. The
+addition of 0.386 squares per metal10 elbow is a project value chosen to
+match the kit's own layout resistance extraction. The extractor's formula for a
+right-angle metal10 bend adds 2·ln(2) − 1 = 0.38629 squares. The extractor gave
+0.38629 squares on the 1.2 µm bend coupon. The correction comes from that formula
+and has no physical measurement basis. A field solution for a uniform-sheet
+right-angle bend gives about −0.44 squares relative to the same centreline
+count. The elbow term accounts for up to about 6% of the model's DC
+resistance. Using the field correction would lower the modeled DC resistance
+by up to about 13% of the model value, as for a two-turn coil with 120 µm
+span, 23 µm width and 1.5 µm spacing.
+
+Inductance is the partial inductance of the open path from `A` to `B`,
+calculated by integrating over straight rectangular bars with uniform current.
+
+The model omits winding and substrate capacitance, bend and via fields,
+external leads, the return path, and skin and proximity effects. It gives
+no RF quality factor or self-resonance prediction and has no silicon
+validation.
 
 ## MOS varactor
 

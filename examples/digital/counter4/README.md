@@ -13,26 +13,29 @@ nor static timing needs a known initial state. Simulation needs an initial
 state supplied by a testbench to show counting.
 
 The clock period is 2.0 ns, a project value in `counter4.sdc`. The transition
-and external output load there are also project values. With the pinned tools
-installed, run these commands from the kit root, using its Python interpreter
-and setting `TOOLS_PREFIX` to the tool installation:
+and external output load there are also project values. Follow the
+[installation guide](../../../docs/guide/install.md) to build the kit and
+set the tool and kit paths. Run these commands from the checkout root.
 
+<!-- guide: counter-route -->
 ```sh
-make pdk
-python tools/zpdk45_flow.py --top counter4 \
+python tools/zpdk45_flow.py --pdk "$PDK_ROOT/$PDK" --top counter4 \
   --verilog examples/digital/counter4/counter4.v \
-  --sdc examples/digital/counter4/counter4.sdc --out build/counter4
+  --sdc examples/digital/counter4/counter4.sdc --out build/counter4 &&
 python tools/zpdk45_drc.py --layout build/counter4/merged.gds \
-  --report build/counter4/drc.lyrdb
+  --report build/counter4/drc.lyrdb &&
 python tools/zpdk45_lvs.py --layout build/counter4/merged.gds \
   --routed-netlist build/counter4/routed.cdl --cell counter4 \
+  --netgen-setup "$PDK_ROOT/$PDK/libs.tech/klayout/lvs/zpdk45_setup.tcl" \
   --report build/counter4/lvs.rpt
 ```
 
-The flow output directory must be empty or absent. Use `--pdk` to select a
-relocated `make pdk` installation; its default is `build/pdk` in the kit.
-All flow outputs and temporary files stay under `--out`. DRC and LVS write
-their reports and caches beside the requested report files.
+DRC runs only after routing succeeds, and LVS runs only after DRC succeeds.
+The flow output directory must be empty or absent. If routing refuses an
+occupied directory, keep the previous results and choose a fresh directory.
+Replace every `build/counter4` path in the block with that directory before
+retrying. All flow outputs and temporary files stay under `--out`. DRC and
+LVS write their reports and caches beside the requested report files.
 
 The flow writes `timing-tt.log`, `timing-ss.log` and `timing-ff.log`. At each
 Liberty corner, both worst slacks must be non-negative and both total negative
@@ -42,8 +45,57 @@ and capacitance. DRC must have no non-density markers, including well-tap
 markers. Density warnings are reported separately because this flow has no
 fill. Routed LVS must match.
 
-To repeat the registered example check, including deliberate LVS and
-timing faults, run:
+## Simulate the counter
+
+To simulate the synthesized counter, load the Verilog models from the
+selected kit. The `-zinit` option starts the registers at zero. In
+`build/counter4/count.vcd`, the count goes from 15 back to 0 on the
+sixteenth rising edge.
+
+<!-- guide: counter-waveform -->
+```sh
+yosys -p "read_verilog \"$PDK_ROOT/$PDK/libs.ref/zpdk45_std/verilog/zpdk45_std.v\";
+  read_verilog build/counter4/synth.v;
+  prep -top counter4 -flatten;
+  sim -clock clk -zinit -n 20 -vcd build/counter4/count.vcd"
+```
+
+## Load the timing libraries
+
+To load the same timing libraries in OpenSTA and OpenROAD, run this block.
+It loads separate typical, slow and fast corners in each tool, using the
+minimum library for early timing and the maximum for late timing.
+
+<!-- guide: counter-timing-libraries -->
+```sh
+cat > build/counter4/read-liberty.tcl <<'TCL'
+set libdir [file join $::env(PDK_ROOT) $::env(PDK) libs.ref zpdk45_std liberty]
+define_corners tt ss ff
+foreach {corner conditions} {tt 1p00V_27C ss 0p90V_125C ff 1p10V_m40C} {
+    foreach mode {min max} {
+        set lib zpdk45_std__${corner}_${conditions}__${mode}
+        read_liberty -corner $corner -$mode [file join $libdir $lib.lib]
+    }
+}
+foreach lib [get_libs *] {
+    puts "Liberty library [get_full_name $lib]"
+}
+TCL
+sta -exit build/counter4/read-liberty.tcl
+openroad -threads 1 -exit build/counter4/read-liberty.tcl
+```
+
+OpenSTA may print `Failed to load tclreadline.tcl` at startup. The pinned
+tool environment omits this optional script for interactive command-line
+editing. Batch commands still run. See the [tool environment](../../../env/README.md).
+
+In each tool's output, look for both the `min` and `max` libraries at
+each corner (TT, SS and FF). Investigate any library-read error.
+
+## Run the example check
+
+To repeat the example check, including deliberate LVS and timing faults,
+use a kit built at `build/pdk`.
 
 ```sh
 ZPDK45_JOBS=6 python checks/digital/counter/check.py --out build/counter-check.json

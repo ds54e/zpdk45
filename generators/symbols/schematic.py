@@ -56,9 +56,14 @@ def validated_values(contract, values, root=ROOT):
                 raise ValueError('non-numeric parameter')
             value = Decimal(str(value))
             if (not value.is_finite() or not spec['min'] <= value <= spec['max']
+                    or ('values' in spec and value not in spec['values'])
                     or value % spec['grid'] or (spec['type'] == 'integer'
                     and value != value.to_integral_value())):
                 raise ValueError('out-of-range, off-grid or fractional parameter')
+    if contract['name'] == 'ind_spiral':
+        from fractions import Fraction
+        from generators.pcells.inductor import ind_spiral
+        ind_spiral(root=root, **{k: Fraction(str(v)) for k, v in values.items()})
     return specs
 
 
@@ -101,8 +106,8 @@ def cases(root=ROOT):
         for section, info in sections.items():
             records = []
             flavor = ('M' if info['family'] == 'M-form' else
-                      'X' if info['family'] == 'X-form MOS' else 'passive')
-            names = ([c['name'] for c in symbols.contracts(root)] if flavor != 'passive'
+                      'X' if 'devices' in info else 'passive')
+            names = (info['devices'] if flavor != 'passive'
                      else sorted(info['subckts'].keys() & cs.keys()))
             for device in names:
                 contract = cs[device]
@@ -115,7 +120,17 @@ def cases(root=ROOT):
                     if 'connections' in contract:
                         # The bench fixes the default connection at both geometries.
                         maximum.update({k: defaults[k] for k in ('bottom', 'top')})
-                    geometries = {'default': defaults, 'maximum': maximum}
+                    if device == 'ind_spiral':
+                        # The widest trace cannot fit at maximum turn count.
+                        wide_span = dict(defaults, DOUT=maximum['DOUT'], N=maximum['N'])
+                        geometries = {'default': defaults, 'maximum_span_turns': wide_span}
+                    else:
+                        geometries = {'default': defaults, 'maximum': maximum}
+                elif 'bench' in contract:
+                    specs = symbols.specifications(contract, root)
+                    geometries = {f'{w}_{l}': dict(W=w, L=l, NF=specs['NF']['min'], M=specs['M']['min'])
+                                  for l in specs['L']['values']
+                                  for w in (specs['W']['min'], specs['W']['max'])}
                 else:
                     geometries = testbench.geometries(contract, root)
                 for label, values in geometries.items():
@@ -126,7 +141,7 @@ def cases(root=ROOT):
                                         nets={t['name']: 'n_' + name + '_' + t['name']
                                               for t in contract['terminals']}))
             # Exercise the explicit guarded aliases as well as the defaults.
-            if flavor == 'X':
+            if info['family'] == 'X-form MOS':
                 for record in list(records):
                     record = dict(record, name='X' + str(len(records)+1),
                                   symbol=record['contract'] + '_x.sym')
@@ -137,15 +152,20 @@ def cases(root=ROOT):
     return result
 
 
-def schematic(case, symbol_dir, root=ROOT, commands=None):
+def schematic(case, symbol_dir, root=ROOT, commands=None, *, extra_selectors=()):
     cs = symbols.all_contracts(root)
     text = HEADER
     for i, record in enumerate(case['instances']):
         text += instance(cs[record['contract']], record['values'], record['nets'],
                          (Path(symbol_dir)/record['symbol']).read_text(), record['symbol'],
                          record['name'], y=i*200, root=root)
-    selector = 'model_selector_' + Path(case['library']).stem + '_' + case['section'] + '.sym'
-    text += f'C {{{selector}}} 500 0 0 0 {{name=MODEL_SELECTOR}}\n'
+    selector = case.get('selector') or ('model_selector_' + Path(case['library']).stem
+                                        + '_' + case['section'] + '.sym')
+    selectors = [selector, *(f'model_selector_{Path(library).stem}_{section}.sym'
+                             for library, section in extra_selectors)]
+    for index, selector in enumerate(selectors):
+        name = 'MODEL_SELECTOR' if index == 0 else f'MODEL_SELECTOR{index}'
+        text += f'C {{{selector}}} {500 + 350*index} 0 0 0 {{name={name}}}\n'
     if commands:
         text += f'C {{{commands}}} 500 200 0 0 {{name=COMMANDS}}\n'
     return text
@@ -175,8 +195,8 @@ def install(out, root=ROOT):
     (symbol_dir/'net_label.sym').write_text(label_symbol())
     library_dir = out/'libs.tech/ngspice'
     library_dir.mkdir(parents=True, exist_ok=True)
-    for source in (Path(root)/'models/lib').glob('*.lib'):
-        shutil.copyfile(source, library_dir/source.name)
+    for name in symbols.discover(root):
+        shutil.copyfile(Path(root)/'models/lib'/name, library_dir/name)
     benches = library_dir/'testbench/zpdk45'
     benches.mkdir(parents=True, exist_ok=True)
     cases = bench_cases(symbol_dir, root)

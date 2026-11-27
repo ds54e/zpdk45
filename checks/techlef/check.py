@@ -28,8 +28,20 @@ def mutations(text):
     diffusion = re.sub(r'(  ANTENNAAREARATIO (\S+) ;)', r'\1\n  ANTENNADIFFAREARATIO \2 ;',
                        text, count=1)
     assert diffusion != text
+    early_end = text.replace('LAYER poly\n', 'END LIBRARY\nLAYER poly\n', 1)
+    assert early_end != text
+    conflicting_units, declarations = re.subn(r'^  DATABASE MICRONS \S+ ;$',
+                                              r'  DATABASE MICRONS 100 ;\n\g<0>',
+                                              text, flags=re.M)
+    assert declarations == 1
+    metal1 = text.index('LAYER metal1\n')
+    metal1_end = text.index('END metal1\n', metal1)
+    axis = text.index('    PARALLELRUNLENGTH ', metal1, metal1_end)
+    conflicting_axis = text[:axis] + '    PARALLELRUNLENGTH 9\n' + text[axis:]
     return {'changed-pitch':changed_pitch, 'wrong-cut-size':changed_cut,
-            'unexpected-diffusion-limit':diffusion}
+            'unexpected-diffusion-limit':diffusion, 'early-library-end':early_end,
+            'conflicting-database-units':conflicting_units,
+            'conflicting-spacing-table-axis':conflicting_axis}
 
 
 def run(out):
@@ -42,11 +54,17 @@ def run(out):
     text = path.read_text()
     counts = check_lef(text)
     controls = 0
+    diagnostics = {'early-library-end': 'early END LIBRARY',
+                   'conflicting-database-units': 'duplicate DATABASE MICRONS declaration',
+                   'conflicting-spacing-table-axis': 'metal1 SPACINGTABLE: duplicate PARALLELRUNLENGTH axis'}
     for name, broken in mutations(text).items():
         (out/(name+'.lef')).write_text(broken)
         try:
             check_lef(broken)
-        except AssertionError:
+        except AssertionError as error:
+            if name in diagnostics:
+                assert str(error) == diagnostics[name], (
+                    f'{name} expected {diagnostics[name]}, got {error!s}')
             controls += 1
         else:
             raise AssertionError(name+' escaped technology oracle')

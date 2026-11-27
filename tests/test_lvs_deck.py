@@ -91,11 +91,20 @@ def check_deck(text, doc, api=False):
     if len(actual_labels) != len(label_edges) or set(actual_labels) != label_edges:
         raise AssertionError('Wrong label edges')
     # Shared generic text is safe only after a physical-net ambiguity preflight.
-    call = 'zpdk45_guard_generic_text($input)'
+    cut_guard = api and 'ind_spiral' in doc
+    call = 'zpdk45_guard_generic_text($input, ind_cuts)' if cut_guard else 'zpdk45_guard_generic_text($input)'
+    signature = 'input, cuts' if cut_guard else 'input'
     first_shared = text.find('connect(' + sorted(conductors)[0] + ', pin_text)')
-    if (text.count(call) != 1 or 'def zpdk45_guard_generic_text(input)' not in text
+    if (text.count(call) != 1 or f'def zpdk45_guard_generic_text({signature})' not in text
             or first_shared < 0 or text.index(call) > first_shared):
         raise AssertionError('Missing pre-connect generic text guard')
+    if api:
+        early_call = 'zpdk45_guard_generic_text($input, nil)' if cut_guard else call
+        allocate = 'owner = RBA::LayoutVsSchematic.new(iterator)'
+        if text.count(early_call) != 1 or text.index(early_call) > text.index(allocate):
+            raise AssertionError('Unmarked layout must release preflight geometry before main extraction')
+        if cut_guard and text.index(call) < text.index('metal10, metal9, via9 = zpdk45_ind_conducting(owner'):
+            raise AssertionError('Marked layout must preflight its cut conductors')
     guard_edges = re.findall(r'^    guard.connect\(guard_(\w+), guard_(\w+)\) # guard stack$', text, re.M)
     guard_body = re.findall(r'^    guard.connect\(guard_(\w+), guard_(\w+)\) # guard body$', text, re.M)
     guard_intra = re.findall(r'^    guard.connect\(guard_(\w+)\) # guard intra$', text, re.M)
@@ -340,7 +349,9 @@ class LVSDeckTest(unittest.TestCase):
         self.assertEqual({label[0] for label in generic['G1']['labels']}, {'text'})
         for api, product in ((False, self.deck), (True, lvs.render_api(self.doc))):
             check_deck(product, self.doc, api=api)
-            for old, new in [('zpdk45_guard_generic_text($input)', ''),
+            cut_guard = api and 'ind_spiral' in self.doc
+            call = 'zpdk45_guard_generic_text($input, ind_cuts)' if cut_guard else 'zpdk45_guard_generic_text($input)'
+            for old, new in [(call, ''),
                              ('touched_nets += 1 if touches', 'touched_nets += 1'),
                              ('if touched_nets > 1', 'if touched_nets > 2'),
                              ('guard.connect(guard_metal1, guard_via1) # guard stack', '')]:

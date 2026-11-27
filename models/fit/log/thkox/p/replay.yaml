@@ -1,0 +1,162 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+{
+  "command": "\"$TOOLS_PREFIX/bin/python\" -B -m models.fit.thkox --mode replay --polarity p",
+  "polarity": "p",
+  "urls": [],
+  "inputs_sha256": {
+    "models/targets/thkox/pmos.json": "78212876baa774f5361f4ff51e9b9ca9553dfd612028e2dea82d8e246d27a507",
+    "devices/thkox/pfet_thkox.json": "25014549c4144dc332b54250f7f51970ac9789dab149bf1feb4b3158886542dd",
+    "checks/models/thkox/criteria.py": "56c9a872fe9a6dda9c3206f8827888290f3e123db657fad2c34c69cfeb6c95fd",
+    "models/targets/thkox/SHA256SUMS": "e101dab16b6a47f81fae42b07020683a8db5d24c2c91e97624886317d57aaf8a",
+    "sources/ngspice-44.2-bsim4-oxide.json": "285549a48b83dd6b7c57f0e8548daf003d3a85af8d0d45d03fea8ad5f4b3d578",
+    "env/tools.lock.json": "696cf2351646ad967265da6a6081f1fa85f86ec328dc145d75d8a0d620179db3",
+    "env/python_requirement.py": "566125241a9128e42e438799a909aa586c20d57c53ea7066822a817235c1b5b6",
+    "models/fit/__init__.py": "5edfaac1f1715e718035717af943a46d03309b72f2f6d85f3b07ea7a0f6daa98",
+    "models/fit/hvt/__init__.py": "8786bf15107dad5bcf0da8727b61aaa00a98051eb3217f6e66ccc5e5b54e8313",
+    "models/fit/hvt/inputs.py": "905338e9a56677b2518aaf3fefd362d6aa57046652797278d2bfeeb26187fff9",
+    "models/fit/thkox/__init__.py": "a8b3ef575593896e109e6bc18a7f701218bf2ddd6d8d6ca68368241617878b91",
+    "models/fit/thkox/__main__.py": "77753acada63579b25d60929e57ea9c10ec78392776fe2370cbfd23763499a74",
+    "models/fit/thkox/inputs.py": "5ee2ed4d17deacf33e6a9961228f82bc50496be3056dcd8e8174754a0de3d327",
+    "models/fit/thkox/nominal.py": "23c6d88e5e6e22e55a249bf9003ab1fe4be454bb271c1b4c690d20821d7f3683",
+    "models/fit/thkox/spice.py": "da6897efce4d753ddf6fdf5cd7cddd441e61009341e635b53e60be8fe7fac8b0",
+    "models/fit/thkox/search.py": "eca6fa8069a222f6150429e83a8f22e899d57f70b049e1d206fe17d908fe4e8d",
+    "models/fit/thkox/records.py": "b1fda5999b2c228b0510a65af5248216e11021b2b727ef66e4dffb98aba0dcf5",
+    "models/fit/log/thkox/p/inputs.yaml": "491330894a08cb0f4506d7ac7cd417d55e1c862dbd0594574d12a74230573499",
+    "models/fit/log/thkox/p/fit.yaml": "ac49461ca3bebec9b10ec42a7b09d56348bb7831b7c60c2efdb62acb5e94bdb0"
+  },
+  "refit_record": "build/model-fit/thkox/p/fit-uzt9ftm7/fit.yaml",
+  "refit_record_sha256": "0baf0ecc7822e08a10b35d41a4b81bcbba50d052ec513f6842c62720fb54797d",
+  "ngspice": "44.2",
+  "rows": [
+    {
+      "id": "P-TO-04",
+      "unit": "nm",
+      "target": 3,
+      "observed": 3.0,
+      "epsrox": 3.9,
+      "residual": 0.0,
+      "passed": true
+    },
+    {
+      "id": "P-TO-05",
+      "W_nm": 1000,
+      "L_nm": 180,
+      "unit": "V",
+      "target": -0.55,
+      "observed": -0.5500002545423076,
+      "residual": -2.5454230756505325e-07,
+      "normalized_residual": -5.090846151301066e-06,
+      "passed": true
+    },
+    {
+      "id": "P-TO-06",
+      "W_nm": 1000,
+      "L_nm": 1800,
+      "unit": "V",
+      "target": -0.55,
+      "observed": -0.5500002099538599,
+      "residual": -2.0995385985322912e-07,
+      "normalized_residual": -4.199077197064583e-06,
+      "passed": true
+    },
+    {
+      "id": "P-TO-07",
+      "W_nm": 1000,
+      "L_nm": 180,
+      "unit": "\u00b5A/\u00b5m",
+      "target": -150,
+      "observed": -149.9999092427028,
+      "residual": 9.075729718688308e-05,
+      "normalized_residual": 2.4201945916502156e-06,
+      "passed": true
+    },
+    {
+      "id": "P-TO-08",
+      "W_nm": 1000,
+      "L_nm": 1800,
+      "unit": "\u00b5A/\u00b5m",
+      "target": -25,
+      "observed": -24.999956776609466,
+      "residual": 4.322339053430824e-05,
+      "normalized_residual": 6.915742485489318e-06,
+      "passed": true
+    }
+  ],
+  "selected_start": 0,
+  "selected_vector": {
+    "vth0": -0.4608759045674685,
+    "lvth0": 0.02215076965359604,
+    "u0": 0.011080788976485902,
+    "vsat": 13008.915991379803
+  },
+  "wall_seconds": 3.328289,
+  "shifted_vector": {
+    "vth0": -0.5608759045674685,
+    "lvth0": 0.02215076965359604,
+    "u0": 0.011080788976485902,
+    "vsat": 13008.915991379803
+  },
+  "shifted_rows": [
+    {
+      "id": "P-TO-04",
+      "unit": "nm",
+      "target": 3,
+      "observed": 3.0,
+      "epsrox": 3.9,
+      "residual": 0.0,
+      "passed": true
+    },
+    {
+      "id": "P-TO-05",
+      "W_nm": 1000,
+      "L_nm": 180,
+      "unit": "V",
+      "target": -0.55,
+      "observed": -0.6520783034499295,
+      "residual": -0.10207830344992941,
+      "normalized_residual": -2.0415660689985886,
+      "passed": false
+    },
+    {
+      "id": "P-TO-06",
+      "W_nm": 1000,
+      "L_nm": 1800,
+      "unit": "V",
+      "target": -0.55,
+      "observed": -0.6521054653756483,
+      "residual": -0.10210546537564824,
+      "normalized_residual": -2.0421093075129653,
+      "passed": false
+    },
+    {
+      "id": "P-TO-07",
+      "W_nm": 1000,
+      "L_nm": 180,
+      "unit": "\u00b5A/\u00b5m",
+      "target": -150,
+      "observed": -133.63222503525205,
+      "residual": 16.36777496474795,
+      "normalized_residual": 0.4364739990599454,
+      "passed": true
+    },
+    {
+      "id": "P-TO-08",
+      "W_nm": 1000,
+      "L_nm": 1800,
+      "unit": "\u00b5A/\u00b5m",
+      "target": -25,
+      "observed": -21.186009352166465,
+      "residual": 3.813990647833535,
+      "normalized_residual": 0.6102385036533655,
+      "passed": true
+    }
+  ],
+  "missing_crossing_vector": {
+    "vth0": -4.060875904567468,
+    "lvth0": 0.02215076965359604,
+    "u0": 0.011080788976485902,
+    "vsat": 13008.915991379803
+  },
+  "missing_crossing_rejected": true
+}

@@ -178,6 +178,19 @@ The path command writes `hold.md` and `hold.json` per design and corner.
 The isolated command writes the combined table to `cells.md` and the
 case records and explanations of excluded cells to `cells.json`.
 
+If you ran the setup comparison above, keep the same kit installation and
+reuse its counter route to measure hold at the typical (`tt`) and fast
+(`ff`) corners. Use a fresh output directory.
+
+```sh
+sh checks/digital/paths/compare.sh --hold --design counter4 --corner tt --corner ff \
+  --flow-root build/path-comparison/flow --out build/counter-hold-reuse
+```
+
+The command appends `counter4` to the supplied flow directory and reads
+`build/path-comparison/flow/counter4/routed.odb` for both corners. Open
+`counter4/tt/hold.md` and `counter4/ff/hold.md` under `build/counter-hold-reuse`.
+
 Each hold result records the worst register-to-register check and the
 worst overall synchronous minimum path. The overall path can start at
 an input delay or end at an output delay. An output boundary compares

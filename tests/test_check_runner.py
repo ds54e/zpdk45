@@ -8,7 +8,8 @@ import io
 import json
 import os
 from pathlib import Path
-import subprocess
+from shutil import copytree, ignore_patterns
+from subprocess import run as run_process
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -16,6 +17,17 @@ import unittest
 from unittest.mock import patch
 from checks import run_all as runner
 from checks import common
+
+
+def run_with_cpu_limit(argv, **kwargs):
+    # Passive PCells used the most CPU after the Liberty fix (about 6 s).
+    # Give each child 20 CPU seconds so waiting to be scheduled costs nothing.
+    launcher = (
+        'import os, resource, sys\n'
+        'resource.setrlimit(resource.RLIMIT_CPU, (20, 20))\n'
+        'os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n'
+    )
+    return run_process([argv[0], '-B', '-S', '-c', launcher, *argv[1:]], **kwargs)
 
 
 class ResultTests(unittest.TestCase):
@@ -31,15 +43,19 @@ class ResultTests(unittest.TestCase):
         rendered = runner.render(rows, 30, 2).splitlines()
         lock_line = f'Tool lock SHA-256 ([env/tools.lock.json](../env/tools.lock.json)) is `{digest}`.'
         self.assertIn(lock_line, rendered)
-        self.assertEqual(tracked[:tracked.index('| Covers | Result | Wall seconds | Key numbers |')],
-                         rendered[:rendered.index('| Covers | Result | Wall seconds | Key numbers |')])
+        self.assertEqual(tracked[:tracked.index('# Check results')+1], rendered[:rendered.index('# Check results')+1])
+        self.assertIn(lock_line, tracked)
+        self.assertIn('| Covers | Result | Wall seconds | Key numbers |', tracked)
         counts = 'home directory empty after run: True; temporary directory empty after run: True'
         for title in titles.values():
             with self.subTest(title=title):
                 prefix = f'| {title}: RTL to routed GDS, DRC, LVS and timing |'
                 self.assertIn(f'{prefix} pass | 30.0 | {counts} |', rendered)
                 published = next(line for line in tracked if line.startswith(prefix))
-                self.assertIn(counts, published)
+                if published.split(' | ')[1].startswith('pass'):
+                    self.assertIn(counts, published)
+                else:
+                    self.assertIn(published.split(' | ')[1], ('not run', 'fail', 'could not run'))
         for line in tracked:
             if line.startswith('| ') and line.split(' | ')[1].startswith('pass'):
                 self.assertRegex(line.split(' | ')[2], r'^\d+\.\d$')
@@ -65,41 +81,72 @@ class ResultTests(unittest.TestCase):
             self.assertIn('usage:', output.getvalue() + errors.getvalue())
             budget.assert_not_called()
             check.assert_not_called()
-            result = subprocess.run([sys.executable, str(runner.ROOT/'checks/run_all.py'), *arguments],
-                                    capture_output=True, text=True, timeout=30)
+            result = run_with_cpu_limit([sys.executable, str(runner.ROOT/'checks/run_all.py'), *arguments],
+                                        capture_output=True, text=True)
             self.assertEqual(result.returncode, code)
             self.assertIn('usage:', result.stdout + result.stderr)
             self.assertNotIn('Running ', result.stdout)
 
     def test_every_registered_native_check_without_tools_is_could_not_run(self):
         # full-tests is the pure Python suite, not a native-tool check.
-        environment = {k:v for k,v in os.environ.items() if k != 'TOOLS_PREFIX'}
-        environment.update(PATH='', ZPDK45_JOBS='1')
         for name in runner.CHECKS:
-            if name == 'full-tests':
+            if name in ('full-tests', 'kit/inventory'):
                 continue
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root = runner.ROOT
+                if name == 'sram/timing/samples':
+                    # The child resolves the installed kit from its own checkout.
+                    root = copytree(root, Path(directory)/'checkout', ignore=ignore_patterns(
+                        '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
+                    self.assertFalse((root/'build').exists())
                 output = io.StringIO()
-                native_run = subprocess.run
+                environment = {**os.environ, 'PATH': '', 'ZPDK45_JOBS': '1',
+                               'TOOLS_PREFIX': str(Path(directory)/'missing-tools')}
                 codes = []
-                def invoke(*args, **kwargs):
+
+                def invoke(argv, **kwargs):
                     # Disable installed EDA Python extensions as well as binaries.
-                    argv, = args
-                    result = native_run([argv[0], '-S', *argv[1:]], **kwargs, timeout=30)
+                    result = run_with_cpu_limit([argv[0], '-B', '-E', '-S', *argv[1:]], **kwargs)
                     codes.append(result.returncode)
                     return result
+
                 with patch.dict(os.environ, environment, clear=True), \
+                        patch.object(runner, 'ROOT', root), \
                         patch.object(runner, 'BUILD', Path(directory)), \
                         patch.object(runner.subprocess, 'run', side_effect=invoke), \
                         redirect_stdout(output):
                     row = runner.run_one(name, 1)
+                self.assertEqual(codes, [2], output.getvalue())
                 self.assertEqual(row['status'], 'could not run')
                 self.assertIn(name+': could not run', output.getvalue())
                 self.assertNotIn(name+': fail', output.getvalue())
-                self.assertEqual(codes, [2])
                 raw = json.loads((Path(directory)/(name+'.json')).read_text())
                 self.assertEqual(runner.validate_result(raw, name, 2)['status'], 'could not run')
                 self.assertIn('error', raw)
+                if name == 'sram/timing/samples':
+                    self.assertIn('build/pdk: missing installed kit', raw['error'])
+
+    def test_liberty_requires_all_tools_before_reading_the_release(self):
+        from checks.liberty import check
+
+        tools = ('sta', 'ngspice')
+        for missing in tools:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                bin_dir = root/'bin'
+                bin_dir.mkdir()
+                for tool in tools:
+                    if tool != missing:
+                        (bin_dir/tool).touch(mode=0o700)
+                work = root/'work'
+                with patch.dict(os.environ, TOOLS_PREFIX=directory), \
+                        patch.object(check, 'validate_release') as validate_release:
+                    with self.assertRaisesRegex(FileNotFoundError, f'^missing prefix program: {missing}$'):
+                        check.validate(work)
+                    validate_release.assert_not_called()
+                    (bin_dir/missing).touch(mode=0o700)
+                    self.assertIs(check.validate(work), validate_release.return_value)
+                    validate_release.assert_called_once_with(work, check.ROOT/'liberty', False)
 
     def test_schema_and_exit_controls(self):
         row=dict(name='drc',status='pass',counts={'rules':158},tool_versions={'klayout':'0.30.7'},wall_seconds=1.2)

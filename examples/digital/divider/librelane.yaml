@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+DESIGN_NAME: divider
+VERILOG_FILES: [dir::divider.v]
+PNR_SDC_FILE: dir::divider.sdc
+CLOCK_PORT: clk

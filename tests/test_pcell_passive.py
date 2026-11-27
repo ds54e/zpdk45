@@ -10,6 +10,7 @@ import sys
 import unittest
 from dataclasses import replace
 from fractions import Fraction
+from functools import cache, lru_cache
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from unittest.mock import patch
@@ -27,6 +28,16 @@ APIS = dict(res_poly=res_poly, cap_mom=cap_mom, var_nmos=var_nmos, dio_np=dio_np
 
 from checks.pcells.passive.sampling import numeric_specs, resolved_specs, categories, samples as full_samples
 from sampling_support import fast
+
+
+def reuse_passive_cases(test):
+    from checks.pcells.passive import cases
+
+    # The unsplit and split jobs draw the same MOM geometries before placing
+    # their separate case lists.
+    mom = lru_cache(maxsize=None, typed=True)(cases.APIS['cap_mom'])
+    test.enterContext(patch.dict(cases.APIS, cap_mom=mom))
+    return cache(cases.all_cases)
 
 
 def samples(name):
@@ -334,16 +345,16 @@ class PassiveOracle(GeometryOracle):
             return ['MOM_MARKER_COUNT']
         marker = markers[0]
         # Resolve the approved extent from rules independently of the PCell.
-        widths = [self.lookup('width', f'metal{i}') for i in metals]
-        gap = resolve({'mom_minimum': True}, self.by_id, metals)/self.dbu - max(widths)
-        finger_right = max(count*(self.lookup('width', f'metal{i}') +
-                                  self.lookup('space', f'metal{i}')) -
-                           self.lookup('space', f'metal{i}') for i in metals)
+        layers = [f'metal{i}' for i in metals]
+        widths = {layer: self.lookup('width', layer) for layer in layers}
+        spaces = {layer: self.lookup('space', layer) for layer in layers}
+        max_width = max(widths.values())
+        gap = resolve({'mom_minimum': True}, self.by_id, metals)/self.dbu - max_width
+        finger_right = max(count*(widths[layer]+spaces[layer])-spaces[layer] for layer in layers)
         if (marker.x1, marker.y1, marker.x2, marker.y2) != (0, 0, finger_right, length+gap):
             errors.append('MOM_MARKER_EXTENT')
         bus_by_layer = {}
-        for i in metals:
-            layer = f'metal{i}'
+        for layer in layers:
             items = grouped[layer]
             if len(items) != count+2:
                 return ['FINGER_COUNT']
@@ -358,7 +369,7 @@ class PassiveOracle(GeometryOracle):
             fingers = sorted([r for r in items if r not in (bottom, top)], key=lambda r: r.x1)
             if len(fingers) != count:
                 return ['FINGER_COUNT']
-            width, space = self.lookup('width', layer), self.lookup('space', layer)
+            width, space = widths[layer], spaces[layer]
             for bus in (bottom, top):
                 if min(bus.x2-bus.x1, bus.y2-bus.y1) < width:
                     errors.append('BUS_WIDTH')
@@ -382,7 +393,7 @@ class PassiveOracle(GeometryOracle):
                 if b.x1-a.x2 != space:
                     errors.append('FINGER_SPACE')
                 errors += self.wide_violations(a, b, layer)
-                if min(a.y2, b.y2)-max(a.y1, b.y1) < max(self.lookup('width', f'metal{j}') for j in metals):
+                if min(a.y2, b.y2)-max(a.y1, b.y1) < max_width:
                     errors.append('INTERDIGITATION')
             if distance2(bottom, top) < space**2:
                 errors.append('AB_BUS_SPACE')
@@ -611,9 +622,10 @@ class PassiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'Empty diode range'):api(W=115,L=115,root=root)
 
     def test_native_harness_registration_and_controls(self):
-        from checks.pcells.passive.cases import all_cases, placement, EXPECTED
+        from checks.pcells.passive.cases import placement, EXPECTED
         from checks.pcells.passive.verify import classify, exact_sets, density_by_layer, union_area
         from generators.pcells.passive import DiodeInputs
+        all_cases = reuse_passive_cases(self)
         inputs=DiodeInputs(ROOT)
         counts={'diode':(130,4,4),'res_var':(148,2,0),'mom':(630,2,0)}
         registered=set()
@@ -661,8 +673,9 @@ class PassiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):all_cases('unknown')
 
     def test_native_writer_exact_integer_dbu_adapter(self):
-        from checks.pcells.passive.cases import FAMILIES, all_cases, placement, write_layout, _integer_dbu
+        from checks.pcells.passive.cases import FAMILIES, placement, write_layout, _integer_dbu
         from generators.pcells.passive import DiodeInputs
+        all_cases = reuse_passive_cases(self)
         inputs=DiodeInputs(ROOT)
         test=self
         for value in (0,5,-5,Fraction(10,1),Fraction(-15,1),20.0):

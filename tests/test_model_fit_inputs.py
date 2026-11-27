@@ -4,16 +4,66 @@
 import copy
 import json
 import math
+import os
 from pathlib import Path
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from env.lock import load_lock
+from models.fit import run as fit_runner
 from models.fit.config import (ROOT,EPS0,FIXED_INPUTS,BOUNDS,bounds,flavour,
     validate_fixed,input_audit,library,model)
 from models.fit.scoring import (targets,interval,assess,row_residual,numeric_residual,
     residual_audit,physical_residual,objective_residuals)
 from models.fit.run import (build_starts,validate_start,encode,decode,select_start,
     failed_start,parse_library,pending_result,markdown,report_tables,collect_candidates)
+from models.fit.spice import MeasurementError
+
+
+class ToolVersionTests(unittest.TestCase):
+    def setUp(self):
+        self.pins = {pin['name']: pin['version'] for pin in load_lock()}
+        self.observed = {name: self.pins[name] for name in ('python', 'numpy', 'scipy')}
+        self.observed['python'] += '.987'
+        self.sim = Mock()
+        self.sim.version.return_value = 'simulator banner'
+
+    def read_versions(self, observed):
+        packages = {name: SimpleNamespace(__version__=observed[name]) for name in ('numpy', 'scipy')}
+        with patch.object(fit_runner, 'python_version', return_value=observed['python']), \
+                patch.dict('sys.modules', packages):
+            return fit_runner.versions(self.sim)
+
+    def test_accepts_another_python_patch_and_records_full_versions(self):
+        self.assertEqual(self.read_versions(self.observed), {'ngspice': 'simulator banner', **self.observed})
+        self.sim.version.assert_called_once_with()
+
+    def test_refuses_each_mismatch_with_its_version_message(self):
+        major, minor = self.pins['python'].split('.')
+        for name, actual in (
+                ('python', f'{major}.{int(minor) + 1}.0'),
+                ('numpy', self.observed['numpy'] + '+other'),
+                ('scipy', self.observed['scipy'] + '+other')):
+            with self.subTest(name=name):
+                with self.assertRaises(MeasurementError) as failure:
+                    self.read_versions({**self.observed, name: actual})
+                label = 'Python' if name == 'python' else name
+                self.assertEqual(str(failure.exception), f'pinned {label} {self.pins[name]} required (found {actual})')
+        self.sim.version.assert_not_called()
+
+    def test_versions_and_match_rules_follow_replacement_lock_pins(self):
+        pins = [
+            {'name': 'python', 'version': '3.123.1'},
+            {'name': 'numpy', 'version': '79.81', 'version_match': 'major_minor'},
+            {'name': 'scipy', 'version': '82.84', 'version_match': 'major_minor'},
+        ]
+        observed = {'python': '3.123.1', 'numpy': '79.81.2', 'scipy': '82.84.3'}
+        with patch.object(fit_runner, 'load_lock', return_value=pins):
+            self.assertEqual(self.read_versions(observed), {'ngspice': 'simulator banner', **observed})
+            with self.assertRaisesRegex(MeasurementError, r'pinned Python 3\.123\.1 required'):
+                self.read_versions({**observed, 'python': '3.123.2'})
 
 
 def synthetic_defaults(p):
@@ -183,6 +233,45 @@ class ResidualTests(unittest.TestCase):
 
 
 class ExecutionLogTests(unittest.TestCase):
+    def test_fit_simulator_skips_startup_script(self):
+        from models.fit.spice import Simulator
+
+        deck = 'Startup script test\n.end\n'
+        bench_output = 'v(out) = 1.000000e+00\n'
+        marker = 'ZPDK45_SPINIT_MARKER'
+        legacy_command = ['ngspice', '-n', '-b', 'bench.cir']
+
+        def simulate(command, *, cwd=None, **kwargs):
+            # Model the pinned tool's startup behavior without requiring ngspice.
+            if '--version' in command:
+                return subprocess.CompletedProcess(command, 0, 'ngspice-44.2\n', '')
+            stdout = bench_output
+            spinit = Path(os.environ['SPICE_SCRIPTS']) / 'spinit'
+            if '-Dno_spinit' not in command and spinit.is_file():
+                stdout = spinit.read_text().removeprefix('echo ') + stdout
+            if cwd is not None:
+                self.assertEqual((cwd / 'bench.cir').read_text(), deck)
+            return subprocess.CompletedProcess(command, 0, stdout, '')
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            scripts = path / 'scripts'
+            scripts.mkdir()
+            with patch.dict(os.environ, {'NGSPICE': 'ngspice', 'SPICE_SCRIPTS': str(scripts)}), \
+                    patch('models.fit.spice.subprocess.run', side_effect=simulate) as launch:
+                sim = Simulator(execution_log=path / 'executions.jsonl', scratch=path)
+                baseline = sim.execute(deck)
+                self.assertEqual(baseline, bench_output)
+                (scripts / 'spinit').write_text(f'echo {marker}\n')
+                self.assertIn(marker, simulate(legacy_command).stdout)
+                self.assertEqual(sim.version(), 'ngspice-44.2')
+                self.assertEqual(sim.execute(deck), baseline)
+                self.assertEqual([call.args[0] for call in launch.call_args_list], [
+                    ['ngspice', '-n', '-Dno_spinit', '-b', 'bench.cir'],
+                    ['ngspice', '-n', '-Dno_spinit', '--version'],
+                    ['ngspice', '-n', '-Dno_spinit', '-b', 'bench.cir'],
+                ])
+
     def test_stdout_error_is_not_relabelled_as_stderr(self):
         from types import SimpleNamespace
         from models.fit.spice import Simulator
@@ -197,7 +286,6 @@ class ExecutionLogTests(unittest.TestCase):
             self.assertEqual(row['stderr_line_count'],0)
 
     def test_every_invocation_records_stderr_error_exit_timeout_and_version(self):
-        import subprocess
         import hashlib
         from types import SimpleNamespace
         from models.fit.spice import Simulator,MeasurementError

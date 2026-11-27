@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 
+from generators.klayout import release
 from checks.common import write_json
 from checks.lvs.fixtures import write_layout
 from generators.klayout import lvs
@@ -38,6 +39,8 @@ def layouts(out):
         ('partial_pimplant', dict(nwell=full, pimplant=partial), 'MISSING_IMPLANT'),
         ('no_implant', dict(nwell=full), 'MISSING_IMPLANT'),
     ]
+    if not release.includes('devices/thkox'):
+        cases = [case for case in cases if 'thkox' not in case[1]]
     for name, layers, _ in cases:
         shapes = [inputs.rectangle(layer, [coord*grid for coord in box])
                   for layer, box in (common | layers).items() if box is not None]
@@ -88,7 +91,7 @@ def run(out, deck, tools):
             'partial_second_well': 'BOTH_IMPLANTS',
             'second_well_without_vtg': 'MISSING_VTG',
             'second_well_with_vth': 'UNSUPPORTED_VTH',
-            'second_well_with_thkox': 'UNSUPPORTED_THKOX',
+            **({'second_well_with_thkox': 'UNSUPPORTED_THKOX'} if 'second_well_with_thkox' in causes else {}),
         }, expected_controls),
         ('without_rectangle_guard', without_rectangle_guard, {
             'nonrectangular_second_well': 'AMBIGUOUS_WELL',

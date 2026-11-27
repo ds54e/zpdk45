@@ -16,10 +16,89 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 from checks.common import CheckFailure, command, job_budget, main, write_json
 from checks.pex.expectations import assess
+from generators.klayout import release
 from generators.klayout.manifest import executable
+from generators.pcells.tapvia import Inputs
 from generators.pex.extract import application_version
 from examples.analog.layout import build as layouts
 from examples.analog.sim.netlist import NAMES
+
+
+def marker_refusal_errors(result, layout, design, output):
+    expected = (f'Extraction failed: Layout input {layout} with design {design}: '
+                'PEX_UNSUPPORTED_THICK_OXIDE_IO_MASK: thkox')
+    diagnostics = [line for line in result.stderr.splitlines() if line.strip()]
+    errors = []
+    if result.returncode != 2:
+        errors.append(f'Expected CLI exit 2, got {result.returncode}')
+    if diagnostics[-1:] != [expected]:
+        errors.append('Final stderr diagnostic did not match the named thkox mask refusal')
+    if os.path.lexists(output):
+        errors.append('CLI left an output directory entry')
+    return errors
+
+
+def write_marked_inverters(source, flat_path, child_path):
+    import klayout.db as db
+
+    marker = Inputs(ROOT).rectangle('thkox', (0, 0, 100, 100))
+    drawing = db.LayerInfo(marker.layer, marker.datatype)
+    box = db.Box(marker.x1, marker.y1, marker.x2, marker.y2)
+    child_name = 'THKOX_MARKER'
+
+    def read(path):
+        layout = db.Layout()
+        layout.read(str(path))
+        return layout
+
+    def other_shapes(layout, cell):
+        marker_index = layout.find_layer(drawing)
+        return {str(layout.get_info(index)): sorted(map(str, cell.shapes(index).each()))
+                for index in layout.layer_indexes()
+                if index != marker_index and not cell.shapes(index).is_empty()}
+
+    original = read(source)
+    inverter_shapes = other_shapes(original, original.cell('INV'))
+    options = db.SaveLayoutOptions()
+    options.gds2_write_timestamps = False
+    regions = []
+    for path, in_child in ((flat_path, False), (child_path, True)):
+        layout = original.dup()
+        top = layout.cell('INV')
+        marked = top
+        if in_child:
+            marked = layout.create_cell(child_name)
+            top.insert(db.CellInstArray(marked.cell_index(), db.Trans()))
+        marked.shapes(layout.layer(drawing)).insert(box)
+        layout.write(str(path), options)
+
+        saved = read(path)
+        if saved.dbu != original.dbu or [cell.name for cell in saved.top_cells()] != ['INV']:
+            raise AssertionError(f'{path.name}: changed the inverter DBU or sole top cell')
+        top = saved.cell('INV')
+        if other_shapes(saved, top) != inverter_shapes:
+            raise AssertionError(f'{path.name}: changed the inverter masks, labels or pins')
+        index = saved.find_layer(drawing)
+        counts = {cell.name: cell.shapes(index).size() if index is not None else 0
+                  for cell in saved.each_cell()}
+        expected = {'INV': 0, child_name: 1} if in_child else {'INV': 1}
+        if counts != expected:
+            raise AssertionError(f'{path.name}: marker counts {counts}, expected {expected}')
+        marked = saved.cell(child_name) if in_child else top
+        shape, = marked.shapes(index).each()
+        if not shape.is_box() or shape.box != box:
+            raise AssertionError(f'{path.name}: changed the drawing marker box')
+        if in_child:
+            instances = list(top.each_inst())
+            if (other_shapes(saved, marked) or len(instances) != 1
+                    or instances[0].cell.name != child_name or instances[0].is_regular_array()
+                    or instances[0].cplx_trans != db.ICplxTrans()):
+                raise AssertionError(f'{path.name}: expected one marker-only child at identity placement')
+        regions.append(db.Region(top.begin_shapes_rec(index)).flatten())
+
+    flat_region, child_region = regions
+    if not (flat_region ^ child_region).is_empty():
+        raise AssertionError(f'{child_path.name}: placed marker region differs from the flat control')
 
 
 def repeatability_errors(result, budget):
@@ -140,6 +219,24 @@ def run(work):
     if refused.returncode != 2 or (folder/'failed-output').exists():
         errors.append('Failed CLI extraction left output directories or accepted invalid input')
     cli_cases += 1
+    if release.includes('devices/thkox'):
+        flat_layout = folder/'inv-marked.gds'
+        child_layout = folder/'inv-marked-child.gds'
+        design = layouts.DESIGNS/'inv.json'
+        write_marked_inverters(folder/'inv.gds', flat_layout, child_layout)
+        for layout, log in ((flat_layout, 'cli-marked-inverter-refusal.log'),
+                            (child_layout, 'cli-marked-inverter-child-refusal.log')):
+            output = folder/(layout.stem+'.cli.spice')
+            refused = subprocess.run([sys.executable, str(ROOT/'tools/zpdk45_pex.py'),
+                '--layout', str(layout), '--design', str(design), '--output', str(output)],
+                capture_output=True, text=True, timeout=950, env=fault_env)
+            (folder/log).write_text(f'exit {refused.returncode}\n{refused.stdout}\n{refused.stderr}')
+            case_errors = marker_refusal_errors(refused, layout, design, output)
+            errors.extend(f'{layout.name}: {error}' for error in case_errors)
+            if not case_errors:
+                cli_cases += 1
+    else:
+        print('Skipping inv-marked.gds and inv-marked-child.gds (devices/thkox not selected)')
     counts = dict(coupons_run=sum(v['run'] for v in families.values()),
                   passing=sum(v['passing'] for v in families.values()),
                   known_failures=sum(v['known_failures'] for v in families.values()),

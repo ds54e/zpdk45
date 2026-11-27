@@ -12,11 +12,14 @@ To place and wire PCells yourself, follow the [custom layout exercise](own-layou
 
 ## Netlist the installed schematic
 
+Xschem writes per-user settings and recent files even in headless mode.
+The command gives Xschem a writable home under `build/ota-flow/` for this run.
+
 <!-- guide: netlist -->
 ```sh
-mkdir -p build/ota-flow/schematic build/ota-flow/extracted
+mkdir -p build/ota-flow/schematic build/ota-flow/extracted build/ota-flow/home
 sch="$PDK_ROOT/$PDK/examples/analog/schematic"
-xschem --rcfile "$sch/xschemrc" \
+HOME="$PWD/build/ota-flow/home" xschem --rcfile "$sch/xschemrc" \
   --tcl 'set XSCHEM_TMP_DIR [file normalize build/ota-flow]' \
   -r -n -s -q -x -o build/ota-flow "$sch/OTA5T.sch"
 ```
@@ -29,11 +32,20 @@ the typical transistor and passive library selections.
 Use the example bench generator to wrap the subcircuit in the AC bench. The
 bench uses a 1 V supply, 10 µA bias and 10 fF load at 27 °C. The common-mode
 input is 0.6 V. These are project bench values.
+Both AC runs use `-n` to skip your ngspice startup file so its commands cannot
+alter the bench.
+
+You can use the installed `examples/analog/netlist/ota5t.spice` for this
+bench and LVS. To choose it, run the `mkdir -p` command from the netlisting
+block and replace the `ota_netlist` assignment below with
+`ota_netlist="$PDK_ROOT/$PDK/examples/analog/netlist/ota5t.spice"`.
 
 <!-- guide: schematic-ac -->
 ```sh
-ota_bench() {
-  python - "$1" "$PDK_ROOT/$PDK/libs.tech/ngspice" > "$2/bench.cir" <<'PYTHON'
+ota_bench() (
+  bench_tmp=$(mktemp "$2/.bench.XXXXXX") || return
+  trap 'rm -f -- "$bench_tmp"' EXIT
+  python - "$1" "$PDK_ROOT/$PDK/libs.tech/ngspice" > "$bench_tmp" <<'PYTHON' || return
 import sys
 from pathlib import Path
 from examples.analog.sim.benches import deck
@@ -42,9 +54,12 @@ circuit = Path(sys.argv[1]).read_text()
 bench, _ = deck("ota5t_ac", circuit, library_dir=sys.argv[2])
 print(bench, end="")
 PYTHON
-  (cd "$2" && ngspice -b bench.cir)
-}
-ota_bench build/ota-flow/OTA5T.spice build/ota-flow/schematic
+  mv -f -- "$bench_tmp" "$2/bench.cir" || return
+  trap - EXIT
+  cd "$2" && ngspice -n -b bench.cir
+)
+ota_netlist=build/ota-flow/OTA5T.spice
+ota_bench "$ota_netlist" build/ota-flow/schematic
 ```
 
 The schematic run writes `build/ota-flow/schematic/wave.dat`. It gives
@@ -61,6 +76,10 @@ Open `build/ota-flow/ota5t.gds` in KLayout to inspect the `OTA5T` cell.
 
 ## Check the design rules
 
+Run DRC and LVS from the checkout root. Both commands use the checkout's
+`tech/` rules, and LVS also uses its `devices/` definitions to interpret the
+schematic. The layout command above uses the checkout's technology files too.
+
 <!-- guide: drc -->
 ```sh
 python tools/zpdk45_drc.py --layout build/ota-flow/ota5t.gds --top OTA5T \
@@ -72,10 +91,19 @@ markers. Open `build/ota-flow/ota5t.lyrdb` in KLayout with the GDS to see them.
 
 ## Compare layout and schematic
 
+LVS reads the netlist selected for the schematic simulation. It checks any
+library names and sections in that netlist against
+`libs.tech/klayout/lvs/library_selectors.json` in the selected kit.
+Set both `PDK_ROOT` and `PDK` to select an installation, or leave both unset
+to use the checkout's `build/pdk`. LVS compares the connections and drawn
+devices without loading the simulation models. If LVS cannot read the list,
+check the kit path it prints against your installation.
+[LVS exit codes](exit-codes.md#lvs-exit-code-2)
+
 <!-- guide: lvs -->
 ```sh
 python tools/zpdk45_lvs.py --layout build/ota-flow/ota5t.gds --cell OTA5T \
-  --netlist build/ota-flow/OTA5T.spice --report build/ota-flow/ota5t.lvsdb
+  --netlist "$ota_netlist" --report build/ota-flow/ota5t.lvsdb
 ```
 
 Expect `LVS: match (connectivity and drawn device parameters)`. The comparison writes

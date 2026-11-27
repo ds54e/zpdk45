@@ -246,9 +246,13 @@ def measure_history_point(out, corner, netlist, key, pins, before, starts, binar
     return oracle.readings(key, pins, before, starts)
 
 
+def ngspice_path():
+    return Path(os.environ.get('TOOLS_PREFIX', ROOT/'build/tools')).resolve()/'bin/ngspice'
+
+
 def sample_history_bounds(out, early, late):
     """Compare independently reached extrema and retain the witness for every bound."""
-    binary = Path(os.environ.get('TOOLS_PREFIX', ROOT/'build/tools')).resolve()/'bin/ngspice'
+    binary = ngspice_path()
     comparisons, controls, launches, failures = [], [], [], []
     for corner, text in late.items():
         low = writer.read_values(early[corner])
@@ -420,6 +424,10 @@ def validate(out, directory=None, full=False, *, corners=tuple(CORNERS)):
     if directory is None:
         if set(corners) != CORNERS.keys():
             raise ValueError('The published check requires all corners')
+        sta.program()
+        binary = ngspice_path()
+        if not binary.is_file() or not os.access(binary, os.X_OK):
+            raise FileNotFoundError('missing prefix program: ' + binary.name)
         return validate_release(out, ROOT/'liberty', full)
     directory = Path(directory)
     data = {c: json.loads((directory/(c+'.json')).read_text()) for c in corners}
@@ -439,7 +447,7 @@ def validate_tables(out, texts, data_by_corner, *, full, hashes=None, view='defa
     pilot = set(names) <= set(PILOT_CELLS)
     if any(set(data['cells']) != set(names) for data in data_by_corner.values()):
         raise ValueError('Characterization cell inventory differs across corners')
-    binary = Path(os.environ.get('TOOLS_PREFIX', ROOT/'build/tools')).resolve()/'bin/ngspice'
+    binary = ngspice_path()
     try:
         version = subprocess.check_output([str(binary), '--version'], timeout=900).decode('utf-8')
         if not re.search(r'\bngspice-44\.2(?![\w.])', version):

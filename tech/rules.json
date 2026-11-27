@@ -3046,12 +3046,11 @@
         "step_nm": 50000
       },
       "severity": {
-        "v0.5": "warning",
-        "v0.8": "error"
+        "v0.5": "warning"
       },
       "provenance": {
         "class": "PROJECT_VALUE",
-        "justification": "No allowed source states density limits. Checked per layer in 100 um x 100 um windows stepped by 50 um; warning in v0.5, error from v0.8.",
+        "justification": "No allowed source states density limits. Checked per layer in 100 um x 100 um windows stepped by 50 um. This check stays a warning by the decision of 2026-11-21.",
         "decision": "docs/decisions.md"
       }
     },
@@ -3077,12 +3076,11 @@
         "step_nm": 50000
       },
       "severity": {
-        "v0.5": "warning",
-        "v0.8": "error"
+        "v0.5": "warning"
       },
       "provenance": {
         "class": "PROJECT_VALUE",
-        "justification": "No allowed source states density limits. Checked per layer in 100 um x 100 um windows stepped by 50 um; warning in v0.5, error from v0.8.",
+        "justification": "No allowed source states density limits. Checked per layer in 100 um x 100 um windows stepped by 50 um. This check stays a warning by the decision of 2026-11-21.",
         "decision": "docs/decisions.md"
       }
     },
@@ -3316,11 +3314,6 @@
     {
       "item": "Poly and via antenna rules",
       "reason": "Only if C3 needs them.",
-      "decision": "docs/decisions.md"
-    },
-    {
-      "item": "vth and thkox width/space/enclosure rules",
-      "reason": "Multi-Vt and thick oxide are v1.x.",
       "decision": "docs/decisions.md"
     }
   ]

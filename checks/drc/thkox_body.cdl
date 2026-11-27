@@ -1,0 +1,122 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Each coupon names its intended circuit. Layout faults keep the good circuit.
+* VSS is ground, VDDIO is the raw 1.8 V rail, and the mirror ports carry S.
+
+.subckt NFET_BODY_UNIT D G S B
+M1 D G S B nfet_thkox W=1000n L=180n NF=1 M=1
+.ends NFET_BODY_UNIT
+
+.subckt PFET_BODY_UNIT D G S B
+M1 D G S B pfet_thkox W=1000n L=180n NF=1 M=1
+.ends PFET_BODY_UNIT
+
+.subckt body_n_reach D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_reach
+
+.subckt body_n_reach_over D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_reach_over
+
+.subckt body_n_island D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_island
+
+.subckt body_n_other_island D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_other_island
+
+.subckt body_n_gate D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_gate
+
+.subckt body_n_second_gate D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_second_gate
+
+.subckt body_n_marker D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_marker
+
+.subckt body_n_marker_on_tap D G LO_MIRROR_IN VSS
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+.ends body_n_marker_on_tap
+
+.subckt body_n_tied D G VSS
+X1 D G VSS VSS NFET_BODY_UNIT
+.ends body_n_tied
+
+.subckt body_n_same_rail D G LO_MIRROR_IN VSS D2 G2 LO_MIRROR_IN_2
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+X2 D2 G2 LO_MIRROR_IN_2 VSS NFET_BODY_UNIT
+.ends body_n_same_rail
+
+.subckt body_n_different_rail D G LO_MIRROR_IN VSS D2 G2 LO_MIRROR_IN_2 VSS_ALT
+X1 D G LO_MIRROR_IN VSS NFET_BODY_UNIT
+X2 D2 G2 LO_MIRROR_IN_2 VSS_ALT NFET_BODY_UNIT
+.ends body_n_different_rail
+
+.subckt body_p_reach D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_reach
+
+.subckt body_p_reach_over D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_reach_over
+
+.subckt body_p_island D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_island
+
+.subckt body_p_other_island D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_other_island
+
+.subckt body_p_gate D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_gate
+
+.subckt body_p_second_gate D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_second_gate
+
+.subckt body_p_marker D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_marker
+
+.subckt body_p_marker_on_tap D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_marker_on_tap
+
+.subckt body_p_tied D G VDDIO
+X1 D G VDDIO VDDIO PFET_BODY_UNIT
+.ends body_p_tied
+
+.subckt body_p_same_rail D G HI_MIRROR_OUT VDDIO D2 G2 HI_MIRROR_OUT_2
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+X2 D2 G2 HI_MIRROR_OUT_2 VDDIO PFET_BODY_UNIT
+.ends body_p_same_rail
+
+.subckt body_p_different_rail D G HI_MIRROR_OUT VDDIO D2 G2 HI_MIRROR_OUT_2 VDDIO_ALT
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+X2 D2 G2 HI_MIRROR_OUT_2 VDDIO_ALT PFET_BODY_UNIT
+.ends body_p_different_rail
+
+.subckt body_p_seam_flat D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_seam_flat
+
+.subckt body_p_seam_child D G HI_MIRROR_OUT VDDIO
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_seam_child
+
+* The tap-only island has its own VCORE port. Joining the drawn n-wells
+* must leave VDDIO and VCORE distinct in the reference.
+.subckt body_p_seam_open D G HI_MIRROR_OUT VDDIO VCORE
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_seam_open
+
+.subckt body_p_seam_short D G HI_MIRROR_OUT VDDIO VCORE
+X1 D G HI_MIRROR_OUT VDDIO PFET_BODY_UNIT
+.ends body_p_seam_short

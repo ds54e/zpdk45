@@ -11,8 +11,8 @@ meeting the licences of the tools and dependencies in it.
 Fetch the downloads with `make fetch` before building the image locally with
 `make image`. The recipe is for AlmaLinux 9 on x86_64. Tool versions and
 download identities come from `tools.lock.json`. Python follows the distribution's 3.12 patch
-updates; the simulator, schematic editor, LVS tool, layout application and
-three wheels have exact versions. OpenROAD, OpenSTA and Yosys are installed
+updates. The simulator, schematic editor, LVS tool, layout application and
+Python wheels have exact versions. OpenROAD, OpenSTA and Yosys are installed
 from the pinned upstream OpenROAD image as native commands, without a
 container runtime.
 
@@ -42,10 +42,19 @@ configuration. Package names are distribution dependencies, not a frozen copy
 of one machine's RPM database. `qt5-qttools-devel` is required by the signed
 KLayout RPM even for runtime use.
 
-Fetch on a connected machine, then copy the cache to the build machine:
+For an offline native installation, first run the fetch command on a
+connected machine.
 
 ```sh
 make fetch TOOLS_CACHE=build/cache
+```
+
+Copy that cache to the offline machine. Run the installation and verification
+commands once the OS prerequisites are installed.
+
+```sh
+make tools TOOLS_CACHE=build/cache TOOLS_PREFIX=build/tools
+make tools-check TOOLS_PREFIX=build/tools
 ```
 
 The fetch host needs Python 3.9 or later, Bash, curl and, for images, skopeo.
@@ -82,6 +91,28 @@ rebuilds the tools. Partial builds remain available for diagnosis.
 Xschem's documentation tree is removed after installation, including its example
 circuits and any copies left by an earlier installation into the same prefix.
 The version checker rejects a prefix that still contains that tree.
+
+`make fetch` uses both `env/tools.lock.json` and `env/librelane.lock.json` in
+the same cache. The LibreLane lock pins 28 of the 29 PyPI wheels listed in the
+[LibreLane 3.0.17 source record](../sources/librelane-3.0.17.json), including
+the LibreLane wheel itself. The tool lock pins the shared KLayout wheel.
+For an offline install, transfer the cache fetched on a connected machine as
+shown above. `make tools` copies the 29 verified wheels to
+`$TOOLS_PREFIX/share/zpdk45/librelane-wheels/` for use in a separate Python
+environment. `make tools-check` verifies every wheel against the locks and the
+source record. LibreLane uses `tkinter` to evaluate the PDK's Tcl configuration.
+The `python3.12-tkinter` system package supplies it. `make tools-check` uses
+the prefix's Python to start a Tcl interpreter and verify the result of a
+simple expression without a display, then reports the Tk version.
+
+To update an existing prefix, fetch or copy the refreshed cache and run the
+wheel-only installer. It verifies and copies the bundle offline without
+rebuilding the tools.
+
+```sh
+./env/install-tools.sh --librelane-wheels-only --cache build/cache --prefix build/tools
+make tools-check TOOLS_PREFIX=build/tools
+```
 
 KLayout's signed RPM payload is extracted into the prefix; no root RPM install
 or host key import is needed. Its launcher supplies the private library path.
@@ -213,8 +244,10 @@ returns 2 for any failed recipe, so automation should call the script directly
 or read that outcome file to
 distinguish a check failure from a run error. The image
 tag `zpdk45-tools` must carry the SHA-256 of this tree's `env/tools.lock.json`
-in its `org.zpdk45.tools-lock-sha256` label; missing or stale images require
-`make image` with that lock. New source files must be added to Git before use.
+and `env/librelane.lock.json` in its `org.zpdk45.tools-lock-sha256` and
+`org.zpdk45.librelane-lock-sha256` labels, respectively. Rebuild with
+`make image` if the image or either label is missing or stale. New source
+files must be added to Git before use.
 Optional `ZPDK45_PODMAN_ARGS` supplies shell-quoted arguments to `podman run`
 before the image, for example `ZPDK45_PODMAN_ARGS='--memory=8g'`; no shell
 expansion is performed. The host needs Python 3.9 or later, Git and Podman.

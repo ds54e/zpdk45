@@ -183,7 +183,7 @@ def generate(out, library, section="tt", root=ROOT, library_file=None):
     sections = library_interfaces(Path(library) if library_file is None else Path(library_file))
     if section not in sections or section != "tt":
         raise ValueError("unknown or out-of-scope section")
-    cs = contracts(root)
+    cs = [c for c in contracts(root) if c.get("threshold", "svt") == "svt"]
     if not cs or not {c["spice_model"] + "_x" for c in cs} <= sections[section]["subckts"].keys():
         raise ValueError("section lacks guarded contract models")
     contents, manifest = {}, []
@@ -215,7 +215,7 @@ def passive_deck(contract, values, library, section, root=ROOT):
     if not symbols.IDENT.fullmatch(section):
         raise ValueError('invalid section')
     name = contract['name']
-    if name not in ('res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'):
+    if name not in ('res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos', 'ind_spiral'):
         raise ValueError('no passive bench for contract')
     nets = {t['name']: n for t, n in zip(contract['terminals'], ('a', 'b'))}
     params = dict(values)
@@ -247,11 +247,12 @@ def all_benches(root=ROOT):
     from .schematic import cases
     libraries = symbols.discover(root)
     typical = next((lib for lib, sections in libraries.items()
-                    if sections.get('tt', {}).get('family') == 'X-form MOS'), None)
+                    if sections.get('tt', {}).get('family') == 'X-form MOS'
+                    and sections['tt']['threshold'] == 'svt'), None)
     if typical is None:
         raise ValueError('no guarded typical section')
     records = []
-    for contract in contracts(root):
+    for contract in (c for c in contracts(root) if c.get("threshold", "svt") == "svt"):
         for label, values in geometries(contract, root).items():
             for bench in BENCHES:
                 text, meta = deck(contract, values, bench, typical, 'tt', root)

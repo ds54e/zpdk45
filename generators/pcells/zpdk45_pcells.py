@@ -15,7 +15,9 @@ import json
 from pathlib import Path
 
 from . import passive, tapvia
-from .mos import LAYOUT_OPTIONS, mos as generate_mos
+from .contracts import load_contracts
+from .mos import LAYOUT_OPTIONS, MOS_DEVICES, mos as generate_mos
+from . import thkox
 
 _registration = None
 
@@ -35,8 +37,13 @@ def contracts(root):
             return resolve(ref['device'], ref['parameter'], seen + (identity,))
         return dict(spec)
 
-    return {name: dict(doc, parameters={k: resolve(name, k) for k in doc['parameters']})
-            for name, doc in devices.items()}
+    documents = {name: dict(doc, parameters={k: resolve(name, k) for k in doc['parameters']})
+                 for name, doc in devices.items()}
+    if (root / 'devices/hvt').is_dir():
+        documents.update((name, doc) for name, doc in load_contracts(root).items()
+                         if doc['threshold'] == 'hvt')
+    documents.update(thkox.contracts(root))
+    return documents
 
 
 def resolver(root, device, parameters):
@@ -59,7 +66,7 @@ def defaults(root, device, contract):
             inputs = resolver(root, device, parameters) if device != 'cap_mom' or 'top' in parameters else tapvia.Inputs(root)
             number = inputs.resolve(value)
             parameters[key] = int(number) if spec['type'] == 'integer' else float(number)
-    if device in ('nfet_core', 'pfet_core'):
+    if device in MOS_DEVICES:
         parameters.update({key: choices[0] for key, choices in LAYOUT_OPTIONS.items()})
     return parameters
 
@@ -67,7 +74,7 @@ def defaults(root, device, contract):
 def parameter_specs(device, contract):
     """PCell controls include MOS layout choices without changing contracts."""
     result = dict(contract['parameters'])
-    if device in ('nfet_core', 'pfet_core'):
+    if device in MOS_DEVICES:
         result.update({key: dict(type='enum', unit=None, values=list(choices))
                        for key, choices in LAYOUT_OPTIONS.items()})
     return result
@@ -75,10 +82,15 @@ def parameter_specs(device, contract):
 
 def geometry(root, device, parameters):
     """Select a generator; it validates parameters and constructs the geometry."""
-    if device in ('nfet_core', 'pfet_core'):
+    if device in MOS_DEVICES:
         value = generate_mos(device, root=root, **parameters)
     elif device in ('tap', 'via_stack', 'guard_ring'):
         value = tapvia.generate(device, root=root, **parameters)
+    elif device in thkox.DEVICES:
+        value = thkox.thkox(device, root=root, **parameters)
+    elif device == 'ind_spiral':
+        from .inductor import ind_spiral
+        value = ind_spiral(root=root, **parameters)
     else:
         try:
             api = getattr(passive, device)
@@ -129,9 +141,16 @@ def register(db, root):
             self.layout().dbu = float(tapvia.Inputs(root).dbu_nm / 1000)
             # The helper installs parameter descriptors on type(self). Each
             # device needs its own class because contract positions differ.
-            self.declarations = {name: type(name + 'PCell', (Declaration,), {})(name, doc)
-                                 for name, doc in documents.items()}
-            for name, declaration in self.declarations.items():
+            # Keep the base declaration inventory compatible with base kits.
+            # Both groups register in the same KLayout library.
+            self.declarations = {}
+            for name, doc in documents.items():
+                if name in thkox.DEVICES:
+                    declaration = thkox.declaration(Declaration, name, doc)
+                else:
+                    declaration = type(name + 'PCell', (Declaration,), {})(name, doc)
+                    if doc.get('threshold') != 'hvt':
+                        self.declarations[name] = declaration
                 self.layout().register_pcell(name, declaration)
             self.register('ZPDK45')
 

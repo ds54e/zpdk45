@@ -3,12 +3,14 @@
 """Exercise kit installation and its consumers against full final-grid fixtures."""
 from contextlib import redirect_stdout
 from copy import deepcopy
-from functools import cache
+from functools import cache, partial
 from io import StringIO
 from itertools import product
 import json
+import pickle
 import re
 from pathlib import Path
+from shutil import copytree, ignore_patterns
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -17,11 +19,13 @@ from checks.common import CheckFailure
 from checks.digital.divider.check import report_reset
 from checks.digital.tools import check as digital_tools
 from checks.liberty import check, sta
+from checks.liberty import history as release_history
 from generators.digital.flow.run import Runner, run
-from generators.digital.library import LIBERTY_PATH, LibraryError, read
+from generators.digital.library import LIBERTY_PATH, LibraryError, install as install_liberty, read
 from generators.digital.liberty import config, record, writer
-from generators.digital.liberty.characterize import __main__ as cli, history, independent, pieces, release
+from generators.digital.liberty.characterize import __main__ as cli, history, identity, independent, pieces, release
 from generators.digital.liberty.parse import parse
+from generators.digital.platform.generate import install as install_platform
 from generators.klayout.pdk import build
 from tests.liberty_piece_fixture import stub_piece
 from tests.library_fixture import file_inventory
@@ -37,10 +41,23 @@ def create_releases(root):
                   per_corner={c: dict(entries=133, passed=133) for c in config.CORNERS})
     interpolation = dict(reference_view='default', failed=0,
                          per_corner={c: dict(samples=96) for c in config.CORNERS})
-    # Both assemblies read the same pieces, and build their own view rows.
+    # All views assemble from the same measured pieces.
     read_piece = cache(work.read)
+    write_view = work.write_view
+    default_pieces = {}
+
+    def write_shared_view(output, measurements, view):
+        # The min/max release uses the same default view for its independent
+        # checks. Its files are still in the assembly directory.
+        if view == 'default' and default_pieces.get(output) == measurements:
+            return
+        write_view(output, measurements, view)
+        if view == 'default':
+            default_pieces[output] = measurements
+
     for views in (('default',), ('min', 'max')):
         with (patch.object(work, 'read', read_piece),
+              patch.object(work, 'write_view', write_shared_view),
               patch.object(cli, 'check_simulator'),
               patch.object(independent, 'run_samples', return_value=sample),
               patch.object(independent, 'run_interpolation', return_value=interpolation)):
@@ -217,6 +234,12 @@ class InstalledLiberty(unittest.TestCase):
         # a fresh result. Mutated library bytes still go through the reader.
         read_library = cache(writer.read_library)
         read_values = cache(writer.read_values)
+        build_cell = cache(identity.build)
+        validate_entries = writer.validated
+        previous_entries = None
+        previous_values = None
+        validate_samples = history.validate_samples
+        validated_samples = set()
 
         def library_copy(*args, **kwargs):
             data = read_library(*args, **kwargs)
@@ -227,12 +250,45 @@ class InstalledLiberty(unittest.TestCase):
         def values_copy(text):
             return read_values(text).copy()
 
+        def validate_shared_entries(data):
+            nonlocal previous_entries, previous_values
+            # Parsing, emission and count checks can validate the same table
+            # in succession. Snapshot it so any in-place change is checked.
+            key = pickle.dumps(data)
+            if key != previous_entries:
+                previous_values = validate_entries(data)
+                previous_entries = key
+            return previous_values.copy()
+
+        def validate_shared_samples(samples, starts):
+            # The fixture repeats identical readings across the grid. Keep
+            # their order and numeric types in the validation key.
+            key = starts, pickle.dumps(samples)
+            if key not in validated_samples:
+                validate_samples(samples, starts)
+                validated_samples.add(key)
+
         self.enterContext(patch.object(writer, 'read_library', library_copy))
         self.enterContext(patch.object(writer, 'read_values', values_copy))
-        kit = self.root/'kit'
+        self.enterContext(patch.object(writer, 'validated', validate_shared_entries))
+        self.enterContext(patch.object(identity, 'build', build_cell))
+        self.enterContext(patch.object(check, 'build', build_cell))
+        self.enterContext(patch.object(release_history, 'build', build_cell))
+        self.enterContext(patch.object(history, 'validate_samples', validate_shared_samples))
         for source, views in create_releases(self.root):
             with self.subTest(views=views):
-                build(kit, liberty_root=source)
+                kit = source/'kit'
+                if views == ('default',):
+                    # The full kit uses shipped min/max pairs for SRAM.
+                    # Keep the legacy standard-cell reader fixture separate.
+                    paired_kit = build(source/'paired-kit')
+                    copytree(paired_kit/LIBERTY_PATH.parent, kit/LIBERTY_PATH.parent,
+                             ignore=ignore_patterns('liberty'))
+                    copytree(paired_kit/'libs.tech/lef', kit/'libs.tech/lef')
+                    install_liberty(kit, root=source)
+                    install_platform(kit)
+                else:
+                    build(kit, liberty_root=source)
                 directory = kit/LIBERTY_PATH
                 libraries = read(directory)
                 self.assertEqual(tuple(libraries.record['views']), views)
@@ -351,20 +407,57 @@ class InstalledLiberty(unittest.TestCase):
             out = self.root/('+'.join(views))
             out.mkdir()
             masters = digital_tools.platform_fixture.LOGIC
+            cells = {name: {'type': name} for name in masters}
+            inventory = json.dumps(dict(modules={'route_fixture': {'cells': cells}})).encode()
+            labels = ('installed-liberty', 'installed-verilog')
+            valid_counts = {'sta': f'LINKED {len(masters)}',
+                            'openroad': f'LINKED 53 {len(masters)}'}
+            calls = []
 
-            def native(tool, _args, label):
+            def native(tool, _args, label, *, skip_output=None, reader_counts=None):
                 from subprocess import CompletedProcess
+                calls.append(label)
                 if tool == 'yosys':
-                    cells = {name: {'type': name} for name in masters}
-                    (out/f'{label}.json').write_text(json.dumps(dict(
-                        modules={'route_fixture': {'cells': cells}})))
+                    if label != skip_output:
+                        (out/f'{label}.json').write_bytes(inventory)
                     log = ''
                 else:
-                    log = f'LINKED {len(masters)}' if tool == 'sta' else f'LINKED 53 {len(masters)}'
+                    line = (valid_counts if reader_counts is None else reader_counts)[tool]
+                    log = f'{tool} loading installed views\n{line}\nFinished linking route_fixture'
                 return CompletedProcess([], 0, log+'\n', '')
 
-            result = digital_tools.installed_smoke(out, native, pdk, libraries)
-            self.assertEqual(result, dict(installed_lef_cells=53, installed_linked_signal_cells=49))
+            for index, missing in enumerate(labels):
+                with self.subTest(views=views, missing_output=missing):
+                    for label in labels:
+                        (out/f'{label}.json').write_bytes(inventory)
+                    calls.clear()
+                    with self.assertRaisesRegex(AssertionError, rf'did not write {missing}\.json'):
+                        digital_tools.installed_smoke(out, partial(native, skip_output=missing), pdk, libraries)
+                    self.assertEqual(tuple(calls), labels[:index+1])
+                    self.assertFalse((out/f'{missing}.json').exists())
+                    self.assertEqual((out/f'{labels[1-index]}.json').read_bytes(), inventory)
+
+                    # Retry in place with the same output bytes as the seeded files.
+                    result = digital_tools.installed_smoke(out, native, pdk, libraries)
+                    self.assertEqual(result, dict(installed_lef_cells=53, installed_linked_signal_cells=49))
+            for tool, reader, conflict in (('sta', 'OpenSTA', 'LINKED 0'),
+                                           ('openroad', 'OpenROAD', 'LINKED 0 0')):
+                valid = valid_counts[tool]
+                for fault, count in (
+                    ('conflict after', f'{valid}\n{conflict}'),
+                    ('conflict before', f'{conflict}\n{valid}'),
+                    ('identical repeat', f'{valid}\n{valid}'),
+                    ('malformed repeat', f'{valid}\nLINKED'),
+                    ('missing marker', ''),
+                    ('too few fields', valid.rsplit(' ', 1)[0]),
+                    ('extra field', f'{valid} 0'),
+                    ('wrong count', conflict),
+                    ('noninteger field', valid + '.0'),
+                ):
+                    with self.subTest(views=views, reader=reader, fault=fault):
+                        command = partial(native, reader_counts={**valid_counts, tool: count})
+                        with self.assertRaisesRegex(AssertionError, reader):
+                            digital_tools.installed_smoke(out, command, pdk, libraries)
             self.assertIn(str(libraries.path('tt')), (out/'installed-liberty.ys').read_text())
             self.assertIn('zpdk45_std.v', (out/'installed-verilog.ys').read_text())
             for file in ('installed-sta.tcl', 'installed-road.tcl'):

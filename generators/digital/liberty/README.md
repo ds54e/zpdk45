@@ -5,15 +5,30 @@ SPDX-License-Identifier: Apache-2.0
 
 # Simulation-derived Liberty
 
-`make liberty TOOLS_PREFIX=build/tools` regenerates the six published libraries
-and their record in `liberty/`. Each of the three corners has a minimum and
-a maximum library. Set `ZPDK45_JOBS` to the shared
-process budget; generation uses that budget for ngspice subprocesses and requires
-the pinned tools. Set `OMP_THREAD_LIMIT=1` to run each simulator with one
-OpenMP thread. It measures or reuses one result per cell and corner,
-then assembles the minimum and maximum views. Raw decks, logs and performance measurements
-stay under `build/`. The command runs the full independent comparison and
-interior interpolation experiment before publishing. The record contains the cell netlist, model library, configuration and
+Regenerating the six published libraries starts with measuring all 53 cells
+at all three corners. Run this from the checkout root with the pinned tools
+installed. Set `TOOLS_PREFIX` if the tools are outside `build/tools`, and
+set `PYTHON` to choose a different Python 3.12 or later interpreter.
+
+```sh
+export TOOLS_PREFIX="${TOOLS_PREFIX:-build/tools}"
+export PYTHON="${PYTHON:-$TOOLS_PREFIX/bin/python}"
+"$PYTHON" -m generators.digital.liberty.characterize \
+  --grid final --out build/liberty-regeneration --pieces-only &&
+make liberty
+```
+
+The measurement command uses the complete history selection for the `final`
+grid and reuses completed pieces with matching inputs. Both commands use
+`build/liberty-regeneration` for the pieces. After measurement succeeds,
+`make liberty` assembles a minimum and a maximum library for each corner,
+runs the full independent comparison and interior interpolation experiment,
+and publishes the six libraries and their record in `liberty/`.
+
+Set `ZPDK45_JOBS` to limit the number of concurrent ngspice processes.
+Set `OMP_THREAD_LIMIT=1` to run each simulator with one OpenMP thread.
+Raw decks, logs and performance measurements stay under `build/`.
+The record contains the cell netlist, model library, configuration and
 producer source identities, the grid and axes, file hashes, counts, simulator
 version and comparison summaries. Independent check source identities are
 informational. The shipped record retains its original source identities

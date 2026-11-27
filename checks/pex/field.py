@@ -197,7 +197,7 @@ def verify_coupon(coupon, tolerance):
     return row
 
 
-def verify(jobs=None):
+def verify(jobs=None, *, technology_sha256=None):
     start = time.monotonic()
     document = json.loads((ROOT/'generators/pex/cap_coupons.json').read_text())
     tolerance = document['comparison_relative_tolerance']
@@ -222,10 +222,14 @@ def verify(jobs=None):
         'wrong_coax_radius_ratio': not compare(exact[-1]['actual_F_per_m'],
                                               exact[-1]['expected_F_per_m']/2,COAX_LIMIT),
     }
-    inputs = ['tech/stack.json','tech/rules.json','generators/pex/cap_coupons.json',
-              'generators/pex/closed_form.py','generators/pex/field_solver.py','checks/pex/field.py']
+    technology = ('tech/stack.json','tech/rules.json')
+    sources = ('generators/pex/cap_coupons.json','generators/pex/closed_form.py',
+               'generators/pex/field_solver.py','checks/pex/field.py')
+    input_sha256 = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in sources}
+    input_sha256.update({p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() if technology_sha256 is None
+                         else technology_sha256[p] for p in technology})
     return {'status':'pass' if all(r['pass'] for r in rows) and exact_pass and all(controls.values()) else 'fail',
-            'input_sha256':{p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in inputs},
+            'input_sha256':input_sha256,
             'project_limits':dict(mesh=MESH_LIMIT,domain=DOMAIN_LIMIT,matrix=MATRIX_LIMIT,
                                   exact=EXACT_LIMIT,coax=COAX_LIMIT,closed_form=tolerance),
             'coupons':rows,'exact':exact,'coax_mesh_change':coax_mesh_change,

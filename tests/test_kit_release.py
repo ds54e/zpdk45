@@ -1,0 +1,333 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise both technologies and the installed thin-oxide reader from one tree."""
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
+from generators.klayout import generate, lvs, pdk, release
+from generators.sram.install import verify_views
+
+
+class KitReleaseTests(unittest.TestCase):
+    def test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1(self):
+        for version in ('1.1', '1.2'):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
+                source = Path(folder) / 'source'
+                shutil.copytree(pdk.ROOT, source, ignore=shutil.ignore_patterns(
+                    '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
+                marker = source / 'tech/kit.json'
+                marker.write_text(json.dumps(json.loads(marker.read_text()) | {'version': version}))
+                self.assertFalse((source/'build').exists())
+                result = subprocess.run(['make', 'pdk', f'PYTHON={sys.executable}'], cwd=source,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                installed = source/'build/pdk'
+                self.assertEqual(release.kit_version(installed/'tech'), release.version(version))
+                projection = release.Projection(source/'tech')
+                modules = 'generators/pcells'
+                expected = {p.name for p in (source/modules).glob('*.py')
+                            if projection.includes(f'{modules}/{p.name}')}
+                self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
+                self.check_inventory_body_modes(installed, projection.version)
+                if version == '1.1':
+                    self.check_thin_sram(source, installed)
+                self.check_required_sram_timing(source, installed, projection)
+
+    def check_inventory_body_modes(self, kit, selected):
+        expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}
+        verify(kit, selected, expected=expected)
+
+        marker = kit/'tech/kit.json'
+        original = marker.read_bytes()
+        document = json.loads(original)
+        field = 'thkox_body_modes'
+        if selected == (1, 1):
+            self.assertNotIn(field, document)
+            document[field] = ['tied']
+        else:
+            del document[field]
+
+        try:
+            marker.write_text(json.dumps(document)+'\n')
+            with self.assertRaises(InventoryError) as caught:
+                verify(kit, selected, expected=expected)
+        finally:
+            marker.write_bytes(original)
+        if selected == (1, 1):
+            self.assertIn(f'tech/kit.json: {field}: field must be absent', caught.exception.faults)
+        else:
+            self.assertEqual(caught.exception.faults, [f'tech/kit.json: {field}: missing required field'])
+        verify(kit, selected, expected=expected)
+
+    def check_required_sram_timing(self, source, kit, projection):
+        selected = projection.version
+        self.assertFalse(projection.ownership.required_installed((1, 0), source='sram/liberty'))
+        required = projection.ownership.required_installed(selected, source='sram/liberty')
+        self.assertEqual(len(required), 8)
+        before = {name: (kit/name).read_bytes() for name in required}
+
+        (source/'sram/liberty').rename(source.parent/'withheld-liberty')
+        rebuild = subprocess.run(['make', 'pdk', f'PYTHON={sys.executable}'], cwd=source,
+                                 capture_output=True, text=True)
+        self.assertNotEqual(rebuild.returncode, 0)
+        self.assertIn('libs.ref/zpdk45_sram/liberty/record.json: missing required SRAM timing file',
+                      rebuild.stderr)
+        self.assertEqual({name: (kit/name).read_bytes() for name in required}, before)
+
+        # A generated expectation without timing still cannot accept the kit.
+        for name in required:
+            (kit/name).unlink()
+        core_files, _ = scan_contents(kit, selected)
+        with self.assertRaises(InventoryError) as caught:
+            verify(kit, selected, expected=set(core_files))
+        self.assertEqual(set(caught.exception.faults),
+                         {f'{name}: missing installed file' for name in required})
+
+    def check_thin_sram(self, source, kit):
+        expected = expected_files((1, 1))
+        files = verify(kit, (1, 1), expected=expected)
+        _, views = verify_views(kit)
+        for view in views:
+            self.assertIn(view.relative_to(kit).as_posix(), files)
+
+        for name in ('devices/nfet_core.json', 'libs.tech/ngspice/zpdk45_hvt.lib'):
+            path = kit/name
+            original = path.read_bytes()
+            path.unlink()
+            with self.assertRaises(InventoryError) as caught:
+                verify(kit, (1, 1), expected=expected)
+            self.assertIn(f'{name}: missing installed file', caught.exception.faults)
+            path.write_bytes(original)
+        extra = kit/'extra.txt'
+        extra.write_text('unowned content')
+        with self.assertRaises(InventoryError) as caught:
+            verify(kit, (1, 1), expected=expected)
+        self.assertIn('extra.txt: unexpected installed file', caught.exception.faults)
+        extra.unlink()
+
+        reader = 'generators/pcells/hvt_rules.py'
+        shutil.copyfile(source / reader, kit / reader)
+        with self.assertRaises(InventoryError) as caught:
+            verify(kit, (1, 1), expected=expected)
+        self.assertIn(reader, {fault.partition(':')[0] for fault in caught.exception.faults})
+        with self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version'):
+            verify_views(kit)
+
+    def test_decks_and_reference_classes(self):
+        for selected, later in [((1, 1), False), ((1, 2), True)]:
+            with self.subTest(selected=selected):
+                projection = release.Projection(selected=selected)
+                self.assertEqual(projection.includes('tech/thkox.json'), later)
+                tech = generate.load_tech(projection=projection)
+                outputs = generate.render(tech)
+                generate.audit(outputs, tech)
+                deck = outputs['drc/zpdk45.drc']
+                self.assertIn('errors.output("PRJ.VT.1"', deck)
+                for token in ('thkox = input(', 'inductor = input(', 'PRJ.THKOX.1'):
+                    self.assertEqual(token in deck, later)
+                data = lvs.load_tech(selected=selected)
+                api = lvs.render_api(data)
+                self.assertIn('"nfet_hvt"', api)
+                for token in ('"ind_spiral"', 'ind_layer = layout.find_layer', 'thkox = owner.make'):
+                    self.assertEqual(token in api, later)
+                self.assertEqual('ind_spiral' in lvs.reference_helper(data), later)
+
+    def test_projected_install_and_faults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder)
+            selected = (1, 1)
+            pdk.install_inputs(kit, release.Projection(selected=selected))
+            for name in ('devices/ind_spiral.json', 'devices/thkox', 'tech/thkox.json',
+                         'generators/inductor/geometry.py', 'generators/pcells/inductor.py'):
+                self.assertFalse((kit/name).exists(), name)
+            read = """import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+from generators.pcells.contracts import load_contracts
+from generators.pcells.hvt_rules import load_rules
+assert set(load_contracts()) == {'nfet_core', 'pfet_core', 'nfet_hvt', 'pfet_hvt'}
+tech = load_rules()
+assert tech.rules['PRJ.VT.1']['excluded_layers'] == []
+assert not {'inductor', 'thkox'}.intersection(tech.drawings)
+"""
+            def probe():
+                return subprocess.run([sys.executable, '-IB', '-c', read], cwd=kit,
+                                      capture_output=True, text=True)
+            result = probe()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            hvt = kit/'tech/hvt.json'
+            data = json.loads(hvt.read_bytes())
+            coverage, = (row for row in data['rules'] if row['kind'] == 'whole_gate_single_marker')
+            coverage['device_markers']['var_nmos'] = 'vth'
+            hvt.write_text(json.dumps(data))
+            bad = probe()
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('Invalid coverage replacement: PRJ.VT.1', bad.stderr)
+
+    def test_lvs_identity_of_a_relocated_kit_is_independent_of_the_source_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder)
+            pdk.install_inputs(kit, release.Projection(selected=(1, 1)))
+            (kit/'libs.tech').mkdir()
+            with patch.object(generate, 'KIT_RELEASE', (1, 1)):
+                original = lvs.render_api(lvs.load_tech(kit/'tech'))
+            with patch.object(generate, 'KIT_RELEASE', (1, 2)):
+                self.assertEqual(lvs.render_api(lvs.load_tech(kit/'tech')), original)
+
+    def test_inventory_identifies_file_layer_rule_and_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder)
+            pdk.install_inputs(kit, release.Projection(selected=(1, 1)))
+            files, errors = scan_contents(kit, (1, 1))
+            self.assertFalse(errors)
+            self.assertIn('tech/rules.json', files)
+            name = 'devices/ind_spiral.json'
+            shutil.copyfile(release.ROOT/name, kit/name)
+            cached = 'generators/pcells/__pycache__/inductor.cpython-312.pyc'
+            (kit/cached).parent.mkdir(exist_ok=True)
+            (kit/cached).write_bytes(b'')
+            for filename, key, row in [
+                    ('layers', 'layers', {'name': 'future_layer', 'release': 'v1.10'}),
+                    ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': 'v1.2'})]:
+                path = kit/'tech'/(filename+'.json')
+                data = json.loads(path.read_bytes())
+                data[key].append(row)
+                path.write_text(json.dumps(data))
+            (kit/'devices/planted.json').write_text('{"name":"later_device","release":"1.3"}')
+            number, = [number for number, layer in release.Projection(selected=(1, 1)).excluded_gds.items()
+                       if layer == 'inductor']
+            (kit/'foreign.gds').write_bytes(struct.pack('>HBBH', 6, 13, 2, number))
+            _, errors = scan_contents(kit, (1, 1))
+            for label in (name, cached, 'future_layer', 'FUTURE.1', 'later_device', 'foreign.gds: inductor'):
+                self.assertIn(label, '\n'.join(errors))
+
+    def test_inventory_compares_installed_body_modes_with_source_projection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root/'deferred'
+            for name in ('tech', 'devices'):
+                shutil.copytree(release.ROOT/name, source/name)
+            option = source/release.LAYOUT_OPTION
+            option.write_text(json.dumps(dict(release.read(option), release='1.3')))
+
+            cases = (
+                ('selected', release.Projection(selected=(1, 2)), ['tied', 'separate'], ['separate', 'tied']),
+                ('tied-only', release.Projection(source/'tech', (1, 2)), ['tied'], ['tied', 'separate']),
+                ('oxide-free', release.Projection(selected=(1, 1)), None, None),
+            )
+            field = 'thkox_body_modes'
+            for name, projection, modes, wrong_order_or_list in cases:
+                with self.subTest(selection=name):
+                    kit = root/name
+                    pdk.install_inputs(kit, projection)
+                    marker = kit/'tech/kit.json'
+                    original = release.read(marker)
+
+                    def faults():
+                        return scan_contents(kit, projection.version, expected_projection=projection)[1]
+
+                    self.assertEqual(faults(), [])
+                    without_modes = original.copy()
+                    without_modes.pop(field, None)
+                    if modes is None:
+                        self.assertNotIn(field, original)
+                        edits = [(original | {field: value}, 'field must be absent') for value in (['tied'], None)]
+                    else:
+                        self.assertEqual(original[field], modes)
+                        edits = [(without_modes, 'missing required field')]
+                        edits.extend((original | {field: value}, f'expected {modes!r}, got {value!r}')
+                                     for value in (wrong_order_or_list, [*modes, 'tied'], 'tied', None))
+                    for document, diagnostic in edits:
+                        with self.subTest(diagnostic=diagnostic):
+                            marker.write_text(json.dumps(document))
+                            self.assertIn(f'tech/kit.json: {field}: {diagnostic}', faults())
+
+    def test_current_claims_match_the_selected_kit(self):
+        from checks.run_all import CHECKS, render
+        from docs.guide import generate_reference
+        from models.fit import limits
+
+        active = release.includes('devices/ind_spiral.json')
+        later_checks = {'models/inductor', 'examples/tank', 'models/thkox', 'models/thkox/installed'}
+        self.assertEqual(later_checks & CHECKS.keys(), later_checks if active else set())
+        self.assertIn('kit/inventory', CHECKS)
+        rows = [dict(name=name, status='not run', counts={}) for name in CHECKS]
+        table = render(rows, 0, 1)
+        for label in ('Spiral inductor:', 'Passive LC tank:', 'Nominal thick-oxide thresholds'):
+            self.assertEqual(label in table, active)
+        pages = generate_reference.render()
+        for device in ('nfet_thkox', 'pfet_thkox', 'ind_spiral'):
+            self.assertEqual('## '+device in pages['devices.md'].splitlines(), active)
+        for page, item in [('models.md', 'zpdk45_inductor.lib'),
+                           ('layers.md', 'inductor'), ('layers.md', 'thkox')]:
+            table = '\n'.join(line for line in pages[page].splitlines() if line.startswith('|'))
+            self.assertEqual(item in table, active, (page, item))
+        text = limits.render()
+        self.assertEqual('## Thick-oxide transistors' in text, active)
+        self.assertEqual('## Thick-oxide layout' in text, active)
+        self.assertEqual(text.count('cannot be used with it.'), 0 if active else 1)
+        paragraphs = (' '.join(paragraph.split()) for paragraph in text.split('\n\n'))
+        spiral_paragraphs = [paragraph for paragraph in paragraphs
+                             if paragraph.startswith('The square spiral ')]
+        self.assertEqual(len(spiral_paragraphs), int(active))
+        if active:
+            spiral = spiral_paragraphs[0]
+            self.assertIn(
+                'The `typ`, `high` and `low` sections of `zpdk45_inductor.lib` '
+                'use the same nominal resistance and inductance.',
+                spiral,
+            )
+            self.assertIn(
+                'The passive library `zpdk45_passive.lib` does not define `ind_spiral`.',
+                spiral,
+                'The spiral limits must say that the passive library omits ind_spiral.',
+            )
+            self.assertIn(
+                'The spiral has no characterized process corners.',
+                spiral,
+                'The spiral limits must qualify the lack of corners as characterized process corners.',
+            )
+            self.assertIn(
+                "The extractor's formula for a right-angle metal10 bend adds "
+                '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the '
+                '1.2 µm bend coupon.',
+                spiral,
+                'The spiral limits must tie the extractor formula to a right-angle metal10 bend '
+                'and give the separate coupon result.',
+            )
+
+    def test_limits_bend_coupon_excess_matches_measurement(self):
+        page = ' '.join((pdk.ROOT / 'docs/limits.md').read_text().split())
+        if not release.includes('devices/ind_spiral.json'):
+            self.assertNotIn('1.2 µm bend coupon.', page)
+            return
+
+        # Recorded bend result from examples/inductor/coupon/measure.py with KLayout 0.30.7.
+        native_ohm = 1.5115888308335965
+        counted_ohm = 1.5
+        sheet_ohm_per_square = 0.03
+        measured = f'{(native_ohm - counted_ohm) / sheet_ohm_per_square:.5f}'
+
+        def check_figure(text):
+            figures = re.findall(
+                r'The extractor gave (\d+\.\d{5}) squares on the 1\.2 µm bend coupon\.', text)
+            self.assertEqual(len(figures), 1, 'Expected one five-place bend coupon figure in docs/limits.md.')
+            stated, = figures
+            self.assertEqual(stated, measured,
+                             f'docs/limits.md gives {stated} squares for the bend coupon. '
+                             f'The coupon measured {measured} squares.')
+
+        check_figure(page)
+        wrong_page = page.replace(f'The extractor gave {measured} squares',
+                                  'The extractor gave 0.38630 squares')
+        with self.assertRaisesRegex(AssertionError, r'0\.38630.*measured 0\.38629 squares'):
+            check_figure(wrong_page)

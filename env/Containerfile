@@ -9,6 +9,8 @@ WORKDIR /opt/zpdk45
 # Explicit OS provisioning is the only networked build step. The tool build
 # uses the very same offline installer as a native prefix installation.
 RUN ./env/install-tools.sh --system-packages
+# AlmaLinux's system Python also supplies the KLayout syntax test interpreter.
+RUN python3.9 -c 'import sys; assert sys.version_info[:2] == (3, 9)'
 ARG TOOLS_PREFIX=/opt/zpdk45/tools
 # image.py supplies a read-only, privately relabelled disposable cache volume.
 RUN ./env/install-tools.sh --prefix "$TOOLS_PREFIX" --cache /opt/zpdk45/cache \

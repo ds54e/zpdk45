@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """No native tools: fill validation, output safety and deck purpose handling."""
 from contextlib import redirect_stderr, redirect_stdout
-from copy import deepcopy
 import io
 import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -27,23 +27,182 @@ class FillContractTests(unittest.TestCase):
             validate_metal(FillEngine(), [1,0,101,100])
         validate_metal(FillEngine(), [0,0,100,100])
 
-    def test_report_hash_identifies_published_gds_and_stale_pair(self):
+    def test_invalid_reports_preserve_outputs_and_allow_retry(self):
+        engine = FillEngine()
+        region = [0, 0, 1000, 1000]
+        minimum = engine.rules['PRJ.DENSITY.1']['value']
+        maximum = engine.rules['PRJ.DENSITY.2']['value']
+
+        def final_window(layer, percent):
+            rects = [[0, 0, 10 * percent, 1000]] if percent else []
+            ranges = engine.parameter_ranges(layer)
+            tiles, [window] = engine.fill(layer, rects, region, ranges['tile_nm'][1],
+                                          ranges['gap_nm'][0], keepouts=[region])
+            self.assertEqual(tiles, [])
+            return window
+
+        empty = final_window('metal1', 0)
+        below = final_window('metal1', minimum - 1)
+        at_minimum = final_window('metal1', minimum)
+        in_range = final_window('metal2', (minimum + maximum) // 2)
+        at_maximum = final_window('metal2', maximum)
+        above = final_window('metal2', maximum + 1)
+        full = final_window('metal2', 100)
+        metal1 = {'layer': 'metal1', 'fill_shapes': 2, 'after': [at_minimum]}
+        metal2 = {'layer': 'metal2', 'fill_shapes': 3, 'after': [in_range]}
+        invalid_layers = {
+            'empty layer list': [],
+            'omitted layer': [metal1],
+            'repeated layer': [metal1, metal1],
+            'unrequested layer': [metal1, dict(metal2, layer='metal3')],
+        }
+        invalid_metal2 = {
+            'missing count': {'layer': 'metal2', 'after': [in_range]},
+            'negative count': dict(metal2, fill_shapes=-1),
+            'boolean count': dict(metal2, fill_shapes=True),
+            'float count': dict(metal2, fill_shapes=1.0),
+            'empty windows': dict(metal2, after=[]),
+            'windows not a list': dict(metal2, after=in_range),
+            'missing fraction': dict(metal2, after=[{k: v for k, v in in_range.items() if k != 'fraction'}]),
+        }
+        for fraction in (None, '0.5', [], {}, float('nan')):
+            invalid_metal2[f'invalid fraction {fraction!r}'] = dict(metal2, after=[dict(in_range, fraction=fraction)])
+        for flag, fractions in (
+            ('below_minimum', {'false': False, 'negative': -0.01, 'negative infinity': -float('inf')}),
+            ('above_maximum', {'true': True, 'above one': 1.01, 'infinity': float('inf'), 'huge integer': 10**400}),
+        ):
+            for label, fraction in fractions.items():
+                invalid_metal2[f'invalid fraction {label}'] = dict(
+                    metal2, after=[dict(in_range, fraction=fraction, **{flag: True})],
+                )
+        for flag in ('below_minimum', 'above_maximum'):
+            invalid_metal2[f'missing {flag}'] = dict(metal2, after=[{k: v for k, v in in_range.items() if k != flag}])
+            invalid_metal2[f'non-boolean {flag}'] = dict(metal2, after=[dict(in_range, **{flag: 0})])
+            for position, window in (('empty', empty), ('in range', in_range), ('above maximum', above)):
+                flipped = dict(window, **{flag: not window[flag]})
+                invalid_layers[f'flipped {flag} on {position} window'] = [
+                    dict(layer, after=[*layer['after'], flipped]) if layer['layer'] == window['layer'] else layer
+                    for layer in (metal1, metal2)
+                ]
+        invalid_layers.update({fault: [metal1, record] for fault, record in invalid_metal2.items()})
+        self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
+        sys.set_int_max_str_digits(4300)
+        # Each count fits the digit limit for JSON, but their sum exceeds it.
+        large_count = 5 * 10**4299
+        invalid_layers['total exceeds formatting limit'] = [
+            dict(metal1, fill_shapes=large_count), dict(metal2, fill_shapes=large_count),
+        ]
+
         with tempfile.TemporaryDirectory() as temporary:
-            root=Path(temporary);source=root/'in.gds';output=root/'out.gds';report=root/'report.json'
+            root = Path(temporary)
+            source = root/'in.gds'
+            output = root/'out.gds'
+            report = root/'report.json'
             source.write_bytes(b'input')
+            args = ['--layout', str(source), '--output', str(output), '--report', str(report),
+                    '--layers', 'metal1', 'metal2']
+            new_gds = b'new GDS'
+
             def produce(argv, **kwargs):
-                job=json.loads(Path(argv[-1]).read_text())
-                Path(job['output']).write_bytes(b'new GDS')
-                Path(job['report']).write_text('{"layers": []}')
-                return subprocess.CompletedProcess([],0,b'',b'')
-            with patch.object(cli.subprocess,'run',side_effect=produce), redirect_stdout(io.StringIO()):
-                self.assertEqual(cli.run(source,output,report,['metal1']),0)
-            data=json.loads(report.read_text())
-            self.assertIn('output_gds_sha256',data)
-            digest=data['output_gds_sha256']
-            self.assertEqual(digest,hashlib.sha256(output.read_bytes()).hexdigest())
-            output.write_bytes(b'another GDS')
-            self.assertNotEqual(digest,hashlib.sha256(output.read_bytes()).hexdigest())
+                job = json.loads(Path(argv[-1]).read_text())
+                Path(job['output']).write_bytes(new_gds)
+                Path(job['report']).write_text(json.dumps({'layers': records}))
+                return subprocess.CompletedProcess([], 0, b'', b'')
+
+            with patch.object(cli.subprocess, 'run', side_effect=produce), redirect_stderr(io.StringIO()):
+                for fault, records in invalid_layers.items():
+                    with self.subTest(fault=fault), redirect_stdout(io.StringIO()) as stdout:
+                        output.write_bytes(b'old GDS')
+                        report.write_bytes(b'old report')
+                        self.assertEqual(
+                            (cli.main(args), stdout.getvalue(), output.read_bytes(), report.read_bytes()),
+                            (2, '', b'old GDS', b'old report'),
+                        )
+
+                for residual, after1, after2 in (
+                    (0, [at_minimum], [in_range, at_maximum]),
+                    (1, [dict(empty, fraction=0)], [at_maximum]),
+                    (3, [at_minimum, below], [above, at_maximum, dict(full, fraction=1)]),
+                ):
+                    with self.subTest(residual=residual), redirect_stdout(io.StringIO()) as stdout:
+                        new_gds = f'filled GDS {residual}'.encode()
+                        records = [dict(metal2, after=after2), dict(metal1, after=after1)]
+                        self.assertEqual(cli.main(args), int(bool(residual)))
+                        self.assertEqual(stdout.getvalue(),
+                                         f'Fill: 5 shapes, {residual} density windows remain; see report\n')
+                        self.assertEqual(output.read_bytes(), new_gds)
+                        published = json.loads(report.read_bytes())
+                        self.assertEqual(published['layers'], records)
+                        digest = published['output_gds_sha256']
+                        self.assertEqual(digest, hashlib.sha256(output.read_bytes()).hexdigest())
+                        output.write_bytes(b'another GDS')
+                        self.assertNotEqual(digest, hashlib.sha256(output.read_bytes()).hexdigest())
+
+    def test_report_staging_failures_preserve_outputs_and_allow_retry(self):
+        create_staged_file = tempfile.NamedTemporaryFile
+
+        def fail_report_write(**kwargs):
+            staged = create_staged_file(**kwargs)
+            write = staged.write
+
+            def write_partial_report(data):
+                write(data[:1])
+                raise OSError('Injected report write failure')
+
+            staged.write = write_partial_report
+            return staged
+
+        valid_report = {
+            'layers': [{'layer': 'metal1', 'fill_shapes': 0,
+                        'after': [{'fraction': 0.5, 'below_minimum': False, 'above_maximum': False}]}],
+            'region_nm': [0, 0, 10000, 10000],
+        }
+        for fault in ('NaN', 'write'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root/'in.gds'
+                output = root/'gds'/'out.gds'
+                report = root/'reports'/'report.json'
+                sibling = report.parent/'.zpdk45-fill-existing'
+                output.parent.mkdir()
+                report.parent.mkdir()
+                source.write_bytes(b'input')
+                output.write_bytes(b'old GDS')
+                report.write_bytes(b'old report')
+                sibling.write_bytes(b'other fill invocation')
+                reader_report = (
+                    dict(valid_report, region_nm=[0, 0, float('nan'), 10000])
+                    if fault == 'NaN' else valid_report
+                )
+
+                def produce(argv, **kwargs):
+                    job = json.loads(Path(argv[-1]).read_text())
+                    Path(job['output']).write_bytes(b'new GDS')
+                    Path(job['report']).write_text(json.dumps(reader_report))
+                    return subprocess.CompletedProcess([], 0, b'', b'')
+
+                argv = ['--layout', str(source), '--output', str(output),
+                        '--report', str(report), '--layers', 'metal1']
+                stage_report = fail_report_write if fault == 'write' else create_staged_file
+                with patch.object(cli.subprocess, 'run', side_effect=produce), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    with patch.object(cli.tempfile, 'NamedTemporaryFile', side_effect=stage_report) as stage:
+                        self.assertEqual(cli.main(argv), 2)
+                        stage.assert_called_once()
+                    self.assertEqual(output.read_bytes(), b'old GDS')
+                    self.assertEqual(report.read_bytes(), b'old report')
+                    self.assertEqual(set(output.parent.iterdir()), {output})
+                    self.assertEqual(set(report.parent.iterdir()), {report, sibling})
+                    self.assertEqual(sibling.read_bytes(), b'other fill invocation')
+
+                    reader_report = valid_report
+                    self.assertEqual(cli.main(argv), 0)
+                self.assertEqual(output.read_bytes(), b'new GDS')
+                digest = json.loads(report.read_bytes())['output_gds_sha256']
+                self.assertEqual(digest, hashlib.sha256(output.read_bytes()).hexdigest())
+                self.assertEqual(set(output.parent.iterdir()), {output})
+                self.assertEqual(set(report.parent.iterdir()), {report, sibling})
+                self.assertEqual(sibling.read_bytes(), b'other fill invocation')
 
     def test_keepouts_do_not_count_as_metal(self):
         engine = FillEngine()

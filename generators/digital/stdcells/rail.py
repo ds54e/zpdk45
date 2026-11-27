@@ -10,7 +10,7 @@ from generators.pcells.tapvia import Inputs, ROOT
 
 
 def via_rectangles(lef):
-    """Read all aliases and all conductor/cut RECTs; reject incomplete input."""
+    """Read one centred RECT per conductor or cut layer of each stack VIA."""
     result = []
     names = set()
     for name, body in re.findall(r'^VIA (VIA[1-3]_[HV])\n(.*?)^END \1$', lef, re.M | re.S):
@@ -18,16 +18,31 @@ def via_rectangles(lef):
             raise ValueError('Duplicate stack VIA')
         names.add(name)
         k = int(name[3])
-        layers = set()
-        for layer, coords in re.findall(r'LAYER (\S+) ;\s+RECT ([^;]+) ;', body):
-            box = tuple(Fraction(v) for v in coords.split())
-            if (layer in layers or len(box) != 4 or box[0] >= box[2] or box[1] >= box[3]
+        layers = {}
+        layer = None
+        for line in body.splitlines():
+            words = line.split()
+            if not words:
+                continue
+            if words[0] == 'LAYER' and len(words) == 3 and words[-1] == ';':
+                layer = words[1]
+                if layer in layers:
+                    raise ValueError(f'Duplicate stack VIA layer {name}/{layer}')
+                layers[layer] = None
+                continue
+            if layer is None or words[0] != 'RECT' or len(words) != 6 or words[-1] != ';':
+                location = name if layer is None else f'{name}/{layer}'
+                raise ValueError(f'Invalid stack VIA statement in {location}: {line.strip()}')
+            if layers[layer] is not None:
+                raise ValueError(f'Duplicate stack VIA RECT for {name}/{layer}')
+            box = tuple(Fraction(v) for v in words[1:-1])
+            if (box[0] >= box[2] or box[1] >= box[3]
                     or box[0] != -box[2] or box[1] != -box[3]):
                 raise ValueError('Invalid centred stack VIA RECT')
-            layers.add(layer)
-            result.append((name, layer, box))
-        if layers != {f'metal{k}', f'via{k}', f'metal{k+1}'}:
+            layers[layer] = box
+        if layers.keys() != {f'metal{k}', f'via{k}', f'metal{k+1}'} or None in layers.values():
             raise ValueError('Incomplete stack VIA layers')
+        result.extend((name, layer, box) for layer, box in layers.items())
     if any(not any(n.startswith(f'VIA{k}_') for n in names) for k in range(1, 4)):
         raise ValueError('Missing stack VIA')
     return tuple(result)

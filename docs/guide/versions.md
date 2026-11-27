@@ -5,8 +5,21 @@ SPDX-License-Identifier: Apache-2.0
 
 # Versions
 
-Release 1.0 supports predictive analog, digital and mixed-signal design. It
-passed the complete set of checks with the pinned tools. [Check results](../status.md)
+## Which release am I using?
+
+After [building the kit](install.md#build-the-kit), read its installed version.
+
+```sh
+cat "$PDK_ROOT/$PDK/tech/kit.json"
+```
+
+The `version` field identifies the kit in that directory. Release 1.1
+adds [high-threshold transistors](hvt-inverter.md), the [LibreLane flow](librelane.md)
+and [SRAM views](sram-views.md). The [check results for this kit](../status.md)
+show which checks have run. A row marked “not run” has no result for this kit.
+
+The published 1.0 release passed its complete set of checks with the pinned
+tools. See the [1.0 check summary](../release-notes.md#what-was-checked).
 
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow

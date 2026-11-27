@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "name": "ind_spiral",
+  "description": "Square metal10 spiral with a straight metal9 underpass and one centered via9 cut.",
+  "parameters": {
+    "DOUT": {
+      "type": "number",
+      "unit": "nm",
+      "min": 30000,
+      "max": 240000,
+      "grid": {"rule": "GRID.1"}
+    },
+    "W": {
+      "type": "number",
+      "unit": "nm",
+      "min": {"rule": "METAL10.1"},
+      "max": 40000,
+      "grid": {"rule": "GRID.1"}
+    },
+    "S": {
+      "type": "number",
+      "unit": "nm",
+      "min": {"rule": "METAL10.2"},
+      "max": 12000,
+      "grid": {"rule": "GRID.1"}
+    },
+    "N": {
+      "type": "integer",
+      "unit": "count",
+      "min": 2,
+      "max": 8,
+      "grid": 1
+    }
+  },
+  "layers": ["metal10", "via9", "metal9", "inductor"],
+  "terminals": [
+    {
+      "name": "A",
+      "role": "Outer metal10 trace end cap, with a transverse reference plane at x=0 through the center of the square pin.",
+      "layer": "metal10"
+    },
+    {
+      "name": "B",
+      "role": "Metal9 underpass exit, with a transverse reference plane at x=0 through the center of the square pin.",
+      "layer": "metal9"
+    }
+  ],
+  "range_policy": "DOUT is the outside span of the metal10 winding square [0,DOUT] on both axes, excluding the terminal lead beyond the A plane. W is the width of both traces and each square pin. S is the edge gap between successive turns at pitch W+S. One turn is four runs, right, up, left and down from the lower left, with each down run ending one pitch above its turn's bottom centerline. The last down run ends at the via. Project value bounds: both DOUT bounds, the W and S maxima, and both N bounds use the endpoints of the winding sizes compared against the filament estimate. They include close and wide turns. The default uses the axis minima. W must fit the metal9 minimum and one centered rule-size via9 with the required enclosure on both metals. W/2 and the centered cut edges must lie on GRID.1. S must also satisfy the applicable metal10 wide-run tiers. The inner opening must be positive and the last down run must exceed W so that its centered landing is clear of the upper bend. The metal9 trace exits straight left through the winding; each trace extends half W past its reference plane to support its full pin square. Placing the pin planes at the left side of the winding square and requiring an isolated landing are project geometry choices."
+}

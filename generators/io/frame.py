@@ -11,6 +11,7 @@ CORE_METAL = 'metal1'
 DIODE_METAL = 'metal2'
 PAD_METAL = 'metal10'
 SUPPLIES = ('VSS', 'VDD')
+CORE_SUPPLIES = ('CVSS', 'CVDD')
 
 
 class Frame:

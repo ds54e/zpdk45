@@ -16,9 +16,10 @@ CMOS process at 1.0 V.
 
 > **AI-generated models.** The compact models are authored by AI agents and
 > fitted to 45 nm-generation targets starting from BSIM4 defaults. Of the
-> 72 target rows, 31 have a roadmap, textbook, preprint or peer-reviewed paper
-> classification. The other 41 are project values, with their reasons
-> recorded where known.
+> 72 standard-threshold target rows, 31 have a roadmap, textbook, preprint or
+> peer-reviewed paper classification. The other 41 are project values, with
+> their reasons recorded where known. The high-threshold pair has 46 nominal
+> project target rows, 16 paired comparison rows and 26 deferred rows.
 > See the [model targets](models/targets/README.md) for source counts and
 > the reasons for project values.
 > <a name="model-training-data"></a>
@@ -33,7 +34,13 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Status:** Release 1.0, predictive only. The published digital library has
+**Release 1.1.** This release
+adds [high-threshold transistors](docs/guide/hvt-inverter.md),
+[SRAM views](docs/guide/sram-views.md) and the LibreLane flow.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using)
+and see the [check results for this kit](docs/status.md).
+
+The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six
 Liberty files, a minimum library for early timing and a maximum library for
 late timing at each of the typical, slow and fast corners. The OpenROAD flow
@@ -44,7 +51,8 @@ group needed for tool-driven scan insertion.
 
 The IO library provides 1.0 V input, output and bidirectional pads, along
 with supply and analog pads, corners and fillers.
-[Signal pads](generators/io/README.logic.md) · [Supply and analog IO cells](generators/io/README.md)
+See the [signal pad notes](generators/io/README.logic.md). For supply and analog pads,
+open `libs.ref/zpdk45_io/README.md` in this kit.
 
 The [top assembler](generators/top/README.md) joins routed digital and analog
 blocks to an IO ring for whole-chip DRC and LVS. The mixed-signal example, a
@@ -55,6 +63,9 @@ See the [ZPDK45 user guide](docs/guide/README.md) for installation and design
 flows, the [Liberty loading commands](docs/guide/digital-flow.md#load-the-timing-libraries)
 for OpenSTA and OpenROAD, and the [release notes](docs/release-notes.md) and
 [roadmap](docs/roadmap.md) for release scope.
+
+The [LibreLane guide](docs/guide/librelane.md) shows how to run the kit's
+predictive core RTL-to-GDS flow on your own design.
 
 Getting the tools (`make fetch`, `make tools`, `make image`, `make tools-check`
 and `make check-in-container`) uses the host's `python3` from `PATH`, version

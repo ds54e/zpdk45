@@ -13,11 +13,19 @@ import tempfile
 import unittest
 
 from env.python_requirement import require_python
+from tests.test_klayout_python import APPLICATION_SCRIPTS
 
 ROOT = Path(__file__).resolve().parents[1]
+HVT_NMOS_REPLAY = ROOT / 'models/fit/log/hvt/n/replay.py'
 TARGETS = ('pdk', 'check', 'check-fast', 'check-full-tests')
 BOOTSTRAP_TARGETS = ('fetch', 'tools', 'image', 'tools-check', 'check-in-container')
 ENTRY_POINT_FOLDERS = ('checks', 'generators', 'models', 'examples', 'tools')
+INLINE_REFUSAL = ast.unparse(ast.parse(r"""
+found = '.'.join(str(part) for part in sys.version_info[:3])
+sys.stderr.write(f'Python {found} was found; Python 3.12 or later is required; '
+                 'select the pinned interpreter with TOOLS_PREFIX.\n')
+raise SystemExit(2)
+"""))
 
 
 def entry_point_candidates(root=ROOT):
@@ -30,9 +38,8 @@ def entry_points(root=ROOT):
     paths = {root / name for name in (
         'checks/run_all.py', 'tests/run_tests.py', 'tests/__init__.py')}
     for path in entry_point_candidates(root):
-        # This is loaded by KLayout, like checks/pcells/application.py;
-        # it is not a standalone Python module command.
-        if path == root / 'generators/pex/command.py':
+        # KLayout owns the interpreter for these application scripts.
+        if path.relative_to(root).as_posix() in APPLICATION_SCRIPTS:
             continue
         tree = ast.parse(path.read_text())
         if any(isinstance(node, ast.If) and '__name__' in ast.unparse(node.test)
@@ -50,7 +57,7 @@ def has_main_block(source):
                for node in ast.walk(ast.parse(source)))
 
 
-def guarded_before_kit(source):
+def guarded_before_kit(source, *, sys_bootstrap=False):
     """Require a top-level guard before any other project import or work."""
     imported = False
     for node in ast.parse(source).body:
@@ -67,7 +74,15 @@ def guarded_before_kit(source):
             # Imported library code also runs inside the pinned application;
             # its standalone module entry point must still refuse early.
             body = '\n'.join(ast.unparse(child) for child in node.body)
-            return imported and body == 'require_python()'
+            if imported:
+                return body == 'require_python()'
+            # A replay bootstrap may check sys before loading any project code.
+            if not sys_bootstrap or len(node.body) != 1 or not isinstance(node.body[0], ast.If):
+                return False
+            version = node.body[0]
+            return (ast.unparse(version.test) == 'sys.version_info[:2] < (3, 12)'
+                    and not version.orelse
+                    and '\n'.join(ast.unparse(child) for child in version.body) == INLINE_REFUSAL)
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             modules = ([node.module] if isinstance(node, ast.ImportFrom)
                        else [alias.name for alias in node.names])
@@ -115,7 +130,7 @@ class PythonRequirementTests(unittest.TestCase):
     def test_every_entry_point_guards_before_kit_imports(self):
         for path in entry_points():
             with self.subTest(path=path.relative_to(ROOT)):
-                self.assertTrue(guarded_before_kit(path.read_text()))
+                self.assertTrue(guarded_before_kit(path.read_text(), sys_bootstrap=path == HVT_NMOS_REPLAY))
 
     def test_unguarded_entry_point_directly_under_examples(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -163,6 +178,13 @@ class PythonRequirementTests(unittest.TestCase):
                     good.replace('require_python()\n', 'def later():\n    require_python()\n')):
             with self.subTest(source=bad):
                 self.assertFalse(guarded_before_kit(bad))
+
+    def test_inline_guard_rejects_project_import_before_diagnostic(self):
+        source = HVT_NMOS_REPLAY.read_text()
+        self.assertTrue(guarded_before_kit(source, sys_bootstrap=True))
+        bad = source.replace('        sys.stderr.write(',
+                             '        from checks import common\n        sys.stderr.write(', 1)
+        self.assertFalse(guarded_before_kit(bad, sys_bootstrap=True))
 
     def test_entry_points_actually_refuse_before_work(self):
         for path in entry_points():

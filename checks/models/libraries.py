@@ -32,7 +32,8 @@ from models.mc.generate import CORNERS as MC_CORNERS
 from models.fit.junction_geometry import (DEFAULTS, FORWARD, PARAMETERS,
                                          REFUSAL as GEOMETRY_REFUSAL,
                                          geometry_guard, instance_terms)
-from models.passive.generate import Inputs, RES_CORNERS, TC1, TC2, REFERENCE_C
+from models.passive.generate import Inputs, PASSIVE_DEVICES, RES_CORNERS, TC1, TC2, REFERENCE_C
+from generators.klayout import release
 from models.passive.geometry import Geometry
 
 BUILD = ROOT / 'build/models'
@@ -40,10 +41,14 @@ SEED = 4701
 R_TOL = .001
 # Project numerical comparison threshold for printed double-precision currents.
 CURRENT_TOL = 1e-12
-LIBRARIES = {'zpdk45.lib': ('tt',),
-             'zpdk45_corner.lib': tuple(CORNERS),
-             'zpdk45_mc.lib': ('tt',) + tuple(c+'_mc' for c in MC_CORNERS),
-             'zpdk45_passive.lib': tuple(RES_CORNERS)}
+MOS_LIBRARIES = {'zpdk45.lib': ('tt',),
+                 'zpdk45_corner.lib': tuple(CORNERS),
+                 'zpdk45_mc.lib': ('tt',) + tuple(c+'_mc' for c in MC_CORNERS)}
+PASSIVE_LIBRARY = 'zpdk45_passive.lib'
+INDUCTOR_LIBRARY = 'zpdk45_inductor.lib'
+LIBRARIES = {**MOS_LIBRARIES, PASSIVE_LIBRARY: tuple(RES_CORNERS)}
+if release.includes('models/lib/'+INDUCTOR_LIBRARY):
+    LIBRARIES[INDUCTOR_LIBRARY] = tuple(RES_CORNERS)
 REFUSAL = re.compile(
     r'unknown subckt|unknown model|could not find a valid modelname|'
     r'unable to find definition of model|could not find (?:library|lib)|'
@@ -90,9 +95,8 @@ def inventory(root=ROOT):
                     depth += 1
                 elif words and words[0] == '.ends':
                     depth -= 1
-            expected = ([] if filename == 'zpdk45.lib' else
-                        list(Inputs(root).contracts) if filename == 'zpdk45_passive.lib' else
-                        ['nfet_core_x', 'pfet_core_x'])
+            expected = {'zpdk45.lib': [], PASSIVE_LIBRARY: list(PASSIVE_DEVICES),
+                        INDUCTOR_LIBRARY: ['ind_spiral']}.get(filename, ['nfet_core_x', 'pfet_core_x'])
             if depth or public != expected:
                 raise ValueError(filename + '/' + section + ': device inventory differs')
 
@@ -231,6 +235,9 @@ def range_cases(root=ROOT):
     rng, geometry = random.Random(SEED), Geometry(root)
     data = Inputs(root)
     for filename, sections in LIBRARIES.items():
+        if filename == INDUCTOR_LIBRARY:
+            # Its coupled geometry is sampled by checks/models/inductor.
+            continue
         library = root/'models/lib'/filename
         for section in sections:
             if filename == 'zpdk45.lib':
@@ -257,7 +264,7 @@ def range_cases(root=ROOT):
                 yield Case('direct-wrong-section', library, 'absent_section', 'nfet_core',
                            dict(w=1e-6, l=50e-9, nf=1, m=1), 'refused', 'wrong_section')
                 continue
-            devices = data.contracts if filename == 'zpdk45_passive.lib' else {
+            devices = {name: data.contracts[name] for name in PASSIVE_DEVICES} if filename == PASSIVE_LIBRARY else {
                 n+'_x': json.loads((root/'devices'/(n+'.json')).read_text())
                 for n in ('nfet_core', 'pfet_core')}
             for device, contract in devices.items():
@@ -510,9 +517,7 @@ def measurements(runner, root, jobs, *, plan=False):
 
 def multipliers(runner, root, jobs, *, plan=False):
     cases = []
-    for filename, sections in LIBRARIES.items():
-        if filename == 'zpdk45_passive.lib':
-            continue
+    for filename, sections in MOS_LIBRARIES.items():
         for section in sections:
             for polarity in 'np':
                 device = polarity+'fet_core'+('' if filename == 'zpdk45.lib' else '_x')
@@ -1240,6 +1245,83 @@ def mismatch_statistics(runner, root, jobs, *, plan=False):
 
 
 LOAD_INSTANCES = 200
+PASSIVE_READ_LIMIT = .1  # Seconds measured by ngspice around source.
+PASSIVE_LOAD_PROBES = {'passive-load': (False, False)}
+if INDUCTOR_LIBRARY in LIBRARIES:
+    PASSIVE_LOAD_PROBES.update({'inductor-load': (True, True), 'inductor-missing-library': (True, False)})
+
+
+def passive_timing_intervals(log):
+    # Count interval lines before parsing so an extra malformed line also fails.
+    records = re.findall(r'(?m)^[ \t]*(?:elapsed|CPU) time since last call\b(.*)$', log)
+    if len(records) != 2:
+        return None
+    times = []
+    for record in records:
+        field = re.fullmatch(r' \(seconds\) = (\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)'
+                             r'(?:[eE][+-]?[0-9]+)?)[ \t]*', record)
+        if field is None:
+            return None
+        seconds = float(field[1])
+        if not math.isfinite(seconds):
+            return None
+        times.append(seconds)
+    return times
+
+
+def passive_load_times(runner, library_dir):
+    """Measure source and op separately with ngspice's own rusage timer."""
+    failures, observations = [], {}
+    for name, (place_coil, load_coil) in PASSIVE_LOAD_PROBES.items():
+        directory = runner.scratch/name
+        directory.mkdir(parents=True, exist_ok=True)
+        lines = ['Passive library operating point', f'.lib "{library_dir/PASSIVE_LIBRARY}" typ',
+                 'Vd d 0 1', 'Xload d 0 res_poly W=100 L=200000',
+                 # An .if prevents early pruning of unused subcircuits.
+                 '.if (0)', 'Runused d 0 1e12', '.endif']
+        if load_coil:
+            lines.append(f'.lib "{library_dir/INDUCTOR_LIBRARY}" typ')
+        if place_coil:
+            lines.append('Xcoil d 0 ind_spiral DOUT=80000 W=1600 S=1500 N=4')
+        missing_library = place_coil and not load_coil
+        entry = 'payload.cir' if missing_library else 'driver.cir'
+        if missing_library:
+            lines += ['.op', '.print op v(d)']
+        else:
+            (directory/'driver.cir').write_text(
+                'Passive library read timer\n.control\nrusage cputime\nsource payload.cir\n'
+                'rusage cputime\nop\nprint i(vd) v(d)\nrusage cputime\nquit\n.endc\n.end\n')
+        (directory/'payload.cir').write_text('\n'.join([*lines, '.end', '']))
+        try:
+            result = subprocess.run([str(runner.executable), '-n', '-Dno_spinit', '-b', entry],
+                                    cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, env=dict(os.environ, TMPDIR=str(directory)), timeout=runner.timeout)
+        except subprocess.TimeoutExpired as exc:
+            runner.could_not_run.append(name)
+            raise CouldNotRun('could not run '+name+': simulator timeout') from exc
+        log = result.stdout
+        (directory/'ngspice.log').write_text(log)
+        row = dict(name=name, exit_code=result.returncode)
+        if missing_library:
+            diagnostic = re.search(r'(?im)^\s*error: unknown subckt: xcoil\b[^\n]*\bind_spiral\b[^\n]*', log)
+            row['missing_subcircuit_detected'] = (result.returncode > 0 and diagnostic is not None
+                                                  and 'No. of Data Rows' not in log)
+            if diagnostic:
+                row['diagnostic'] = diagnostic[0].strip()
+            if not row['missing_subcircuit_detected']:
+                failures.append(name+': expected ngspice to report an unknown ind_spiral subcircuit')
+        elif classify(result.returncode, log)[0] != 'accepted':
+            failures.append(name+': missing a successful ngspice source and operating point timing')
+        elif (times := passive_timing_intervals(log)) is None:
+            failures.append(name+': unusable ngspice source and operating point timing')
+        else:
+            row['source_seconds'], row['op_seconds'] = times
+            if not place_coil and row['source_seconds'] >= PASSIVE_READ_LIMIT:
+                failures.append(f'{name}: source took {row["source_seconds"]:.3f} s '
+                                f'(must be under {PASSIVE_READ_LIMIT:g} s)')
+        observations[name] = row
+        runner.load_rows.append(row)
+    return failures, observations
 
 
 def cpu_process(argv, log_path, timeout, env):
@@ -1366,6 +1448,7 @@ def case_plan(runner, root):
         cases.extend(stage(runner, root, job_budget(), plan=True))
     names = ['simulator-preflight']+[c.name for c in cases]
     names += [name for _, pair in load_pairs() for _, name in pair]
+    names += list(PASSIVE_LOAD_PROBES)
     if len(names) != len(set(names)):
         raise CouldNotRun('duplicate case names in simulator plan')
     return set(names)
@@ -1447,6 +1530,8 @@ def main(argv=None):
         errors, counts = computed_counts(runner, ROOT, args.jobs)
         failures += errors
         result['computed_counts'] = counts
+        errors, result['passive_load_times'] = passive_load_times(runner, ROOT/'models/lib')
+        failures += errors
         errors, load_time = mismatch_load_time(runner, ROOT)
         failures += errors
         result['mismatch_load_time'] = load_time

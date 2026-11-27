@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "GDS layers of zpdk45. Layer numbers follow OpenRAM's FreePDK45 layers.map; polyres, pad and momcap are project additions. See tech/README.md.",
+  "description": "GDS layers of zpdk45. Layer numbers follow OpenRAM's FreePDK45 layers.map; polyres, pad, momcap and inductor are project additions. See tech/README.md.",
   "database_unit_nm": {
     "value": 0.5,
     "provenance": {
@@ -642,6 +642,21 @@
       "provenance": {
         "class": "PROJECT_VALUE",
         "justification": "Project-only nonmanufacturing MOM ID marker for project contract recognition, absent from FreePDK45. The project assigns momcap 32/0 after polyres 30/0 and pad 31/0 (docs/decisions.md); current tech layer names and GDS layer numbers are collision-checked.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "name": "inductor",
+      "gds_layer": 33,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Nonphysical spiral inductor identification marker at the outer winding square",
+      "origin": "PROJECT_ADDITION",
+      "release": "v1.2",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Project-only marker for identifying the winding outline, absent from FreePDK45. Layer 33 is free in the technology layer map; layer names and GDS layer numbers are collision-checked.",
         "decision": "docs/decisions.md"
       }
     }

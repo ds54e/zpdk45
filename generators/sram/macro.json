@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "master": "ZPDK45_SRAM_4X2",
+  "library": "libs.ref/zpdk45_sram/",
+  "banks": 1, "ports": 1, "words": 4, "bits_per_word": 2,
+  "ports_in_order": [
+    {"name": "CLK",  "direction": "input",  "width": 1, "role": "clock"},
+    {"name": "CS",   "direction": "input",  "width": 1, "role": "select",       "active": 1},
+    {"name": "WE",   "direction": "input",  "width": 1, "role": "write_enable", "active": 1},
+    {"name": "A",    "direction": "input",  "width": 2, "range": [1, 0], "role": "word_address"},
+    {"name": "DIN",  "direction": "input",  "width": 2, "range": [1, 0], "role": "write_data"},
+    {"name": "DOUT", "direction": "output", "width": 2, "range": [1, 0], "role": "read_data", "max_capacitance_ff": 4},
+    {"name": "VDD",  "direction": "inout",  "width": 1, "role": "primary_power"},
+    {"name": "VSS",  "direction": "inout",  "width": 1, "role": "primary_ground"}
+  ],
+  "scalar_bit_format": "%s[%d]",
+  "address_encoding": "unsigned_binary_lsb0",
+  "data_mapping": "DIN[i] -> word[A][i] -> DOUT[i]",
+  "sample": {"pin": "CLK", "edge": "rising"},
+  "initial": {"words": "unknown", "DOUT": "unknown"},
+  "modes": [
+    {"name": "idle",  "when": "!CS",      "storage": "hold",           "DOUT": "hold"},
+    {"name": "write", "when": "CS & WE",  "storage": "word[A] <- DIN", "DOUT": "hold"},
+    {"name": "read",  "when": "CS & !WE", "storage": "hold",           "DOUT": "word[A]"}
+  ],
+  "timing": {
+    "related_pin": "CLK",
+    "propagation": [{"to": "DOUT[*]", "type": "rising_edge", "mode": "read",
+                     "tables": ["cell_rise", "cell_fall", "rise_transition", "fall_transition"]}],
+    "input_checks": [
+      {"pin": "A[*]",   "modes": ["read", "write"]},
+      {"pin": "DIN[*]", "modes": ["write"]},
+      {"pin": "WE",     "when": "CS"},
+      {"pin": "CS",     "when": "always"}
+    ],
+    "input_check_types": ["setup_rising", "hold_rising"],
+    "input_transitions": ["rise", "fall"],
+    "clock_limits": ["min_pulse_width_high", "min_pulse_width_low", "minimum_period"]
+  }
+}

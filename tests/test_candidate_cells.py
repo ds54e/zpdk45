@@ -24,6 +24,7 @@ from checks.cells.candidates.scan_counter import (
     wrong_order_scan,
 )
 from checks.cells.oracle import check_lef
+from checks.cells.views import check_views
 from checks.run_all import SCRIPTS
 from generators.digital.liberty.config import ALL_NAMES as SHIPPED, contracts, switch_value
 from generators.digital.stdcells import generate
@@ -279,6 +280,24 @@ class CandidateCells(unittest.TestCase):
             self.assertFalse(levels_agree(table, {**samples, (0, 0): invalid}))
         del samples[(0, 0)]
         self.assertFalse(levels_agree(table, samples))
+
+    def test_cdl_terminal_order(self):
+        cell = build('DFF_X1')
+        gds = Path('DFF_X1.gds')
+        lef = cell_lef((cell,))
+        reference = cdl(cell)
+        expected = 'D CLK Q VDD VSS'
+        header = f'.subckt {cell.name} {expected}\n'
+        with patch('checks.cells.views.read_gds', return_value=cell):
+            self.assertIs(check_views(gds, lef, reference, cell), cell)
+            for observed in ('CLK D Q VDD VSS', 'D CLK Q VSS VDD'):
+                with self.subTest(terminals=observed):
+                    faulty = reference.replace(header, f'.subckt {cell.name} {observed}\n', 1)
+                    with self.assertRaises(AssertionError) as error:
+                        check_views(gds, lef, faulty, cell)
+                    self.assertEqual(str(error.exception),
+                                     f'{cell.name} CDL terminal order mismatch '
+                                     f'(expected {expected}, observed {observed})')
 
     def test_moved_abstract_pin_is_detected(self):
         for name in ('NAND2B_X1', 'AOI31_X1'):

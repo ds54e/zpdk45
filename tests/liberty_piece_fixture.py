@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Build synthetic Liberty pieces and small final-grid workspaces."""
 from dataclasses import asdict
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,29 +18,37 @@ def stub_piece(work, cell, corner, *, seconds=1, jobs=1, offset=0):
     """Synthesize complete tables, including repeatable per-history measurements."""
     values, points = [], []
     scale = {'ff': 1, 'tt': 2, 'ss': 3}[corner]
+
+    @cache
+    def readings(starts):
+        # At a fixed corner the synthetic readings depend on the history
+        # states alone. Each slew/load point still records its own key.
+        dc = dict(start=None, delay=scale*.1+offset, transition=.3)
+        samples = [dc, *(dict(start=asdict(start), delay=dc['delay']-.01, transition=.32,
+                              dwell_ps=500, dc_output_v=.0006, launch_error_v=.0002,
+                              settling_retries=[])
+                         for start in starts)]
+        return samples, history.extremes(samples)
+
     for case in work.cases[cell]:
         arc, edge = case.get('arc'), case['edge']
         if arc:
             info = (cell, arc['source'], arc['target'], arc['timing'])
             if pieces.propagation(case):
                 key = pieces.point_key(case)
-                dc = dict(start=None, delay=scale*.1+offset, transition=.3)
                 starts = work.selected.get(key[:4], ())
-                samples = [dc, *(dict(start=asdict(start), delay=dc['delay']-.01, transition=.32,
-                                      dwell_ps=500, dc_output_v=.0006, launch_error_v=.0002,
-                                      settling_retries=[])
-                                 for start in starts)]
-                point = dict(point=list(key), extremes=history.extremes(samples))
+                samples, extremes = readings(starts)
+                point = dict(point=list(key), extremes=extremes)
                 if starts:
                     point['samples'] = samples
                 points.append(point)
-                readings = {'cell_'+edge: dc['delay'], edge+'_transition': dc['transition']}
+                measurements = {'cell_'+edge: samples[0]['delay'], edge+'_transition': samples[0]['transition']}
             else:
-                readings = {edge+'_constraint': .0315}
+                measurements = {edge+'_constraint': .0315}
         else:
             info = (cell, case['source'], case['target'], case['timing'])
-            readings = {edge+'_capacitance' if edge != 'static' else 'leakage_power': .01}
-        for kind, value in readings.items():
+            measurements = {edge+'_capacitance' if edge != 'static' else 'leakage_power': .01}
+        for kind, value in measurements.items():
             values.append(dict(zip(writer.FIELDS, (*info, kind, case['x'], case['y'],
                                                    (arc or case)['when'])), value=value))
     counts = work.counts[cell]

@@ -13,14 +13,24 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from generators.klayout import release
 from unittest.mock import Mock, patch
 
 from generators.symbols import schematic
 from generators.symbols import generate as symbols
 from checks.schematic.oracle import check_netlist, device_expected, swap_ds, check_ranges
-from test_symbols import points, connections, validate, parse
+from tests.test_symbols import points, connections, validate, parse, reuse_specifications
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def shared_schematic_specifications():
+    resolve = reuse_specifications(symbols.resolved_specifications)
+
+    def specifications(contract, root=ROOT, connection=None):
+        return resolve(contract, connection=connection, root=root)
+
+    return patch.object(symbols, 'resolved_specifications', specifications)
 
 
 class SchematicTests(unittest.TestCase):
@@ -28,16 +38,19 @@ class SchematicTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.cases, self.symbol_dir = schematic.generate(self.root/'out')
+        with shared_schematic_specifications():
+            self.cases, self.symbol_dir = schematic.generate(self.root/'out')
 
     def test_inventory_and_determinism_privacy(self):
         counts = {'M': 0, 'X': 0, 'passive': 0}
-        self.assertEqual(len(self.cases), 19)
+        coil = release.includes('devices/ind_spiral.json')
+        oxide = release.includes('devices/thkox')
+        self.assertEqual(len(self.cases), 21 + 3 * coil + oxide)
         for case in self.cases:
             for record in case['instances']:
                 counts[record['flavor']] += 1
                 validate(symbols.all_contracts()[record['contract']], record['values'])
-        self.assertEqual(counts, {'M': 10, 'X': 200, 'passive': 34})
+        self.assertEqual(counts, {'M': 20, 'X': 220 + 8 * oxide, 'passive': 34 + 6 * coil})
         schematic.generate(self.root/'other')
         for path in (self.root/'out').rglob('*'):
             if path.is_file():
@@ -48,8 +61,9 @@ class SchematicTests(unittest.TestCase):
                 self.assertNotRegex(text, r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
 
     def test_range_samples_and_negative_controls(self):
+        self.enterContext(shared_schematic_specifications())
         cs = symbols.all_contracts()
-        for device in ('nfet_core', 'pfet_core', 'res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'):
+        for device in ('nfet_core', 'pfet_core', 'nfet_hvt', 'pfet_hvt', 'res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'):
             contract = cs[device]
             for connection in connections(contract):
                 for values in points(contract, connection):
@@ -147,7 +161,9 @@ class SchematicTests(unittest.TestCase):
     def test_bench_commands_and_package(self):
         from generators.symbols.schematic import bench_cases, install
         cases = bench_cases(self.symbol_dir)
-        self.assertEqual(len(cases), 64)
+        coil = release.includes('devices/ind_spiral.json')
+        benches_expected = 64 + 6 * coil
+        self.assertEqual(len(cases), benches_expected)
         passive = {}
         for case, meta, command in cases:
             self.assertEqual(len(case['instances']), 1)
@@ -161,19 +177,30 @@ class SchematicTests(unittest.TestCase):
             self.assertNotRegex(commands, r'(?m)^\.end$')
             if meta['flavor']=='passive':
                 passive.setdefault(meta['contract'], set()).add(meta['section'])
-        self.assertEqual(set(passive), {'res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'})
+                if meta['contract'] == 'ind_spiral':
+                    self.assertEqual(meta['library'], 'zpdk45_inductor.lib')
+        self.assertEqual(set(passive), {'res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'} | ({'ind_spiral'} if coil else set()))
         self.assertEqual(passive.pop('var_nmos'), {'tt','ff','ss','fs','sf'})
         self.assertTrue(all(s == {'typ', 'high', 'low'} for s in passive.values()))
         out = self.root/'pdk'
         installed = install(out)
         self.assertTrue((installed/'selector.tcl').is_file())
         benches = out/'libs.tech/ngspice/testbench/zpdk45'
-        self.assertEqual(len(list(benches.glob('*.sch'))), 64)
-        self.assertEqual(len(list(benches.glob('*.cir'))), 64)
+        self.assertEqual(len(list(benches.glob('*.sch'))), benches_expected)
+        self.assertEqual(len(list(benches.glob('*.cir'))), benches_expected)
         for path in benches.glob('*.cir'):
             self.assertNotIn(str(ROOT), path.read_text())
             library = re.search(r'^\.lib (\S+)', path.read_text(), re.M)[1]
             self.assertTrue((out/library).is_file())
+
+    def test_mixed_tt_selector_with_inductor_selector(self):
+        case = dict(selector=symbols.MIXED_SYMBOL, instances=[])
+        text = schematic.schematic(case, self.symbol_dir,
+                                   extra_selectors=[('zpdk45_inductor.lib', 'typ')])
+        self.assertEqual([line for line in text.splitlines() if line.startswith('C ')], [
+            'C {model_selector_mixed_tt.sym} 500 0 0 0 {name=MODEL_SELECTOR}',
+            'C {model_selector_zpdk45_inductor_typ.sym} 850 0 0 0 {name=MODEL_SELECTOR1}',
+        ])
 
     def test_missing_tool_result_protocol_and_pinned_versions(self):
         from checks.schematic import check
@@ -195,3 +222,77 @@ class SchematicTests(unittest.TestCase):
         native.invoke = Mock(return_value=Mock(returncode=0, stdout='XSCHEM V0.0.0', stderr=''))
         with self.assertRaises(check.Unavailable):
             native.preflight()
+
+
+class SchematicResultTests(unittest.TestCase):
+    def setUp(self):
+        from checks.schematic import check, hvt, thkox
+
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.out = Path(temp)/'result.json'
+        self.enterContext(patch.object(check, 'ROOT', Path(temp)))
+        native = self.enterContext(patch.object(check, 'Native')).return_value
+        native.preflight.return_value = {}
+        self.enterContext(patch.object(check, 'run', side_effect=self.run_general))
+        self.enterContext(patch.object(hvt, 'run', return_value={'negative_controls': 2}))
+        self.run_thkox = self.enterContext(patch.object(thkox, 'run'))
+
+    @staticmethod
+    def run_general(_native, counts):
+        counts['negative_controls'] += 6
+
+    def assemble(self, version):
+        from checks.schematic import check
+
+        with patch.object(release, 'kit_version', return_value=version), redirect_stdout(io.StringIO()):
+            code = check.main(['--out', str(self.out)])
+        return code, json.loads(self.out.read_text())
+
+    def test_counts_each_completed_loaded_control_once(self):
+        controls = dict(core_body='steer_p_plus: body_rail: core',
+                        swap_sb='steer_p_plus: ordered D/G/S/B mismatch:',
+                        narrowed_vsb=dict(interval_V=[-.10, .50], failures=[
+                            dict(rule='reverse_source', state='negative', device=f'steer_n_{bank}')
+                            for bank in ('plus', 'minus')]))
+        p_control = dict(interval_V=[-.40, .10], failures=[
+            dict(rule='reverse_source', state=state, device=f'steer_p_{bank}')
+            for state in ('negative', 'positive') for bank in ('plus', 'minus')])
+
+        for completed, expected_count in ((controls, 3), (dict(controls, narrowed_p_vsb=p_control), 4)):
+            with self.subTest(loaded_count=expected_count):
+                self.run_thkox.return_value = dict(loaded=dict(controls=completed))
+                code, result = self.assemble((1, 2))
+                self.assertEqual(code, 0)
+                self.assertEqual(result['status'], 'pass')
+                self.assertEqual(result['counts']['negative_controls'], 6 + expected_count)
+                self.assertEqual(result['counts']['loaded_negative_controls'], expected_count)
+                self.assertEqual(result['thkox']['loaded']['controls'], completed)
+
+    def test_selected_loaded_controls_must_be_a_nonempty_mapping(self):
+        invalid_results = (
+            [],
+            None,
+            {'loaded': {'controls': {}}},
+            {'loaded': {}},
+            {'loaded': {'controls': ['core_body']}},
+            {'loaded': {'controls': {'core_body': 'body_rail'}.keys()}},
+        )
+        for phase_result in invalid_results:
+            with self.subTest(phase_result=phase_result):
+                self.run_thkox.return_value = phase_result
+                code, result = self.assemble((1, 2))
+                self.assertEqual(code, 1)
+                self.assertEqual(result['status'], 'fail')
+                self.assertEqual(result['counts']['negative_controls'], 6)
+                self.assertNotIn('loaded_negative_controls', result['counts'])
+                self.assertNotIn('thkox', result)
+                self.assertIn('thkox.loaded.controls must be a non-empty mapping', result['error'])
+
+    def test_unselected_loaded_phase_keeps_general_count(self):
+        code, result = self.assemble((1, 1))
+        self.assertEqual(code, 0)
+        self.assertEqual(result['status'], 'pass')
+        self.assertEqual(result['counts']['negative_controls'], 6)
+        self.assertNotIn('loaded_negative_controls', result['counts'])
+        self.assertNotIn('thkox', result)
+        self.run_thkox.assert_not_called()

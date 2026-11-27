@@ -10,7 +10,13 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
+APACHE_LICENCE_PATH = 'LICENSES/Apache-2.0.txt'
+APACHE_LICENCE_SHA256 = 'cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30'
 NOTICE_SEPARATOR = '-' * 79
+NUMERICAL_TOOL_IDS = (
+    'numpy-2.5.4-cp312-manylinux-x86-64',
+    'scipy-1.18.1-cp312-manylinux-x86-64',
+)
 NOTICE_DETAILS = {
     'Numparam author': 'Georg Post (Numparam, 2002, LGPL-2.0-or-later)',
     'random-source author': 'Holger Vogt (random source, 2008, modified BSD)',
@@ -44,12 +50,33 @@ NOTICE_DETAILS = {
 
 def validate(root):
     notice=(root/'NOTICE').read_text()
+    notice_lines = set(notice.splitlines())
+    section_header = rf'(?m)^{NOTICE_SEPARATOR}\n([^\n]+)\n{NOTICE_SEPARATOR}$'
+    sections = re.split(section_header, notice)
+    # After the preamble, each captured heading is followed by its body.
+    notice_sections = list(zip(sections[1::2], sections[2::2]))
     records=[json.loads(p.read_text()) for p in (root/'sources').glob('*.json')]
     for record in records:
         if not record.get('license') or not record.get('attribution'):
             raise ValueError('missing source licence or attribution')
-        if 'sources/'+record['id']+'.json' not in notice:
-            raise ValueError('missing NOTICE attribution: '+record['id'])
+        record_id = record['id']
+        reference = f'sources/{record_id}.json'
+        if reference not in notice:
+            raise ValueError(f'missing NOTICE attribution: {record_id}')
+        if record_id in NUMERICAL_TOOL_IDS:
+            section = next((body for heading, body in notice_sections
+                            if f'({reference})' in heading), '')
+            credit = ' '.join(record['attribution'].split())
+            if not credit or credit not in ' '.join(section.split()):
+                raise ValueError(f'missing NOTICE section attribution: {record_id}')
+        for package in record.get('packages', []):
+            identity = f"{package['name']} {package['version']}"
+            license_ = package.get('license', '').strip()
+            attribution = package.get('attribution', '').strip()
+            if not license_ or not attribution:
+                raise ValueError('missing wheel licence or attribution: '+identity)
+            if f'{identity} ({license_}) — {attribution}' not in notice_lines:
+                raise ValueError('missing NOTICE wheel attribution: '+identity)
     notice_words = ' '.join(notice.split())
     for detail, wording in NOTICE_DETAILS.items():
         if wording not in notice_words:
@@ -60,16 +87,16 @@ def validate(root):
     oxide=next(r for r in records if r['id']=='ngspice-44.2-bsim4-oxide')
     expected={bsd['path']:bsd['sha256'],oxide['license_file']:oxide['license_text_sha256']}
     actual={str(p.relative_to(root)) for p in (root/'LICENSES').iterdir() if p.is_file()}
-    apache = 'LICENSES/Apache-2.0.txt'
-    if actual != set(expected) | {apache}:
+    if actual != set(expected) | {APACHE_LICENCE_PATH}:
         raise ValueError('licence inventory differs')
     for path,digest in expected.items():
         if hashlib.sha256((root/path).read_bytes()).hexdigest()!=digest:
             raise ValueError('licence text differs')
-    if 'Apache License' not in (root/'LICENSE').read_text():
-        raise ValueError('missing project licence')
-    if (root/apache).read_bytes() != (root/'LICENSE').read_bytes():
+    project_licence = (root/'LICENSE').read_bytes()
+    if (root/APACHE_LICENCE_PATH).read_bytes() != project_licence:
         raise ValueError('Apache licence text differs from LICENSE')
+    if hashlib.sha256(project_licence).hexdigest() != APACHE_LICENCE_SHA256:
+        raise ValueError('project licence text differs')
     if any(p.suffix.lower()=='.pdf' for p in (root/'sources').rglob('*')):
         raise ValueError('paper redistribution is not admitted')
 
@@ -93,6 +120,24 @@ class LicenceInventoryTests(unittest.TestCase):
     def test_complete_inventory(self):
         validate(ROOT)
 
+    def test_matching_truncated_apache_licences_are_detected(self):
+        root = self.inventory_copy()
+        for name in ('LICENSE', APACHE_LICENCE_PATH):
+            (root/name).write_bytes(b'Apache License\n')
+        with self.assertRaisesRegex(ValueError, '^project licence text differs$'):
+            validate(root)
+
+    def test_matching_apache_licences_with_missing_line_are_detected(self):
+        root = self.inventory_copy()
+        line = b'      Work and such Derivative Works in Source or Object form.\n'
+        for name in ('LICENSE', APACHE_LICENCE_PATH):
+            path = root/name
+            original = path.read_bytes()
+            self.assertEqual(original.count(line), 1)
+            path.write_bytes(original.replace(line, b'', 1))
+        with self.assertRaisesRegex(ValueError, '^project licence text differs$'):
+            validate(root)
+
     def test_each_missing_notice_attribution_is_detected(self):
         root = self.inventory_copy()
         notice = (root/'NOTICE').read_text()
@@ -104,6 +149,91 @@ class LicenceInventoryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '^missing NOTICE attribution: '
                                             + path.stem + '$'):
                     validate(root)
+
+    def notice_credit(self, root, notice, record_id):
+        reference = f'sources/{record_id}.json'
+        headings = re.finditer(rf'(?m)^{NOTICE_SEPARATOR}\n([^\n]+)\n{NOTICE_SEPARATOR}$', notice)
+        heading = next((match for match in headings if f'({reference})' in match[1]), None)
+        self.assertIsNotNone(heading, record_id)
+        next_heading = next(headings, None)
+        section_end = next_heading.start() if next_heading else len(notice)
+        record = json.loads((root/'sources'/f'{record_id}.json').read_text())
+        pattern = re.compile(r'\s+'.join(map(re.escape, record['attribution'].split())))
+        matches = list(pattern.finditer(notice, heading.end(), section_end))
+        self.assertEqual(len(matches), 1, record_id)
+        return matches[0]
+
+    @staticmethod
+    def replace_credit(notice, credit, replacement):
+        return notice[:credit.start()] + replacement + notice[credit.end():]
+
+    def numerical_tool_notices(self, root):
+        notice = (root/'NOTICE').read_text()
+        credit = self.notice_credit(root, notice, NUMERICAL_TOOL_IDS[0])
+        name, url = ' '.join(credit[0].split()).rsplit(maxsplit=1)
+        return {
+            'shipped': notice,
+            'wrapped URL': self.replace_credit(notice, credit, f'{name}\n    {url}'),
+            'credit repeated in final section': f'{notice}\n{credit[0]}\n',
+        }
+
+    def test_each_missing_numerical_tool_notice_credit_is_detected(self):
+        root = self.inventory_copy()
+        path = root/'NOTICE'
+        for layout, notice in self.numerical_tool_notices(root).items():
+            for record_id in NUMERICAL_TOOL_IDS:
+                with self.subTest(layout=layout, record=record_id):
+                    credit = self.notice_credit(root, notice, record_id)
+                    path.write_text(self.replace_credit(notice, credit, ''))
+                    with self.assertRaisesRegex(
+                            ValueError, rf'^missing NOTICE section attribution: {re.escape(record_id)}$'):
+                        validate(root)
+
+    def test_swapped_numerical_tool_notice_credits_are_detected(self):
+        root = self.inventory_copy()
+        path = root/'NOTICE'
+        records = '|'.join(map(re.escape, NUMERICAL_TOOL_IDS))
+        for layout, notice in self.numerical_tool_notices(root).items():
+            with self.subTest(layout=layout):
+                credits = [self.notice_credit(root, notice, record_id)
+                           for record_id in NUMERICAL_TOOL_IDS]
+                first, second = sorted(credits, key=lambda credit: credit.start())
+                swapped = self.replace_credit(notice, second, first[0])
+                path.write_text(self.replace_credit(swapped, first, second[0]))
+                with self.assertRaisesRegex(
+                        ValueError, rf'^missing NOTICE section attribution: ({records})$'):
+                    validate(root)
+
+    def test_reflowed_numerical_tool_notice_credit_is_accepted(self):
+        root = self.inventory_copy()
+        path = root/'NOTICE'
+        for layout, notice in self.numerical_tool_notices(root).items():
+            with self.subTest(layout=layout):
+                credit = self.notice_credit(root, notice, NUMERICAL_TOOL_IDS[0])
+                words = credit[0].split()
+                reflowed = ' '.join(words[:-1]) + '\n    ' + words[-1]
+                if reflowed == credit[0]:
+                    reflowed = words[0] + '\n    ' + ' '.join(words[1:])
+                self.assertNotEqual(credit[0], reflowed)
+                path.write_text(self.replace_credit(notice, credit, reflowed))
+                validate(root)
+
+    def test_missing_wheel_licence_is_detected(self):
+        root = self.inventory_copy()
+        path = root/'sources'/'librelane-3.0.17.json'
+        record = json.loads(path.read_text())
+        del record['packages'][0]['license']
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, '^missing wheel licence or attribution: anyio 4.16.0$'):
+            validate(root)
+
+    def test_missing_wheel_notice_attribution_is_detected(self):
+        root = self.inventory_copy()
+        path = root/'NOTICE'
+        path.write_text('\n'.join(line for line in path.read_text().splitlines()
+                                  if not line.startswith('anyio 4.16.0 (')))
+        with self.assertRaisesRegex(ValueError, '^missing NOTICE wheel attribution: anyio 4.16.0$'):
+            validate(root)
 
     def test_each_missing_notice_detail_is_detected(self):
         root = self.inventory_copy()
@@ -135,6 +265,6 @@ class LicenceInventoryTests(unittest.TestCase):
             if mutation=='notice':(root/'NOTICE').write_text('')
             if mutation=='licence':(root/'LICENSES/ECL-2.0.txt').write_text('changed')
             if mutation=='extra':(root/'LICENSES/unrecorded.txt').write_text('unrecorded')
-            if mutation=='apache missing':(root/'LICENSES/Apache-2.0.txt').unlink()
-            if mutation=='apache altered':(root/'LICENSES/Apache-2.0.txt').write_text('changed')
+            if mutation=='apache missing':(root/APACHE_LICENCE_PATH).unlink()
+            if mutation=='apache altered':(root/APACHE_LICENCE_PATH).write_text('changed')
             with self.subTest(mutation=mutation),self.assertRaises(ValueError):validate(root)

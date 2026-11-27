@@ -5,6 +5,10 @@ import cmath
 import math
 import re
 
+from examples.analog.sim.benches import BENCH_SAMPLING
+
+PATH_RELATIVE_TOLERANCE = 1e-9
+
 # All sampling and acceptance numbers here are retained project values.
 def parse(text, meta):
     lines = [line.split() for line in text.splitlines() if line.strip()]
@@ -64,6 +68,21 @@ def edges(rows, column, rising, level=.5):
     return [crossing(a[0], b[0], a[column], b[column], level)
             for a, b in zip(rows, rows[1:])
             if (a[column] < level <= b[column] if rising else a[column] > level >= b[column])]
+
+
+def _check_inverter_stimulus(rows):
+    stop = BENCH_SAMPLING['tran_stop_s']
+    period = BENCH_SAMPLING['pulse_period_s']
+    first_rise = BENCH_SAMPLING['pulse_delay_s'] + BENCH_SAMPLING['pulse_edges_s']/2
+    # The deck sets the high time to half a period minus the rise time.
+    first_fall = first_rise + period/2
+    expected_rises = max(0, math.floor((stop-first_rise)/period)+1)
+    expected_falls = max(0, math.floor((stop-first_fall)/period)+1)
+    rises, falls = edges(rows, 1, True), edges(rows, 1, False)
+    if (len(rises) != expected_rises or len(falls) != expected_falls
+            or any(rise >= fall for rise, fall in zip(rises, falls))
+            or any(fall >= rise for fall, rise in zip(falls, rises[1:]))):
+        raise ValueError('inverter_stimulus')
 
 
 def comparator_rails(low, high, meta):
@@ -198,6 +217,8 @@ def assess(status, output, text, meta, minimum_current_a=0):
     bench = meta['bench']
     try:
         rows = parse(text, meta)
+        if bench == 'inv_tran':
+            _check_inverter_stimulus(rows)
         measured = measure(rows, bench)
         if 'dc_step_v' in meta:
             measured, failed = compare_static(rows, meta)
@@ -240,6 +261,26 @@ def compare(actual, expected):
     return differences
 
 
+def _compare_relative(actual, reference, path):
+    delta = abs(actual-reference)/abs(reference) if reference else (0 if actual == 0 else math.inf)
+    if delta > PATH_RELATIVE_TOLERANCE:
+        raise AssertionError(f'installed measurement differs: {path}, relative difference {delta:.12g}')
+    return delta
+
+
+def compare_ota_dc(installed, native, meta):
+    """Compare the installed OTA outputs against the Xschem outputs on the DC grid."""
+    bench = meta['bench']
+    tables = []
+    for source, text in (('installed', installed), ('Xschem', native)):
+        try:
+            tables.append(parse(text, meta))
+        except ValueError as exc:
+            raise AssertionError(f'{bench}: invalid {source} waveform ({exc})') from exc
+    return max(_compare_relative(actual, reference, f'{bench}/output_v at input {vin:.3f} V')
+               for (_, _, actual), (_, vin, reference) in zip(*tables, strict=True))
+
+
 def compare_paths(installed, native):
     """All measured scalars must agree within 1e-9 relative, with exact zeros."""
     def inventory(rows):
@@ -266,10 +307,7 @@ def compare_paths(installed, native):
         if (type(a) not in (int, float) or type(b) not in (int, float)
                 or not math.isfinite(a) or not math.isfinite(b)):
             raise AssertionError('invalid installed measurement: '+path)
-        delta = abs(a-b)/abs(b) if b else (0 if a == 0 else math.inf)
-        if delta > 1e-9:
-            raise AssertionError(f'installed measurement differs: {path}, relative difference {delta:.12g}')
-        return delta
+        return _compare_relative(a, b, path)
 
     largest = 0
     for name, row in left.items():

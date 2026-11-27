@@ -1,0 +1,485 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+[[blocks]]
+text = '''
+# ZPDK45 release notes
+
+'''
+
+[[blocks]]
+when = "later_devices"
+text = '''
+## 1.2 (in preparation)
+
+'''
+
+[[blocks]]
+when = "spiral"
+text = '''
+The kit adds a square spiral inductor, `ind_spiral`: a KLayout PCell with a
+metal10 winding and a metal9 underpass, an Xschem symbol, layout-versus-
+schematic support and a SPICE model in its own library,
+`zpdk45_inductor.lib`. The model gives the coil's DC resistance and its
+inductance, summed from the partial inductances of its drawn segments, as a
+series resistor and inductor; its `typ`, `high` and `low` sections are
+identical. It has no winding capacitance or substrate loss. It is a
+prediction with no measurements.
+[Place and simulate a spiral inductor](guide/spiral-inductor.md)
+
+'''
+
+[[blocks]]
+when = "oxide"
+text = '''
+The kit adds two guarded thick-oxide transistor models, `nfet_thkox_x` and
+`pfet_thkox_x`, and their Xschem symbols. They cover selected steady DC
+voltages at a nominal 1.8 V and 27 °C in the `tt` section. The loaded DC
+declaration gives the limits for simulating a source away from its rail
+with the body still on its rail. The loaded checks solve both polarities of
+a resistive load with a 0 V or 1 V latch input.
+The KLayout layout cells strap the source to the local body tap in the
+default tied placement. If the device reference lists separate-body
+placement, you can wire the source and body independently. The installed
+KLayout design-rule checks cover the width, spacing and gate enclosure of
+the thick-oxide marker. Mixed layout-versus-schematic comparison (LVS)
+compares saved masks with four-pin CDL in drain, gate, source and body
+order. Routed LVS and parasitic extraction (PEX) refuse thick-oxide layouts
+whatever the body placement. See the device reference for the selected
+kit's placement choices.
+[nMOS device reference](guide/reference/devices.md#nfet_thkox) ·
+[pMOS device reference](guide/reference/devices.md#pfet_thkox) ·
+[Loaded DC declaration](../devices/thkox/loaded_range.json)
+See the placement and mixed LVS steps in the [thick-oxide placement guide](guide/thick-oxide.md).
+
+The models are predictions fitted at 27 °C. The project chose the absolute
+threshold voltages and drive currents. There are no measurements of this
+pair at 1.8 V. [Model limits](limits.md#thick-oxide-transistors)
+
+'''
+
+[[blocks]]
+when = "candidate"
+text = '''
+## 1.1
+
+This is release 1.1. The [check results page](status.md) shows which
+measurements are available. A row marked “not run” has no result for this kit.
+'''
+otherwise = '''
+## 1.1 (in preparation)
+'''
+
+[[blocks]]
+text = '''
+
+- **Use high-threshold transistors.** The kit adds `nfet_hvt` and `pfet_hvt`
+  with the core devices' geometry and terminals and a higher threshold
+  magnitude set by the project. Checks cover the installed ngspice models
+  and Xschem symbols, the threshold marker in KLayout and layout-versus-
+  schematic comparison that distinguishes the two threshold families. The
+'''
+
+[[blocks]]
+when = "candidate"
+text = '''
+  installed inverter example compares leakage and switching delays at the
+  same load. The high-threshold
+'''
+otherwise = '''
+  installed inverter example shows lower leakage and longer switching
+  delays for the high-threshold pair at the tested load. The high-threshold
+'''
+
+[[blocks]]
+text = '''
+  models are qualified only at the typical corner, 1.0 V and 27 °C.
+  [Compare the inverters](guide/hvt-inverter.md) ·
+  [High-threshold model limits](limits.md#high-threshold-transistors)
+- **Route a digital core with LibreLane.** The kit supplies a movable
+  configuration for LibreLane 3.0.17 and the standard-cell library. The
+'''
+
+[[blocks]]
+when = "candidate"
+text = '''
+  counter, divider, ramp controller and fractional-N controller are examples
+  for placement, routing, timing, design rule and layout-versus-schematic checks.
+'''
+otherwise = '''
+  counter, divider, ramp controller and fractional-N controller passed
+  placement, routing, timing, design rule and layout-versus-schematic checks.
+'''
+
+[[blocks]]
+text = '''
+  The flow covers single-clock standard-cell cores and uses wire resistance
+  and capacitance estimated from placement for timing.
+  [Route a core design with LibreLane](guide/librelane.md)
+- **Check noise in the standard-threshold transistor models.** The noise
+  report gives simulated flicker noise, white noise and the frequency where
+  they are equal. The checks compare 136 cases with calculations from the
+  model equations. The results are predictive and there are no measured
+  noise data for this process.
+  [Core MOS noise results](mos-noise.md#what-the-comparison-checks) ·
+  [Model library guide](guide/reference/models.md)
+- **The standard-threshold fit skips the ngspice startup script.** With
+  `-n` alone, ngspice 44.2 still looks for `spinit` and runs it if found.
+  The 1.0 fit records did not describe the lookup. The pinned tools supply
+  no script, and 1.0 replays reported it missing. The fit launcher now uses
+  `-Dno_spinit`. A test script confirmed the lookup was disabled, and replay
+  measurements matched. The shipped card and fit values are unaffected.
+  [Fit read log](../models/fit/log/shipped/read-log.md#11-verification-reads) ·
+  [Pinned tool setup](guide/install.md)
+- **Use a four-word SRAM.** Instantiate `ZPDK45_SRAM_4X2` for four two-bit
+'''
+
+[[blocks]]
+when = "candidate"
+text = '''
+  words with one rising-edge read/write port. In the installed kit,
+  `libs.ref/zpdk45_sram/macro.json` describes the ports and word layout.
+  `libs.ref/zpdk45_sram/views.json` identifies the GDS layout, CDL netlist,
+  block LEF, functional Verilog and synthesis black box by filename and hash.
+  This release installs an early and a late Liberty file at each of
+  TT, SS and FF. The timing record in
+  `libs.ref/zpdk45_sram/liberty/record.json` identifies those six files and
+  records the simulations used to build their tables.
+'''
+otherwise = '''
+  words with one rising-edge read/write port. The kit installs Verilog for
+  functional simulation and a Verilog black box for synthesis, GDS for
+  layout, CDL for layout-versus-schematic comparison and block LEF for
+  OpenROAD. Liberty comes in early and late timing pairs at the typical
+  (TT), slow (SS) and fast (FF) corners.
+  Checks covered layout rules, circuit agreement and OpenROAD pin access.
+  Verilog readback matched transistor simulations.
+  Predictive routed simulations support up to 4 fF of total load per
+  output bit, including the wire. Read data must settle within 700 ps of
+  the rising clock edge. Consecutive reads set the Liberty minimum clock
+  periods, which round up to 701 ps at TT and FF and 780 ps at SS.
+'''
+
+[[blocks]]
+text = '''
+  `CLK` loads its driver by about 22 fF (21.79 fF at TT, 21.57 fF at SS,
+  22.02 fF at FF), above the 16 fF maximum for standard-cell outputs with
+  characterized drive (`TIEHI/Y` and `TIELO/Y` have no rating), and release
+  1.1 has no characterized kit driver for this load.
+  The limits page gives the clock pulse widths, write-only periods and
+  the conditions used to measure setup and hold.
+  [Instantiate and time the SRAM](guide/digital-flow.md#use-an-explicit-sram-instance) ·
+  [SRAM timing limits](limits.md#sram-read-timing)
+
+## 1.0
+
+ZPDK45 is an open, predictive process design kit for planar 45 nm CMOS
+with analog, digital and mixed-signal design flows. There is no foundry
+or silicon, so the kit has no silicon comparison, is not for manufacturing
+and makes no sign-off claim. It works with the open-source tools ngspice,
+Xschem, KLayout, netgen and OpenROAD ([project overview](../README.md)).
+
+### What you can do
+
+- **Draw and simulate an analog circuit.** Use Xschem symbols and ngspice
+  libraries for nMOS and pMOS transistors, poly resistors, metal capacitors
+  (MOM), MOS varactors and diodes. The transistor libraries offer BSIM4 models
+  with process corners, temperature and local mismatch.
+  [Devices](guide/reference/devices.md) · [Model libraries](guide/reference/models.md)
+- **Lay out and verify the circuit, then simulate it again.** Use KLayout
+  parameterized layout cells and the metal1 through metal10 stack. Check
+  design rules (DRC), compare layout with the schematic (LVS), and extract
+  wire and via parasitics for simulation in ngspice. The extraction command
+  is checked only on the inverter, current mirror and OTA examples and is not a general layout
+  device recognizer. The guide walks through an operational transconductance
+  amplifier (OTA).
+  In the Python SPICE writer, `wire_model='complete'` selects the experimental
+  model for parallel wire sections, which can include coupling between wires on
+  different layers even when their projections do not overlap. The default
+  wire model remains `present`.
+  The finest-grid, whole-bus and layout corpus comparisons use the same
+  solver with a finer mesh or a larger window to test the mesh and window
+  choices. The panel calculations and extraction test structures provide
+  independent comparisons.
+  [Physical stack](guide/reference/stack.md) · [Analog walkthrough](guide/analog-flow.md) ·
+  [Complete wire model limits](../generators/pex/README.md#experimental-complete-parallel-sections)
+- **Try the digital flow.** Take a synchronous Verilog design through
+  synthesis, placement, routing, DRC, LVS and static timing analysis. The
+  kit includes OpenROAD platform files and standard cells with GDS layout,
+  LEF placement and routing data, CDL circuit netlists and Liberty timing.
+  The cell LEF includes gate and n-diffusion antenna areas. The digital flow
+  and installed routing script can repair antenna violations with layer jumps
+  after global routing and check the detailed route.
+  The installed functional Verilog library, `libs.ref/zpdk45_std/verilog/zpdk45_std.v`,
+  lets you simulate the logic of a gate-level netlist without timing.
+  Each conditional XOR, XNOR and multiplexer arc has its own sense, so timing
+  analysis can choose delay tables based on the other inputs.
+  Before routing, hold repair uses the fast minimum library and targets 25 ps
+  of estimated hold slack. The target is 14 ps for direct flip-flop-to-flip-flop
+  data connections.
+  Both targets are project values.
+  The counter, programmable divider, fractional-N controller and ramp
+  controller passed with the published libraries.
+  The flow is meant for small synchronous designs. The flow command can exit
+  with status 0 even when setup or hold slack is negative, so read its
+  timing reports. The example checks enforce the slack criteria. Internal
+  power is not characterized.
+  [Digital flow](../generators/digital/README.md#rtl-to-routed-layout) ·
+  [Counter](../examples/digital/counter4/README.md) ·
+  [Divider](../examples/digital/divider/README.md) ·
+  [Fractional-N controller](../examples/digital/fracn/README.md) ·
+  [Ramp controller](../examples/digital/ramp_ctrl/README.md)
+- **Add IO cells.** The `zpdk45_io` library has supply pads, an analog pad
+  with two clamp diodes, input, output and bidirectional logic pads, a corner
+  and two fillers for the 1.0 V core, with GDS, LEF, CDL and, for the logic
+  pads, Verilog. Each supply pad links its plate to the core and to the ring
+  rail through wide metal and via arrays (about 3.1 to 3.2 Ω to the core and
+  1.9 Ω to the rail, computed from the drawn shapes; the project target is
+  5 Ω). The pad openings and spacing are placeholder project values; DRC
+  checks the cells against them, and a pad plate drawn alone can exceed the
+  metal10 density limit.
+'''
+
+[[blocks]]
+when = "spiral"
+text = '''
+  [IO cells](../generators/io/README.md) · [Signal pads](../generators/io/README.logic.md) ·
+'''
+otherwise = '''
+  The installed IO notes are at `libs.ref/zpdk45_io/README.md`.
+  [Signal pads](../generators/io/README.logic.md) ·
+'''
+
+[[blocks]]
+text = '''
+  [IO cell catalog](guide/reference/io-cells.md) · [Build a pad ring](guide/io-ring.md)
+- **Assemble and check a die.** `tools/zpdk45_top.py` builds a die from a
+  description: the pad ring with a port name per pad, blocks with their
+  placement and orientation, and top nets as paths of horizontal and
+  vertical segments through points you give. It writes the GDS, a netlist
+  and a pad list. Check the die with `tools/zpdk45_drc.py` and with
+  `tools/zpdk45_lvs.py` against the generated netlist. With `--reference` the
+  assembler also runs LVS against a netlist you write from your intent and
+  compares the number of supply pads. Only the comparison with your own
+  netlist shows that the die follows your design.
+  [Top assembler](../generators/top/README.md)
+- **Follow a mixed-signal design to its die.** The example is a 4-bit
+  single-slope converter: a comparator compares the input with an external
+  ramp, and a routed digital controller counts clock cycles and returns the
+  code. The whole converter with its pads is simulated at transistor level
+  before layout, and its die is checked by DRC and LVS with deliberate
+  faults. [Converter](../examples/mixed/converter/README.md) ·
+  [Simulate the converter](guide/converter.md)
+- **Use the guide from start to finish.** The guide now covers your own
+  digital design, your own analog layout, the IO cells, a pad ring and the
+  converter, and lists the exit codes of the commands. The guide check runs
+  every command block in the guide except opening the tool container.
+  [Guide](guide/README.md) · [Exit codes](guide/exit-codes.md)
+
+### What was checked
+
+'''
+
+[[blocks]]
+when = "candidate"
+text = '''
+The published 1.0 check inventory lists 49 checks. All passed with the
+pinned tools. The run took longer than the 1,800-second budget.
+See the [check results for this kit](status.md).
+'''
+otherwise = '''
+The [status page](status.md) lists 49 checks from the complete run with the
+pinned tools. All passed. The run took longer than the 1,800-second budget.
+Run `make check` to regenerate the page.
+'''
+
+[[blocks]]
+text = '''
+
+| Group | What the checks show |
+| --- | --- |
+| Python tests | Assertions, parameter grids and repeatable samples exercise the kit without EDA tools. |
+| Devices and models | Transistor checks cover convergence, physical behavior, junction capacitance and typical-corner targets (known failures, see the next section). Library and schematic checks cover parameter bounds, model selection and electrical behavior, including varactor charge and capacitance. |
+| Layout and verification | KLayout opens the technology and layout cells. The checks exercise sampled device layouts, design rules, density, metal fill and circuit comparison, including deliberate faults. |
+| Analog examples and extraction | Checks cover the inverter, current mirror, OTA and comparator (known failures, see the next section), the electrostatic solver and extraction test structures (known failures, see the next section). The guide check builds the kit, sweeps an nMOS, simulates the extracted OTA, routes the counter and the custom digital design, builds a pad ring, simulates one conversion and checks a custom analog layout. |
+| Complete wire model | The check compares capacitances from the opt-in model for parallel wire sections with reference values on sampled layouts and exercises boundary cases and refusals. |
+| Digital | Checks cover standard-cell views, technology LEF, timing tables and tool compatibility. Two platform test designs exercise placement, supply connectivity and routing across the signal cells. The example checks start from Verilog and cover routed layout, DRC, LVS and static timing. |
+| IO cells and mixed signal | Checks cover the IO cells' views, DRC, LVS and clamp-diode simulations, the assembly of a die from pads and blocks with deliberate faults, and the transistor-level simulation of the 4-bit converter with its pads. |
+
+A pass means the recorded expectations hold. It establishes no agreement
+with physical measurements, and no check compares anything with silicon.
+
+### Known limits and failures
+
+- The typical transistor models meet 52 of the 56 transistor target
+  measurements checked and miss 4, all project values. For
+  long-channel devices, drain bias reduces the threshold magnitude too much
+  in both nMOS and pMOS. The pMOS threshold magnitude is too low at high drain
+  bias, and pMOS subthreshold current changes too slowly with gate voltage.
+  [Transistor target limits](limits.md#model-limits)
+- Corners shift threshold voltage by project values, not measured process
+  spread. Use the checked `_x` transistor subcircuits and select one transistor
+  and one passive section per run when both are needed. Direct `nfet_core` and
+  `pfet_core` instances stay at the typical corner and bypass strict range,
+  geometry grid and count checks. When sections define the same transistor
+  subcircuit, ngspice keeps the first definition. When an `alterparam` and
+  `reset` sweep tries a refused value, ngspice keeps the last good circuit.
+  Both can exit with status 0, so read the simulator messages. Transistor
+  gate capacitance in depletion and accumulation is not a checked quantity.
+  For pMOS, it differs from a calculation based on the doping and oxide by
+  well over 100% at the worst points. Use the MOS varactor as a capacitor.
+  [Checked transistor instances](limits.md#checked-transistor-instances) ·
+  [Library section selection](limits.md#library-section-selection) ·
+  [Corner limits](limits.md#model-limits)
+- Local mismatch checks exercise the simulator's random draws and multiplier
+  behavior. They do not validate device-to-device variation against measured
+  statistics, and the mismatch coefficients have no temperature dependence.
+  The transistor models have fitted noise parameters and no noise check.
+  [Mismatch checks](limits.md#passive-and-multiplier-checks) ·
+  [Mismatch model](../models/mc/README.md#typical-corner-and-local-mismatch) ·
+  [Noise coverage](roadmap.md)
+- SPICE extraction is checked on metal1, metal2 and via1 in the flat,
+  rectangular inverter, current mirror and OTA layouts. It needs matching
+  design data. The extractor adds one extra square to wire resistance,
+  measured from port centres, with no correction. The excess on the 50-square
+  test wires is 2% against a 1% tolerance (a project value). This causes
+  11 known failures among 66 extraction test structures. Substrate capacitance
+  rests on unsourced project values for field-oxide depth and permittivity.
+  For minimum-width isolated poly wires, the largest change in capacitance
+  was about 30% in the four variations tried. Two older substrate test
+  structures cannot be evaluated. With the default wire model, extracted
+  netlists are unreliable for dense multi-layer routing, with wire capacitance
+  totals up to 154% too high in the worst tested layouts. The default model
+  omits coupling between
+  layers where wires do not overlap. Extraction omits resistance below device
+  pads, same-net capacitance and metal fill.
+  [Extraction limits](limits.md#parasitic-extraction) ·
+  [Metal fill limits](limits.md#metal-fill)
+- A slanted shape on a layer used for device extraction can make LVS check
+  the entire layer for each affected device. A single triangle on the well
+  layer beside an earlier 2,935-cell fractional-N controller layout from the
+  v0.5 preview caused the routed LVS command to time out.
+  [Routed LVS limits](limits.md#routed-lvs)
+- The inverter's DC output rises slightly near the rails, failing the
+  requirement that it never rise as the input increases.
+  [Analog example limits](limits.md#analog-examples)
+- The published library has 53 standard cells, including taps and fillers,
+  with seven-by-seven Liberty tables at typical, slow and fast corners. The
+  kit installs six timing libraries. At each corner load the minimum library
+  for early paths and the maximum library for late paths. The OpenROAD flow
+  loads these pairs for timing reports. `SDFF_X1` is available for explicit
+  instances. Automatic synthesis mapping excludes it, and tool-driven scan
+  insertion requires a `test_cell` group, which the libraries omit.
+  [OpenSTA and OpenROAD loading commands](guide/digital-flow.md#load-the-timing-libraries)
+- Routed example timing uses the same nominal, placement-based wire resistance and
+  capacitance at each corner. The estimate includes area and fringe
+  capacitance on signal and clock nets. Routed-geometry extraction,
+  explicit coupling between neighbours and wire RC variation are outside
+  this estimate. A separate simulation bench checks cell table entries,
+  with samples rerun by `make check`. The benches share the cell circuits,
+  model libraries, corner voltages and temperatures, measurement conventions
+  and Liberty reader, so the comparison tests the bench code and the table
+  writer.
+  In 288 sampled comparisons between grid indices, interpolated delay and
+  transition values from the DC-start tables differed from independent
+  simulations by up to 3.3% (median 0.16%).
+  These comparisons have no acceptance bound.
+  OpenSTA checks table use and reports example timing.
+  No registered check compares routed timing with circuit simulation, and
+  sequential timing has no comparison with measured devices or silicon.
+  The routed timing limits give the slacks and electrical results measured
+  for all four examples with the published pairs.
+  [Cell inventory](limits.md#standard-cells-and-technology-lef) ·
+  [Routed timing limits](limits.md#rtl-to-routed-layout) ·
+  [Liberty limits](limits.md#liberty-characterization)
+- The IO cells carry no qualification for electrostatic discharge, latch-up,
+  bonding, probing or bumps; the clamp diodes are not electrostatic discharge
+  protection, and the supply pads have no current rating. Their drive, delay
+  and threshold values are simulation results at 1.0 V and 27 °C, not
+  specifications, and the IO cells have no Liberty view.
+'''
+
+[[blocks]]
+when = "spiral"
+text = '''
+  [IO cells](../generators/io/README.md) · [IO signal pad limits](limits.md#io-signal-pads)
+'''
+otherwise = '''
+  See the installed IO notes at `libs.ref/zpdk45_io/README.md` and the
+  [IO signal pad limits](limits.md#io-signal-pads).
+'''
+
+[[blocks]]
+text = '''
+- The converter is simulated at ten inputs from 0.55 to 0.95 V with one ramp,
+  one 2.5 ns clock and an ideal supply, at the typical corner and 27 °C,
+  before layout. It can return only the codes 3 through 14 and the timeout
+  code 15, which inputs from about 0.92 V give. There is no claim of
+  linearity, noise, metastability or speed. The die has no post-layout
+  simulation and its top wires are not extracted. Its supply budgets cover
+  the blocks' currents only. One supply pad pair feeds both the ring and the
+  core, and in this bench the IO cells' own current peaks at about 10.6 mA,
+  mostly from the output pads charging their 2 pF loads. The estimated
+  added drop is about 34 mV using the full core-contact resistance. That
+  drop has no budget.
+  [Converter limits](limits.md#four-bit-converter-simulation)
+- The top assembler does not route: you give each wire's path. LVS shows
+  which circuit each named port connects to; the slot of each port comes
+  only from the description, so compare the pad list with your bonding plan.
+  The assembler does no timing across blocks, power analysis or
+  electromigration check. Density warnings remain on the example dies (433
+  on the converter die), and the fill command takes only flat layouts, so it
+  does not apply to an assembled die.
+  [Top assembly limits](limits.md#mixed-signal-top-assembly)
+
+### How the transistor models were made
+
+AI agents fitted the nMOS and pMOS models from BSIM4 defaults to the
+project's [targets](../models/targets/README.md), and more than half of the
+72 target rows are project values. The fit records list what the authors
+read, and they also describe reads of results from an earlier private fit
+that the project's own clean-room rule forbids
+([fit records](../models/fit/README.md), [rule 4](../CONTRIBUTING.md#4-clean-room-models)).
+Contamination from training data cannot be excluded
+([training data statement](../README.md#model-training-data)).
+
+### What you need
+
+The recipe is for AlmaLinux 9 on x86_64 and downloads the pinned tools.
+Use it for a native installation or a local container build. The kit
+distributes the recipe without a prebuilt image or tool binaries. The kit's
+licence does not cover the tools. If you build and redistribute an image,
+you must meet the licences of the tools and their dependencies.
+[Tool environment recipe](../env/README.md)
+The kit commands require Python 3.12 or later. The host commands for getting
+the tools require Python 3.9 or later. Start with [installation](guide/install.md),
+then plot an [nMOS drain-current curve](guide/first-exercise.md).
+
+### Licence and contributions
+
+The kit uses the [Apache-2.0 licence](../LICENSE), with file licence
+information in SPDX headers or [REUSE.toml](../REUSE.toml).
+ZPDK45 has no affiliation with FreePDK45 and follows its public documentation
+for rule values and the metal stack ([third-party attribution in NOTICE](../NOTICE)).
+
+Follow the [contribution guide](../CONTRIBUTING.md) and include tests with changes.
+
+### Roadmap
+
+Release 1.0 passed the complete set of checks in the pinned tool environment
+and completed the roadmap's IO cells, mixed-signal example and guide.
+'''
+
+[[blocks]]
+when = "candidate"
+text = '''
+Release 1.1 adds high-threshold transistors, LibreLane and SRAM views.
+Thick-oxide transistors and the spiral inductor are planned for a later release.
+[Roadmap](roadmap.md)
+'''
+otherwise = '''
+[Check results](status.md)
+SRAM macros, LibreLane configuration, multiple threshold voltages,
+thick-oxide I/O devices and inductors are planned for later.
+[Roadmap](roadmap.md)
+'''

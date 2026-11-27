@@ -4,6 +4,7 @@
 from collections import Counter
 from dataclasses import replace
 from fractions import Fraction
+from generators.digital.stdcells.generate import topology
 from generators.pcells.tapvia import Inputs, Rectangle
 from generators.klayout.netlist_ref import subcircuits, parse
 from .oracle import check_lef
@@ -48,7 +49,11 @@ def check_views(gds, lef, cdl, expected):
     parsed = check_lef(lef, (cell,))
     definitions, ignored = subcircuits(cdl)
     assert not ignored and set(definitions) == {cell.name.lower()}
-    ports = definitions[cell.name.lower()][1]
+    ports = tuple(definitions[cell.name.lower()][1])
+    expected_ports = topology(cell.name)[0]
+    assert ports == expected_ports, (
+        f'{cell.name} CDL terminal order mismatch '
+        f'(expected {" ".join(expected_ports)}, observed {" ".join(ports)})')
     assert set(ports) == set(parsed['macros'][cell.name]['pins'])
     assert len(ports) == len(set(ports))
     spec, ignored = parse(cdl, cell.name)

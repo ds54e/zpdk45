@@ -27,6 +27,7 @@ EXTRA_TESTS = ROOT/'dev/tests'
 EXTRA_JOBS = EXTRA_TESTS.parent/'jobs'
 sys.path[:0] = [str(ROOT/'tests'), str(ROOT)]
 from checks.common import job_budget
+from generators.klayout.release import includes, kit_version
 FULL_ONLY = {
     'test_stdcell_spacing.SpacingTests.test_lower_band_spacing_and_enclosures_over_template_range',
     'test_stdcell_spacing.SpacingTests.test_c0_spacing_template_sweep',
@@ -64,6 +65,8 @@ def flatten(suite):
 
 def plan(mode):
     ids = [t.id() for t in flatten(unittest.defaultTestLoader.discover(str(ROOT/'tests')))]
+    selected = kit_version()
+    ids = [name for name in ids if includes('tests/'+name.split('.')[0]+'.py', selected)]
     if EXTRA_TESTS.is_dir():
         extra = unittest.TestLoader().discover(str(EXTRA_TESTS))
         ids.extend(t.id() for t in flatten(extra))

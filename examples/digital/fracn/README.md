@@ -39,6 +39,14 @@ four `clk` periods in each high and low phase of `serial_clk`. Set data and
 chip select during the low phase and allow chip select four `clk` periods to
 settle before the first rising edge and between frames.
 
+Once the synchronized chip select is high, `serial_out` drives logic zero.
+This happens on the second rising edge of `clk` after `serial_cs_n` goes
+high. Keep the full four `clk` periods between frames.
+For several peripherals sharing one receiver, connect each return wire to a
+separate multiplexer input and select the active peripheral's return. If you
+tie the outputs together, the deselected controller drives low while another
+peripheral may drive high, causing contention.
+
 | Address | Register | Reset | Use |
 | --- | --- | --- | --- |
 | 0 | Integer modulus | 8 | Accepts 4 through 524283, leaving room for the signed correction. |
@@ -69,24 +77,31 @@ stages into the design are timed. These constraints model the synchronous
 design and its output loads. The serial interface relies on the sampling
 intervals above and has no separate timing or metastability analysis.
 
-With the pinned tools selected by `TOOLS_PREFIX`, run from the kit root
-using its Python interpreter.
+Follow the [installation guide](../../../docs/guide/install.md) to build
+the kit and set the tool and kit paths. Run these commands from the
+checkout root.
 
 ```sh
-make pdk
 ZPDK45_JOBS=2 prlimit --as=4294967296 -- python tools/zpdk45_flow.py \
-  --top fracn --verilog examples/digital/fracn/fracn.v \
+  --pdk "$PDK_ROOT/$PDK" --top fracn --verilog examples/digital/fracn/fracn.v \
   --sdc examples/digital/fracn/fracn.sdc --hold-dont-touch reset_sample \
   --out build/fracn
 prlimit --as=4294967296 -- python tools/zpdk45_drc.py \
   --layout build/fracn/merged.gds --report build/fracn/drc.lyrdb
 prlimit --as=4294967296 -- python tools/zpdk45_lvs.py --layout build/fracn/merged.gds \
-  --routed-netlist build/fracn/routed.cdl --cell fracn --report build/fracn/lvs.rpt
+  --routed-netlist build/fracn/routed.cdl --cell fracn \
+  --netgen-setup "$PDK_ROOT/$PDK/libs.tech/klayout/lvs/zpdk45_setup.tcl" \
+  --report build/fracn/lvs.rpt
+```
+
+To run the example check, use a kit built at `build/pdk`.
+
+```sh
 ZPDK45_JOBS=2 python checks/digital/fracn/check.py --out build/fracn-check.json
 ```
 
-The flow output directory must be empty or absent. The registered check
-repeats these commands in a fresh directory and compares Yosys simulation
+The flow output directory must be empty or absent. The example check
+runs the flow in a fresh directory and compares Yosys simulation
 with a Python model for serial transactions, divider intervals, the
 measurement count, repeating modulus sequences and finite-window means
 for low-bit fractional words with long periods. With modulation enabled,

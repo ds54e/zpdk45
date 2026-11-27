@@ -5,6 +5,82 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
+- **Unloaded thick-oxide pair (2026-11-23, W-147, W-150 and W-152).** The owner
+  approved exploring two body-tied transistors on a settled 1.8 V supply.
+  The 2010 Precision Analog/RF Driver column gives a reported oxide thickness
+  of 3 nm and a nominal gate length of 180 nm. The 27 °C bench, treating
+  that oxide as 3 nm of electrical thickness at relative permittivity 3.9,
+  and the thresholds and drive currents are project choices. Only the oxide,
+  threshold and drive rows may guide a fit. The drive and threshold fitting
+  width is 1 µm. The 1.25 µm device and the curve shapes are independent
+  checks. The approved drawing uses one marker per isolated gate, with
+  project minima of 200 nm width, 10 nm enclosure and 20 nm spacing.
+  Luo's measured thresholds serve only to align the gate voltages. The
+  normalized-current allowances are 0.05 for reading and 0.15 for process differences.
+  The owner chose the measured +5 V nMOS trace for the fractional-rail
+  check. Each of its three normalized currents must agree within 0.20.
+  The figure omits intermediate gate settings, so the absolute-overdrive
+  comparison is indeterminate. The 0.15 limit on the difference between
+  references cannot be evaluated. The pMOS output and both transfer checks
+  use the observed orders. Seven questions remain open about the gate stack,
+  effective dimensions and layout, absolute leakage, charge storage and
+  resistance, shifter and pad switching, pad clamps, and pad plate and supply paths.
+  The experiment establishes no supported device, circuit, corner or
+  reliability rating. [Measured comparisons](../models/targets/thkox/comparison.json)
+  · [2007 roadmap](../sources/itrs-2007-wireless.json)
+  · [2005 roadmap](../sources/itrs-2005-wireless.json)
+
+- **High-threshold marker for 1.1 (2026-11-22).** The marker encloses the
+  gate by at least 10 nm on every side. Four steps on the 2.5 nm grid give
+  the gate a visible border that fits inside the minimum well enclosure.
+  The marker is at least 70 nm wide, enough for a 50 nm gate plus both
+  borders. A 20 nm gap, twice the border, keeps distinct high-threshold
+  regions apart and separates high- and standard-threshold markers. The
+  gap fits between gates placed at the minimum 140 nm gate spacing.
+  These three minima are project values. Hand-drawn minimum-size nMOS
+  and pMOS coupons measured the width, enclosure and gap for both
+  same-threshold and mixed-threshold neighbours.
+  [Marker rules](../tech/hvt.json) ·
+  [Test layouts](../tests/fixtures/threshold-coupons.gds)
+
+- **High-threshold transistor targets for 1.1 (2026-11-22).** The project
+  chooses one high-threshold nMOS and pMOS pair for the 1.0 V thin-oxide
+  stack. At 27 °C, the high-threshold magnitude targets are the corresponding
+  standard-threshold magnitude targets plus 95 mV for both nMOS and pMOS
+  at 50 nm and 1 µm drawn length. This gives a more negative pMOS threshold.
+  At 50 nm the shift equals one decade of the assumed subthreshold swing.
+  This gives a source leakage target of 2 nA/µm for both devices. At
+  1 µm the same calculation scales the standard device's leakage ceiling
+  to about 0.00325 nA/µm. The drive estimates use the reduced gate
+  overdrive with a short-device exponent of 1.3 and a long-device exponent
+  of 2. All high-threshold targets are predictive project values.
+
+  At both 0.05 V and 1.0 V drain bias magnitude, the measured threshold
+  magnitude must rise by 35 to 155 mV. The project chooses the same band
+  at long-length saturation, where the absolute target has only a lower
+  bound relative to the linear threshold. At both lengths the measured
+  drain drive must fall. At short length the high-to-standard source leakage
+  ratio must lie between 0.025 and 0.40. At long length report both source
+  currents and their measurement floors. Report a ratio only when both
+  currents are resolved and the high-threshold device leaks less.
+  Temperature dependence, peak frequency, noise, corners and mismatch
+  await separate decisions. [nMOS targets](../models/targets/hvt/nmos.json) ·
+  [pMOS targets](../models/targets/hvt/pmos.json)
+
+  The matched inverter comparison uses the typical corner, 1.0 V and
+  27 °C. Both circuits use single-finger devices at 50 nm drawn length,
+  with nMOS and pMOS widths of 1 and 2 µm respectively and multiplier one.
+  Use 20 ps linear rail-to-rail input ramps and a 5 fF load. Require
+  output low ≤ 0.1 V, output high ≥ 0.9 V and finite positive delays
+  between half-supply crossings. Measure settled supply leakage in each
+  input state and delay on each edge. For each of these four comparisons,
+  halve the maximum transient step for the delay repeat and sweep the input
+  from the opposite rail to the measurement rail, solving DC again for the
+  leakage repeat (owner decisions W-160 and W-162, 2026-11-23).
+  The leakage decrease or delay increase must exceed twice the larger
+  absolute repeat difference across the two circuits for that quantity.
+  These are project choices for the comparison.
+
 <a name="mixed-signal-example-for-10"></a>
 
 - **IO cells and the mixed-signal example for 1.0 (2026-11-21).** The IO
@@ -489,6 +565,12 @@ SPDX-License-Identifier: Apache-2.0
   2.5 nm grid and integer-nanometre dimensions as whole database units.
   [Layer definitions](../tech/layers.json)
 
+- **Spiral inductor outline.** The `inductor` layer marks the square
+  occupied by the winding and gives both terminal exits a common boundary.
+  The marker is a project value on the free GDS pair 33/0. The technology
+  checks its layer assignment for collisions and applies design rules to
+  the metal and via shapes. [Layer definitions](../tech/layers.json)
+
 - **Stack heights and top-via resistance.** The grouped stack rows apply to
   each named layer. Heights accumulate from the silicon surface, with each
   via spanning its dielectric and the contact spanning poly and its
@@ -596,6 +678,18 @@ SPDX-License-Identifier: Apache-2.0
   supply cited oxide thickness and device requirements. The Semiconductor
   Industry Association roadmap is copyrighted. Its text and tables are
   excluded from distribution. [Source record](../sources/itrs-2007-pids.json)
+
+- **Wireless roadmaps and room-temperature CMOS measurements (2026-11-23).**
+  Owner decision W-148 admits three ITRS Wireless chapters for driver
+  requirements and higher-voltage IO context, and two preprints for measured
+  room-temperature facts, for the thick-oxide nominal experiment. The
+  source records specify the permitted facts and document the licences.
+  The captures stay outside distribution.
+  [2005 Wireless](../sources/itrs-2005-wireless.json) ·
+  [2007 Wireless](../sources/itrs-2007-wireless.json) ·
+  [2009 Wireless](../sources/itrs-2009-wireless.json) ·
+  [Luo et al.](../sources/arxiv-1811-09987.json) ·
+  [Li et al.](../sources/arxiv-1811-11497.json)
 
 - **KLayout 0.30.7 (2026-11-01).** The signed application RPM (GPL-2.0+)
   and the pinned Python wheel (GPL-3.0-or-later) supply layout, DRC and LVS

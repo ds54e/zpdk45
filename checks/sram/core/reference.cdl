@@ -1,0 +1,152 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Independent positional intent for the addressed 4 x 2 macro.
+* Q is on BL in every orientation. Row zero is nearest the column circuits.
+.subckt SRAM_BIT BL BLB WL VDD VSS Q QB
+Mleft Q WL BL VSS nfet_core W=90n L=50n NF=1 M=1
+Mright QB WL BLB VSS nfet_core W=90n L=50n NF=1 M=1
+Mnl Q QB VSS VSS nfet_core W=225n L=50n NF=1 M=1
+Mpl Q QB VDD VDD pfet_core W=90n L=50n NF=1 M=1
+Mnr QB Q VSS VSS nfet_core W=225n L=50n NF=1 M=1
+Mpr QB Q VDD VDD pfet_core W=90n L=50n NF=1 M=1
+.ends SRAM_BIT
+
+.subckt SRAM_ARRAY WL0 WL1 WL2 WL3 BL0 BLB0 BL1 BLB1 VDD VSS
+Xnear0 BL0 BLB0 WL0 VDD VSS Q00 QB00 SRAM_BIT
+Xnear1 BL1 BLB1 WL0 VDD VSS Q01 QB01 SRAM_BIT
+Xsecond0 BL0 BLB0 WL1 VDD VSS Q10 QB10 SRAM_BIT
+Xsecond1 BL1 BLB1 WL1 VDD VSS Q11 QB11 SRAM_BIT
+Xthird0 BL0 BLB0 WL2 VDD VSS Q20 QB20 SRAM_BIT
+Xthird1 BL1 BLB1 WL2 VDD VSS Q21 QB21 SRAM_BIT
+Xfar0 BL0 BLB0 WL3 VDD VSS Q30 QB30 SRAM_BIT
+Xfar1 BL1 BLB1 WL3 VDD VSS Q31 QB31 SRAM_BIT
+.ends SRAM_ARRAY
+
+* Both sense outputs reset high. Data one makes OUTB discharge first.
+.subckt SRAM_COLUMN BL BLB PRE_B WR0 WR1 SENSE OUT OUT_B VDD VSS
+Meq BL PRE_B BLB VDD pfet_core W=180n L=50n NF=1 M=1
+Mpbl BL PRE_B VDD VDD pfet_core W=360n L=50n NF=1 M=1
+Mpbr BLB PRE_B VDD VDD pfet_core W=360n L=50n NF=1 M=1
+Mzero BL WR0 VSS VSS nfet_core W=450n L=50n NF=1 M=1
+Mone BLB WR1 VSS VSS nfet_core W=450n L=50n NF=1 M=1
+Mzp WR0_B WR0 VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mzn WR0_B WR0 VSS VSS nfet_core W=90n L=50n NF=1 M=1
+Mop WR1_B WR1 VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mon WR1_B WR1 VSS VSS nfet_core W=90n L=50n NF=1 M=1
+Mtrue BL WR1_B VDD VDD pfet_core W=450n L=50n NF=1 M=1
+Mcomp BLB WR0_B VDD VDD pfet_core W=450n L=50n NF=1 M=1
+Mfoot TAIL SENSE VSS VSS nfet_core W=450n L=50n NF=1 M=1
+Minl INT_BL BL TAIL VSS nfet_core W=225n L=50n NF=1 M=1
+Minr INT_BLB BLB TAIL VSS nfet_core W=225n L=50n NF=1 M=1
+Mnq OUT OUT_B INT_BLB VSS nfet_core W=180n L=50n NF=1 M=1
+Mpq OUT OUT_B VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mnqb OUT_B OUT INT_BL VSS nfet_core W=180n L=50n NF=1 M=1
+Mpqb OUT_B OUT VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mrq OUT SENSE VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mrqb OUT_B SENSE VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mrl INT_BL SENSE VDD VDD pfet_core W=180n L=50n NF=1 M=1
+Mrr INT_BLB SENSE VDD VDD pfet_core W=180n L=50n NF=1 M=1
+.ends SRAM_COLUMN
+
+* Library masters below have their published positional pin order.
+.subckt ZPDK45_SRAM_4X2 CLK CS WE A[1] A[0] DIN[1] DIN[0] DOUT[1] DOUT[0] VDD VSS
+Xcs CS CLK CS_Q VDD VSS DFF_X1
+Xwe WE CLK WE_Q VDD VSS DFF_X1
+Xa1 A[1] CLK A1_Q VDD VSS DFF_X1
+Xa0 A[0] CLK A0_Q VDD VSS DFF_X1
+Xi1 DIN[1] CLK D1_Q VDD VSS DFF_X1
+Xi0 DIN[0] CLK D0_Q VDD VSS DFF_X1
+Xnotmsb A1_Q A1_B VDD VSS INV_X1
+Xnotlsb A0_Q A0_B VDD VSS INV_X1
+Xnotwe WE_Q WE_B VDD VSS INV_X1
+Xnoti0 D0_Q D0_B VDD VSS INV_X1
+Xnoti1 D1_Q D1_B VDD VSS INV_X1
+
+* Release precharge at the clock edge. Successive taps open the write
+* drivers, select the row, then enable the differential latch on reads.
+Xdelay1 CLK CK1 VDD VSS CLKBUF_X1
+Xdelay2 CK1 CK2 VDD VSS CLKBUF_X1
+Xdelay3 CK2 CK3 VDD VSS CLKBUF_X1
+Xdelay4 CK3 CK4 VDD VSS CLKBUF_X1
+Xdelay5 CK4 CK5 VDD VSS CLKBUF_X1
+Xdelay6 CK5 CK6 VDD VSS CLKBUF_X1
+Xdelay7 CK6 CK7 VDD VSS CLKBUF_X1
+Xdelay8 CK7 CK8 VDD VSS CLKBUF_X1
+Xdelay9 CK8 CK9 VDD VSS CLKBUF_X1
+Xdelay10 CK9 CK10 VDD VSS CLKBUF_X1
+Xpre CLK CK10 PRE_B VDD VSS OR2_X1
+Xwrite CS_Q WE_Q CK3 DRIVE VDD VSS AND3_X1
+Xrow CS_Q CLK CK5 ACCESS VDD VSS AND3_X1
+Xevaluate ACCESS WE_B CK10 SENSE VDD VSS AND3_X1
+Xword0 ACCESS A1_B A0_B WL0 VDD VSS AND3_X1
+Xword1 ACCESS A1_B A0_Q WL1 VDD VSS AND3_X1
+Xword2 ACCESS A1_Q A0_B WL2 VDD VSS AND3_X1
+Xword3 ACCESS A1_Q A0_Q WL3 VDD VSS AND3_X1
+Xcells WL0 WL1 WL2 WL3 BL0 BLB0 BL1 BLB1 VDD VSS SRAM_ARRAY
+
+* The cross-coupled NANDs store the decision when OUT and OUT_B reset.
+Xlow0 DRIVE D0_B ZERO0 VDD VSS AND2_X1
+Xhigh0 DRIVE D0_Q ONE0 VDD VSS AND2_X1
+Xbit0 BL0 BLB0 PRE_B ZERO0 ONE0 SENSE SO0 SOB0 VDD VSS SRAM_COLUMN
+Xset0 SOB0 DOUT_B0 DOUT[0] VDD VSS NAND2_X1
+Xreset0 SO0 DOUT[0] DOUT_B0 VDD VSS NAND2_X1
+Xlow1 DRIVE D1_B ZERO1 VDD VSS AND2_X1
+Xhigh1 DRIVE D1_Q ONE1 VDD VSS AND2_X1
+Xbit1 BL1 BLB1 PRE_B ZERO1 ONE1 SENSE SO1 SOB1 VDD VSS SRAM_COLUMN
+Xset1 SOB1 DOUT_B1 DOUT[1] VDD VSS NAND2_X1
+Xreset1 SO1 DOUT[1] DOUT_B1 VDD VSS NAND2_X1
+.ends ZPDK45_SRAM_4X2
+
+* Transistor intent of the X1 masters, so this reference stands alone.
+.subckt INV_X1 A Y VDD VSS
+Mn Y A VSS VSS nfet_core W=200n L=50n NF=1 M=1
+Mp Y A VDD VDD pfet_core W=200n L=50n NF=1 M=1
+.ends INV_X1
+.subckt CLKBUF_X1 A Y VDD VSS
+Xfirst A AB VDD VSS INV_X1
+Xsecond AB Y VDD VSS INV_X1
+.ends CLKBUF_X1
+.subckt NAND2_X1 A B Y VDD VSS
+Ml NX A VSS VSS nfet_core W=200n L=50n NF=1 M=1
+Mh Y B NX VSS nfet_core W=200n L=50n NF=1 M=1
+Mp Y A VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Mq Y B VDD VDD pfet_core W=200n L=50n NF=1 M=1
+.ends NAND2_X1
+.subckt AND2_X1 A B Y VDD VSS
+Ma NX A VSS VSS nfet_core W=200n L=50n NF=1 M=1
+Mb Z B NX VSS nfet_core W=200n L=50n NF=1 M=1
+Mpa Z A VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Mpb Z B VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Xout Z Y VDD VSS INV_X1
+.ends AND2_X1
+.subckt OR2_X1 A B Y VDD VSS
+Mpa PX A VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Mpb Z B PX VDD pfet_core W=200n L=50n NF=1 M=1
+Mna Z A VSS VSS nfet_core W=200n L=50n NF=1 M=1
+Mnb Z B VSS VSS nfet_core W=200n L=50n NF=1 M=1
+Xout Z Y VDD VSS INV_X1
+.ends OR2_X1
+.subckt AND3_X1 A B C Y VDD VSS
+Mna NX A VSS VSS nfet_core W=200n L=50n NF=1 M=1
+Mnb NY B NX VSS nfet_core W=200n L=50n NF=1 M=1
+Mnc Z C NY VSS nfet_core W=200n L=50n NF=1 M=1
+Mpa Z A VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Mpb Z B VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Mpc Z C VDD VDD pfet_core W=200n L=50n NF=1 M=1
+Xout Z Y VDD VSS INV_X1
+.ends AND3_X1
+.subckt DFF_X1 D CLK Q VDD VSS
+Xck CLK CLKB VDD VSS INV_X1
+Mimn M CLKB D VSS nfet_core W=200n L=50n NF=1 M=1
+Mimp M CLK D VDD pfet_core W=200n L=50n NF=1 M=1
+Xm0 M MB VDD VSS INV_X1
+Xm1 MB MF VDD VSS INV_X1
+Mhmn M CLK MF VSS nfet_core W=200n L=50n NF=1 M=1
+Mhmp M CLKB MF VDD pfet_core W=200n L=50n NF=1 M=1
+Misn S CLK MF VSS nfet_core W=200n L=50n NF=1 M=1
+Misp S CLKB MF VDD pfet_core W=200n L=50n NF=1 M=1
+Xs0 S SB VDD VSS INV_X1
+Xs1 SB Q VDD VSS INV_X1
+Mhsn S CLKB Q VSS nfet_core W=200n L=50n NF=1 M=1
+Mhsp S CLK Q VDD pfet_core W=200n L=50n NF=1 M=1
+.ends DFF_X1

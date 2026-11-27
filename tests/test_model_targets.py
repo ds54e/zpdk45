@@ -313,7 +313,8 @@ class ModelTargetTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 self.assert_project_value_reasons(text, expected_ids)
 
-    SOURCE_COUNTS = r'Of the (\d+) target rows, (\d+) list a source and (\d+) list no source'
+    SOURCE_COUNTS = (r'Of the (\d+) standard-threshold target rows, (\d+) list a source and '
+                     r'(\d+) list no source')
 
     def assert_readme_source_counts(self, readme, rows):
         text = ' '.join(readme.replace('\n> ', '\n').split())
@@ -329,7 +330,7 @@ class ModelTargetTests(unittest.TestCase):
         text = ' '.join(readme.replace('\n> ', '\n').split())
         project_class_count = sum(row['class'].startswith('PROJECT_VALUE') for row in rows)
         claims = re.findall(
-            r'Of the (\d+) target rows, (\d+) have a roadmap, textbook, preprint or '
+            r'Of the (\d+) standard-threshold target rows, (\d+) have a roadmap, textbook, preprint or '
             r'peer-reviewed paper classification\. The other (\d+) are project values',
             text,
         )
@@ -341,13 +342,25 @@ class ModelTargetTests(unittest.TestCase):
     def test_readmes_count_target_rows_where_the_counts_are_documented(self):
         rows = [row for path in (ROOT/'models/targets').glob('*.json') for row in read_json(path)]
         targets = ROOT/'models/targets/README.md'
-        self.assert_readme_source_counts(targets.read_text(), rows)
+        target_readme = targets.read_text()
+        self.assert_readme_source_counts(target_readme, rows)
+        hvt_counts = []
+        for polarity in ('nmos', 'pmos'):
+            document = read_json(targets.parent/'hvt'/f'{polarity}.json')
+            counts = tuple(len(document[section]) for section in ('nominal', 'paired', 'deferred'))
+            hvt_counts.append(counts)
+            self.assertRegex(target_readme, rf'hvt/{polarity}\.json\) \| {counts[0]} \| {counts[1]} \| {counts[2]} \|')
+        nominal, paired, deferred = map(sum, zip(*hvt_counts))
+        self.assertIn(f'| Total | {nominal} | {paired} | {deferred} |', target_readme)
         for directory, link in ((ROOT, 'models/targets/README.md'),
                                 (ROOT/'docs/guide', '../../models/targets/README.md')):
             with self.subTest(directory=directory.relative_to(ROOT)):
                 readme = (directory/'README.md').read_text()
                 self.assert_readme_classification_counts(readme, rows)
-                self.assertNotRegex(' '.join(readme.replace('\n> ', '\n').split()), self.SOURCE_COUNTS)
+                text = ' '.join(readme.replace('\n> ', '\n').split())
+                self.assertNotRegex(text, self.SOURCE_COUNTS)
+                self.assertIn(f'{nominal} nominal project target rows, {paired} paired comparison rows '
+                              f'and {deferred} deferred rows.', text)
                 self.assertIn(f']({link})', readme)
                 self.assertEqual((directory/link).resolve(), targets)
 
@@ -357,7 +370,7 @@ class ModelTargetTests(unittest.TestCase):
             {'source_ids': [], 'class': 'PROJECT_VALUE'},
             {'source_ids': [], 'class': 'ROADMAP (derived)'},
         ]
-        readme = ('Of the 3 target rows, 1 list a source and 2 list no source. '
+        readme = ('Of the 3 standard-threshold target rows, 1 list a source and 2 list no source. '
                   'Of the 2 rows without a source, 2 are project values.')
         with self.assertRaisesRegex(AssertionError, 'uncited project-value count'):
             self.assert_readme_source_counts(readme, rows)
@@ -368,7 +381,7 @@ class ModelTargetTests(unittest.TestCase):
             {'source_ids': [], 'class': 'PROJECT_VALUE'},
             {'source_ids': [], 'class': 'PREPRINT (qualitative)'},
         ]
-        readme = ('Of the 3 target rows, 2 have a roadmap, textbook, preprint or '
+        readme = ('Of the 3 standard-threshold target rows, 2 have a roadmap, textbook, preprint or '
                   'peer-reviewed paper classification. The other 1 are project values.')
         with self.assertRaisesRegex(AssertionError, 'target classification counts'):
             self.assert_readme_classification_counts(readme, rows)

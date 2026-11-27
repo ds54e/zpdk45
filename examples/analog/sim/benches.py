@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Deterministic pre-layout benches using project sampling values."""
+"""Deterministic pre-layout benches using project sampling values.
+
+The temperature check assumes this module supplies the title, temperature line
+and simulation commands.
+"""
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -71,21 +75,107 @@ def sampled(key, scale=1, suffix=""):
 
 def lint(text, corner="tt", temperature=27):
     """Fail closed on directives that override the library or expose internals."""
+    return _lint(text, corner, temperature, LIBRARY_DIR)
+
+
+def _physical_cards(text):
+    raw = [line.strip() for line in text.splitlines()]
+    if any(line.startswith("*#") for line in raw):
+        raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
+    return [line for line in raw if line and not line.startswith(("*", "#", "//", "$"))]
+
+
+def _check_circuit_continuations(circuit_text):
+    removable = re.compile(r"(?i)^\.(?:title|end|lib)\b")
+    can_continue = False
+    for line in _physical_cards(circuit_text):
+        if line.startswith("+"):
+            if not can_continue:
+                raise ValueError("EXPECTED_TEMPERATURE")
+        else:
+            # ngspice can remove these cards before joining continuations.
+            can_continue = not removable.match(line)
+            if not can_continue and line.endswith("\\\\"):
+                raise ValueError("EXPECTED_TEMPERATURE")
+
+
+def _fold_cards(physical, *, strip_comments=False):
+    lines = []
+    backslash_continuation = False
+    for line in physical:
+        continued = backslash_continuation
+        # Only backslashes at the physical line ending continue the card.
+        backslash_continuation = line.endswith("\\\\")
+        if backslash_continuation:
+            line = line[:-2].rstrip()
+        if strip_comments:
+            line = _strip_inline_comment(line)
+        if line.startswith("+") and lines:
+            line = line[1:].lstrip()
+            continued = True
+        if continued and lines:
+            lines[-1] += " " + line
+        else:
+            lines.append(line)
+    return lines
+
+
+def _strip_inline_comment(line):
+    # ngspice recognizes a dollar comment after whitespace or a comma.
+    for token in re.finditer(r"""'[^']*(?:'|$)|"[^"]*(?:"|$)|;|(?<=[\s,])\$""", line):
+        if token[0] in (";", "$"):
+            return line[:token.start()].rstrip()
+    return line
+
+
+def _lint(text, corner, temperature, library_dir):
+    from examples.analog.schematic import selectors
+
     if re.search(r"(?i)(?<![A-Za-z0-9_])(?:listing|showmod|show|wnflag)(?![A-Za-z0-9_])", text):
         raise ValueError("FORBIDDEN_BENCH_TOKEN")
-    if re.search(r"(?im)^\s*\.options?\b", text):
+    physical = _physical_cards(text)
+    folded = _fold_cards(physical)
+    cards = physical + folded
+
+    temp_assignment = re.compile(r"(?i)\btemp['\"]?\s*=")
+    if any(line.lower().startswith(".opt") for line in cards):
+        uncommented = [_strip_inline_comment(line) for line in physical]
+        if any(line.lower().startswith(".opt") and temp_assignment.search(line)
+               for line in uncommented + _fold_cards(physical, strip_comments=True)):
+            raise ValueError("EXPECTED_TEMPERATURE")
+    if any(re.match(r"(?i)^\.options?\b", line) for line in cards):
         raise ValueError("FORBIDDEN_BENCH_OPTION")
-    libraries = re.findall(r"(?im)^\s*\.lib\s+(.+?)\s*$", text)
-    from examples.analog.schematic import selectors
-    selected = []
-    for entry in libraries:
-        path, section = entry.rsplit(None, 1)
-        selected.append((Path(path.strip('"')).name, section))
-    if sorted(selected) != sorted(selectors(corner)):
-        raise ValueError("EXPECTED_ONE_TRANSISTOR_AND_ONE_PASSIVE_SECTION")
-    if re.search(r"(?im)^\s*(?:\.include|\.save|save|source|shell|write|echo|print)\b", text):
+    if any(re.match(r"(?i)^(?:\.inc|(?:\.save|save|source|shell|write|echo|print)\b)", line)
+           for line in cards):
         raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
-    if len(re.findall(rf"(?im)^\s*\.temp\s+{temperature}\s*$", text)) != 1:
+
+    # ngspice reads library selectors from physical lines before folding.
+    selected = []
+    for line in physical:
+        if line.lower().startswith(".lib"):
+            match = re.fullmatch(r'(?i)\.lib\s+(?:"([^"]+)"|(\S+))\s+(\S+)', line)
+            if not match:
+                raise ValueError("EXPECTED_ONE_TRANSISTOR_AND_ONE_PASSIVE_SECTION")
+            selected.append((match[1] or match[2], match[3]))
+    expected = [(f"{library_dir}/{name}", section) for name, section in selectors(corner)]
+    if sorted(selected) != sorted(expected):
+        raise ValueError("EXPECTED_ONE_TRANSISTOR_AND_ONE_PASSIVE_SECTION")
+
+    # A generated bench has one control block. An extra marker can also be
+    # active on a physical line that the continuation pass would hide.
+    for lines in (physical, folded):
+        markers = [line.lower() for line in lines if line.lower().startswith((".control", ".endc"))]
+        if markers and markers != [".control", ".endc"]:
+            raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
+    if any(re.match(r"(?i)^(?:set|option)\s", line) and temp_assignment.search(line)
+           for line in cards):
+        raise ValueError("UNSUPPORTED_BENCH_DIRECTIVE")
+
+    temp_card = re.compile(r"(?i)^\.temp\b(.*)$")
+    temperatures = [match[1].split() for line in folded if (match := temp_card.match(line))]
+    # A physical temperature card can still override the bench even when
+    # folding hides it in another card, such as a preceding .title.
+    if sum(bool(temp_card.match(line)) for line in physical) != 1 or temperatures != [[str(temperature)]]:
         raise ValueError("EXPECTED_TEMPERATURE")
     return text
 
@@ -99,6 +189,7 @@ def deck(bench, circuit_text, corner="tt", temperature=27, library_dir=LIBRARY_D
     from examples.analog.schematic import selectors
     if temperature not in (-40, 27, 125):
         raise ValueError("UNKNOWN_TEMPERATURE")
+    _check_circuit_continuations(circuit_text)
     selected = selectors(corner)
     libraries = ([] if re.search(r"(?im)^\s*\.lib\s", circuit_text) else
                  [f'.lib "{library_dir}/{lib}" {section}' for lib, section in selected])
@@ -182,7 +273,7 @@ def deck(bench, circuit_text, corner="tt", temperature=27, library_dir=LIBRARY_D
                     "wrdata wave.dat gain_real gain_imag"]
         columns, points = ["frequency", "gain_real", "gain_imag"], 221
     text = "\n".join(lines + control + ["quit 0", ".endc", ".end", ""])
-    lint(text, corner, temperature)
+    _lint(text, corner, temperature, library_dir)
     meta = dict(bench=bench, circuit=circuit, file=bench + ".cir", waveform="wave.dat",
                 columns=columns, points=points, sampling_label=SAMPLING_LABEL,
                 section=corner, temperature_c=temperature, vdd_v=float(SUPPLY_V), nf=1, m=1)

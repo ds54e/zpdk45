@@ -1,0 +1,824 @@
+{
+  "family": "HVT",
+  "polarity": "pmos",
+  "svt_parent_file": "models/targets/pmos.json",
+  "common_conditions": {
+    "corner": "tt",
+    "temperature_C": 27,
+    "supply_V": 1,
+    "NF": 1,
+    "M": 1,
+    "body": "tied to source",
+    "bias_sign": -1,
+    "convention": "Gate and drain bias magnitudes are relative to source. Use drawn dimensions."
+  },
+  "nominal": [
+    {
+      "id": "G-01",
+      "quantity": "Physical-equivalent EOT",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "G-01"
+      ],
+      "unit": "nm",
+      "condition": {
+        "extraction": "Physical oxide thickness at relative permittivity 3.9."
+      },
+      "derivation": "Transfer the exact SVT physical EOT.",
+      "reason": "Both devices use the same thin SiON dielectric.",
+      "acceptance": {
+        "kind": "exact",
+        "value": 1.5
+      }
+    },
+    {
+      "id": "G-02",
+      "quantity": "Inversion thickness",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "G-02"
+      ],
+      "unit": "nm",
+      "condition": {
+        "W_um": 10,
+        "L_um": [
+          1,
+          10
+        ],
+        "abs_Vgs_V": 1,
+        "Vds_V": 0,
+        "frequency_Hz": 1000000.0,
+        "extraction": "Difference gate capacitances and divide by the difference in drawn gate areas."
+      },
+      "derivation": "Transfer SVT Tinv and its absolute tolerance. Measure Tinv = 3.9 ε₀/Cinv.",
+      "reason": "The gate stack is shared. Inversion at 1 V must still be verified.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 2.15,
+        "min": 2.05,
+        "max": 2.25
+      }
+    },
+    {
+      "id": "G-03",
+      "quantity": "Physical oxide capacitance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "G-03",
+        "G-01"
+      ],
+      "unit": "fF/µm²",
+      "condition": {
+        "extraction": "Arithmetic from physical-equivalent EOT."
+      },
+      "derivation": "3.9 ε₀ divided by EOT using ε₀ = 8.8541878128e−12 F/m. Retain the SVT relative tolerance.",
+      "reason": "Both devices share the dielectric. Check the physical stack arithmetic.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 23.02088831328,
+        "min": 23.0185862244487,
+        "max": 23.0231904021113
+      }
+    },
+    {
+      "id": "G-04",
+      "quantity": "Inversion capacitance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "G-04",
+        "G-02"
+      ],
+      "unit": "fF/µm²",
+      "condition": {
+        "W_um": 10,
+        "L_um": [
+          1,
+          10
+        ],
+        "abs_Vgs_V": 1,
+        "Vds_V": 0,
+        "frequency_Hz": 1000000.0,
+        "extraction": "Difference gate capacitances and divide by the difference in drawn gate areas."
+      },
+      "derivation": "3.9 ε₀ divided by Tinv using ε₀ = 8.8541878128e−12 F/m. Retain the SVT relative tolerance.",
+      "reason": "Both devices share the dielectric. Verify the inversion capacitance at operating bias.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 16.0610848697302,
+        "min": 15.2580306262437,
+        "max": 16.8641391132167
+      }
+    },
+    {
+      "id": "P-S-01",
+      "quantity": "Linear threshold magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-01"
+      ],
+      "unit": "V",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vds_V": 0.05,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|."
+      },
+      "derivation": "Add 0.095 V to the SVT threshold magnitude and retain its absolute tolerance.",
+      "reason": "The project assumes the same threshold implant shift at both lengths and drain biases.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.405,
+        "min": 0.375,
+        "max": 0.435
+      }
+    },
+    {
+      "id": "P-S-02",
+      "quantity": "Saturation threshold magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-02"
+      ],
+      "unit": "V",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|."
+      },
+      "derivation": "Add 0.095 V to the SVT threshold magnitude and retain its absolute tolerance.",
+      "reason": "The project assumes the same threshold implant shift at both lengths and drain biases.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.315,
+        "min": 0.285,
+        "max": 0.345
+      }
+    },
+    {
+      "id": "P-S-03",
+      "quantity": "On-current magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-03",
+        "P-S-02"
+      ],
+      "unit": "µA/µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vgs_V": 1,
+        "abs_Vds_V": 1,
+        "terminal": "drain",
+        "normalization": "current magnitude per drawn W"
+      },
+      "derivation": "Scale SVT Ion by [(1 − |Vth,HVT|)/(1 − |Vth,SVT|)]^1.3 using the saturation threshold. Retain the SVT relative allowances.",
+      "reason": "Reduced overdrive limits drive. The exponent 1.3 is within the project estimate for short devices.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 304.072580818668,
+        "min": 273.665322736801,
+        "max": 334.479838900535
+      }
+    },
+    {
+      "id": "P-S-04",
+      "quantity": "Off-current magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-04",
+        "P-S-06"
+      ],
+      "unit": "nA/µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vgs_V": 0,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "normalization": "current magnitude per drawn W",
+        "retain": [
+          "Is_A",
+          "Id_A",
+          "Ig_A",
+          "floor_A"
+        ]
+      },
+      "derivation": "Multiply the SVT centre by 10^(−95/SS) with SS in mV/dec.",
+      "reason": "Assume unchanged swing and exponential channel leakage. Gate-current partition can affect the measured reduction.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 2.0,
+        "min": 1.0,
+        "max": 4.0
+      }
+    },
+    {
+      "id": "P-S-05",
+      "quantity": "DIBL",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-05"
+      ],
+      "unit": "mV/V",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vds_V": [
+          0.05,
+          1
+        ],
+        "extraction": "1000 × (|Vth,lin| − |Vth,sat|)/0.95 from the two source-current crossings."
+      },
+      "derivation": "Transfer the SVT DIBL centre and absolute allowance.",
+      "reason": "An equal shift at both biases preserves the threshold difference at the same gate length.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 90,
+        "min": 70,
+        "max": 110
+      }
+    },
+    {
+      "id": "P-S-06",
+      "quantity": "Subthreshold swing",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-06"
+      ],
+      "unit": "mV/dec",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "extraction": "Minimum swing up to |Vth,sat| from a 10 mV central stencil on log10 |Is|."
+      },
+      "derivation": "Transfer the SVT swing and absolute allowance.",
+      "reason": "Assume the same subthreshold slope at the same drawn geometry.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 95,
+        "min": 90,
+        "max": 100
+      }
+    },
+    {
+      "id": "P-L-01",
+      "quantity": "Linear threshold magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-01"
+      ],
+      "unit": "V",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": 0.05,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|."
+      },
+      "derivation": "Add 0.095 V to the SVT threshold magnitude and retain its absolute tolerance.",
+      "reason": "The project assumes the same threshold implant shift at both lengths and drain biases.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.445,
+        "min": 0.415,
+        "max": 0.475
+      }
+    },
+    {
+      "id": "P-L-02",
+      "quantity": "Saturation threshold magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-02",
+        "P-L-01"
+      ],
+      "unit": "V",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|."
+      },
+      "derivation": "Retain the SVT lower bound relative to the measured HVT linear threshold.",
+      "reason": "Bound drain-induced threshold lowering at long L independently of the paired shift.",
+      "acceptance": {
+        "kind": "relative_min",
+        "reference": "P-L-01",
+        "offset": -0.015
+      }
+    },
+    {
+      "id": "P-L-03",
+      "quantity": "On-current magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-03",
+        "P-L-01"
+      ],
+      "unit": "µA/µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vgs_V": 1,
+        "abs_Vds_V": 1,
+        "terminal": "drain",
+        "normalization": "current magnitude per drawn W"
+      },
+      "derivation": "Scale SVT Ion by [(1 − |Vth,HVT|)/(1 − |Vth,SVT|)]^2 using the linear threshold. Retain the SVT relative allowances.",
+      "reason": "Reduced overdrive limits drive. Use square-law drive at long L.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 13.1229585798817,
+        "min": 11.1545147928994,
+        "max": 15.0914023668639
+      }
+    },
+    {
+      "id": "P-L-04",
+      "quantity": "Off-current magnitude",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-04",
+        "P-L-06"
+      ],
+      "unit": "nA/µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vgs_V": 0,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "normalization": "current magnitude per drawn W",
+        "retain": [
+          "Is_A",
+          "Id_A",
+          "Ig_A",
+          "floor_A"
+        ]
+      },
+      "derivation": "Multiply the SVT ceiling by 10^(−95/SS) with SS in mV/dec.",
+      "reason": "Assume unchanged swing and exponential channel leakage. The parent specifies only an upper bound. Report readings at the resolution floor.",
+      "acceptance": {
+        "kind": "max",
+        "max": 0.00324690815788106
+      }
+    },
+    {
+      "id": "P-L-05",
+      "quantity": "DIBL",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-05"
+      ],
+      "unit": "mV/V",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": [
+          0.05,
+          1
+        ],
+        "extraction": "1000 × (|Vth,lin| − |Vth,sat|)/0.95 from the two source-current crossings."
+      },
+      "derivation": "Transfer the SVT DIBL ceiling.",
+      "reason": "An equal shift at both biases preserves the threshold difference at the same gate length.",
+      "acceptance": {
+        "kind": "max",
+        "max": 15
+      }
+    },
+    {
+      "id": "P-L-06",
+      "quantity": "Subthreshold swing",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-06"
+      ],
+      "unit": "mV/dec",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "extraction": "Minimum swing up to |Vth,sat| from a 10 mV central stencil on log10 |Is|."
+      },
+      "derivation": "Transfer the SVT swing and absolute allowance.",
+      "reason": "Assume the same subthreshold slope at the same drawn geometry.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 80,
+        "min": 75,
+        "max": 85
+      }
+    },
+    {
+      "id": "P-S-09",
+      "quantity": "Source plus drain access resistance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-09"
+      ],
+      "unit": "Ω·µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": [
+          0.05,
+          0.1,
+          0.2
+        ],
+        "abs_Vgs_V": [
+          1,
+          0.8
+        ],
+        "abs_Vds_V": 0.05,
+        "terminal": "drain",
+        "extraction": "Resistance at the intersection of the two Rtot versus L fits, times W."
+      },
+      "derivation": "Transfer the SVT resistance and asymmetric allowance.",
+      "reason": "Assume the same access layout and implants.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 180,
+        "min": 135.0,
+        "max": 180
+      }
+    },
+    {
+      "id": "P-L-07",
+      "quantity": "Effective mobility",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-07"
+      ],
+      "unit": "cm²/(V·s)",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": 0.05,
+        "terminal": "source",
+        "extraction": "At |Vgs| = |Vth,lin| + 0.3 V, use Is L/(W Qinv |Vds|). Use measured Cinv and max-gm extrapolated threshold for Qinv = Cinv (|Vgs| − |Vth,ext| − 0.025 V)."
+      },
+      "derivation": "Transfer the SVT low-field mobility and relative allowance.",
+      "reason": "Check low-field transport independently of the drive reduction.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 80,
+        "min": 68.0,
+        "max": 92.0
+      }
+    },
+    {
+      "id": "P-P-01",
+      "quantity": "Gate leakage density",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-P-01"
+      ],
+      "unit": "A/cm²",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vgs_V": 1,
+        "Vds_V": 0,
+        "terminal": "gate",
+        "extraction": "Tie source, drain and body together. Divide |Ig| by drawn gate area."
+      },
+      "derivation": "Transfer SVT Jg, the half-decade allowance and the separate mandatory ceiling.",
+      "reason": "Assume the same dielectric and carrier-specific tunnelling.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 1,
+        "min": 0.316227766016838,
+        "max": 3.16227766016838,
+        "ceiling": 220
+      }
+    },
+    {
+      "id": "P-P-02",
+      "quantity": "Overlap capacitance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-P-02"
+      ],
+      "unit": "fF/µm per edge",
+      "condition": {
+        "dc_bias_V": 0,
+        "frequency_Hz": 1000000.0,
+        "L_um": 0.05,
+        "extraction": "Measure gate transfer capacitance per width for each edge."
+      },
+      "derivation": "Transfer the same-polarity SVT centre and relative allowance.",
+      "reason": "Both options use the same gate-edge layout.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.1,
+        "min": 0.075,
+        "max": 0.125
+      }
+    },
+    {
+      "id": "P-P-03",
+      "quantity": "Junction area capacitance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-P-03"
+      ],
+      "unit": "fF/µm²",
+      "condition": {
+        "dc_bias_V": 0,
+        "frequency_Hz": 1000000.0,
+        "L_um": 0.05,
+        "extraction": "Difference junction capacitances for two areas at fixed perimeter and width, per area difference."
+      },
+      "derivation": "Transfer the same-polarity SVT centre and relative allowance.",
+      "reason": "Assume a common source/drain junction profile within this polarity.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 1.1,
+        "min": 0.88,
+        "max": 1.32
+      }
+    },
+    {
+      "id": "P-P-04",
+      "quantity": "Isolation sidewall capacitance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-P-04"
+      ],
+      "unit": "fF/µm",
+      "condition": {
+        "dc_bias_V": 0,
+        "frequency_Hz": 1000000.0,
+        "L_um": 0.05,
+        "extraction": "Vary STI perimeter at fixed junction area and width, per perimeter difference."
+      },
+      "derivation": "Transfer the same-polarity SVT centre and relative allowance.",
+      "reason": "Both devices share the isolation depth.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.08,
+        "min": 0.056,
+        "max": 0.104
+      }
+    },
+    {
+      "id": "P-P-05",
+      "quantity": "Gate-edge junction capacitance",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-P-05"
+      ],
+      "unit": "fF/µm",
+      "condition": {
+        "dc_bias_V": 0,
+        "frequency_Hz": 1000000.0,
+        "L_um": 0.05,
+        "extraction": "Vary gate-facing width at fixed area and STI perimeter. Subtract measured overlap per width. Check the exchanged edge as well."
+      },
+      "derivation": "Transfer the same-polarity SVT centre and relative allowance.",
+      "reason": "Assume the threshold implant preserves the junction gate-edge term.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.2,
+        "min": 0.14,
+        "max": 0.26
+      }
+    }
+  ],
+  "paired": [
+    {
+      "id": "P-S-01-shift",
+      "quantity": "Paired threshold shift",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-01"
+      ],
+      "unit": "mV",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vds_V": 0.05,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|.",
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "1000 × (|Vth,HVT| − |Vth,SVT|). Use the project 95 mV shift with a 60 mV allowance.",
+      "reason": "Two independent 30 mV absolute allowances give a 60 mV paired allowance.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 95,
+        "min": 35,
+        "max": 155
+      }
+    },
+    {
+      "id": "P-S-02-shift",
+      "quantity": "Paired threshold shift",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-02"
+      ],
+      "unit": "mV",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|.",
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "1000 × (|Vth,HVT| − |Vth,SVT|). Use the project 95 mV shift with a 60 mV allowance.",
+      "reason": "Two independent 30 mV absolute allowances give a 60 mV paired allowance.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 95,
+        "min": 35,
+        "max": 155
+      }
+    },
+    {
+      "id": "P-S-03-difference",
+      "quantity": "Paired on-current difference",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-03"
+      ],
+      "unit": "µA/µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vgs_V": 1,
+        "abs_Vds_V": 1,
+        "terminal": "drain",
+        "normalization": "current magnitude per drawn W",
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "|Id,HVT|/W − |Id,SVT|/W at the matched on point.",
+      "reason": "Reduced overdrive must lower measured drive even if the absolute target bands overlap.",
+      "acceptance": {
+        "kind": "strict_max",
+        "max": 0
+      }
+    },
+    {
+      "id": "P-S-04-ratio",
+      "quantity": "Paired off-current ratio",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-S-04",
+        "P-S-06"
+      ],
+      "unit": "1",
+      "condition": {
+        "W_um": 1,
+        "L_um": 0.05,
+        "abs_Vgs_V": 0,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "normalization": "current magnitude per drawn W",
+        "retain": [
+          "Is_A",
+          "Id_A",
+          "Ig_A",
+          "floor_A"
+        ],
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "Divide the measured HVT source-current magnitude by the measured SVT source-current magnitude. The design centre is 10^(−95/SS). Independent factor-of-two bands give a factor of four on the ratio.",
+      "reason": "Check the intended decade of short-channel leakage suppression.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 0.1,
+        "min": 0.025,
+        "max": 0.4
+      }
+    },
+    {
+      "id": "P-L-01-shift",
+      "quantity": "Paired threshold shift",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-01"
+      ],
+      "unit": "mV",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": 0.05,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|.",
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "1000 × (|Vth,HVT| − |Vth,SVT|). Use the project 95 mV shift with a 60 mV allowance.",
+      "reason": "Two independent 30 mV absolute allowances give a 60 mV paired allowance.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 95,
+        "min": 35,
+        "max": 155
+      }
+    },
+    {
+      "id": "P-L-02-shift",
+      "quantity": "Paired threshold shift",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-02"
+      ],
+      "unit": "mV",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "extraction": "Log-interpolate the ascending |Is| crossing at 100 nA × W/L and take |Vgs|.",
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "1000 × (|Vth,HVT| − |Vth,SVT|). Use the project 95 mV shift with a 60 mV allowance.",
+      "reason": "Choose the same paired band at long saturation because its absolute parent is one-sided.",
+      "acceptance": {
+        "kind": "band",
+        "centre": 95,
+        "min": 35,
+        "max": 155
+      }
+    },
+    {
+      "id": "P-L-03-difference",
+      "quantity": "Paired on-current difference",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-03"
+      ],
+      "unit": "µA/µm",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vgs_V": 1,
+        "abs_Vds_V": 1,
+        "terminal": "drain",
+        "normalization": "current magnitude per drawn W",
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "|Id,HVT|/W − |Id,SVT|/W at the matched on point.",
+      "reason": "Reduced overdrive must lower measured drive even if the absolute target bands overlap.",
+      "acceptance": {
+        "kind": "strict_max",
+        "max": 0
+      }
+    },
+    {
+      "id": "P-L-04-ratio",
+      "quantity": "Paired off-current ratio",
+      "class": "PROJECT_VALUE",
+      "svt_parents": [
+        "P-L-04",
+        "P-L-06"
+      ],
+      "unit": "1",
+      "condition": {
+        "W_um": 1,
+        "L_um": 1,
+        "abs_Vgs_V": 0,
+        "abs_Vds_V": 1,
+        "terminal": "source",
+        "normalization": "current magnitude per drawn W",
+        "retain": [
+          "Is_A",
+          "Id_A",
+          "Ig_A",
+          "floor_A"
+        ],
+        "comparison": "matched HVT and SVT"
+      },
+      "derivation": "Divide the measured HVT source-current magnitude by the measured SVT source-current magnitude. Record both currents and floors. Publish a ratio only for resolved currents with HVT below SVT.",
+      "reason": "SVT long leakage has only a ceiling. A resolved ordering can support a comparison. The absolute HVT ceiling governs the fit.",
+      "acceptance": {
+        "kind": "report_only",
+        "requires": "resolved HVT < resolved SVT"
+      }
+    }
+  ],
+  "deferred": {
+    "P-S-07": "Deferred: temperature is outside nominal qualification.",
+    "P-L-08": "Deferred: temperature is outside nominal qualification.",
+    "P-L-09": "Deferred: temperature is outside nominal qualification.",
+    "P-S-08": "Deferred: peak fT is outside nominal qualification.",
+    "P-L-12": "Deferred: peak fT is outside nominal qualification.",
+    "P-L-10": "Deferred: noise is outside nominal qualification.",
+    "P-L-11": "Deferred: noise is outside nominal qualification.",
+    "P-M-03": "Deferred: mismatch awaits a separate variability decision.",
+    "P-M-04": "Deferred: mismatch awaits a separate variability decision.",
+    "P-M-05": "Deferred: mismatch awaits a separate variability decision.",
+    "P-M-06": "Deferred: mismatch awaits a separate variability decision.",
+    "P-M-07": "Deferred: mismatch awaits a separate variability decision.",
+    "P-M-08": "Deferred: mismatch awaits a separate variability decision."
+  }
+}

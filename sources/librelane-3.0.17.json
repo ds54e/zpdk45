@@ -1,0 +1,463 @@
+{
+  "schema_version": 1,
+  "id": "librelane-3.0.17",
+  "status": "ADMITTED",
+  "admitted": "2026-11-22",
+  "decision": "Use these hash-pinned wheels in a separate Python environment for the counter example interface trial.",
+  "kind": "TOOL_DISTRIBUTION",
+  "filename": "librelane-3.0.17-py3-none-any.whl",
+  "url": "https://files.pythonhosted.org/packages/d8/6d/9b64a5e3d83643135a5e1af057f2265a7cf5965098a3e0f2c221836e61bd/librelane-3.0.17-py3-none-any.whl",
+  "bytes": 426643,
+  "sha256": "3ef87874f8d2541bed29f874aaf797efb59688272d7e84ddd54b8eb8040ef98f",
+  "license": "Apache-2.0",
+  "attribution": "LibreLane by UmbraLogic Technologies LLC and LibreLane contributors, https://librelane.org/",
+  "redistributed": false,
+  "metadata_url": "https://pypi.org/pypi/librelane/3.0.17/json",
+  "released": "2026-10-26",
+  "dependency_release_cutoff": "2026-11-08",
+  "platform": "CPython 3.12, Linux x86-64",
+  "provides": [
+    "LibreLane Classic and its Python dependencies for testing the counter example interfaces."
+  ],
+  "license_scope": "The entries record the distribution licence evidence from each wheel. Bundled components can carry separate terms.",
+  "klayout_record": "sources/klayout-0.30.7.json",
+  "packages": [
+    {
+      "name": "anyio",
+      "version": "4.16.0",
+      "filename": "anyio-4.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+      "bytes": 134521,
+      "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "anyio-4.16.0.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "MIT"
+      },
+      "attribution": "Alex Grönholm and contributors"
+    },
+    {
+      "name": "certifi",
+      "version": "2026.10.23",
+      "filename": "certifi-2026.10.23-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl",
+      "bytes": 135082,
+      "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1",
+      "license": "MPL-2.0",
+      "wheel_license_evidence": {
+        "metadata_path": "certifi-2026.10.23.dist-info/METADATA",
+        "field": "License",
+        "declaration": "MPL-2.0"
+      },
+      "attribution": "Kenneth Reitz and contributors"
+    },
+    {
+      "name": "ciel",
+      "version": "2.6.1",
+      "filename": "ciel-2.6.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/d7/05/1fdc10f1387cde76a2dbfe923e926e94b40fb326693244279173f9ffd193/ciel-2.6.1-py3-none-any.whl",
+      "bytes": 38634,
+      "sha256": "7d9464ff8d3c6897206ea401beef87ebac3c4dd6b5823f755d409a78f04f17c9",
+      "license": "Apache-2.0",
+      "wheel_license_evidence": {
+        "metadata_path": "ciel-2.6.1.dist-info/METADATA",
+        "field": "License",
+        "declaration": "Apache-2.0"
+      },
+      "attribution": "Mohamed Gaber and contributors"
+    },
+    {
+      "name": "click",
+      "version": "8.2.1",
+      "filename": "click-8.2.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/85/32/10bb5764d90a8eee674e9dc6f4db6a0ab47c8c4d0d83c27f7c39ac415a4d/click-8.2.1-py3-none-any.whl",
+      "bytes": 102215,
+      "sha256": "61a3265b914e850b85317d0b3109c7f8cd35a670f963866005d6ef1d5175a12b",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "click-8.2.1.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Pallets"
+    },
+    {
+      "name": "cloup",
+      "version": "3.1.0",
+      "filename": "cloup-3.1.0-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/21/07/644976263e2d346935b35305908bf89eb660ced7fbc7292b096f38c0a80d/cloup-3.1.0-py2.py3-none-any.whl",
+      "bytes": 55028,
+      "sha256": "f4cfbdcdc96d30bcbd8c75eaffb0651e9c57180f2aee4b300cf0dd168b8415ed",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "cloup-3.1.0.dist-info/METADATA",
+        "field": "License",
+        "declaration": "BSD 3-Clause"
+      },
+      "attribution": "Gianluca Gippetto and contributors"
+    },
+    {
+      "name": "Deprecated",
+      "version": "1.3.1",
+      "filename": "deprecated-1.3.1-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/84/d0/205d54408c08b13550c733c4b85429e7ead111c7f0014309637425520a9a/deprecated-1.3.1-py2.py3-none-any.whl",
+      "bytes": 11298,
+      "sha256": "597bfef186b6f60181535a29fbe44865ce137a5079f295b479886c82729d5f3f",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "deprecated-1.3.1.dist-info/METADATA",
+        "field": "License",
+        "declaration": "MIT"
+      },
+      "attribution": "Laurent Laporte and contributors"
+    },
+    {
+      "name": "h11",
+      "version": "0.16.0",
+      "filename": "h11-0.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+      "bytes": 37515,
+      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "h11-0.16.0.dist-info/METADATA",
+        "field": "License",
+        "declaration": "MIT"
+      },
+      "attribution": "Nathaniel J. Smith and contributors"
+    },
+    {
+      "name": "httpcore",
+      "version": "1.0.9",
+      "filename": "httpcore-1.0.9-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+      "bytes": 78784,
+      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "httpcore-1.0.9.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Encode OSS Ltd"
+    },
+    {
+      "name": "httpx",
+      "version": "0.28.1",
+      "filename": "httpx-0.28.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+      "bytes": 73517,
+      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "httpx-0.28.1.dist-info/METADATA",
+        "field": "License",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Encode OSS Ltd"
+    },
+    {
+      "name": "idna",
+      "version": "3.20",
+      "filename": "idna-3.20-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+      "bytes": 69583,
+      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "idna-3.20.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Kim Davies and contributors"
+    },
+    {
+      "name": "klayout",
+      "version": "0.30.7",
+      "filename": "klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/9b/79/b8d31d1ee81b5696c5f228cf07cb0c4fc12def20f2444bb624e94b2ce339/klayout-0.30.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 26978364,
+      "sha256": "bfb448b999bc4eb8b9b7b756c6bc796df637c454244725850b39a1f093e4e603",
+      "license": "GPL-3.0-or-later",
+      "wheel_license_evidence": {
+        "metadata_path": "klayout-0.30.7.dist-info/METADATA",
+        "field": "License",
+        "declaration": "GPL-3.0-or-later"
+      },
+      "attribution": "Matthias Koefferlein and contributors"
+    },
+    {
+      "name": "librelane",
+      "version": "3.0.17",
+      "filename": "librelane-3.0.17-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/d8/6d/9b64a5e3d83643135a5e1af057f2265a7cf5965098a3e0f2c221836e61bd/librelane-3.0.17-py3-none-any.whl",
+      "bytes": 426643,
+      "sha256": "3ef87874f8d2541bed29f874aaf797efb59688272d7e84ddd54b8eb8040ef98f",
+      "license": "Apache-2.0",
+      "wheel_license_evidence": {
+        "metadata_path": "librelane-3.0.17.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "Apache-2.0"
+      },
+      "attribution": "UmbraLogic Technologies LLC and LibreLane contributors"
+    },
+    {
+      "name": "lln-libparse",
+      "version": "0.56.0",
+      "filename": "lln_libparse-0.56.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/26/c8/62aba6be91c70cde84e4c6b3c3a3699f09658ebd216f58795cd39e25605c/lln_libparse-0.56.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 135404,
+      "sha256": "c80f36761883c7fe7a26f5d2c2a74c945900bc99e9739194682587b8c50f55d1",
+      "license": "Apache-2.0 AND ISC AND MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "lln_libparse-0.56.0.dist-info/METADATA",
+        "field": "Description",
+        "declaration": "The description declares Apache-2.0 for the wrapper and includes the ISC notice for libparse and the MIT notice for stdio_filebuf."
+      },
+      "attribution": "Mohamed Gaber, Efabless Corporation, Claire Xenia Wolf, Google, Inc., and stdio_filebuf contributors"
+    },
+    {
+      "name": "lxml",
+      "version": "6.1.3",
+      "filename": "lxml-6.1.3-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/0a/20/e022dbc6b4753a9bc9fc5fb28a27163430c1731b9913997f6544c1b2518c/lxml-6.1.3-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 5244675,
+      "sha256": "909f4e927bb051f7740d6367285fc60cdcfdaf0258c2dba4ff5ba7eadadc250c",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "lxml-6.1.3.dist-info/METADATA",
+        "field": "License",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Infrae and lxml contributors"
+    },
+    {
+      "name": "markdown-it-py",
+      "version": "4.2.0",
+      "filename": "markdown_it_py-4.2.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+      "bytes": 91687,
+      "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "markdown_it_py-4.2.0.dist-info/METADATA",
+        "field": "Classifier",
+        "declaration": "The OSI Approved licence classifier names the MIT License."
+      },
+      "attribution": "ExecutableBookProject, Vitaly Puzrin, Alex Kocharin and contributors"
+    },
+    {
+      "name": "mdurl",
+      "version": "0.1.2",
+      "filename": "mdurl-0.1.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+      "bytes": 9979,
+      "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "mdurl-0.1.2.dist-info/METADATA",
+        "field": "Classifier",
+        "declaration": "The OSI Approved licence classifier names the MIT License."
+      },
+      "attribution": "Vitaly Puzrin, Alex Kocharin, Taneli Hukkinen and contributors"
+    },
+    {
+      "name": "packaging",
+      "version": "26.3",
+      "filename": "packaging-26.3-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+      "bytes": 129956,
+      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+      "license": "Apache-2.0 OR BSD-2-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "packaging-26.3.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "Apache-2.0 OR BSD-2-Clause"
+      },
+      "attribution": "Python Packaging Authority contributors"
+    },
+    {
+      "name": "pcpp",
+      "version": "1.30",
+      "filename": "pcpp-1.30-py2.py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/01/ca/ada7f39c5a0977893e0ef809b1617b259b2d76f6382a7abad00dd6d77904/pcpp-1.30-py2.py3-none-any.whl",
+      "bytes": 91085,
+      "sha256": "05fe08292b6da57f385001c891a87f40d6aa7f46787b03e8ba326d20a3297c6e",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "pcpp-1.30.dist-info/METADATA",
+        "field": "License",
+        "declaration": "BSD",
+        "text_path": "pcpp-1.30.dist-info/LICENSE.txt",
+        "text_declaration": "Three-clause BSD text."
+      },
+      "attribution": "Niall Douglas, David Beazley and contributors"
+    },
+    {
+      "name": "psutil",
+      "version": "7.2.2",
+      "filename": "psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 155560,
+      "sha256": "076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "psutil-7.2.2.dist-info/METADATA",
+        "field": "License",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Jay Loden, Dave Daeschler and Giampaolo Rodola"
+    },
+    {
+      "name": "Pygments",
+      "version": "2.21.0",
+      "filename": "pygments-2.21.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl",
+      "bytes": 1250147,
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9",
+      "license": "BSD-2-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "pygments-2.21.0.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "BSD-2-Clause"
+      },
+      "attribution": "Pygments authors"
+    },
+    {
+      "name": "PyYAML",
+      "version": "6.0.3",
+      "filename": "pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 807870,
+      "sha256": "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "pyyaml-6.0.3.dist-info/METADATA",
+        "field": "License",
+        "declaration": "MIT"
+      },
+      "attribution": "Ingy döt Net and Kirill Simonov"
+    },
+    {
+      "name": "RapidFuzz",
+      "version": "3.14.6",
+      "filename": "rapidfuzz-3.14.6-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/13/da/49ab137f788a0e03e872d4c6b3d5c9c6c6bed4e4ccea381f69c4d186341b/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "bytes": 3168023,
+      "sha256": "0debb5f43662ea84d2f0228a0c7407ff647f9c3d13f3b692efff0cde46eebce0",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "rapidfuzz-3.14.6.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "MIT"
+      },
+      "attribution": "Max Bachmann and Adam Cohen"
+    },
+    {
+      "name": "rich",
+      "version": "15.0.0",
+      "filename": "rich-15.0.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+      "bytes": 310654,
+      "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "rich-15.0.0.dist-info/METADATA",
+        "field": "License",
+        "declaration": "MIT"
+      },
+      "attribution": "Will McGugan and contributors"
+    },
+    {
+      "name": "semver",
+      "version": "3.1.0",
+      "filename": "semver-3.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/be/02/bce7a1d70e9d0f6ea8623c16386138c251b5855af6cd3a11433d3fba4e66/semver-3.1.0-py3-none-any.whl",
+      "bytes": 18783,
+      "sha256": "6e4998f8b4762acdfea85f9bfd5b4032e0bb50038dc04bf82011b42d5d1145c5",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "semver-3.1.0.dist-info/METADATA",
+        "field": "License",
+        "declaration": "Contains the BSD-3-Clause text."
+      },
+      "attribution": "Konstantine Rybnikov and contributors"
+    },
+    {
+      "name": "typing_extensions",
+      "version": "4.16.0",
+      "filename": "typing_extensions-4.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "bytes": 45571,
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8",
+      "license": "PSF-2.0",
+      "wheel_license_evidence": {
+        "metadata_path": "typing_extensions-4.16.0.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "PSF-2.0"
+      },
+      "attribution": "Python Software Foundation and contributors"
+    },
+    {
+      "name": "wheel",
+      "version": "0.48.0",
+      "filename": "wheel-0.48.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/2e/29/69cfbb602cd91690c55d38ba9fe53e6a7e76a6fa647bf38f19c138d25449/wheel-0.48.0-py3-none-any.whl",
+      "bytes": 33320,
+      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "wheel-0.48.0.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "MIT"
+      },
+      "attribution": "Daniel Holth and contributors"
+    },
+    {
+      "name": "wrapt",
+      "version": "2.5.2",
+      "filename": "wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/dd/26/a6caa9a84ef5db4a273787949cea7ab51f6001d2548768af4c8e3c49debd/wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "bytes": 250614,
+      "sha256": "092472b7b1494deef40dac5e9f6295013a9d51b112b5fbc4350f64dc2574e46a",
+      "license": "BSD-2-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "wrapt-2.5.2.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "BSD-2-Clause"
+      },
+      "attribution": "Graham Dumpleton and contributors"
+    },
+    {
+      "name": "yamlcore",
+      "version": "0.0.4",
+      "filename": "yamlcore-0.0.4-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/b1/47/632498fd9a3fe4f175e5de71162dd8cd9b2141180a98f0bef6af293aeaa6/yamlcore-0.0.4-py3-none-any.whl",
+      "bytes": 5969,
+      "sha256": "f82a7f7d16baf6531a8c3266b0b63ece251ee2abaf2b9eee040a2f64c8fc618d",
+      "license": "MIT",
+      "wheel_license_evidence": {
+        "metadata_path": "yamlcore-0.0.4.dist-info/METADATA",
+        "field": "License",
+        "declaration": "Contains the MIT text."
+      },
+      "attribution": "Tina Müller and contributors"
+    },
+    {
+      "name": "zstandard",
+      "version": "0.25.0",
+      "filename": "zstandard-0.25.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/53/60/7be26e610767316c028a2cbedb9a3beabdbe33e2182c373f71a1c0b88f36/zstandard-0.25.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "bytes": 5546993,
+      "sha256": "5a56ba0db2d244117ed744dfa8f6f5b366e14148e00de44723413b2f3938a902",
+      "license": "BSD-3-Clause",
+      "wheel_license_evidence": {
+        "metadata_path": "zstandard-0.25.0.dist-info/METADATA",
+        "field": "License-Expression",
+        "declaration": "BSD-3-Clause"
+      },
+      "attribution": "Gregory Szorc and contributors"
+    }
+  ]
+}

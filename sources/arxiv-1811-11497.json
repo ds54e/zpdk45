@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "arxiv-1811-11497",
+  "status": "ADMITTED",
+  "admitted": "2026-11-23",
+  "decision": "docs/decisions.md",
+  "url": "https://arxiv.org/pdf/1811.11497",
+  "retrieved_utc": "2026-11-23",
+  "bytes": 7543618,
+  "sha256": "e86413a488db9bf0b20960518fdeec8df733f2e8ba59ced5ba70ce449a5b61b1",
+  "license": "arXiv.org perpetual, non-exclusive license to distribute, version 1.0",
+  "license_url": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+  "bibliographic_verification": {
+    "method": "Licence link in the version 3 listing, checked by the project on 2026-11-23 (UTC). Version 3 is stamped on the captured PDF.",
+    "verified_by": "the project",
+    "checked_UTC_date": "2026-11-23",
+    "metadata_url": "https://arxiv.org/abs/1811.11497v3",
+    "license_content_version": "v3",
+    "scope": "Licence link in the version 3 listing"
+  },
+  "attribution": "Z. Li, C. Luo, T. Lu, J. Xu, W. Kong, and G. Guo, \"Cryogenic Characterization and Modeling of Standard CMOS down to Liquid Helium Temperature for Quantum Computing,\" arXiv:1811.11497v3, 2019.",
+  "provides": [
+    "Section 2 and Table 1 (PDF p. 3): bulk 0.18 µm dual-oxide device descriptions, reported thickness, nominal voltage and sample sizes for both polarities.",
+    "Figure 4(a,b,c,e,f) (PDF p. 4): room-temperature thin nMOS comparison curves and thick-oxide threshold and Ion/Ioff comparisons, plus same-process resistor coupon context. Panels identified by axes and device legends.",
+    "Use is limited to room-temperature measured facts and their device and test context. Model-parameter tables, model cards and fitted values are excluded."
+  ],
+  "redistributed": false
+}

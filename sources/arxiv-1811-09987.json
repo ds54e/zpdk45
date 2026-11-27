@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "arxiv-1811-09987",
+  "status": "ADMITTED",
+  "admitted": "2026-11-23",
+  "decision": "docs/decisions.md",
+  "url": "https://arxiv.org/pdf/1811.09987",
+  "retrieved_utc": "2026-11-23",
+  "bytes": 2035739,
+  "sha256": "a5e8e664a46dff8fb93ff91cf78e3a50ec104880852a0a155d58bd14f990e94e",
+  "license": "arXiv.org perpetual, non-exclusive license to distribute, version 1.0",
+  "license_url": "http://arxiv.org/licenses/nonexclusive-distrib/1.0/",
+  "bibliographic_verification": {
+    "method": "Licence link in the listing for the sole version, checked by the project on 2026-11-23 (UTC).",
+    "verified_by": "the project",
+    "checked_UTC_date": "2026-11-23",
+    "metadata_url": "https://arxiv.org/abs/1811.09987",
+    "license_content_version": "v1",
+    "scope": "Licence link in the version 1 listing"
+  },
+  "attribution": "C. Luo, Z. Li, T.-T. Lu, J. Xu, and G.-P. Guo, \"MOSFET Characterization and Modeling at Cryogenic Temperatures,\" arXiv:1811.09987v1, 2018.",
+  "provides": [
+    "Section II and Table I (PDF pp. 2–3): measurement device descriptions, thicknesses, sample dimensions and test conditions for 0.18 µm CMOS.",
+    "Room-temperature thick-oxide nMOS and pMOS drain-current shapes in Fig. 4(b,d) and Fig. 5, threshold markers from measured data in Fig. 6(a) with extraction method unstated, and measured-data transconductance and swing in Fig. 6 (PDF pp. 8–9). Limits on trace geometry and absolute scale apply as documented in the evidence note.",
+    "Use is limited to room-temperature measured facts and their device and test context. Model-parameter tables, model cards and fitted values are excluded."
+  ],
+  "redistributed": false
+}

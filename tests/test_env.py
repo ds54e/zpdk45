@@ -89,6 +89,7 @@ class WorkspaceTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.data = json.loads(lock.DEFAULT_LOCK.read_text())
+        self.wheel_data = json.loads(lock.LIBRELANE_LOCK.read_text())
 
     def invoke(self, command, **kwargs):
         environment = dict(kwargs.pop("env", os.environ))
@@ -96,13 +97,54 @@ class WorkspaceTest(unittest.TestCase):
         return subprocess.run([str(arg) for arg in command], text=True,
                               capture_output=True, timeout=30, env=environment, **kwargs)
 
-    def fake_prefix(self, versions=None, outputs=None, codes=None):
+
+class ToolPrefixTest(WorkspaceTest):
+    def setUp(self):
+        super().setUp()
+        self.project = self.root / "project"
+        self.env = self.project / "env"
+        shutil.copytree(ENV, self.env, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(ROOT / "Makefile", self.project / "Makefile")
+        record_path = self.project / lock.LIBRELANE_SOURCE
+        record_path.parent.mkdir()
+        digital = "sources/openroad-orfs-26Q2.json"
+        shutil.copyfile(ROOT / digital, self.project / digital)
+        record = json.loads((ROOT / lock.LIBRELANE_SOURCE).read_text())
+        self.cache = self.root / "cache"
+        self.cache.mkdir()
+        # Test the production file checks without requiring downloaded wheels.
+        pins = {item["filename"]: item for item in self.data["inputs"] + self.wheel_data["inputs"]
+                if "filename" in item}
+        for package in record["packages"]:
+            filename = package["filename"]
+            payload = ("project wheel fixture: " + filename).encode()
+            (self.cache / filename).write_bytes(payload)
+            package["sha256"] = hashlib.sha256(payload).hexdigest()
+            pins[filename]["sha256"] = package["sha256"]
+        write_json(record_path, record)
+        write_json(self.env / "tools.lock.json", self.data)
+        write_json(self.env / "librelane.lock.json", self.wheel_data)
+
+    def fake_prefix(self, versions=None, outputs=None, codes=None, *, tk_version=8.6,
+                    tcl_init_error=False, tcl_result="5"):
         prefix = self.root / "prefix"
+        shutil.copytree(self.cache, prefix / lock.LIBRELANE_WHEEL_DIR, dirs_exist_ok=True)
         binary = prefix / "bin"
         binary.mkdir(parents=True, exist_ok=True)
         versions = versions or dict(python="3.12.15", numpy="2.5.4", scipy="1.18.1", klayout="0.30.7")
-        executable(binary / "python", "import sys\nassert sys.argv[1:3] == ['-I', '-c']\n"
-                   + "print(" + repr(json.dumps(versions)) + ")\n")
+        executable(binary / "python", "import importlib.metadata, platform, sys, types\n"
+                   "assert sys.argv[1:3] == ['-I', '-c']\n"
+                   f"versions = {versions!r}\n"
+                   "platform.python_version = lambda: versions['python']\n"
+                   "importlib.metadata.version = versions.__getitem__\n"
+                   "def tcl():\n"
+                   f"    if {tcl_init_error!r}:\n"
+                   "        raise RuntimeError('Tcl initialization failed')\n"
+                   f"    return types.SimpleNamespace(eval=lambda expression: {tcl_result!r})\n"
+                   f"tk_version = {tk_version!r}\n"
+                   "sys.modules['tkinter'] = (None if tk_version is None\n"
+                   "                          else types.SimpleNamespace(TkVersion=tk_version, Tcl=tcl))\n"
+                   "exec(sys.argv[3])\n")
         reports = dict(klayout="KLayout 0.30.7\n", ngspice="** ngspice-44.2 : Circuit simulator\n",
                        xschem="XSCHEM V3.4.7\n", netgen="Netgen 1.5.328 compiled on date\n",
                        openroad="26Q1-2938-g0e2d771c5e\n", sta="3.1.0\n",
@@ -133,22 +175,85 @@ class WorkspaceTest(unittest.TestCase):
         return prefix
 
 
-class VersionTests(WorkspaceTest):
+class VersionTests(ToolPrefixTest):
     def test_all_versions_and_stderr(self):
-        result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix", self.fake_prefix()])
+        # Use a distinctive project value to check that the report comes from the prefix Python.
+        prefix = self.fake_prefix(tk_version=8.7)
+        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count(" OK"), 11)
+        self.assertEqual(result.stdout.count(" OK"), 12)
+        self.assertIn("Tk: 8.7 OK", result.stdout)
+
+    def test_missing_tkinter_is_rejected(self):
+        prefix = self.fake_prefix(tk_version=None)
+        result = self.invoke(["make", "tools-check", "TOOLS_PREFIX=" + str(prefix)], cwd=self.project)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
+        self.assertIn("ModuleNotFoundError", result.stdout)
+
+    def test_tcl_initialization_failure_is_rejected(self):
+        prefix = self.fake_prefix(tcl_init_error=True)
+        result = self.invoke(["make", "tools-check", "TOOLS_PREFIX=" + str(prefix)], cwd=self.project)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
+        self.assertIn("Tcl initialization failed", result.stdout)
+
+    def test_wrong_tcl_result_is_rejected(self):
+        prefix = self.fake_prefix(tcl_result="4")
+        result = self.invoke(["make", "tools-check", "TOOLS_PREFIX=" + str(prefix)], cwd=self.project)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
+        self.assertIn("unexpected Tcl evaluation result", result.stdout)
+
+    def test_missing_or_changed_librelane_wheel_is_rejected(self):
+        prefix = self.fake_prefix()
+        wheels = sorted((prefix / lock.LIBRELANE_WHEEL_DIR).iterdir())
+        self.assertEqual(len(wheels), 29)
+        command = [sys.executable, self.env / "check_tools.py", "--prefix", prefix]
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("LibreLane wheels: SHA-256 verified", result.stdout)
+        for path in wheels:
+            original = path.read_bytes()
+            try:
+                with self.subTest(wheel=path.name, problem="missing"):
+                    path.unlink()
+                    result = self.invoke(command)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("LibreLane wheels: FAIL: [Errno 2]", result.stdout)
+                    self.assertIn(path.name, result.stdout)
+                with self.subTest(wheel=path.name, problem="changed"):
+                    path.write_bytes(b"changed wheel")
+                    result = self.invoke(command)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn("LibreLane wheels: FAIL: SHA-256 mismatch: " + path.name,
+                                  result.stdout)
+            finally:
+                path.write_bytes(original)
+
+    def test_extra_librelane_wheel_directory_entry_is_rejected(self):
+        prefix = self.fake_prefix()
+        command = [sys.executable, self.env / "check_tools.py", "--prefix", prefix]
+        extra = prefix / lock.LIBRELANE_WHEEL_DIR / "unexpected.txt"
+        extra.write_text("unexpected wheel directory entry")
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("LibreLane wheels: FAIL: unexpected directory entries: " + extra.name,
+                      result.stdout)
+        extra.unlink()
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_installed_xschem_documentation_and_examples_are_rejected(self):
         prefix = self.fake_prefix()
         documentation = prefix / "share" / "doc" / "xschem"
         documentation.mkdir(parents=True)
         (documentation / "example.cir").write_text("project test circuit\n")
-        result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix", prefix])
+        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("xschem documentation/examples: FAIL", result.stdout)
         shutil.rmtree(documentation)
-        result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix", prefix])
+        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_wrong_lock_version_for_every_checked_tool(self):
@@ -161,14 +266,14 @@ class VersionTests(WorkspaceTest):
                 write_json(altered, changed)
                 result = self.invoke(["make", "tools-check", "PYTHON=" + sys.executable,
                                       "TOOLS_PREFIX=" + str(prefix),
-                                      "TOOLS_LOCK=" + str(altered)], cwd=ROOT)
+                                      "TOOLS_LOCK=" + str(altered)], cwd=self.project)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn(name + ":", result.stdout)
                 self.assertIn("FAIL", result.stdout)
 
     def test_version_prefix_is_not_a_match(self):
         prefix = self.fake_prefix(outputs={"ngspice": "ngspice-44.20"})
-        result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix", prefix])
+        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ngspice: 44.20", result.stdout)
 
@@ -179,12 +284,12 @@ class VersionTests(WorkspaceTest):
         fallback.mkdir()
         executable(fallback / "ngspice", "print('ngspice-44.2')\n")
         environment = dict(os.environ, PATH=str(fallback) + os.pathsep + os.environ["PATH"])
-        result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix", prefix], env=environment)
+        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix], env=environment)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ngspice: FAIL", result.stdout)
 
     def test_error_exit_cannot_pass_with_a_version_banner(self):
-        result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix",
+        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix",
                               self.fake_prefix(codes={"xschem": 1})])
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("xschem: FAIL", result.stdout)
@@ -192,7 +297,7 @@ class VersionTests(WorkspaceTest):
     def test_unparseable_or_conflicting_output_fails(self):
         for output in ("", "KLayout version unknown", "KLayout 0.30.7\nKLayout 0.30.8\n"):
             with self.subTest(output=output):
-                result = self.invoke([sys.executable, ENV / "check_tools.py", "--prefix",
+                result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix",
                                       self.fake_prefix(outputs={"klayout": output})])
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("klayout: FAIL", result.stdout)
@@ -217,12 +322,46 @@ class VersionTests(WorkspaceTest):
         self.assertFalse(scratch.exists())
 
 
+class WheelInstallTests(ToolPrefixTest):
+    def test_wheels_only_copies_the_bundle_and_refuses_missing_or_changed_input(self):
+        prefix = self.root / "existing-prefix"
+        prefix.mkdir()
+        marker = prefix / "keep"
+        marker.write_text("existing installation")
+        command = [self.env / "install-tools.sh", "--cache", self.cache,
+                   "--prefix", prefix, "--librelane-wheels-only"]
+        destination = prefix / lock.LIBRELANE_WHEEL_DIR
+        expected = {path.name: path.read_bytes() for path in self.cache.iterdir()}
+        self.assertEqual(len(expected), 29)
+
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in destination.iterdir()}, expected)
+        filename = sorted(expected)[-1]
+        wheel = self.cache / filename
+        wheel.unlink()
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("No such file", result.stderr)
+        self.assertIn(filename, result.stderr)
+        wheel.write_bytes(b"changed wheel")
+        result = self.invoke(command)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("SHA-256 mismatch: " + filename, result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in destination.iterdir()}, expected)
+        self.assertEqual(marker.read_text(), "existing installation")
+
+
 class CacheTests(WorkspaceTest):
     def setUp(self):
         super().setUp()
+        self.project = self.root / "project"
+        self.env = self.project / "env"
+        shutil.copytree(ENV, self.env, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(ROOT / "Makefile", self.project / "Makefile")
         self.cache = self.root / "cache"
         self.cache.mkdir()
-        for item in self.data["inputs"]:
+        for item in self.data["inputs"] + self.wheel_data["inputs"]:
             if item["kind"] == "file":
                 payload = ("test-only input: " + item["name"]).encode()
                 (self.cache / item["filename"]).write_bytes(payload)
@@ -232,38 +371,58 @@ class CacheTests(WorkspaceTest):
                 item["image"] = item["image"].split("@")[0] + "@sha256:" + item["sha256"]
         self.lock_path = self.root / "test.lock.json"
         write_json(self.lock_path, self.data)
-
-    def poison(self):
-        # Deliberately poison the LAST file, so validation cannot build early.
-        item = [i for i in self.data["inputs"] if i["kind"] == "file"][-1]
-        (self.cache / item["filename"]).write_bytes(b"corrupted cache input")
+        write_json(self.env / "librelane.lock.json", self.wheel_data)
+        self.fetch = [self.env / "fetch.sh", self.cache, "--lock", self.lock_path]
 
     def test_full_fetch_verifies_and_skips_without_network(self):
         fake_path = self.root / "network"
         fake_path.mkdir()
         for name in ("curl", "skopeo", "dnf"):
             executable(fake_path / name, "raise SystemExit('network command must not run')\n")
-        result = self.invoke([ENV / "fetch.sh", self.cache, "--lock", self.lock_path],
+        result = self.invoke(["make", "fetch", "TOOLS_CACHE=" + str(self.cache),
+                              "TOOLS_LOCK=" + str(self.lock_path)], cwd=self.project,
                              env=dict(os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"]))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(result.stdout.count("verified "), 20)
+        downloads = sum(item["kind"] != "distribution"
+                        for item in self.data["inputs"] + self.wheel_data["inputs"])
+        self.assertEqual(result.stdout.count("verified "), 2 * downloads)
 
     def test_fetch_and_install_refuse_corruption_before_network_or_build(self):
-        self.poison()
         prefix = self.root / "uncreated-prefix"
-        for command in ([ENV / "fetch.sh", self.cache, "--lock", self.lock_path],
-                        [ENV / "install-tools.sh", "--cache", self.cache, "--prefix", prefix,
-                         "--lock", self.lock_path]):
-            with self.subTest(command=command[0]):
-                result = self.invoke(command)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("SHA-256 mismatch", result.stderr)
-                self.assertFalse(prefix.exists())
+        install = [self.env / "install-tools.sh", "--cache", self.cache, "--prefix", prefix,
+                   "--lock", self.lock_path]
+        for data in (self.data, self.wheel_data):
+            # Corrupt the last file to check that validation happens before building.
+            filename = [i["filename"] for i in data["inputs"] if i["kind"] == "file"][-1]
+            target = self.cache / filename
+            payload = target.read_bytes()
+            target.write_bytes(b"corrupted cache input")
+            try:
+                for command in (self.fetch, install):
+                    with self.subTest(command=command[0], filename=filename):
+                        result = self.invoke(command)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn("SHA-256 mismatch: " + filename, result.stderr)
+                        self.assertFalse(prefix.exists())
+            finally:
+                target.write_bytes(payload)
+
+    def test_fetch_checks_librelane_cache_before_downloading_a_tool(self):
+        (self.cache / self.data["inputs"][0]["filename"]).unlink()
+        wheel = self.cache / self.wheel_data["inputs"][-1]["filename"]
+        wheel.write_bytes(b"corrupted wheel")
+        fake_path = self.root / "network"
+        fake_path.mkdir()
+        executable(fake_path / "curl", "raise SystemExit('network command must not run')\n")
+        result = self.invoke(self.fetch, env=dict(
+            os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"]))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("SHA-256 mismatch: " + wheel.name, result.stderr)
 
     def test_missing_input_cannot_be_installed(self):
         item = next(i for i in self.data["inputs"] if i["kind"] == "file")
         (self.cache / item["filename"]).unlink()
-        result = self.invoke([ENV / "install-tools.sh", "--cache", self.cache,
+        result = self.invoke([self.env / "install-tools.sh", "--cache", self.cache,
                               "--prefix", self.root / "prefix", "--lock", self.lock_path])
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "prefix").exists())
@@ -282,7 +441,7 @@ class CacheTests(WorkspaceTest):
         for item in self.data["inputs"]:
             if item["kind"] == "image":
                 (self.cache / item["filename"]).unlink()
-        result = self.invoke([ENV / "fetch.sh", self.cache, "--lock", self.lock_path, "--files-only"])
+        result = self.invoke([*self.fetch, "--files-only"])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_new_download_is_verified_before_it_is_cached(self):
@@ -292,7 +451,7 @@ class CacheTests(WorkspaceTest):
         fake_path.mkdir()
         executable(fake_path / "curl", "import pathlib, sys\n"
                    "pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(b'bad download')\n")
-        result = self.invoke([ENV / "fetch.sh", self.cache, "--lock", self.lock_path],
+        result = self.invoke(self.fetch,
                              env=dict(os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"]))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("SHA-256 mismatch", result.stderr)
@@ -300,45 +459,55 @@ class CacheTests(WorkspaceTest):
         self.assertEqual(list(self.cache.glob(".fetch.*")), [])
 
     def test_verified_download_is_cached_and_second_fetch_skips_it(self):
-        item = next(i for i in self.data["inputs"] if i["kind"] == "file")
-        target = self.cache / item["filename"]
-        payload = target.read_bytes()
-        target.unlink()
+        items = (self.data["inputs"][0], self.wheel_data["inputs"][0])
+        payloads = {}
+        for item in items:
+            target = self.cache / item["filename"]
+            payloads[item["url"]] = target.read_bytes()
+            target.unlink()
         fake_path = self.root / "network"
         fake_path.mkdir()
         marker = self.root / "downloaded"
         executable(fake_path / "curl", "import pathlib, sys\n"
                    + "pathlib.Path(" + repr(str(marker)) + ").open('a').write('once\\n')\n"
                    + "pathlib.Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes("
-                   + repr(payload) + ")\n")
+                   + repr(payloads) + "[sys.argv[-1]])\n")
         environment = dict(os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"])
         for _ in range(2):
-            result = self.invoke([ENV / "fetch.sh", self.cache, "--lock", self.lock_path], env=environment)
+            result = self.invoke(self.fetch, env=environment)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(target.read_bytes(), payload)
-        self.assertEqual(marker.read_text(), "once\n")
+        for item in items:
+            self.assertEqual((self.cache / item["filename"]).read_bytes(), payloads[item["url"]])
+        self.assertEqual(marker.read_text(), "once\nonce\n")
 
     def test_make_image_rejects_bad_inputs_before_podman(self):
-        self.poison()
         fake_path = self.root / "network"
         fake_path.mkdir()
         marker = self.root / "podman-invoked"
         executable(fake_path / "podman", "import pathlib\npathlib.Path(" + repr(str(marker)) + ").touch()\n")
-        result = self.invoke(["make", "image", "TOOLS_CACHE=" + str(self.cache),
-                              "TOOLS_LOCK=" + str(self.lock_path)], cwd=ROOT,
-                             env=dict(os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"]))
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("SHA-256 mismatch", result.stderr)
-        self.assertFalse(marker.exists())
+        environment = dict(os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"])
+        for item in (self.data["inputs"][0], self.wheel_data["inputs"][-1]):
+            with self.subTest(filename=item["filename"]):
+                target = self.cache / item["filename"]
+                payload = target.read_bytes()
+                target.write_bytes(b"corrupted input")
+                try:
+                    result = self.invoke(["make", "image", "TOOLS_CACHE=" + str(self.cache),
+                                          "TOOLS_LOCK=" + str(self.lock_path)], cwd=self.project,
+                                         env=environment)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("SHA-256 mismatch: " + target.name, result.stderr)
+                    self.assertFalse(marker.exists())
+                finally:
+                    target.write_bytes(payload)
 
     def test_image_context_and_prefix_are_passed_to_podman(self):
-        project = self.root / "project"
-        fixture_env = project / "env"
-        shutil.copytree(ENV, fixture_env, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copyfile(ROOT / "Makefile", project / "Makefile")
+        project = self.project
+        fixture_env = self.env
         (project / "sources").mkdir()
         shutil.copyfile(ROOT / "sources/openroad-orfs-26Q2.json",
                         project / "sources/openroad-orfs-26Q2.json")
+        shutil.copyfile(ROOT / lock.LIBRELANE_SOURCE, project / lock.LIBRELANE_SOURCE)
         base = next(i for i in self.data["inputs"] if i["name"] == "almalinux")
         recipe = fixture_env / "Containerfile"
         contents = recipe.read_text().splitlines()
@@ -354,15 +523,22 @@ class CacheTests(WorkspaceTest):
             else:
                 self.assertEqual(command[:4], ["podman", "build", "--pull=never", "--tag"])
                 self.assertIn("zpdk45-tools", command)
-                label = command[command.index("--label") + 1]
-                self.assertEqual(label, image_builder.LOCK_LABEL + "=" +
-                                 hashlib.sha256(self.lock_path.read_bytes()).hexdigest())
+                labels = {command[index + 1] for index, arg in enumerate(command) if arg == "--label"}
+                self.assertEqual(labels, {
+                    "org.zpdk45.tools-lock-sha256=" + hashlib.sha256(self.lock_path.read_bytes()).hexdigest(),
+                    "org.zpdk45.librelane-lock-sha256=" + hashlib.sha256(
+                        (self.env / "librelane.lock.json").read_bytes()).hexdigest(),
+                })
                 self.assertIn("TOOLS_PREFIX=/opt/zpdk45/custom/tools", command)
                 context = Path(command[-1])
                 contexts.append(context)
                 self.assertEqual(json.loads((context / "env/tools.lock.json").read_text()), self.data)
+                self.assertEqual((context / "env/librelane.lock.json").read_bytes(),
+                                 (self.env / "librelane.lock.json").read_bytes())
                 self.assertEqual((context / "Makefile").read_bytes(), (ROOT / "Makefile").read_bytes())
-                expected = {i["filename"] for i in self.data["inputs"]
+                self.assertEqual((context / lock.LIBRELANE_SOURCE).read_bytes(),
+                                 (ROOT / lock.LIBRELANE_SOURCE).read_bytes())
+                expected = {i["filename"] for i in self.data["inputs"] + self.wheel_data["inputs"]
                             if i["kind"] == "file" or i["name"] == "openroad"}
                 self.assertEqual({p.name for p in (context / "cache").iterdir()}, expected)
                 volume = command[command.index("--volume") + 1]
@@ -388,8 +564,7 @@ class CacheTests(WorkspaceTest):
 
     def test_image_rejects_an_earlier_instruction_or_a_different_base(self):
         base = next(i for i in self.data["inputs"] if i["name"] == "almalinux")
-        fixture_env = self.root / "env"
-        fixture_env.mkdir()
+        fixture_env = self.env
         with mock.patch.object(image_builder, "__file__", str(fixture_env / "image.py")), \
              mock.patch.object(sys, "argv", ["image.py", "--cache", str(self.cache),
                                             "--prefix", "custom/tools", "--lock", str(self.lock_path)]), \
@@ -428,7 +603,7 @@ class CacheTests(WorkspaceTest):
                    "assert sys.argv[-1].startswith('dir:')\n"
                    + "shutil.copytree(" + repr(str(directory))
                    + ", sys.argv[-1][4:], dirs_exist_ok=True)\n")
-        result = self.invoke([ENV / "fetch.sh", self.cache, "--lock", self.lock_path],
+        result = self.invoke(self.fetch,
                              env=dict(os.environ, PATH=str(fake_path) + os.pathsep + os.environ["PATH"]))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lock.verify_input(item, target)
@@ -451,8 +626,14 @@ class CacheTests(WorkspaceTest):
 
 
 class RecipeTests(WorkspaceTest):
+    def assert_source_hash(self, item, record):
+        if item["source"] == lock.LIBRELANE_SOURCE:
+            record = next(package for package in record["packages"]
+                          if "librelane-wheel-" + package["name"] == item["name"])
+        self.assertEqual(item["sha256"], record.get("source_sha256", record.get("sha256")))
+
     def test_lock_and_source_records_agree(self):
-        for item in lock.load_lock():
+        for item in lock.load_lock() + lock.load_lock(lock.LIBRELANE_LOCK):
             record = json.loads(ROOT.joinpath(item["source"]).read_text())
             self.assertTrue(record["license"])
             self.assertEqual(record["status"], "ADMITTED")
@@ -473,9 +654,66 @@ class RecipeTests(WorkspaceTest):
             elif item["name"] == "klayout-key":
                 record = record["application"]["signing_key"]
             if item["kind"] != "distribution":
-                self.assertEqual(item["sha256"], record.get("source_sha256", record.get("sha256")))
+                self.assert_source_hash(item, record)
             if "commit" in item:
                 self.assertEqual(item["commit"], record["commit"])
+
+    def test_wheel_hash_agreement_uses_package_hash(self):
+        record = json.loads((ROOT / lock.LIBRELANE_SOURCE).read_text())
+        item = next(item for item in lock.load_lock(lock.LIBRELANE_LOCK)
+                    if item["name"] == "librelane-wheel-librelane")
+        self.assert_source_hash(item, record)
+        package = next(package for package in record["packages"] if package["name"] == "librelane")
+        package["sha256"] = "0" * 64
+        self.assertEqual(record["sha256"], item["sha256"])
+        with self.assertRaises(AssertionError):
+            self.assert_source_hash(item, record)
+
+    def test_locked_librelane_wheel_set_matches_source_record(self):
+        inputs = lock.load_lock()
+        wheel_inputs = lock.load_lock(lock.LIBRELANE_LOCK)
+        self.assertEqual(len(wheel_inputs), 28)
+        self.assertFalse(any(item["name"].startswith("librelane-wheel-") for item in inputs))
+        klayout = next(item for item in inputs if item["name"] == "klayout-python")
+        wheels = lock.librelane_wheel_inputs(inputs, wheel_inputs)
+        self.assertEqual(len(wheels), 29)
+        self.assertCountEqual(wheels, [*wheel_inputs, klayout])
+        for field in ("name", "filename", "url", "sha256", "license", "source", "kind", "distribution"):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(wheel_inputs)
+                wheel = next(item for item in changed if item["name"] == "librelane-wheel-anyio")
+                wheel[field] = "wrong"
+                with self.assertRaisesRegex(ValueError, "LibreLane wheel lock and source record"):
+                    lock.librelane_wheel_inputs(inputs, changed)
+        for name in ("librelane-wheel-anyio", "klayout-python"):
+            with self.subTest(name=name, field="version"):
+                changed_tools = copy.deepcopy(inputs)
+                changed_wheels = copy.deepcopy(wheel_inputs)
+                wheel = next(item for item in changed_tools + changed_wheels if item["name"] == name)
+                wheel["version"] = "0.0.1"
+                with self.assertRaisesRegex(
+                    ValueError, "^LibreLane wheel lock and source record disagree: " + name + "$"
+                ):
+                    lock.librelane_wheel_inputs(changed_tools, changed_wheels)
+        tools_without_klayout = [item for item in inputs if item["name"] != "klayout-python"]
+        with self.assertRaisesRegex(ValueError, "different packages"):
+            lock.librelane_wheel_inputs(tools_without_klayout, wheel_inputs)
+        with self.assertRaisesRegex(ValueError, "different packages"):
+            lock.librelane_wheel_inputs(inputs, wheel_inputs[1:])
+        with self.assertRaisesRegex(ValueError, "different packages"):
+            lock.librelane_wheel_inputs(tools_without_klayout, [*wheel_inputs, klayout])
+
+    def test_librelane_lock_preserves_base_liberty_provenance(self):
+        # SHA-256 of the unmodified files in the comparison base (8f56727).
+        base = {
+            "env/tools.lock.json": "696cf2351646ad967265da6a6081f1fa85f86ec328dc145d75d8a0d620179db3",
+            "liberty/record.json": "76aa26aaaa0171ae1a1fe55766c27f6dc7671ac02bc4a5cb78cefd08afd999a8",
+        }
+        for path, expected in base.items():
+            with self.subTest(path=path):
+                payload = (ROOT / path).read_bytes()
+                self.assertEqual(hashlib.sha256(payload).hexdigest(), expected)
+                self.assertNotEqual(hashlib.sha256(payload + b"\n").hexdigest(), expected)
 
     def test_ngspice_extraction_excludes_circuits_and_retains_build_inputs(self):
         retained = {
@@ -582,8 +820,19 @@ class RecipeTests(WorkspaceTest):
                     argv.append("--clean-build")
 
                 def run(command, **kwargs):
-                    if fail and str(ENV / "check_tools.py") in [str(arg) for arg in command]:
-                        raise subprocess.CalledProcessError(1, "check_tools.py")
+                    if str(ENV / "check_tools.py") in [str(arg) for arg in command]:
+                        install_wheels.assert_called_once_with(
+                            self.root / "cache",
+                            lock.librelane_wheel_inputs(lock.load_lock(), lock.load_lock(lock.LIBRELANE_LOCK)),
+                            prefix,
+                        )
+                        if fail:
+                            raise subprocess.CalledProcessError(1, "check_tools.py")
+                    if "pip" in command:
+                        requirements = Path(command[-1]).read_text().splitlines()
+                        self.assertEqual({line.partition("==")[0] for line in requirements},
+                                         {"numpy", "scipy", "klayout"})
+                        install_wheels.assert_not_called()
                     return mock.Mock(stdout="3.12.15\n")
 
                 with mock.patch.object(install_tools, "BUILD_ROOT", build), \
@@ -591,6 +840,7 @@ class RecipeTests(WorkspaceTest):
                      mock.patch.object(install_tools, "check_rpm"), \
                      mock.patch.object(install_tools, "extract_source", return_value=self.root / "source"), \
                      mock.patch.object(install_tools, "install_klayout"), \
+                     mock.patch.object(install_tools, "install_librelane_wheels") as install_wheels, \
                      mock.patch.object(install_tools.digital_tools, "prepare"), \
                      mock.patch.object(install_tools.digital_tools, "install"), \
                      mock.patch.object(install_tools, "run", side_effect=run), \

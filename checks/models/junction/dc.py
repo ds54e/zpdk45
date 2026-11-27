@@ -6,6 +6,7 @@ The historical sensitivity and corner receipts retain their original identity.
 This sweep checks the effect of adding diffusion geometry at their operating
 points, without rewriting those historical measurements as new measurements.
 """
+from itertools import zip_longest
 import json
 import math
 from pathlib import Path
@@ -19,6 +20,9 @@ from checks.common import write_json
 
 ROOT = Path(__file__).resolve().parents[3]
 JUNCTION_CURRENTS = ('jss','jsd','jsws','jswd','jswgs','jswgd')
+SWEEP_START, SWEEP_STOP, SWEEP_STEP = 0, 1.1, .005
+SWEEP_SAMPLES = round((SWEEP_STOP - SWEEP_START) / SWEEP_STEP) + 1
+BIAS_TOLERANCE_V = 1e-10  # Absolute coordinate allowance used by the model-grid reader.
 
 
 def cases(root=ROOT):
@@ -42,6 +46,58 @@ def cases(root=ROOT):
                 result.append(dict(corner='calibration',polarity=p,width_nm=1000,length_nm=200,
                                    delvto=dv,mulu0=1,vd=vd))
     return result
+
+
+def read_table(path, vectors):
+    lines = path.read_text().splitlines()
+    header = lines[0].split() if lines else []
+    expected_header = ['v-sweep', *vectors]
+    for column, (expected, actual) in enumerate(zip_longest(expected_header, header), start=1):
+        if actual != expected:
+            raise ValueError(f'{path}: header column {column}, expected {expected!r}, got {actual!r}')
+    if len(lines) - 1 != SWEEP_SAMPLES:
+        raise ValueError(f'{path}: expected {SWEEP_SAMPLES} bias rows, got {len(lines) - 1}')
+
+    data = []
+    for index, line in enumerate(lines[1:]):
+        bias = SWEEP_START + index * SWEEP_STEP
+        fields = line.split()
+        if len(fields) != len(expected_header):
+            raise ValueError(f'{path}: bias {bias:g} V, expected {len(expected_header)} columns, got {len(fields)}')
+        try:
+            row = list(map(float, fields))
+        except ValueError as error:
+            raise ValueError(f'{path}: invalid numeric value at expected bias {bias:g} V') from error
+        axis = row[0]
+        if not math.isfinite(axis):
+            raise ValueError(f'{path}: nonfinite bias {axis:g} V, expected {bias:g} V')
+        if abs(axis - bias) > BIAS_TOLERANCE_V:
+            raise ValueError(f'{path}: expected bias {bias:g} V, got {axis!r} V')
+        data.append(row)
+    return data
+
+
+def verify_table_controls(path, vectors):
+    lines = path.read_text().splitlines()
+    swapped = lines.copy()
+    header = swapped[0].split()
+    header[1], header[2] = header[2], header[1]
+    swapped[0] = ' '.join(header)
+
+    repeated = lines.copy()
+    middle = len(lines) // 2
+    previous_bias = lines[middle - 1].split(maxsplit=1)[0]
+    currents = lines[middle].split(maxsplit=1)[1]
+    repeated[middle] = f'{previous_bias} {currents}'
+
+    for name, control in (('dc-swapped-labels.dat', swapped), ('dc-repeated-bias.dat', repeated)):
+        copy_path = path.with_name(name)
+        copy_path.write_text('\n'.join(control) + '\n')
+        try:
+            read_table(copy_path, vectors)
+        except ValueError:
+            continue
+        raise ValueError(f'{copy_path}: DC table control was accepted')
 
 
 def run(executable, work):
@@ -77,17 +133,19 @@ def run(executable, work):
                           f'delvto={case["delvto"]:.17g} mulu0={case["mulu0"]:.17g}']
                 vectors += [f'i({v}{suffix})' for v in ('vd','eg','vs','vb')]
         lines += ['.control','set wr_singlescale','set wr_vecnames','set numdgt=17',
-                  'dc Vgate 0 1.1 .005','wrdata dc.dat '+' '.join(vectors),'quit','.endc','.end','']
+                  f'dc Vgate {SWEEP_START} {SWEEP_STOP} {SWEEP_STEP}',
+                  'wrdata dc.dat '+' '.join(vectors),'quit','.endc','.end','']
         (directory/'probe.cir').write_text('\n'.join(lines))
-        (directory/'dc.dat').unlink(missing_ok=True)
+        path = directory/'dc.dat'
+        path.unlink(missing_ok=True)
         result = subprocess.run([str(executable),'-n','-b','probe.cir'],cwd=directory,capture_output=True,text=True)
         log = result.stdout+result.stderr
         (directory/'ngspice.log').write_text(log)
         if result.returncode or re.search(r'error|fatal|unknown|aborted',log,re.I):
             raise ValueError('DC comparison simulation failed')
-        data = [list(map(float,line.split())) for line in (directory/'dc.dat').read_text().splitlines()[1:]]
-        if len(data)!=221 or any(len(line)!=1+len(vectors) for line in data):
-            raise ValueError('DC comparison coverage')
+        data = read_table(path, vectors)
+        if start == 0:
+            verify_table_controls(path, vectors)
         for i,case in enumerate(batch):
             largest = 0.; largest_residual = 0.; changed = 0
             terminal_max = dict.fromkeys(('D','G','S','B'),0.)
@@ -110,7 +168,7 @@ def run(executable, work):
             rows.append(dict(**case,maximum_difference_a=largest,
                              maximum_without_junctions_a=largest_residual,changed_samples=changed,
                              maximum_difference_by_terminal_a=terminal_max))
-    write_json(work/'comparison.json',dict(cases=len(rows),scalar_comparisons=len(rows)*221*4,
+    write_json(work/'comparison.json',dict(cases=len(rows),scalar_comparisons=len(rows)*SWEEP_SAMPLES*4,
                maximum_difference_a=max(r['maximum_difference_a'] for r in rows),
                maximum_without_junctions_a=max(r['maximum_without_junctions_a'] for r in rows),rows=rows))
     return len(rows)

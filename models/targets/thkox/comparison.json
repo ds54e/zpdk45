@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "class": "PREPRINT",
+  "source_ids": [
+    "arxiv-1811-09987"
+  ],
+  "locator": "Luo et al., v1, PDF p. 8. Room-temperature measured thick-device traces only.",
+  "use": "held-out comparison",
+  "context": {
+    "source_ids": [
+      "arxiv-1811-11497"
+    ],
+    "locator": "Li et al., v3, section 2, Table 1, PDF p. 3",
+    "reference_supply_V": 5,
+    "reported_oxide_nm": 11.9
+  },
+  "registration": {
+    "locator": "Luo Fig. 6(a), room-temperature zero-body threshold markers",
+    "approximate_Vth_V": {
+      "nmos": 0.8,
+      "pmos": -0.97
+    },
+    "use": "Register the gate overdrive only. Marker geometry, drain bias and extraction method are unknown."
+  },
+  "project_conditions": {
+    "class": "PROJECT_VALUE",
+    "W_nm": 1250,
+    "L_nm": 1800,
+    "temperature_C": 27,
+    "VBS_V": 0,
+    "body_tie": "Local source-tied well at ground for nMOS and at settled 1.8 V for pMOS.",
+    "current_convention": "Signed into D. Use magnitudes for order and slope."
+  },
+  "rows": {
+    "N-TO-12": {
+      "panel": "4(b)",
+      "status": "observed",
+      "reference": {
+        "family": "dotted",
+        "W_um": 10,
+        "L_um": 10,
+        "VBS_V": 0,
+        "VGS_range_V": [
+          0,
+          5
+        ]
+      },
+      "observation": "At maximum gate drive the current rises and then flattens as drain voltage increases.",
+      "missing": "Gate settings of the intermediate dotted traces. The caption gives the endpoints but neither the step nor a trace key. The zero-gate trace has no legible nonzero normalization current.",
+      "absolute_mapping": "At full project gate the required reference gate is 0.80 V + (1.8 V - fitted Vth). Each bracketing trace needs its own current at +1.8 V drain for normalization before interpolating in gate.",
+      "fractional_mapping": "Full project gate maps to +5 V gate. The drain fraction maps to the same fraction of +5 V, with normalization at +5 V drain.",
+      "disposition": "Score the rail-fraction mapping alone. The unlabelled intermediate gate traces give no absolute-overdrive residual or sensitivity estimate.",
+      "project": {
+        "VGS_V": 1.8,
+        "VDS_V": [
+          0.45,
+          0.9,
+          1.35
+        ],
+        "anchor_VDS_V": 1.8
+      },
+      "mappings": {
+        "rail_fraction": "observed",
+        "absolute_overdrive": "indeterminate"
+      },
+      "digitization": "On PDF p. 8 the embedded 1268 by 594 pixel figure places VDS = 0 and +5 V at x about 760 and 1204, and ID = 0 and +2.40 mA at y about 237 and 59 (top-left origin). Read the centres of the uppermost room-temperature dots and interpolate horizontally between neighbouring dot centres. The intervals allow about one vertical pixel on either side of each rounded centre. The +1.8 V drain reading belongs to the +5 V gate trace only.",
+      "traces": [
+        {
+          "VGS_V": 5,
+          "VBS_V": 0,
+          "readings": [
+            {
+              "VDS_V": 1.25,
+              "ID_mA": 0.4,
+              "interval_mA": [
+                0.385,
+                0.415
+              ]
+            },
+            {
+              "VDS_V": 1.8,
+              "ID_mA": 0.53,
+              "interval_mA": [
+                0.515,
+                0.545
+              ]
+            },
+            {
+              "VDS_V": 2.5,
+              "ID_mA": 0.63,
+              "interval_mA": [
+                0.615,
+                0.645
+              ]
+            },
+            {
+              "VDS_V": 3.75,
+              "ID_mA": 0.67,
+              "interval_mA": [
+                0.655,
+                0.685
+              ]
+            },
+            {
+              "VDS_V": 5,
+              "ID_mA": 0.67,
+              "interval_mA": [
+                0.655,
+                0.685
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "P-TO-12": {
+      "panel": "5(b)",
+      "status": "observed",
+      "reference": {
+        "family": "dotted, maximum magnitude",
+        "VBS_V": 0,
+        "VGS_V": -5,
+        "VDS_V": [
+          -1.25,
+          -2.5,
+          -5.0
+        ]
+      },
+      "project": {
+        "VGS_V": -1.8,
+        "VDS_V": [
+          -0.45,
+          -0.9,
+          -1.8
+        ]
+      },
+      "orders": [
+        "strictly increasing abs(ID)",
+        "second mean slope smaller than first"
+      ],
+      "method": "At one quarter, one half and the full rail, read the same maximum-drive trace. Compare successive changes in abs(ID) divided by the corresponding changes in abs(VDS). Normalizing by the full-drain magnitude preserves both orders.",
+      "absolute_mapping": "Unassignable at intermediate reference gates. The figure omits the gate key and device W/L."
+    },
+    "N-TO-13": {
+      "panel": "4(d)",
+      "status": "observed",
+      "reference": {
+        "family": "dashed log-transfer",
+        "W_um": 10,
+        "L_um": 10,
+        "VDS_V": 0.1,
+        "VBS_range_V": [
+          -4,
+          0
+        ]
+      },
+      "project": {
+        "VGS_V": [
+          0.2,
+          1.0,
+          1.8
+        ],
+        "VDS_V": 0.1
+      },
+      "orders": [
+        "strictly increasing abs(ID)"
+      ],
+      "method": "Read the turn-on direction of the low-drain family as gate magnitude increases. The current scale conflicts with the output panel. Apply the three-point order to the project trace."
+    },
+    "P-TO-13": {
+      "panel": "5(a)",
+      "status": "observed",
+      "reference": {
+        "family": "dotted transfer",
+        "VDS_V": -0.1,
+        "VBS_range_V": [
+          0,
+          4
+        ]
+      },
+      "project": {
+        "VGS_V": [
+          -0.2,
+          -1.0,
+          -1.8
+        ],
+        "VDS_V": -0.1
+      },
+      "orders": [
+        "strictly increasing abs(ID)"
+      ],
+      "method": "Read the turn-on direction of the low-drain family as gate magnitude increases. Individual body settings and W/L are unassigned. Apply the three-point order to the project trace."
+    }
+  },
+  "mapping_rules": {
+    "voltages": "Use magnitudes g = abs(VGS), d = abs(VDS), t = abs(fitted low-drain Vth), r = abs(registration marker). Restore polarity when reporting voltages and ID.",
+    "absolute_overdrive": {
+      "gate": "r + (g - t)",
+      "drain": "d",
+      "full_drain_V": 1.8
+    },
+    "rail_fraction": {
+      "gate": "r + (g - t) * (5 - r) / (1.8 - t)",
+      "drain": "d * 5 / 1.8",
+      "full_drain_V": 5
+    },
+    "interpolation": "Interpolate ID linearly in drain within an identified zero-body trace. Normalize each trace at its own mapped full drain before linear interpolation between identified gate settings. Use the fitted threshold for registration. Refuse extrapolation, an absent bracket or an unreadable anchor.",
+    "allowances": {
+      "class": "PROJECT_VALUE",
+      "unit": "1",
+      "reading": 0.05,
+      "process_transfer": 0.15,
+      "max_abs_residual": 0.2,
+      "max_reference_difference": 0.15
+    },
+    "scoring": "Use centre readings for residuals. Bound the normalized reading using the low numerator and high anchor, then the high numerator and low anchor. The reading allowance is already included in the residual limit."
+  }
+}

@@ -7,11 +7,12 @@ import math
 from pathlib import Path
 import random
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from checks.models.junction import check, layout
+from checks.models.junction import check, dc, layout
 from models.fit import junction_geometry as geometry
 from models.fit import shipped
 from models.fit.run import parse_library
@@ -99,6 +100,51 @@ class JunctionGeometryTests(unittest.TestCase):
             original = check.expected(layout.measure(p+'fet_core',1000,1),card)
             changed = check.expected(layout.measure(p+'fet_core',1000,1,lengthen=True),card)
             self.assertFalse(check.agrees(original,changed))
+
+    def test_dc_comparison_requires_terminal_labels_and_signed_bias_grid(self):
+        header = ['v-sweep'] + [f'i({terminal}0{variant})'
+                                for variant in ('old', 'new', 'oldzero', 'newzero')
+                                for terminal in ('vd', 'eg', 'vs', 'vb')]
+        currents = '0 0 0 0 1e-12 2e-12 3e-12 4e-12 0 0 0 0 0 0 0 0'
+        rows = [f'{index * .005:.3f} {currents}' for index in range(221)]
+        rows[18] = f'0.09000000005 {currents}'
+        clean = [' '.join(header), *rows]
+        swapped = header.copy()
+        swapped[1], swapped[2] = swapped[2], swapped[1]
+
+        def compare(work, table):
+            def replay(args, *, cwd, **kwargs):
+                (cwd/'dc.dat').write_text('\n'.join(table) + '\n')
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            with patch.object(dc.subprocess, 'run', side_effect=replay):
+                return dc.run('ngspice', work)
+
+        (ROOT/'build').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT/'build') as directory, \
+                patch.object(dc, 'cases', return_value=dc.cases()[:1]):
+            work = Path(directory)
+            self.assertEqual(compare(work/'clean', clean), 1)
+            report = json.loads((work/'clean/comparison.json').read_text())
+            self.assertEqual(report['scalar_comparisons'], 884)
+            self.assertEqual(report['rows'][0]['maximum_difference_by_terminal_a'],
+                             dict(D=1e-12, G=2e-12, S=3e-12, B=4e-12))
+
+            for name, bias, error in (
+                    ('duplicate', '0.095', r'dc\.dat:.*expected bias 0\.1 V, got 0\.095 V'),
+                    ('negative', '-0.100', r'dc\.dat:.*expected bias 0\.1 V, got -0\.1 V'),
+                    ('nan', 'nan', r'dc\.dat:.*nonfinite bias.*expected 0\.1 V'),
+                    ('inf', 'inf', r'dc\.dat:.*nonfinite bias.*expected 0\.1 V')):
+                bad = clean.copy()
+                bad[21] = f'{bias} {currents}'
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, error):
+                        compare(work/name, bad)
+                    self.assertFalse((work/name/'comparison.json').exists())
+
+            with self.assertRaisesRegex(ValueError, r'dc\.dat:.*column 2.*i\(vd0old\).*i\(eg0old\)'):
+                compare(work/'swapped', [' '.join(swapped), *rows])
+            self.assertFalse((work/'swapped/comparison.json').exists())
 
     def test_explicit_controls_preserve_guards_forwarding_and_model_values(self):
         for name in ('zpdk45_mc.lib', 'zpdk45_corner.lib'):

@@ -4,6 +4,7 @@ libXpm
 python3-libs
 python3.12
 python3.12-libs
+python3.12-tkinter
 qt5-qtbase
 qt5-qtbase-gui
 qt5-qtmultimedia

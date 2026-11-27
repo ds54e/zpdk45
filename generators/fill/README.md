@@ -57,15 +57,45 @@ windows for each surviving candidate; union area uses an exact x sweep. Large co
 slow. This is a small-layout reference engine, with no large-layout runtime
 claim or streaming/spatial-index implementation.
 
-For CLI density only, JSON contains `layer`, `rects`, `die`. To also insert
-fill, supply both `tile_nm` and `gap_nm`:
+## Rectangle command
+
+From the repository root, run this example with Python 3.12 or later. It
+creates an empty `metal1` layout in a new directory under `build/` and saves
+the density report there.
 
 ```sh
-python generators/fill/report.py build/layout.json
+(
+    set -e
+    mkdir -p build
+    work=$(mktemp -d build/rectangle-density.XXXXXX)
+    cat > "$work/layout.json" <<'JSON'
+{"layer": "metal1", "rects": [], "die": [0, 0, 1000, 1000]}
+JSON
+    python generators/fill/report.py "$work/layout.json" > "$work/density.json"
+    python - "$work/density.json" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as report:
+    windows = json.load(report)["after"]
+below = sum(window["below_minimum"] for window in windows)
+above = sum(window["above_maximum"] for window in windows)
+print(f"{below} below the minimum, {above} above the maximum")
+PYTHON
+    printf 'Report saved to %s\n' "$work/density.json"
+)
 ```
 
-Output includes before/after windows, rule IDs and severity per release,
-resolved parameter ranges, and new fill rectangles.
+Exit status `0` means the reporter calculated density successfully, even if
+some windows fall outside the limits. The second Python command counts the
+`below_minimum` and `above_maximum` flags that are `true` in the report's
+`after` windows. If both counts are zero, every window is within the limits.
+
+The empty layout has one window with too little metal and none with too much.
+This run adds no metal, so `fill_rects_nm` is empty. The report also
+includes the `before` windows, rule IDs and severity by kit version, and the
+allowed fill settings. To add fill, include both `tile_nm` and `gap_nm` in
+the layout.
 
 ## GDS command
 

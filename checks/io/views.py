@@ -9,7 +9,7 @@ from checks.common import command
 from generators.digital.flow.scripts import quote
 from generators.digital.stdcells.junction import decimal
 from generators.io.cells import SPECS
-from generators.io.frame import Frame, RAIL_METAL, SUPPLIES
+from generators.io.frame import CORE_SUPPLIES, Frame, RAIL_METAL, SUPPLIES
 from generators.io.logic import LOGIC_PORTS
 from generators.io.views import LIBRARY, USES, cell_site, direction, write_gds
 from generators.klayout.manifest import executable
@@ -208,8 +208,8 @@ def check_views(out, library, tech):
     for name, (sites, _, pad) in SPECS.items():
         size, pins = gds_pins(library/'gds'/f'{name}.gds', name, frame)
         assert size == (sites*frame.pitch, frame.pitch), f'{name}: GDS size mismatch'
-        signal = ('ANA',) if pad == 'ANA' else LOGIC_PORTS.get(name, ())
-        pin_names = [*SUPPLIES, *signal]
+        extra = (pad,) if pad == 'ANA' or pad in CORE_SUPPLIES else LOGIC_PORTS.get(name, ())
+        pin_names = [*SUPPLIES, *extra]
         assert pins.keys() == set(pin_names), f'{name}: GDS pin names mismatch'
         bounds = masters[name].bbox()
         assert (bounds.left, bounds.bottom) == (0, 0), f'{name}: KLayout LEF origin mismatch'

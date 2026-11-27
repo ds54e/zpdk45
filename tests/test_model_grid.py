@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from checks.models.grid import check, decks, readers, facts
+from checks.models.grid import capacitance, check, decks, readers, facts
 
 
 def point(**kwargs):
@@ -179,9 +179,43 @@ class GridReaderTests(unittest.TestCase):
         del tables['op']
         self.assertEqual(readers.assess(point(), tables)['checks']['convergence']['verdict'], 'FAIL')
         tables = analytic()
+        tables['op'][0][0] = tables['op'][0][1]
+        self.assertEqual(readers.assess(point(), tables)['checks']['convergence']['verdict'], 'PASS')
         tables['vg_005'][20][1] = 1
         self.assertEqual(readers.assess(point(), tables)['checks']['convergence']['verdict'], 'FAIL')
         self.assertEqual(readers.assess(point(polarity='p'), analytic())['checks']['convergence']['verdict'], 'FAIL')
+
+    def test_signed_dc_sweep_scale(self):
+        root = check.ROOT/'build/grid-tests'
+        root.mkdir(parents=True, exist_ok=True)
+        criteria = ('monotonic', 'gds', 'gm_over_id', 'gm_continuity', 'symmetry')
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            for polarity, label, indices in (('p', 'vg_005', range(501)), ('n', 'vd_050', (100,))):
+                with self.subTest(polarity=polarity, analysis=label):
+                    p = point(polarity=polarity)
+                    tables = analytic(p)
+                    for name, rows in tables.items():
+                        path = Path(tmp)/(name+'.dat')
+                        write_table(path, rows)
+                        tables[name] = readers.read_table(path, op=name == 'op')
+                    checks = readers.assess(p, tables)['checks']
+                    for criterion in ('convergence', *criteria):
+                        self.assertEqual(checks[criterion]['verdict'], 'PASS')
+
+                    rows = tables[label]
+                    for i in indices:
+                        rows[i][0] *= -1
+                    path = Path(tmp)/(label+'.dat')
+                    write_table(path, rows)
+                    tables[label] = readers.read_table(path)
+                    result = readers.assess(p, tables)
+                    checks = result['checks']
+                    self.assertEqual(checks['convergence']['verdict'], 'FAIL')
+                    self.assertEqual(checks['convergence']['diagnostics'],
+                                     ['Error: table sweep scale does not match registered analysis '+label])
+                    for criterion in criteria:
+                        self.assertEqual(checks[criterion]['verdict'], 'NOT_TESTED')
+                    self.assertEqual(result['extractions'], {})
 
     def test_source_current_defines_criteria_and_gate_flags(self):
         tables = analytic()
@@ -475,6 +509,20 @@ class ExchangeRevisionTests(unittest.TestCase):
         self.assertEqual(result['checks']['symmetry']['verdict'], 'NOT_TESTED')
         self.assertEqual(result['exchange_retry']['convergence']['verdict'], 'FAIL')
 
+    def test_retry_rejects_wrong_sweep_scale(self):
+        tightened = analytic()
+        default = copy.deepcopy(tightened)
+        default['vd_025'][1][3] *= 1.1
+        tightened['vd_025'][100][0] *= -1
+        result, calls = self.run_fixture(default, tightened)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result['checks']['convergence']['verdict'], 'PASS')
+        self.assertEqual(result['checks']['symmetry']['verdict'], 'NOT_TESTED')
+        convergence = result['exchange_retry']['convergence']
+        self.assertEqual(convergence['verdict'], 'FAIL')
+        self.assertEqual(convergence['diagnostics'],
+                         ['Error: table sweep scale does not match registered analysis vd_025'])
+
 
 class CapacitanceReportTests(unittest.TestCase):
     def test_geometry_biases_orientations_and_excitation(self):
@@ -538,8 +586,11 @@ class RecordedFactsTests(unittest.TestCase):
         differences = readers.accuracy_difference([row(2.23456789e-12)], [row(1e-12)])
         accuracy = check.accuracy_summary([dict(point=point(), exchange_retry=dict(
             accuracy={'vd_025': differences}))])
-        samples = [dict(point=point(), gate_magnitude_v=0, drain_normalized_v=0, capacitances=dict(
-            normal=dict(cgd_f=1.23456789e-15), swapped=dict(cgd_f=2.34567891e-15)))]
+        sample = dict(point=point(), gate_magnitude_v=0, drain_normalized_v=0,
+                      frequency_hz=capacitance.FREQUENCY, capacitances=dict(
+                          normal=dict(cgd_f=1.23456789e-15), swapped=dict(cgd_f=2.34567891e-15)))
+        second = dict(sample, point=point(polarity='p'))
+        samples = [sample, second]
         report = facts.report(accuracy, 1, samples, planned_points=7)
         self.assertEqual(report['default_accuracy']['planned_points'], 7)
         self.assertEqual(report['default_accuracy']['tightened_points'], 1)
@@ -550,8 +601,16 @@ class RecordedFactsTests(unittest.TestCase):
         self.assertEqual(maximum['absolute_error'], 1.23457e-12)
         self.assertEqual(maximum['default_current'], 2.23457e-12)
         self.assertEqual(maximum['tightened_current'], 1e-12)
+        self.assertEqual(report['capacitance']['frequency_hz'], capacitance.FREQUENCY)
         self.assertEqual(report['capacitance']['observations'][0]['capacitances']['normal']['cgd_f'],
                          1.23457e-15)
+        for frequency in (17, None, math.nextafter(capacitance.FREQUENCY, math.inf)):
+            with self.subTest(frequency=frequency):
+                bad = dict(second, frequency_hz=frequency)
+                if frequency is None:
+                    del bad['frequency_hz']
+                with self.assertRaisesRegex(ValueError, r'frequency_hz.*sample 2'):
+                    facts.report(accuracy, 1, [sample, bad], planned_points=7)
 
     def test_rounding_boundary_and_nonfinite_values(self):
         self.assertEqual(facts.rounded([1.234564e-13, 1.2345651e-13]),
@@ -605,6 +664,20 @@ class RecordedFactsTests(unittest.TestCase):
         bad = copy.deepcopy(record)
         bad['capacitance']['observations'][0]['capacitances']['normal']['cgd_f'] *= 2
         self.assertTrue(facts.differences(bad, record))
+
+    def test_capacitance_summaries_require_declared_frequency(self):
+        record = json.loads(facts.PATH.read_text())
+        for frequency in (17, None, str(capacitance.FREQUENCY),
+                          math.nextafter(capacitance.FREQUENCY, math.inf)):
+            bad = copy.deepcopy(record)
+            if frequency is None:
+                del bad['capacitance']['frequency_hz']
+            else:
+                bad['capacitance']['frequency_hz'] = frequency
+            for summarize in (facts.capacitance_ranges, facts.near_zero_facts):
+                with self.subTest(summary=summarize.__name__, frequency=frequency):
+                    with self.assertRaisesRegex(ValueError, 'frequency_hz'):
+                        summarize(bad)
 
     def test_limits_read_recorded_numbers_and_explain_orientation(self):
         from models.fit.limits import grid_lines

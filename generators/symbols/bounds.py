@@ -51,6 +51,11 @@ def response_bound(meta, root=ROOT):
         if name == 'res_poly':
             nominal = 1/(data.resistance(**p)*RES_CORNERS[meta['section']])
             source = 'passive contract formula: 1 V / R27(section, L, W)'
+        elif name == 'ind_spiral':
+            from generators.pcells.inductor import ind_spiral
+            from models.passive.inductor import resistance
+            nominal = 1 / resistance(data, ind_spiral(root=root, **p))
+            source = '1 V across the nominal port-to-port DC resistance'
         elif name == 'cap_mom':
             nominal = data.capacitance(**p)
             source = 'passive contract formula: MOM sidewall capacitance'

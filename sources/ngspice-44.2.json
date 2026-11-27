@@ -18,5 +18,82 @@
   "sha256": "e7dadfb7bd5474fd22409c1e5a67acdec19f77e597df68e17c5549bc1390d7fd",
   "provides": [
     "ngspice 44.2 external batch circuit-simulation command for project model fits and checks."
-  ]
+  ],
+  "noise_equation_reference": {
+    "provides": [
+      "Active flicker, charge-based thermal and drain shot equations, physical constants, mode defaults, temperature dependence and operating-point outputs for the shipped TT cards."
+    ],
+    "verification": "The models/noise check verifies the archive SHA-256 and hashes the complete named members when ngspice-44.2.tar.gz is present in TOOLS_CACHE (default build/cache). Its result reports whether it verified the source record. Line numbers are one-based and inclusive.",
+    "license": "ECL-2.0 for the BSIM4 files (lines 20–27 of each header). The other members use the parent distribution’s modified BSD licence.",
+    "attribution": "ngspice team and BSIM4 contributors. Copyright 2020 University of California (BSIM4). Copyright 1990 Regents of the University of California (noise evaluator and headers). See NOTICE.",
+    "members": [
+      {
+        "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4.c",
+        "lines": "73–93, 116–126",
+        "sha256": "7a93fa0ad354f048cbc002d579bfafff78d57b25d06be1b5580918356cb2eb01",
+        "license": "ECL-2.0"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4ask.c",
+        "lines": "218–237, 246–273, 406–445",
+        "sha256": "254bcd805fcb532637a44c7cd4ff4cecb1bf7ffbcb784431f9c5ff11bf03cb74",
+        "license": "ECL-2.0"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4set.c",
+        "lines": "85–90, 116–130, 153–163, 207–212, 374–386, 414–431, 450–451, 634–635, 2013–2018",
+        "sha256": "1513b71f0e0b5f725ea5656fd20db0be1581e09a5aa6b0fbefe346980db68f1f",
+        "license": "ECL-2.0"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4temp.c",
+        "lines": "39, 169–179, 208, 463–503, 1189–1216, 1273–1279",
+        "sha256": "77f7e9b6957276fb4229bfb9af3c2c7d44dd679eeb4f14d92e2ec1ca407a79ae",
+        "license": "ECL-2.0"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4ld.c",
+        "lines": "1010–1024, 1041–1062, 1353–1375, 1434–1450, 1579–1593, 2963–2987",
+        "sha256": "2019220c7141bc698d0c472d7ac4605dbeb861552513387018f7c98aa7129582",
+        "license": "ECL-2.0"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/devices/bsim4/b4noi.c",
+        "lines": "119–143, 153–158, 169–186, 230–239, 432–453, 526–540, 567–603",
+        "sha256": "b4e3bc5a4c18ad21913c9da949fee6969599b73b664607867ad17dddf7ac7cf1",
+        "license": "ECL-2.0"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/analysis/nevalsrc.c",
+        "lines": "98–117",
+        "sha256": "ce85b15a7f30479f51d4f9bf38c7c581a0949dee3613bbd59a806c59930398cc",
+        "license": "BSD-3-Clause"
+      },
+      {
+        "path": "ngspice-44.2/src/include/ngspice/const.h",
+        "lines": "25–37",
+        "sha256": "000d6dda4b539e748c8aeabcea866c866dd7f5145aa745dcb575eb2a83947551",
+        "license": "BSD-3-Clause"
+      },
+      {
+        "path": "ngspice-44.2/src/include/ngspice/noisedef.h",
+        "lines": "105",
+        "sha256": "2ea54a98da110b1fa642ac294fbecde61db5efe27af61450e69c9d3bd1e2d817",
+        "license": "BSD-3-Clause"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/analysis/noisean.c",
+        "lines": "153–173, 286–319, 425–430",
+        "sha256": "1dfa6e844983fa8c8fc6ab4849f4a3ffbf3870beacc96f9ba6901ca3d0a3db72",
+        "license": "BSD-3-Clause"
+      },
+      {
+        "path": "ngspice-44.2/src/spicelib/analysis/cktnoise.c",
+        "lines": "101–115",
+        "sha256": "c7d235345c5a8a0bc6253e8e0ad4e875be6c2ee88065d20738d8cab33ba9157c",
+        "license": "BSD-3-Clause"
+      }
+    ],
+    "verified": "2026-11-23"
+  }
 }

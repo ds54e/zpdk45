@@ -9,10 +9,11 @@ if __name__ == '__main__':
     require_python()
 
 import argparse
+from dataclasses import replace
 import json
 import shutil
 import xml.etree.ElementTree as ET
-from generators.klayout import generate, lvs
+from generators.klayout import generate, lvs, release
 from generators.symbols import schematic
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,18 +43,135 @@ def library_selectors(root=ROOT):
     return {name: sorted(sections) for name, sections in schematic.symbols.discover(root).items()}
 
 
+def install_inputs(out, projection=None):
+    """Install the relocatable layout readers and their technology and device data."""
+    projection = projection or release.Projection()
+    marker = dict(version='.'.join(map(str, projection.version)))
+    if projection.oxide:
+        marker['thkox_body_modes'] = projection.body_modes
+        # A previous build may have installed an option since removed from the source.
+        if not (projection.ownership.root/release.LAYOUT_OPTION).is_file():
+            (out/release.LAYOUT_OPTION).unlink(missing_ok=True)
+    non_mos_devices = []
+    omitted_contracts = bool(projection.omitted)
+    for name in ('tech', 'devices', 'devices/hvt', 'devices/thkox', 'generators/pcells'):
+        if not projection.includes(name):
+            continue
+        target = out/name
+        target.mkdir(parents=True, exist_ok=True)
+        source_dir = ROOT/name
+        if name == 'tech':
+            source_dir = projection.directory
+        elif name.startswith('devices') and (projection.directory.parent/'devices').is_dir():
+            source_dir = projection.directory.parent/name
+        for source in source_dir.iterdir():
+            if source.suffix not in ('.json', '.py'):
+                continue
+            if not name.startswith('devices') and not projection.includes(name+'/'+source.name):
+                continue
+            dest = target/source.name
+            if name == 'tech':
+                if source.name not in projection.data:
+                    continue
+                projected = projection.data[source.name]
+                if json.loads(source.read_bytes()) != projected:
+                    dest.write_text(json.dumps(projected, indent=2, ensure_ascii=False)+'\n')
+                    continue
+            if source.name == 'hvt_rules.py':
+                _, source = release.mos_reader(projection.oxide)
+            if name.startswith('devices'):
+                path = name+'/'+source.name
+                contract = release.read(source)
+                if not projection.includes(path, contract):
+                    omitted_contracts = True
+                    dest.unlink(missing_ok=True)
+                    continue
+                device = release.device_name(path, contract)
+                if device is not None and not contract.get('spice_model'):
+                    non_mos_devices.append(device)
+            if source.suffix == '.py':
+                content = (release.installed_text(name+'/'+source.name, omitted=projection.omitted).encode()
+                           if source.name == 'zpdk45_pcells.py' else source.read_bytes())
+                if dest.is_file() and dest.read_bytes() == content:
+                    continue
+                dest.with_suffix('.pyc').unlink(missing_ok=True)
+                for cache in (dest.parent/'__pycache__').glob(dest.stem + '.*.pyc'):
+                    if release.module_path(str(cache)) == str(dest):
+                        cache.unlink()
+                dest.write_bytes(content)
+            else:
+                shutil.copyfile(source, dest)
+    if not projection.oxide:
+        marker['extended_reader_from'] = projection.ownership.files['tech/thkox.json']
+    if omitted_contracts:
+        # Once a later declaration is removed, its own release tag is no
+        # longer available to a relocated reader checking for missing inputs.
+        marker['non_mos_devices'] = sorted(non_mos_devices)
+    (out/'tech/kit.json').write_text(json.dumps(marker)+'\n')
+    # The spiral PCell builds the standard-library Segment objects of the inductance model.
+    for name in ('generators/inductor/geometry.py', 'generators/pex/__init__.py',
+                 'generators/pex/rules.py', 'env/python_requirement.py'):
+        if not projection.includes(name):
+            continue
+        target = out/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT/name, target)
+
+
+def install_hvt_example(pdk):
+    """Install the matched inverter views and benches that use the kit's TT libraries."""
+    from examples.analog.hvt_inverter import bench, layout
+    from examples.analog.sim.netlist import render
+    from generators.digital.stdcells.gds import write_gds
+    from generators.klayout import netlist_ref
+
+    analog = pdk/'examples/analog'
+    out = analog/'hvt_inverter'
+    for folder in ('layout', 'netlist', 'schematic', 'sim'):
+        (out/folder).mkdir(parents=True, exist_ok=True)
+    for name in ('analog_port.sym', 'xschemrc'):
+        shutil.copyfile(analog/'schematic'/name, out/'schematic'/name)
+
+    symbols = schematic.symbols
+    symbol_dir = pdk/'libs.tech/xschem/zpdk45'
+    geometries = layout.build_pair()
+    pins = [pin[2] for pin in geometries['svt'].pins]
+    circuits = {}
+    for geometry in geometries.values():
+        cell = geometry.name.upper()
+        name = geometry.name+'.cdl'
+        source = ROOT/'examples/analog/hvt_inverter'/name
+        reference, _ = netlist_ref.parse(source.read_text(), cell)
+        design = dict(schema_version=1, units='nm', name=geometry.name, pins=pins,
+                      nets=[net[0] for net in reference['expected_nets']], devices=reference['devices'])
+        circuits[cell] = render(design)
+        shutil.copyfile(source, out/'netlist'/name)
+
+        # The flat writer takes GDS text pins together with the other labels.
+        gds = replace(geometry, name=cell, labels=geometry.labels+geometry.pins, pins=())
+        write_gds(gds, out/'layout'/(geometry.name+'.gds'))
+
+        instances = [dict(contract=d['device'], symbol=d['device']+'_x.sym',
+                          name='X'+d['name'], values=d['parameters'], nets=d['terminals'])
+                     for d in reference['devices']]
+        text = schematic.schematic(dict(selector=symbols.MIXED_SYMBOL, instances=instances), symbol_dir)
+        for index, pin in enumerate(pins):
+            text += f'C {{analog_port.sym}} 800 {index*100} 0 0 {{name=p{index} lab={pin}}}\n'
+        (out/'schematic'/(cell+'.sch')).write_text(text)
+
+    libraries = [f'.lib ../../../../libs.tech/ngspice/{name} tt' for name in symbols.MIXED_LIBRARIES]
+    for analysis in bench.ANALYSES:
+        text, _ = bench.deck(circuits, libraries, pins, analysis)
+        (out/'sim'/(analysis+'.cir')).write_text(text)
+
+
 def build(out, *, liberty_root=ROOT):
     out = Path(out)
     from generators.digital.library import install as liberty_install
     liberty_install(out, root=liberty_root)
     generate.generate(out)
     lvs.generate(out)
-    for name in ('tech', 'devices', 'generators/pcells'):
-        target = out/name
-        target.mkdir(parents=True, exist_ok=True)
-        for source in (ROOT/name).iterdir():
-            if source.suffix in ('.json', '.py'):
-                shutil.copyfile(source, target/source.name)
+    install_inputs(out)
     macro = ET.Element('klayout-macro')
     code = '''from pathlib import Path
 import sys
@@ -80,8 +198,14 @@ register(pya, root)
     io_cells(out)
     from generators.digital.platform.generate import install as platform_install
     platform_install(out)
+    from generators.digital.librelane.generate import install as librelane_install
+    librelane_install(out)
     from examples.analog.generate import install as analog_install
     analog_install(out)
+    install_hvt_example(out)
+    if release.includes('examples/inductor'):
+        from examples.inductor.tank.generate import install as tank_install
+        tank_install(out)
     from examples.first_exercise import install as first_exercise_install
     first_exercise_install(out)
     from generators.pex.generate import install as pex_install
@@ -89,6 +213,17 @@ register(pya, root)
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(ROOT/name, out/name)
     shutil.copytree(ROOT/'LICENSES', out/'LICENSES', dirs_exist_ok=True)
+    from generators.sram.install import install_views
+    install_views(out)
+    # Clear release-owned outputs of an earlier build into the same directory.
+    later = release.later_components(release.kit_version())
+    if later:
+        for path in sorted(out.rglob('*'), reverse=True):
+            relative = path.relative_to(out).as_posix()
+            if path.is_file() and release.later_file(relative, later):
+                path.unlink()
+            elif path.is_dir() and release.later_file(relative + '/', later) and not any(path.iterdir()):
+                path.rmdir()
     return out
 
 
@@ -97,6 +232,10 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, default=ROOT/'build/pdk')
     from generators.digital.library import LibraryError
     try:
-        print(build(parser.parse_args().out))
+        out = build(parser.parse_args().out)
+        if out.resolve() == ROOT/'build/pdk':
+            from checks.status_inputs import record_install
+            record_install(ROOT, out, release.read(out/'tech/kit.json')['version'])
+        print(out)
     except LibraryError as exc:
         raise SystemExit(str(exc)) from None

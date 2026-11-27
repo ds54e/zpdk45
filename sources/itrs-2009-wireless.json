@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "itrs-2009-wireless",
+  "status": "ADMITTED",
+  "admitted": "2026-11-23",
+  "decision": "docs/decisions.md",
+  "url": "https://www.semiconductors.org/wp-content/uploads/2018/09/Wireless.pdf",
+  "retrieved_utc": "2026-11-23",
+  "bytes": 679320,
+  "sha256": "59869d02e97dfcdce434df909f61d119ed4c80db4ce4e2cd195412d2f3734d40",
+  "license": "Copyrighted roadmap document (Semiconductor Industry Association); cited facts only, no text or tables reproduced",
+  "attribution": "International Technology Roadmap for Semiconductors, 2009 Edition: Radio Frequency and Analog/Mixed-signal Technologies for Wireless Communications. Semiconductor Industry Association, 2009.",
+  "provides": [
+    "RF and AMS CMOS scope and technology requirements narrative (printed pp. 3 and 11, PDF pp. 7 and 15): higher-voltage IO and optional precision analog or high-voltage CMOS device context. The separately linked RFAMS1 table is outside the capture."
+  ],
+  "redistributed": false
+}

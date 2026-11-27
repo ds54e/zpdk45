@@ -211,17 +211,64 @@ class FlowTests(unittest.TestCase):
                 'LIMIT_CAPACITANCE_BEGIN\nLIMIT_CAPACITANCE_END\nTIMING_COMPLETE\n')
 
     def test_timing_missing_negative_and_duplicate_controls(self):
-        text=self.timing()
-        self.assertTrue(validate.timing_met(validate.timing(text)))
-        self.assertFalse(validate.timing_met(validate.timing(text.replace('slack max 1.2','slack max -0.1'))))
-        self.assertFalse(validate.timing_met(validate.timing(
-            text.replace('LIMIT_SLEW_END', 'pin 0.16 0.175 -0.015 (VIOLATED)\nLIMIT_SLEW_END'))))
-        for bad in (text.replace('TIMING_COMPLETE',''),text+text,text.replace('1.2','nan'),text+'[WARNING STA] incomplete\n'):
-            with self.assertRaises(ValueError):validate.timing(bad)
+        text = self.timing()
+        clean = validate.timing(text + 'OpenROAD finished.\n')
+        self.assertTrue(validate.timing_met(clean))
+        self.assertIsNone(clean['max_slew_ps'])
+        self.assertIsNone(clean['max_capacitance_ff'])
+        self.assertFalse(validate.timing_met(validate.timing(text.replace('slack max 1.2', 'slack max -0.1'))))
+        diagnostic = 'Incomplete or diagnostic timing report'
+        for bad, error in ((text + text, 'Duplicate timing report marker LIMIT_SLEW_BEGIN'),
+                           (text.replace('1.2', 'nan'), 'Missing finite timing summary'),
+                           (text + '[WARNING STA] incomplete\n', diagnostic),
+                           (text + '[ERROR STA] incomplete\n', diagnostic),
+                           (text + 'Error: incomplete\n', diagnostic)):
+            with self.subTest(report=bad), self.assertRaisesRegex(ValueError, error):
+                validate.timing(bad)
+
+    def test_timing_requires_one_whole_line_per_marker(self):
+        text = self.timing()
+        for marker in ('LIMIT_SLEW_BEGIN', 'LIMIT_SLEW_END', 'LIMIT_CAPACITANCE_BEGIN',
+                       'LIMIT_CAPACITANCE_END', 'TIMING_COMPLETE'):
+            for replacement, reason in (('', 'Missing'), (f'{marker}\n{marker}\n', 'Duplicate'),
+                                        (f'printed {marker}\n', 'Missing')):
+                error = f'{reason} timing report marker {marker}$'
+                with self.subTest(marker=marker, replacement=replacement), self.assertRaisesRegex(ValueError, error):
+                    validate.timing(text.replace(marker + '\n', replacement))
+
+    def test_timing_rejects_each_reversed_limit_section_with_a_violated_pin(self):
+        text = self.timing()
+        for name, row in (('slew', 'pin 0.16 0.175 -0.015 (VIOLATED)'),
+                          ('capacitance', 'pin 0.014 0.015 -0.001 (VIOLATED)')):
+            with self.subTest(section=name):
+                begin, end = f'LIMIT_{name.upper()}_BEGIN', f'LIMIT_{name.upper()}_END'
+                empty = f'{begin}\n{end}\n'
+                result = validate.timing(text.replace(empty, f'{begin}\n{row}\n{end}\n'))
+                self.assertEqual(result[f'{name}_violations'], 1)
+                self.assertFalse(validate.timing_met(result))
+                error = f'Out-of-order timing report marker {end}, expected {begin}$'
+                with self.assertRaisesRegex(ValueError, error):
+                    validate.timing(text.replace(empty, f'{end}\n{row}\n{begin}\n'))
+
+    def test_timing_rejects_interleaved_swapped_and_unfinished_limit_sections(self):
+        slew_begin, slew_end = 'LIMIT_SLEW_BEGIN', 'LIMIT_SLEW_END'
+        cap_begin, cap_end = 'LIMIT_CAPACITANCE_BEGIN', 'LIMIT_CAPACITANCE_END'
+        complete = 'TIMING_COMPLETE'
+        summary = self.timing().split(slew_begin, 1)[0]
+        cases = (
+            ('interleaved sections', (slew_begin, cap_begin, slew_end, cap_end, complete), cap_begin, slew_end),
+            ('swapped sections', (cap_begin, cap_end, slew_begin, slew_end, complete), cap_begin, slew_begin),
+            ('early completion', (slew_begin, slew_end, cap_begin, complete, cap_end), complete, cap_end),
+        )
+        for case, markers, found, expected in cases:
+            error = f'Out-of-order timing report marker {found}, expected {expected}$'
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, error):
+                validate.timing(summary + '\n'.join(markers) + '\n')
 
     def test_corner_receipt_keeps_peaks_from_passing_and_violating_checks(self):
         text = self.timing().replace(
-            'LIMIT_SLEW_END', 'x/Y 0.16 0.175 -0.015 (VIOLATED)\n'
+            'LIMIT_SLEW_END', 'Report label: LIMIT_SLEW_END\n'
+                              'x/Y 0.16 0.175 -0.015 (VIOLATED)\n'
                               'y/Y 0.20 0.182 0.018 (MET)\nLIMIT_SLEW_END').replace(
             'LIMIT_CAPACITANCE_END', 'x/Y 0.016 0.015 0.001 (MET)\nLIMIT_CAPACITANCE_END')
         result = validate.timing(text)
@@ -243,20 +290,100 @@ class FlowTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'slew.*capacitance'):
             require_timing(electrical, 'tt')
 
+    def power_def(self, extra_row=''):
+        rows = ('ROW ROW_0 site 20 30 N DO 8 BY 1 STEP 10 0 ;\n'
+                'ROW ROW_2 site 20 70 N DO 8 BY 1 STEP 10 0 ;\n')
+        rails = ('SPECIALNETS 2 ;\n'
+                 '    - VDD + ROUTED m1 5 + SHAPE FOLLOWPIN ( 20 50 ) ( 100 50 )\n'
+                 '          NEW m1 5 + SHAPE FOLLOWPIN ( 20 90 ) ( 100 90 ) ;\n'
+                 '    - VSS + ROUTED m1 5 + SHAPE FOLLOWPIN ( 20 30 ) ( 100 30 )\n'
+                 '          NEW m1 5 + SHAPE FOLLOWPIN ( 20 70 ) ( 100 70 ) ;\n'
+                 'END SPECIALNETS\n')
+        return rows + extra_row + rails
+
     def test_power_receipt_requires_both_rails_on_each_row(self):
-        definition = ('ROW ROW_0 site 20 30 N DO 8 BY 1 STEP 10 0 ;\n'
-                      'ROW ROW_2 site 20 70 N DO 8 BY 1 STEP 10 0 ;\n'
-                      'SPECIALNETS 2 ;\n'
-                      '    - VDD + ROUTED m1 5 + SHAPE FOLLOWPIN ( 20 50 ) ( 100 50 )\n'
-                      '          NEW m1 5 + SHAPE FOLLOWPIN ( 20 90 ) ( 100 90 ) ;\n'
-                      '    - VSS + ROUTED m1 5 + SHAPE FOLLOWPIN ( 20 30 ) ( 100 30 )\n'
-                      '          NEW m1 5 + SHAPE FOLLOWPIN ( 20 70 ) ( 100 70 ) ;\n'
-                      'END SPECIALNETS\n')
+        definition = self.power_def()
         self.assertEqual(powered_rows(definition, 20, 'm1'), 2)
+        first_row = definition.splitlines(keepends=True)[0]
+        mirrored_row = 'ROW ROW_1 site 20 110 FS DO 8 BY 1 STEP 10 0 ;\n'
+        for row, error in ((mirrored_row, 'Unsupported placement row ROW_1'),
+                           (first_row, 'Duplicate placement row ROW_0')):
+            with self.subTest(row=row), self.assertRaisesRegex(AssertionError, f'^{error}$'):
+                powered_rows(self.power_def(row), 20, 'm1')
         for x, y in ((100, 90), (100, 70)):
             with self.subTest(row=y), self.assertRaisesRegex(AssertionError, 'Incomplete .* followpins'):
                 shortened = definition.replace(f'( {x} {y} )', f'( {x-1} {y} )')
                 powered_rows(shortened, 20, 'm1')
+
+    def test_power_receipt_checks_row_after_diearea_on_same_line(self):
+        definition = ('DIEAREA ( 0 0 ) ( 200 200 ) ; ROW ROW_1 site 20 110 FS DO 8 BY 1 STEP 10 0 ;\n'
+                      + self.power_def())
+        with self.assertRaisesRegex(AssertionError, '^Unsupported placement row ROW_1$'):
+            powered_rows(definition, 20, 'm1')
+
+    def test_power_receipt_checks_lowercase_row_keyword(self):
+        definition = self.power_def('row ROW_1 site 20 110 FS DO 8 BY 1 STEP 10 0 ;\n')
+        with self.assertRaisesRegex(AssertionError, '^Unsupported placement row ROW_1$'):
+            powered_rows(definition, 20, 'm1')
+
+    def test_power_receipt_names_row_after_newline(self):
+        definition = self.power_def('ROW\nSPLIT site 20 110 FS DO 8 BY 1 STEP 10 0 ;\n')
+        with self.assertRaisesRegex(AssertionError, '^Unsupported placement row SPLIT$'):
+            powered_rows(definition, 20, 'm1')
+
+    def test_power_receipt_ignores_row_property_definition(self):
+        properties = 'PROPERTYDEFINITIONS\nROW row_weight INTEGER ;\nEND PROPERTYDEFINITIONS '
+        self.assertEqual(powered_rows(properties + self.power_def(), 20, 'm1'), 2)
+
+    def test_power_receipt_ignores_row_in_extension(self):
+        extension = 'BEGINEXT "metadata"\nROW ROW_1 site 20 110 FS DO 8 BY 1 STEP 10 0 ;\nENDEXT\n'
+        self.assertEqual(powered_rows(self.power_def() + extension, 20, 'm1'), 2)
+
+    def test_power_receipt_checks_row_after_hash_in_identifier(self):
+        tracks = 'TRACKS X 0 DO 1 STEP 10 LAYER m1#track ;\n'
+        mirrored = 'ROW MIRRORED site 20 110 FS DO 8 BY 1 STEP 10 0 ;\n'
+        definition = self.power_def(tracks + mirrored)
+        with self.assertRaisesRegex(AssertionError, '^Unsupported placement row MIRRORED$'):
+            powered_rows(definition, 20, 'm1')
+
+    def test_power_receipt_ignores_comment_after_quote_in_identifier(self):
+        # The ghost has distinct geometry but the same rail extents as ROW_2.
+        header = ('DESIGN measured"tag ;\n'
+                  '# " ; ROW GHOST site 20 70 N DO 4 BY 1 STEP 20 0 ;\n')
+        self.assertEqual(powered_rows(header + self.power_def(), 20, 'm1'), 2)
+
+    def test_power_receipt_keeps_semicolon_in_row_name(self):
+        definition = self.power_def().replace('ROW_2', 'ROW_2;tag')
+        self.assertEqual(powered_rows(definition, 20, 'm1'), 2)
+
+    def test_power_receipt_reads_through_defaultcap(self):
+        for header in ('DEFAULTCAP 1\nMINPINS 1 WIRECAP 0.1 ;\n', 'DEFAULTCAP 0\n'):
+            with self.subTest(header=header):
+                definition = header + 'END DEFAULTCAP\n' + self.power_def()
+                self.assertEqual(powered_rows(definition, 20, 'm1'), 2)
+        unknown = 'UNKNOWN 1 ;\n- entry ;\nEND UNKNOWN\n'
+        with self.assertRaisesRegex(AssertionError, '^Expected END DESIGN in DEF$'):
+            powered_rows(unknown + self.power_def(), 20, 'm1')
+
+    def test_power_receipt_accepts_integral_defaultcap_spellings(self):
+        for count, entries in (('-0', ''), ('0.0', ''), ('.0', ''),
+                               ('0.1e+1', 'MINPINS 1 WIRECAP 0.1 ;\n'),
+                               ('0x.8p1', 'MINPINS 1 WIRECAP 0.1 ;\n')):
+            with self.subTest(count=count):
+                definition = f'DEFAULTCAP {count}\n{entries}END DEFAULTCAP\n' + self.power_def()
+                self.assertEqual(powered_rows(definition, 20, 'm1'), 2)
+
+    def test_power_receipt_refuses_negative_or_fractional_defaultcap_counts(self):
+        for count in ('-1', '0.5', '1.00000000000000001', '-1e-400', '0x.8'):
+            with self.subTest(count=count):
+                definition = f'DEFAULTCAP {count}\nEND DEFAULTCAP\n' + self.power_def()
+                with self.assertRaisesRegex(AssertionError, '^Invalid DEFAULTCAP count in DEF$'):
+                    powered_rows(definition, 20, 'm1')
+
+    def test_power_receipt_refuses_duplicate_row_geometry(self):
+        definition = self.power_def('ROW ROW_9 site 20 70 N DO 8 BY 1 STEP 10 0 ;\n')
+        with self.assertRaisesRegex(AssertionError, '^Duplicate placement row geometry for ROW_9$'):
+            powered_rows(definition, 20, 'm1')
 
     def circuit(self):
         synth={'modules':{'top':{'ports':{
@@ -341,6 +468,57 @@ class FlowTests(unittest.TestCase):
                 self.assertEqual(bad.split('.subckt counter4')[0],text.split('.subckt counter4')[0])
             del pins['0']['CLK']
             with self.assertRaises(ValueError):write_cdl('counter4',cells,pins,ports,out,out/'bad.cdl')
+
+
+class RoutedCDLTests(unittest.TestCase):
+    def setUp(self):
+        from generators.digital.stdcells.generate import build, cdl
+
+        self.library = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.library/'cdl').mkdir()
+        (self.library/'cdl/zpdk45_std.cdl').write_text(cdl(build('INV_X1')))
+
+    def test_refuses_case_insensitive_net_collisions_before_writing(self):
+        cells = {'inv': 'INV_X1'}
+        for input_net, output_net, public_nets in (
+                ('d', 'n64', ('n64',)), ('q', 'Q', ('q', 'Q'))):
+            pins = {'inv': dict(A=input_net, Y=output_net, VDD='VDD', VSS='VSS')}
+            ports = [(net, 'metal2', (0, 0, 10, 10)) for net in (*public_nets, 'VDD', 'VSS')]
+            for existing in (False, True):
+                with self.subTest(input_net=input_net, output_net=output_net, existing=existing):
+                    target = self.library/f'{output_net}-{existing}.cdl'
+                    original = b'previous CDL\r\n'
+                    if existing:
+                        target.write_bytes(original)
+                    with self.assertRaisesRegex(ValueError, '^CDL net-name collision$'):
+                        write_cdl('routed', cells, pins, ports, self.library, target)
+                    if existing:
+                        self.assertEqual(target.read_bytes(), original)
+                    else:
+                        self.assertFalse(target.exists())
+
+    def test_preserves_public_names_and_distinct_encoded_private_names(self):
+        pins = {
+            'inv0': dict(Y='D', A='in', VDD='VDD', VSS='VSS'),
+            'inv1': dict(Y='d', A='D', VDD='VDD', VSS='VSS'),
+            'inv2': dict(Y='out', A='d', VDD='VDD', VSS='VSS'),
+        }
+        cells = dict.fromkeys(pins, 'INV_X1')
+        ports = [(net, 'metal2', (0, 0, 10, 10)) for net in ('in', 'out', 'VDD', 'VSS')]
+        ports.append(('out', 'metal2', (20, 0, 30, 10)))
+        target = self.library/'routed.cdl'
+        write_cdl('routed', cells, pins, ports, self.library, target)
+
+        from generators.klayout.netlist_ref import subcircuits
+
+        definitions, _ = subcircuits(target.read_text())
+        _, public, instances = definitions['routed']
+        self.assertEqual(public, ['VDD', 'VSS', 'in', 'out'])
+        self.assertEqual([instance[1:-1] for instance in instances], [
+            ['in', 'N44', 'VDD', 'VSS'],
+            ['N44', 'N64', 'VDD', 'VSS'],
+            ['N64', 'out', 'VDD', 'VSS'],
+        ])
 
 
 # Reviewed project choices, independent of the generator's values.
@@ -483,6 +661,50 @@ class DerivedFlowTests(unittest.TestCase):
             runner = run('counter4',[ROOT/'examples/digital/counter4/counter4.v'],
                          ROOT/'examples/digital/counter4/counter4.sdc',out,self.pdk,1)
             self.assertLessEqual(set(kit_modules()),set(runner.inputs))
+
+    def test_cli_passes_verilog_sources_to_synthesis_in_order(self):
+        from tools import zpdk45_flow as cli
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(Runner, 'stage', return_value=''):
+            work = Path(directory)
+            leaf, helper, top = (work/name for name in ('z leaf.v', 'a helper.v', 'top.v'))
+            for source, module in ((leaf, 'leaf'), (helper, 'helper'), (top, 'top')):
+                source.write_text(f'module {module}; endmodule\n')
+            sdc = work/'top.sdc'
+            sdc.touch()
+            cases = (
+                ('single', ['--verilog', str(top)], (top,)),
+                ('grouped', ['--verilog', str(leaf), str(helper), str(top)], (leaf, helper, top)),
+                ('repeated', ['--verilog', str(leaf), str(helper), '--verilog', str(top)],
+                 (leaf, helper, top)),
+            )
+            for name, verilog_args, expected in cases:
+                with self.subTest(form=name):
+                    out = work/name
+                    self.assertEqual(cli.main(['--top', 'top', *verilog_args, '--sdc', str(sdc),
+                                               '--out', str(out), '--pdk', str(self.pdk)]), 0)
+                    lines = (out/'synthesis.ys').read_text().splitlines()
+                    read_verilog = [line for line in lines if line.startswith('read_verilog ')]
+                    paths = ' '.join(f'"{source.resolve()}"' for source in expected)
+                    self.assertEqual(read_verilog, [f'read_verilog {paths}'])
+
+    def test_cli_rejects_missing_verilog_in_earlier_group_before_staging(self):
+        from tools import zpdk45_flow as cli
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(Runner, 'stage', return_value='') as stage:
+            work = Path(directory)
+            top = work/'top.v'
+            top.write_text('module top; endmodule\n')
+            sdc = work/'top.sdc'
+            sdc.touch()
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                code = cli.main(['--top', 'top', '--verilog', str(work/'missing.v'),
+                                 '--verilog', str(top), '--sdc', str(sdc),
+                                 '--out', str(work/'out'), '--pdk', str(self.pdk)])
+            self.assertEqual(code, 2)
+            self.assertEqual(stderr.getvalue(), 'Missing flow input\n')
+            stage.assert_not_called()
 
     def test_antenna_repair_and_routed_check_order(self):
         stages = self.generated()

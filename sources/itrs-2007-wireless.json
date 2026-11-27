@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "itrs-2007-wireless",
+  "status": "ADMITTED",
+  "admitted": "2026-11-23",
+  "decision": "docs/decisions.md",
+  "url": "https://www.semiconductors.org/wp-content/uploads/2018/08/2007Wireless.pdf",
+  "retrieved_utc": "2026-11-23",
+  "bytes": 976321,
+  "sha256": "bf155d65629cc219317f945ba8652fbf8940cbacd486df2ae3b7abf63ce69e14",
+  "license": "Copyrighted roadmap document (Semiconductor Industry Association); cited facts only, no text or tables reproduced",
+  "attribution": "International Technology Roadmap for Semiconductors, 2007 Edition: Radio Frequency and Analog/Mixed-signal Technologies for Wireless Communications. Semiconductor Industry Association, 2007.",
+  "provides": [
+    "Table RFAMS1a, Precision Analog/RF Driver, 2009 and 2010 columns, with notes 1, 4, 5, 7, 8, 10 and 11 (printed pp. 9–11, PDF pp. 13–15): nominal supply, reported Tox and gate length, comparison gain, noise, nMOS matching and peak frequencies. Roadmap requirements.",
+    "Note 10 mentions “input-output interfaces” among applications of higher-voltage devices integrated with logic. The RF and AMS CMOS change summary (printed p. 8, PDF p. 12) describes the carry-over of the precision analog requirements."
+  ],
+  "redistributed": false
+}

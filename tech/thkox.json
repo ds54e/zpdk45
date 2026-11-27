@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "release": "1.2",
+  "extends": "PRJ.VT.1",
+  "marker": "thkox",
+  "note": "One drawn axis-aligned rectangle selects one whole MOS gate on its own active island in a dedicated well. The entire island must have the source/drain implant polarity for that well. Classify the connected gate before measuring marker dimensions. A marker on a gate with another class, or one with no gate, cannot select IO.",
+  "rules": [
+    {
+      "id": "PRJ.THKOX.1",
+      "layers": ["thkox"],
+      "kind": "width",
+      "value": 200,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "The shortest supported gate fits with a visible margin at both ends."
+      }
+    },
+    {
+      "id": "PRJ.THKOX.2",
+      "layers": ["thkox"],
+      "relative_to": ["thkox", "vtg", "vth"],
+      "kind": "space",
+      "value": 20,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "The edge gap keeps neighboring device markers distinguishable."
+      }
+    },
+    {
+      "id": "PRJ.THKOX.3",
+      "layers": ["thkox"],
+      "relative_to": ["gate"],
+      "kind": "enclosure",
+      "value": 10,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "A visible grid margin surrounds every edge of the selected gate."
+      }
+    },
+    {
+      "id": "PRJ.THKOX.4",
+      "layers": ["thkox"],
+      "relative_to": ["active", "ptap", "ntap"],
+      "kind": "foreign_active_contact",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "The marker may cross its own diffusion, but contact with another island or a well tap compromises isolation."
+      }
+    },
+    {
+      "id": "PRJ.THKOX.5",
+      "layers": ["thkox"],
+      "relative_to": ["pwell", "nwell"],
+      "kind": "own_well_containment",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "The entire marker belongs inside the well containing its gate."
+      }
+    },
+    {
+      "id": "PRJ.THKOX.6",
+      "layers": ["thkox"],
+      "kind": "axis_aligned_rectangle",
+      "message": "Each drawn thkox marker must be an axis-aligned rectangle.",
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Axis-aligned rectangles give each isolated IO gate a marker with four unambiguous enclosure edges."
+      }
+    },
+    {
+      "id": "PRJ.THKOX.7",
+      "layers": ["thkox"],
+      "kind": "supported_drawing",
+      "message": "This drawing form cannot be used around IO devices",
+      "drawing_forms": {
+        "layers": ["thkox", "vtg", "vth", "nimplant", "pimplant", "pwell", "nwell", "active", "poly"],
+        "database_unit": "kit",
+        "magnification": 1,
+        "rotation_step_degrees": 90,
+        "mirror_allowed": true,
+        "absolute_flags_allowed": false,
+        "array_origins_and_pitches": "database_grid",
+        "path_outline": "exact_database_grid_polygon",
+        "plain_path": {
+          "extensions": "nonnegative",
+          "repeated_points_allowed": false,
+          "turns_back_allowed": false,
+          "minimum_segment_length": "path_width"
+        },
+        "absolute_path_width_allowed": false,
+        "region": "Check the marker bounding box plus its spacing margin. Include touching chains of active or same-type well bounding boxes starting at the marker. Include both original and imported positions when a placement loses information.",
+        "user_text": "Save thick-oxide layouts as one complete, well-formed GDS library with the kit’s {database_unit_nm} nm database unit. Close every shape and cell, define every cell you use, and use only zeros for any padding after the library ends. If you draw a thick-oxide polygon, box or path anywhere in the layout, the stricter gate check applies to every gate in the layout. Around IO devices, keep cells at their original size. You can mirror them or rotate them in quarter turns. Leave the absolute scale and angle flags off. Put array origins and pitches on the database grid. Do not use absolute path widths. Use zero or positive end extensions. Visit each path point only once and never turn back toward the previous point. Make each segment at least as long as the path is wide. Draw path sides, bends and ends exactly on that grid. The check refuses 45-degree paths. Keep text and labels on the text layer or a metal label purpose. If a drawing breaks these limits, the check reports that the drawing form cannot be used around IO devices."
+      },
+      "value": null,
+      "unit": null,
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Restrict the drawing forms so that importing a layout cannot round away an IO marker violation."
+      }
+    }
+  ]
+}

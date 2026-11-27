@@ -5,6 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import tomllib
 
 from generators.digital import library
 from generators.digital.liberty.config import CORNERS, truth_table
@@ -18,15 +19,23 @@ from generators.io.frame import CORE_METAL, PAD_METAL, RAIL_METAL, SUPPLIES, Fra
 from generators.io.logic import LOGIC_PORTS, Mos
 from generators.io.views import LIBRARY as IO_LIBRARY, direction as io_direction
 from generators.klayout.generate import rule_release
+from generators.klayout.release import Projection, device_contracts
 from generators.pcells.tapvia import Inputs
 from generators.symbols import generate as symbols
 from models.fit.config import TEMPERATURES as FIT_TEMPERATURES
+from models.fit.limits import (
+    loaded_bias_ranges, loaded_dc_conditions, loaded_range_scope, selected_loaded_range,
+    selected_thkox_layout, thkox_layout_scope,
+)
 from models.passive.generate import REFERENCE_C
 from models.passive.varactor import TEMPERATURES as VARACTOR_TEMPERATURES
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = 'docs/guide/reference'
 IO_MEASUREMENTS = 'docs/guide/io-measurements.md'
+USER_PAGES = ('README.md', 'docs/roadmap.md', 'docs/release-notes.md', 'docs/guide/README.md',
+              'docs/guide/versions.md', 'docs/guide/io-ring.md', 'docs/guide/spiral-inductor.md',
+              'docs/guide/thick-oxide.md')
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -66,25 +75,78 @@ def device_specs(contract, root, connection=None):
     } for name, spec in contract['parameters'].items()}
 
 
-def device_page(root, libraries):
+def device_description(declaration, contract):
+    if ('description' not in declaration and 'interface_from' in declaration
+            and 'threshold' in declaration):
+        threshold = declaration['threshold']
+        family = {'hvt': 'High-threshold', 'svt': 'Standard-Vt'}[threshold]
+        description = (f"{family} MOS. It uses the same layout geometry and terminals "
+                       f"as `{declaration['interface_from']}`.")
+        if threshold == 'hvt':
+            description += ' Its threshold magnitude exceeds the core device’s by a project-chosen amount.'
+        return description
+    return contract['description']
+
+
+def thkox_placements(name, specs, layout):
+    modes = [None] if layout is None else [layout['default'], *layout['options']]
+    dimensions = (f"W={specs['W']['min']}, L={specs['L']['values'][0]}, "
+                  f"NF={specs['NF']['min']}, M={specs['M']['min']}")
+    lines = ['Use the setup and save steps in the [placement guide](../thick-oxide.md#place-a-unit).', '']
+    for mode in modes:
+        description = 'with the default strap' if mode is None else f'with `body={mode}`'
+        body_arg = '' if mode is None else f', body={mode!r}'
+        lines.extend([
+            f'Place one unit {description}.', '',
+            '```python',
+            'unit = zpdk45_pcells.create(',
+            f'    layout, {name!r}, dict({dimensions}{body_arg})',
+            ')',
+            '```', '',
+        ])
+    return lines
+
+
+def device_page(root, libraries, declarations, loaded, layout, loaded_scope):
     sections = [info for library in libraries.values() for info in library.values()]
     subckts = set().union(*(info['subckts'] for info in sections))
     direct = set().union(*(info['models'] for info in sections))
     lines = [
-        'Terminal order and geometry come from [the device definitions](../../../devices/).',
+        ('Terminal order and geometry come from the definitions in `devices/` in the installed kit.'
+         if not {'zpdk45_inductor.lib', 'zpdk45_thkox.lib'} <= libraries.keys() else
+         'Terminal order and geometry come from [the device definitions](../../../devices/).'),
         'The ranges below are inclusive. Device size and count bounds are project values.',
         'Use whole numbers for counts and metal indices.', '',
-        'For the core MOS devices, layout width `W` is per finger. In the SPICE',
+        ('For the core and thick-oxide MOS devices' if 'zpdk45_thkox.lib' in libraries else 'For the core MOS devices')
+        + ', drawn width `W` is per finger. In the SPICE',
         'subcircuits `W` is the total over all fingers and `W` and `L` are in metres.',
         'For the passives and varactor, SPICE dimensions are in nm. Varactor width',
         'is per finger in both layout and SPICE.',
         'Use metal indices for both MOM layer parameters in SPICE.', '',
     ]
-    for name, contract in symbols.all_contracts(root).items():
+    if loaded is not None:
+        lines += ['## Thick-oxide simulation checks', '', *loaded_scope,
+                  'See the [thick-oxide bias limits](../../limits.md#thick-oxide-transistors).', '']
+    for name, contract in symbols.resolve_interfaces(declarations).items():
         lines.extend([f'## {name}', ''])
-        if 'spice_model' in contract:
-            lines.append(contract['description'])
-        if contract.get('width_semantics') == 'per_finger':
+        if 'bench' in contract:
+            bench = contract['bench']
+            voltage = bench['source_and_body_V']
+            rail = f'the {voltage} V supply' if voltage else 'ground'
+            lines.extend([
+                f"Thick-oxide {contract['polarity'][0]}MOS. Tie the body to {rail}.",
+                'For the unloaded slices, tie the source to the same rail and exclude external drive.',
+            ])
+            if loaded is not None and name in loaded['devices']:
+                lines.extend([*loaded_dc_conditions(loaded, bench),
+                              ('Inclusive off-rail source limits are ' if layout is None
+                               else 'Inclusive voltage limits relative to the body are ')
+                              + ', '.join(loaded_bias_ranges(loaded['devices'][name])) + '.'])
+            lines.extend(['The kit provides the guarded model and Xschem symbol. KLayout checks the design rules',
+                          'for the thick-oxide marker around IO transistors.', *thkox_layout_scope(layout)])
+        elif 'spice_model' in contract:
+            lines.append(device_description(declarations[name], contract))
+        if 'bench' not in contract and contract.get('width_semantics') == 'per_finger':
             lines.append('Use a separate body tap. `M` multiplies the simulated instance.')
         model = contract.get('spice_model', name)
         devices = [f'`{n}` subcircuit' for n in (model, model+'_x') if n in subckts]
@@ -92,7 +154,12 @@ def device_page(root, libraries):
             devices.append(f'`{model}` direct model')
         lines.extend(['SPICE provides ' + ' and '.join(devices) + '.'
                       if devices else 'This device is for layout.', ''])
-        lines.extend(table(('Terminal', 'Role', 'Layer'), (
+        if name == 'ind_spiral':
+            library, = (library for library, sections in libraries.items()
+                        if any(model in info['subckts'] for info in sections.values()))
+            lines.extend([f'Load a section of `{library}` to simulate this device.', ''])
+        role_heading = 'Default role' if 'bench' in contract else 'Role'
+        lines.extend(table(('Terminal', role_heading, 'Layer'), (
             (f"`{t['name']}`", t['role'].replace('; connect', '. Connect'),
              t['layer'] if 'layer' in t else (t.get('layer_prefix', '')+f"`{t['layer_parameter']}`"))
             for t in contract['terminals'])))
@@ -106,10 +173,16 @@ def device_page(root, libraries):
                 continue
             varies = contract['parameters'][key].get('min') == {'mom_minimum': True}
             bound = 'See layer pairs below' if varies else str(spec['min'])
+            allowed = f"{bound} (max {spec['max']})" if varies else f"{bound} to {spec['max']}"
+            if 'values' in spec:
+                allowed = ' or '.join(map(str, spec['values']))
+            elif 'bench' in contract and spec['min'] == spec['max']:
+                allowed = str(spec['min'])
             rows.append((f'`{key}`', contract['parameters'][key].get('unit', spec['unit']).replace('_', ' '),
-                         f"{bound} to {spec['max']}" if not varies else f"{bound} (max {spec['max']})",
-                         spec['grid']))
+                         allowed, spec['grid']))
         lines.extend(table(('Parameter', 'Unit', 'Allowed values', 'Grid step'), rows))
+        if 'bench' in contract:
+            lines.extend(thkox_placements(name, specs, layout))
         if name == 'cap_mom':
             lines.extend(table(('Bottom', 'Top', 'Minimum finger length (nm)'), (
                 (f'`{bottom}`', f'`metal{top}`', device_specs(contract, root, (bottom, top))['L']['min'])
@@ -118,10 +191,15 @@ def device_page(root, libraries):
             lines.extend(table(('Bottom', 'Allowed top layers'), (
                 (f'`{b}`', names(f'metal{top}' for top in tops))
                 for b, tops in contract['connections'].items())))
+    if 'zpdk45_inductor.lib' not in libraries and 'zpdk45_thkox.lib' not in libraries:
+        # Existing links from descriptions of the later source devices land on
+        # the availability statement when the corresponding tables are absent.
+        lines += ['<a name="ind_spiral"></a><a name="nfet_thkox"></a><a name="pfet_thkox"></a>',
+                  'For devices available in later releases, see the [kit limits](../../limits.md#thick-oxide-transistors).']
     return page('Devices', lines)
 
 
-def model_page(libraries):
+def model_page(libraries, declarations, loaded, layout, loaded_scope):
     rows = []
     for library, sections in libraries.items():
         for section, info in sections.items():
@@ -131,26 +209,61 @@ def model_page(libraries):
             interfaces = info['models'] if family == 'M-form' else info['subckts']
             rows.append((f'`{library}`', f'`{section}`', names(sorted(interfaces)),
                          f'`model_selector_{Path(library).stem}_{section}.sym`'))
+    spiral = 'zpdk45_inductor.lib' in libraries
+    mixed = []
+    if all(library in libraries and 'tt' in libraries[library] for library in symbols.MIXED_LIBRARIES):
+        model_dir = '' if spiral else 'libs.tech/ngspice/'
+        selector_dir = '' if spiral else 'libs.tech/xschem/zpdk45/'
+        mixed = [
+            f'Use `{selector_dir}{symbols.MIXED_SYMBOL}` with the guarded MOS symbols to place',
+            'standard- and high-threshold transistors in the same schematic. It loads',
+            'the `tt` sections of ' + ' and '.join(f'`{model_dir}{library}`' for library in symbols.MIXED_LIBRARIES) + '.',
+            'Use it as the only transistor selector. The high-threshold pair is',
+            'qualified at 27 °C and 1.0 V. See the [inverter example](../hvt-inverter.md).', '',
+        ]
     return page('Model libraries and selectors', [
-        'SPICE libraries are in `build/pdk/libs.tech/ngspice/`. Select a section',
-        'with `.lib "path/to/library.lib" section` or use its Xschem selector symbol.',
-        'The selector symbols are in `build/pdk/libs.tech/xschem/zpdk45/`.', '',
+        'The kit is built in `build/pdk` by default.',
+        'SPICE libraries are in `$PDK_ROOT/$PDK/libs.tech/ngspice/`.',
+        'Select a section with `.lib "path/to/library.lib" section` or use its Xschem',
+        'selector symbol.',
+        'The selector symbols are in `$PDK_ROOT/$PDK/libs.tech/xschem/zpdk45/`.', '',
         *table(('Library', 'Section', 'Device interfaces', 'Xschem selector'), rows),
-        'Use one transistor selector and, if needed, one passive selector per',
-        'schematic. The varactor has its own library, with one section per corner.',
+        *(['Use the thick-oxide selector with `nfet_thkox.sym` and `pfet_thkox.sym`.',
+        'The selector loads guarded models. KLayout checks the design rules for the',
+        'thick-oxide marker around IO transistors.', *thkox_layout_scope(layout), '',
+        'The only thick-oxide section is `tt`. You can use it alongside any core selector,',
+        'including the mixed-threshold selector. Core corner and Monte Carlo runs',
+        'leave both thick-oxide devices on their 27 °C nominal models without a',
+        'warning. The models use project-chosen threshold and drive targets.',
+        'There are no measurements of this pair at 1.8 V.', '',
+        *([*loaded_dc_conditions(loaded, declarations[next(iter(loaded['devices']))]['bench']),
+           'The unloaded slices exclude external drive.',
+           'The declared voltage intervals are inclusive.', '',
+           *table(('Device', 'Source to body', 'Gate to body', 'Drain to body'), (
+               (f'`{name}`', *loaded_bias_ranges(bounds)) for name, bounds in loaded['devices'].items())),
+           *loaded_scope, ''] if loaded is not None else []),
+        '[Bias and geometry limits](../../limits.md#thick-oxide-transistors)', ''] if 'zpdk45_thkox.lib' in libraries else []),
+        *(['Use one core transistor selector and, if needed, one passive selector and',
+           'one inductor selector per schematic. The varactor has its own library,'] if spiral else
+          ['Use one core transistor selector and, if needed, one passive selector.',
+           'The varactor has its own library,']),
+        'with one section per corner.',
         'When using both the passive library and the varactor in Xschem, add one',
         'library with a selector and include the other with an explicit `.lib` directive.', '',
+        *mixed,
         '`tt` is typical. In `ff`, `ss`, `fs` and `sf`, the first letter is for nMOS',
         'and the second is for pMOS. The letters f and s mean fast and slow.',
         'These corners shift threshold voltage. Sections ending in `_mc` add local',
         'mismatch. Direct `nfet_core` and `pfet_core` instances always use the',
         'typical model. Use the `_x` subcircuits for geometry checks or corner runs.', '',
+        'See the [core MOS noise spectra and flicker corners](../../mos-noise.md) for typical devices.', '',
         'Set the simulation temperature in °C with `.temp`.',
         f"The typical MOS fit samples {', '.join(map(str, FIT_TEMPERATURES))} °C.",
         f"The varactor temperature samples are {', '.join(map(str, VARACTOR_TEMPERATURES))} °C.",
         f'The poly resistor is referenced to {REFERENCE_C} °C. Passive sections',
         'change the resistor value. The MOM capacitor and diodes use the same model',
-        'in each passive section. These temperatures and corners describe project',
+        'in each passive section.' + (' All inductor sections use the same coil model.' if spiral else ''),
+        'These temperatures and corners describe project',
         'models and checks. See the [model limits](../../limits.md).',
     ])
 
@@ -175,22 +288,42 @@ def omitted_rule(item):
     return item.replace('; ', ' and ')
 
 
-def rule_page(data, source_titles):
+def rule_page(data, source_titles, *, extensions=(), oxide=True, ownership=None):
     cited_sources = {r['provenance']['source'] for r in data['rules']
                      if r['provenance']['class'] == 'SOURCE'}
     origins = {source: source_titles.get(source, source) for source in cited_sources}
     origin_note = SOURCE_ATTRIBUTION
     if cited_sources - source_titles.keys():
         origin_note = '[NOTICE](../../../NOTICE) explains the source identifiers in the Origin column.'
+    replacements = {rule['supersedes']: rule['id'] for rule in extensions if 'supersedes' in rule}
+
+    def requirement(rule):
+        if rule['id'] in replacements:
+            return f"Superseded by `{replacements[rule['id']]}`"
+        return rule['kind'].replace('_', ' ') + (' (warning)' if rule.get('severity') == 'warning' else '')
+
+    if oxide:
+        introduction = [
+            'These values come from [the rule definitions](../../../tech/rules.json).',
+            'See [technology notes](../../../tech/README.md) and the [model and flow limits](../../limits.md)',
+            f'for rule coverage. {origin_note}', '',
+            'Design rule checking also applies the [high-threshold marker rules](../../../tech/hvt.json)',
+            '(`PRJ.VTH.*`) and the [thick-oxide marker rules](../../../tech/thkox.json) (`PRJ.THKOX.*`).', '',
+        ]
+    else:
+        introduction = [
+            'The installed kit lists the base rules in `tech/rules.json` and the',
+            'high-threshold marker rules (`PRJ.VTH.*`) in `tech/hvt.json`.',
+            f'See the [model and flow limits](../../limits.md) for coverage. {origin_note}', '',
+        ]
+
     return page('Design rules', [
-        'These values come from [the rule definitions](../../../tech/rules.json).',
-        'See [technology notes](../../../tech/README.md) and the [model and flow limits](../../limits.md)',
-        f'for rule coverage. {origin_note}', '',
+        *introduction,
         *table(('Rule', 'Layers', 'Relative to', 'Requirement', 'Value', 'Conditions', 'Applies from', 'Origin'),
                ((f"`{r['id']}`", names(r['layers']), names(r.get('relative_to', [])),
-                 r['kind'].replace('_', ' ') + (' (warning)' if r.get('severity') == 'warning' else ''),
+                 requirement(r),
                  f"{r['value']} {r['unit']}" if r['value'] is not None else DASH,
-                 rule_conditions(r) or DASH, rule_release(r),
+                 rule_conditions(r) or DASH, rule_release(r, ownership),
                  origins[r['provenance']['source']] if r['provenance']['class'] == 'SOURCE' else 'project value')
                 for r in data['rules'])),
         '## Missing rules', '',
@@ -200,19 +333,25 @@ def rule_page(data, source_titles):
     ])
 
 
-def layer_page(data):
+def layer_page(data, *, ownership=None):
+    def role(row):
+        description = row['role'].replace(', docs/decisions.md', '').replace(' (docs/decisions.md)', '')
+        if ownership is not None:
+            description = description.removesuffix(' (multi-Vt is v1.x)')
+        return description.replace('; ', ', ')
+
     return page('GDS layers', [
         f"The GDS database unit is {display_value(data['database_unit_nm'], 'nm')}.",
-        'The mapping comes from the [layer definitions](../../../tech/layers.json).',
+        ('The mapping comes from the [layer definitions](../../../tech/layers.json).' if ownership is None else
+         'The installed kit lists the layer definitions in `tech/layers.json`.'),
         SOURCE_ATTRIBUTION, '',
         *table(('Datatype', 'Purpose', 'Origin'),
                ((number, d['purpose'], d['provenance']['class'].lower().replace('_', ' '))
                 for number, d in data['datatypes'].items())),
         *table(('Layer', 'GDS layer', 'Purpose / datatype', 'Use', 'Applies from', 'Origin'),
                ((f"`{r['name']}`", r['gds_layer'], ', '.join(f'{p} / {n}' for p, n in r['purposes'].items()),
-                 r['role'].replace(', docs/decisions.md', '').replace(' (docs/decisions.md)', '')
-                 .replace('; ', ', '),
-                 r['release'], r['provenance']['class'].lower().replace('_', ' '))
+                 role(r), r['release'] if ownership is None else ownership.row_release('layers', r),
+                 r['provenance']['class'].lower().replace('_', ' '))
                 for r in data['layers'])),
         '## Derived layers', '',
         *table(('Layer', 'Expression'), ((f"`{r['name']}`", f"`{r['expression']}`")
@@ -467,6 +606,8 @@ def io_purpose(name, pitches, role, plate):
         count = 'one pitch' if pitches == 1 else f'{pitches} pitches'
         return f'Continues both rails across {count}'
     if role == 'POWER':
+        if plate not in SUPPLIES:
+            return f'Feeds the core pin `{plate}` while both ring rails pass through separately'
         return f'Connects the pad plate to `{plate}`'
     if plate == 'ANA':
         return 'Connects the pad plate directly to the core'
@@ -488,8 +629,10 @@ def rail_joins(cell):
                                for rail in rails))
 
 
-def io_page(root, measurements):
+def io_page(root, measurements, selection=None):
     frame = Frame(root)
+    if selection is None:
+        selection = Projection(root/'tech')
 
     def um(value):
         return f'{float(value * frame.inputs.dbu_nm / 1_000):g}'
@@ -519,8 +662,11 @@ def io_page(root, measurements):
 
     output_sizes = ', '.join(f'{count} fingers, each {width/1_000:.2f} µm wide'
                              for count, width in sorted(sizes))
+    supply_notes = ('[Supply and analog pad notes](../../../generators/io/README.md) ·'
+                    if selection.includes('devices/ind_spiral.json') else
+                    f'Supply and analog pad notes are installed at `libs.ref/{IO_LIBRARY}/README.md`.')
     return page('IO cells', [
-        '[Supply and analog pad notes](../../../generators/io/README.md) ·',
+        supply_notes,
         '[Signal pad notes](../../../generators/io/README.logic.md) ·',
         '[Build a pad ring](../io-ring.md)', '',
         f'The cells are for a {measurements["conditions"]["vdd_v"]:.1f} V core. The pitch and height are {um(frame.pitch)} µm.',
@@ -555,19 +701,49 @@ def read_io_measurements(root):
     return json.loads(data)
 
 
-def render(root=ROOT, *, io_measurements=None):
+def user_pages(root, selection):
+    """Render the narrative pages from the same selection as the reference tables."""
+    templates = root/'docs/guide/templates'
+    spiral = selection.includes('devices/ind_spiral.json')
+    available = {'spiral': spiral, 'oxide': selection.oxide,
+                 'later_devices': spiral or selection.oxide, 'candidate': selection.version == (1, 1)}
+    pages = {}
+    for name in USER_PAGES:
+        with (templates/name).with_suffix('.toml').open('rb') as source:
+            blocks = tomllib.load(source)['blocks']
+        text = ''.join(block['text'] if 'when' not in block or available[block['when']]
+                       else block.get('otherwise', '') for block in blocks)
+        pages[Path(name)] = SPDX_HEADER + '\n\n' + text
+    return pages
+
+
+def render(root=ROOT, *, io_measurements=None, include_user_pages=False):
     libraries = symbols.discover(root)
-    tech = {name: json.loads((root/f'tech/{name}.json').read_text())
-            for name in ('rules', 'layers', 'stack')}
+    selection = Projection(root/'tech')
+    declarations = device_contracts(root)
+    loaded = selected_loaded_range(selection, declarations)
+    layout = selected_thkox_layout(selection)
+    loaded_scope = loaded_range_scope(selection.body_modes) if loaded is not None else []
+    tech = {name.removesuffix('.json'): value for name, value in selection.data.items()}
     notice = (root/'NOTICE').read_text(encoding='utf-8')
     source_titles = {source: title for title, source in
                      re.findall(r'^([^\n]+) \(sources/([\w-]+)\.json\)$', notice, re.M)}
     if io_measurements is None:
         io_measurements = read_io_measurements(root)
-    return {'devices.md': device_page(root, libraries), 'models.md': model_page(libraries),
-            'rules.md': rule_page(tech['rules'], source_titles), 'layers.md': layer_page(tech['layers']),
-            'stack.md': stack_page(tech['stack']), 'standard-cells.md': cell_page(root),
-            'io-cells.md': io_page(root, io_measurements)}
+    references = {
+        'devices.md': device_page(root, libraries, declarations, loaded, layout, loaded_scope),
+        'models.md': model_page(libraries, declarations, loaded, layout, loaded_scope),
+        'rules.md': rule_page(tech['rules'], source_titles, extensions=tech['hvt']['rules'],
+                              oxide=selection.oxide, ownership=selection.ownership),
+        'layers.md': layer_page(tech['layers'], ownership=None if selection.oxide else selection.ownership),
+        'stack.md': stack_page(tech['stack']),
+        'standard-cells.md': cell_page(root),
+        'io-cells.md': io_page(root, io_measurements, selection),
+    }
+    if include_user_pages:
+        return {**{Path(DIRECTORY)/name: text for name, text in references.items()},
+                **user_pages(root, selection)}
+    return references
 
 
 if __name__ == '__main__':
@@ -581,7 +757,7 @@ if __name__ == '__main__':
             parser.error('--io-results requires a passing IO check result')
         data = result['measurements']['logic_pads']
         record = {key: data[key] for key in ('conditions', 'corners')}
-    rendered = render(io_measurements=record)
+    rendered = render(io_measurements=record, include_user_pages=True)
     if record is not None:
         data = page('IO simulation data', [
             'These values come from circuit simulations of the IO cells.',
@@ -591,4 +767,4 @@ if __name__ == '__main__':
         ])
         (ROOT/IO_MEASUREMENTS).write_text(data, encoding='utf-8')
     for filename, contents in rendered.items():
-        (ROOT/DIRECTORY/filename).write_text(contents, encoding='utf-8')
+        (ROOT/filename).write_text(contents, encoding='utf-8')

@@ -3,6 +3,7 @@
 """Pure Python tests: generated topology, bench refusals and Liberty controls."""
 from collections import defaultdict
 from copy import deepcopy
+from functools import cache
 from itertools import pairwise, product
 import json
 import math
@@ -68,11 +69,13 @@ class LibertyTests(unittest.TestCase):
             with self.assertRaises(ValueError): config.switch_value(rows, {}, 'Y')
 
     def test_every_corner_uses_checked_subcircuits(self):
+        cells = [build(name) for name in ALL_NAMES]
+        netlists = [cdl(cell) for cell in cells]
         for corner in config.CORNERS:
-            for name in ALL_NAMES:
-                text = config.corner_cdl(cdl(build(name)), corner)
+            for cell, netlist in zip(cells, netlists, strict=True):
+                text = config.corner_cdl(netlist, corner)
                 self.assertFalse(any(l.startswith('M') for l in text.splitlines()))
-                if build(name).devices: self.assertIn('fet_core_x', text)
+                if cell.devices: self.assertIn('fet_core_x', text)
             voltage, temperature, _ = config.corner_conditions(corner)
             text = bench.logic_deck('INV_X1', config.contracts()['INV_X1']['arcs'][0], True, 40, 4, config.contracts(), corner)
             self.assertIn('.lib '+('zpdk45_mc.lib' if corner == 'tt' else 'zpdk45_corner.lib')+' '+corner, text)
@@ -831,8 +834,12 @@ class ShippedLibertyTests(unittest.TestCase):
             self.assertNotIn('consult the native check result', text)
 
     def test_history_limits_follow_each_published_setting(self):
+        from checks.liberty import history
         from models.fit import limits
 
+        # Only the release metadata changes. Sample the same table text once
+        # per corner while rendering every changed record.
+        self.enterContext(patch.object(history, 'release_sample', cache(history.release_sample)))
         record = json.loads((limits.ROOT/'liberty/record.json').read_text())
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -850,8 +857,10 @@ class ShippedLibertyTests(unittest.TestCase):
                     self.assertIn(sentence, ' '.join(' '.join(limits.liberty_lines(root)).split()))
 
     def test_a_failed_published_check_cannot_print_a_passing_verdict(self):
+        from checks.liberty import history
         from models.fit import limits
 
+        self.enterContext(patch.object(history, 'release_sample', cache(history.release_sample)))
         record = json.loads((limits.ROOT/'liberty/record.json').read_text())
         with TemporaryDirectory() as directory:
             root = Path(directory)

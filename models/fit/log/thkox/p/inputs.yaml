@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+{
+  "polarity": "p",
+  "files_sha256": {
+    "models/targets/thkox/pmos.json": "78212876baa774f5361f4ff51e9b9ca9553dfd612028e2dea82d8e246d27a507",
+    "devices/thkox/pfet_thkox.json": "25014549c4144dc332b54250f7f51970ac9789dab149bf1feb4b3158886542dd",
+    "checks/models/thkox/criteria.py": "56c9a872fe9a6dda9c3206f8827888290f3e123db657fad2c34c69cfeb6c95fd",
+    "models/targets/thkox/SHA256SUMS": "e101dab16b6a47f81fae42b07020683a8db5d24c2c91e97624886317d57aaf8a",
+    "sources/ngspice-44.2-bsim4-oxide.json": "285549a48b83dd6b7c57f0e8548daf003d3a85af8d0d45d03fea8ad5f4b3d578",
+    "env/tools.lock.json": "696cf2351646ad967265da6a6081f1fa85f86ec328dc145d75d8a0d620179db3",
+    "env/python_requirement.py": "566125241a9128e42e438799a909aa586c20d57c53ea7066822a817235c1b5b6",
+    "models/fit/__init__.py": "5edfaac1f1715e718035717af943a46d03309b72f2f6d85f3b07ea7a0f6daa98",
+    "models/fit/hvt/__init__.py": "8786bf15107dad5bcf0da8727b61aaa00a98051eb3217f6e66ccc5e5b54e8313",
+    "models/fit/hvt/inputs.py": "905338e9a56677b2518aaf3fefd362d6aa57046652797278d2bfeeb26187fff9",
+    "models/fit/thkox/__init__.py": "a8b3ef575593896e109e6bc18a7f701218bf2ddd6d8d6ca68368241617878b91",
+    "models/fit/thkox/__main__.py": "77753acada63579b25d60929e57ea9c10ec78392776fe2370cbfd23763499a74",
+    "models/fit/thkox/inputs.py": "5ee2ed4d17deacf33e6a9961228f82bc50496be3056dcd8e8174754a0de3d327",
+    "models/fit/thkox/nominal.py": "23c6d88e5e6e22e55a249bf9003ab1fe4be454bb271c1b4c690d20821d7f3683",
+    "models/fit/thkox/spice.py": "da6897efce4d753ddf6fdf5cd7cddd441e61009341e635b53e60be8fe7fac8b0",
+    "models/fit/thkox/search.py": "eca6fa8069a222f6150429e83a8f22e899d57f70b049e1d206fe17d908fe4e8d",
+    "models/fit/thkox/records.py": "b1fda5999b2c228b0510a65af5248216e11021b2b727ef66e4dffb98aba0dcf5"
+  },
+  "urls": []
+}

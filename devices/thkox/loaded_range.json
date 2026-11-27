@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "mode": "loaded settled DC",
+  "devices": {
+    "nfet_thkox": {
+      "VSB_V": [0, 0.65],
+      "VGB_V": [0, 1.8],
+      "VDB_V": [0, 1.8]
+    },
+    "pfet_thkox": {
+      "VSB_V": [-0.75, 0],
+      "VGB_V": [-1.8, 0],
+      "VDB_V": [-1.8, 0]
+    }
+  }
+}

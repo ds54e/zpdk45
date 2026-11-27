@@ -7,13 +7,15 @@ res_poly/cap_mom/dio_np/dio_pn X<name> SPICE references, or strict JSON referenc
 Guarded MOS require w, l, nf and m: w is total width over nf fingers, m is
 the number of copies. W/L use SPICE metre units. Positional user hierarchy is
 supported; routed LVS accepts MOS only and compares W, L and NF exactly.
-For Xschem enable top_is_subckt (top level as a subcircuit). Inside that
-subcircuit, --netlist records and ignores only .lib <file> <section> selectors
-for kit library filenames and their sections, checked against the inventory
-from make pdk. Selected files are never opened. Other dot cards and embedded
-library definitions are refused. Outside subcircuits, .include and .lib
-selectors retain their ignored behavior. Routed LVS refuses all selectors,
-including kit selectors inside the top subcircuit; remove them for routed LVS.
+For Xschem enable top_is_subckt (top level as a subcircuit).
+Inside a subcircuit, --netlist and --mixed-netlist accept .lib <file> <section>
+selectors only when the kit library filename and section are listed in the
+inventory of the kit selected by PDK_ROOT and PDK (default: build/pdk).
+Both modes ignore these selectors when comparing connectivity and never open
+the selected files. Other dot cards and embedded
+library definitions are refused. Outside subcircuits, both modes ignore
+.include and .lib selectors. Routed LVS refuses all selectors, including kit
+selectors inside the top subcircuit. Remove them for routed LVS.
 Passive parameters are required decimals in
 nm; MOM bottom is a numeric metal index. The X prefix is removed from reference
 names when the remaining name is a valid schema identifier.
@@ -40,6 +42,7 @@ together.
 Exit codes: 0 match, 1 mismatch, 2 input/tool error.
 """
 import argparse
+from contextlib import contextmanager
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -59,20 +62,86 @@ from tools.zpdk45_drc import CLIError, Parser, invoke
 from generators.klayout.manifest import check_version, validate_manifest, executable as tool_executable
 
 
+INVALID_LVS_SOURCE = 'invalid technology, manifest, reference or generated LVS source'
+
+
+@contextmanager
+def technology_diagnostic(root):
+    """Name missing kit inputs when loading rules or device contracts."""
+    devices = root/'devices'
+    try:
+        yield
+    except FileNotFoundError as error:
+        if error.filename:
+            missing = Path(os.path.abspath(error.filename))
+            if missing.is_relative_to(root/'tech') or missing.is_relative_to(devices):
+                relative = missing.relative_to(root).as_posix()
+                raise CLIError(f'{INVALID_LVS_SOURCE} (missing {relative!r})') from None
+        raise
+    except ValueError as error:
+        message = str(error)
+        missing = None
+        if message == 'Expected one HVT variant of each core MOS':
+            required = ('nfet_core.json', 'pfet_core.json', 'hvt/nfet_hvt.json', 'hvt/pfet_hvt.json')
+            absent = [devices/name for name in required if not (devices/name).exists()]
+            if len(absent) == 1:
+                missing = absent[0]
+        else:
+            # The interface error names its target. The parameter error names
+            # the contract declaring that parameter.
+            reference = (re.fullmatch(r'Unknown interface reference: ([a-z][a-z0-9_]*)', message)
+                         or re.fullmatch(r'Invalid parameter reference: ([a-z][a-z0-9_]*)\.(?:W|L|NF|M)', message))
+            if reference is None:
+                raise
+            name = reference[1]
+            core = devices/(name+'.json')
+            hvt = devices/'hvt'/core.name
+            if not core.exists() and not hvt.exists():
+                core_relative = core.relative_to(root).as_posix()
+                hvt_relative = hvt.relative_to(root).as_posix()
+                raise CLIError(f'{INVALID_LVS_SOURCE} (missing device contract {name!r}, '
+                               f'searched {core_relative!r} and {hvt_relative!r})') from None
+        if missing is None:
+            raise CLIError(message) from None
+        relative = missing.relative_to(root).as_posix()
+        raise CLIError(f'{INVALID_LVS_SOURCE} (missing {relative!r})') from None
+
+
 def generator():
-    from generators.klayout import lvs
+    with technology_diagnostic(ROOT):
+        from generators.klayout import lvs
     return lvs
+
+
+def netlist_parser():
+    with technology_diagnostic(ROOT):
+        from generators.klayout import netlist_ref
+    return netlist_ref
+
+
+def selected_kit():
+    """Return the selected kit, or None when both variables are unset."""
+    parent = os.environ.get('PDK_ROOT')
+    name = os.environ.get('PDK')
+    if parent is None and name is None:
+        return None
+    if parent is None:
+        raise ValueError(f'PDK={name!r} is set. Set PDK_ROOT too.')
+    if name is None:
+        raise ValueError(f'PDK_ROOT={parent!r} is set. Set PDK too.')
+    return (Path(parent)/name).absolute()
 
 
 def deck(cache, tech=ROOT / 'tech'):
     """Audit every generated source, including the reference helper identity."""
     lvs = generator()
-    doc = lvs.load_tech(tech)
+    with technology_diagnostic(Path(tech).absolute().parent):
+        doc = lvs.load_tech(tech)
     tools = validate_manifest()['tools']
     identity = dict(python=tools['python'], klayout_version=tools['klayout']['version'],
                     wheel=tools['klayout']['wheel'])
     expected = {'zpdk45_lvs.rb': lvs.render_api(doc), 'zpdk45.lvs': lvs.render(doc),
-                'zpdk45_reference.py': lvs.REFERENCE_HELPER.replace('__EXPECTED_TOOLS__', repr(identity))}
+                'zpdk45_reference.py': lvs.reference_helper(doc).replace('__EXPECTED_TOOLS__', repr(identity))}
     target = Path(cache) / 'libs.tech/klayout/lvs'
     try:
         equal = all((target / name).read_text() == value for name, value in expected.items())
@@ -281,7 +350,9 @@ def extracted_spice(path, cell):
     layout = one(nodes, 'layout')
     if one(layout, 'top') != [cell] or not netlist_ref.IDENT.fullmatch(cell):
         raise ValueError('EXTRACTION_TOP_DIFFERS')
-    spec = generator().mos_specification(generator().load_tech())
+    lvs = generator()
+    with technology_diagnostic(ROOT):
+        spec = lvs.mos_specification(lvs.load_tech())
     if one(layout, 'unit') != [str(Fraction(spec['dbu_nm'])/1000)]:
         # KLayout writes decimal microns, not a rational fraction string.
         if Fraction(one(layout, 'unit')[0])*1000 != Fraction(spec['dbu_nm']):
@@ -312,11 +383,8 @@ def extracted_spice(path, cell):
     helper = netlist_ref.namespace()
     exact_nm = helper['exact_nm']
     declarations = []
-    supported = {}
-    for name, contract in spec['devices'].items():
-        if name not in ('nfet_core','pfet_core'):
-            continue
-        supported[name] = contract
+    supported = spec['devices']
+    for name, contract in supported.items():
         declarations.append('.model '+name+' '+('nmos' if contract['well']=='pwell' else 'pmos'))
     lines = ['* Written from the layout side of a KLayout LVS database', '.subckt '+cell+' '+' '.join(pins)]
     seen = set()
@@ -346,7 +414,8 @@ def extracted_spice(path, cell):
             'NF='+str(values['NF']), 'M='+str(values['M'])]))
     lines += ['.ends '+cell, '']
     body = '\n'.join(lines)
-    parsed, _ = netlist_ref.parse(body, cell)
+    with technology_diagnostic(ROOT):
+        parsed, _ = netlist_ref.parse(body, cell)
     if len(parsed['devices']) != len(devices):
         raise ValueError('EXTRACTION_WRITER_COUNT')
     return '\n'.join(declarations)+'\n'+body
@@ -471,13 +540,13 @@ def scalar_cdl(text):
     return re.sub(r'(?<!\S)[A-Za-z_$][A-Za-z0-9_$/]*\[\d+\](?!\S)',lambda m:mapping[m[0]],text)
 
 
-def mixed_reference(text, cell):
+def mixed_reference(text, cell, *, kit=None):
     """Resolve top wiring by its CDL spelling; only descendant nets are private."""
     from generators.klayout import netlist_ref
     # Positional expansion checks recursion, node counts and unsupported cards.
     # Child-local names (including CDL bus bits) are already scoped by flatten.
-    flat, ignored = netlist_ref.flatten(text, cell)
-    definitions, _ = netlist_ref.subcircuits(text)
+    flat, ignored = netlist_ref.flatten(text, cell, kit=kit)
+    definitions, _ = netlist_ref.subcircuits(text, kit=kit)
     _, ports, body = definitions[cell.lower()]
     public = scalar_port_map(ports, ports)
     seen = {p.lower() for p in ports}
@@ -501,24 +570,31 @@ def mixed_reference(text, cell):
     return spec, public, ignored
 
 
-def netgen_reference_spice(text, cell):
+def netgen_reference_spice(text, cell, *, kit=None):
     """Flatten validated hierarchical CDL, with contract terminal order and units."""
     from generators.klayout import netlist_ref
+    root = kit or ROOT
     text = scalar_cdl(text)
-    definitions, ignored = netlist_ref.subcircuits(text)
-    spec, ignored_hierarchy = netlist_ref.parse_hierarchical(text, cell)
-    if ignored or ignored_hierarchy:
+    definitions, ignored = netlist_ref.subcircuits(text, root, kit=kit)
+    if ignored:
         raise ValueError('EXTERNAL_ROUTED_REFERENCE_CARD')
+    spec, _ = netlist_ref.parse_hierarchical(text, cell, root, kit=kit)
     ports = definitions[cell.lower()][1]
-    helper = netlist_ref.namespace()
+    helper = netlist_ref.namespace(root)
     devices = helper['combined_reference_devices'](spec)
-    models = helper['MOS_SPEC']['devices']
+    tech = generator().load_tech(root/'tech')
+    for device in spec['devices']:
+        model = device['device']
+        if model in tech.get('io_devices', {}):
+            # Only a class from the selected contracts can reach the diagnostic.
+            raise CLIError('ROUTED_UNSUPPORTED_THICK_OXIDE_IO: '+model)
+    models = generator().mos_specification(tech)['devices']
     lines = ['.model '+name+' '+('nmos' if contract['well']=='pwell' else 'pmos')
-             for name,contract in models.items() if name in ('nfet_core','pfet_core')]
+             for name, contract in models.items()]
     lines.append('.subckt '+cell+' '+' '.join(ports))
     for index,(device,values) in enumerate(devices):
         model = device['device']
-        if model not in ('nfet_core','pfet_core'):
+        if model not in models:
             raise ValueError('ROUTED_MODE_MOS_ONLY')
         lines.append(' '.join(['M'+str(index), *(device['terminals'][t] for t in models[model]['terminals']), model,
             'W='+helper['exact_nm'](values['W']*values['NF'])+'n',
@@ -564,15 +640,19 @@ flat.write(target,options)
 '''
 
 
-def run_mixed(layout, source, report, application, cell):
-    from generators.klayout import netlist_ref
+def run_mixed(layout, source, report, application, cell, *, kit=None):
+    netlist_ref = netlist_parser()
     layout, source, report = (Path(p).resolve() for p in (layout, source, report))
     if report in (layout, source):
         raise CLIError('Report must differ from layout and reference')
     if not layout.is_file() or not source.is_file():
         raise CLIError('Mixed layout or netlist is missing')
     try:
-        spec, public, ignored = mixed_reference(source.read_text(), cell)
+        if kit is None:
+            kit = selected_kit()
+        text = source.read_text()
+        with technology_diagnostic(ROOT):
+            spec, public, ignored = mixed_reference(text, cell, kit=kit)
     except ValueError as error:
         raise CLIError(str(error)) from None
     for line in ignored:
@@ -591,25 +671,35 @@ def run_mixed(layout, source, report, application, cell):
         return run(normalized, reference_json, report, application, public=names)
 
 
-def run_netgen(layout, source, report, application, cell, binary=None, setup=None):
+def run_netgen(layout, source, report, application, cell, binary=None, setup=None, *, kit=None):
     """Compare flat layout extraction against hierarchical CDL through netgen."""
     import contextlib
     import hashlib
     import io
-    from generators.klayout import netlist_ref
+    netlist_ref = netlist_parser()
     layout,source,report = (Path(p).resolve() for p in (layout,source,report))
-    setup = Path(setup).resolve() if setup else ROOT/'build/pdk/libs.tech/klayout/lvs/zpdk45_setup.tcl'
     if not cell or not netlist_ref.IDENT.fullmatch(cell):
         raise CLIError('Specify a valid --cell for routed LVS')
+    if kit is None:
+        kit = selected_kit()
+    setup_path = (kit or ROOT/'build/pdk')/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
+    if not setup and kit is not None and not setup_path.is_file():
+        raise CLIError(f'Netgen setup is missing from the selected kit: {setup_path}')
+    setup = Path(setup or setup_path).resolve()
     if not layout.is_file() or not source.is_file() or not setup.is_file():
         raise CLIError('Routed layout, CDL or netgen setup is missing')
     if report in (layout,source,setup):
         raise CLIError('Report must differ from routed inputs')
     try:
-        spice,ports = netgen_reference_spice(source.read_text(),cell)
+        text = source.read_text()
+        with technology_diagnostic(kit or ROOT):
+            spice,ports = netgen_reference_spice(text, cell, kit=kit)
+    except netlist_ref.LibrarySelectorInventoryError as error:
+        raise CLIError(str(error)) from None
     except ValueError as error:
         # Reader diagnostics are fixed tokens; never echo arbitrary CDL text.
-        if re.fullmatch(r'[A-Z_]+(?:: (?:[A-Z_/]+|nfet_core|pfet_core))?', str(error)):
+        if (re.fullmatch(r'[A-Z_]+(?:: [A-Z_/]+)?', str(error)) or
+                str(error) in {'WRONG_NODE_COUNT: '+c['name'] for c in netlist_ref.contracts(kit or ROOT)}):
             raise CLIError(str(error)) from None
         raise CLIError('Invalid routed CDL or device parameters') from None
     except (KeyError,TypeError):
@@ -629,8 +719,12 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
     except (OSError, ValueError, subprocess.SubprocessError):
         raise CLIError('Pinned netgen version differs or could not run') from None
     # These defaults are the shipped setup, generated from the MOS contracts.
-    from generators.klayout.pdk import netgen_setup
-    if setup.read_text()!=netgen_setup():
+    with technology_diagnostic(ROOT):
+        from generators.klayout.pdk import netgen_setup
+    setup_text = setup.read_text()
+    with technology_diagnostic(ROOT):
+        expected_setup = netgen_setup()
+    if setup_text != expected_setup:
         raise CLIError('Netgen setup differs from the contract-generated setup')
     report.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='zpdk45-routed-') as directory:
@@ -695,17 +789,23 @@ def main(argv=None):
     parser.add_argument('--klayout', default=tool_executable('klayout'))
     try:
         args = parser.parse_args(argv)
+        try:
+            kit = selected_kit()
+        except ValueError as error:
+            raise CLIError(str(error)) from None
         if args.mixed_netlist:
-            return run_mixed(args.layout, args.mixed_netlist, args.report, args.klayout, args.cell)
+            return run_mixed(args.layout, args.mixed_netlist, args.report, args.klayout, args.cell, kit=kit)
         if args.routed_netlist:
             return run_netgen(args.layout,args.routed_netlist,args.report,args.klayout,
-                              args.cell,args.netgen,args.netgen_setup)
+                              args.cell,args.netgen,args.netgen_setup,kit=kit)
         if args.netlist:
-            from generators.klayout import netlist_ref
+            netlist_ref = netlist_parser()
             if Path(args.report).resolve() == Path(args.netlist).resolve():
                 raise CLIError('Report must differ from netlist')
             try:
-                spec, ignored = netlist_ref.load_hierarchical(args.netlist, args.cell)
+                text = Path(args.netlist).read_text()
+                with technology_diagnostic(ROOT):
+                    spec, ignored = netlist_ref.parse_hierarchical(text, args.cell, kit=kit)
             except ValueError as error:
                 raise CLIError(str(error)) from None
             for line in ignored:
@@ -719,7 +819,7 @@ def main(argv=None):
     except CLIError as error:
         print(f'Error: {error}', file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, ImportError):
-        print('Error: invalid technology, manifest, reference or generated LVS source', file=sys.stderr)
+        print(f'Error: {INVALID_LVS_SOURCE}', file=sys.stderr)
     return 2
 
 

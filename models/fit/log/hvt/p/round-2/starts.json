@@ -1,0 +1,468 @@
+{
+  "SPDX-FileCopyrightText": "2026 The ZPDK45 contributors",
+  "SPDX-License-Identifier": "Apache-2.0",
+  "cap": 400,
+  "wall_seconds_per_start": 3300,
+  "bounds": {
+    "vth0": [
+      0.05,
+      1.2,
+      "linear",
+      "magnitude of zero-bias threshold"
+    ],
+    "u0": [
+      0.002,
+      0.15,
+      "log",
+      "low-field mobility in m^2/Vs"
+    ],
+    "ua": [
+      0,
+      1e-08,
+      "linear",
+      "vertical-field mobility degradation"
+    ],
+    "rdsw": [
+      0,
+      1000,
+      "linear",
+      "nonnegative width-normalized parasitic resistance"
+    ],
+    "dvt0": [
+      0,
+      10,
+      "linear",
+      "short-channel charge-sharing strength"
+    ],
+    "dvt1": [
+      0.01,
+      3,
+      "linear",
+      "short-channel characteristic length"
+    ],
+    "eta0": [
+      0,
+      1,
+      "linear",
+      "drain-induced barrier modulation"
+    ],
+    "nfactor": [
+      0.3,
+      5,
+      "linear",
+      "subthreshold ideality correction"
+    ],
+    "cdsc": [
+      0,
+      0.01,
+      "linear",
+      "drain/source to channel capacitive coupling"
+    ],
+    "voff": [
+      -0.4,
+      0.2,
+      "linear",
+      "moderate-inversion offset"
+    ],
+    "aigc": [
+      0.001,
+      0.1,
+      "log",
+      "positive gate-channel tunnelling prefactor"
+    ],
+    "lint": [
+      0,
+      8e-09,
+      "linear",
+      "drawn to physical gate reduction below minimum L/2"
+    ],
+    "toxe": [
+      1.5e-09,
+      2.25e-09,
+      "linear",
+      "G-01 physical thickness through G-02 upper inversion thickness"
+    ],
+    "vsat": [
+      20000.0,
+      100000.0,
+      "linear",
+      "hole thermal injection ceiling, as in config.bounds for pMOS"
+    ],
+    "xj": [
+      5e-09,
+      5e-08,
+      "log",
+      "positive shallow junction, capped at the frozen short drawn gate length"
+    ],
+    "ngate": [
+      1e+19,
+      5e+20,
+      "log",
+      "degenerately doped poly gate in cm^-3; free G-02 poly-depletion control"
+    ],
+    "pdiblc2": [
+      0,
+      0.1,
+      "linear",
+      "long-channel barrier coupling"
+    ],
+    "pclm": [
+      0.01,
+      10,
+      "linear",
+      "channel-length modulation"
+    ],
+    "pdiblc1": [
+      0,
+      2,
+      "linear",
+      "output resistance barrier coupling"
+    ]
+  },
+  "fixed": {
+    "toxp": [
+      1.5e-09,
+      "G-01 exact physical-equivalent oxide"
+    ],
+    "igcmod": [
+      1,
+      "P-P-01 requires gate-to-channel tunnelling"
+    ],
+    "igbmod": [
+      1,
+      "P-P-01 includes gate-to-body tunnelling"
+    ],
+    "cf": [
+      0,
+      "P-P-02 measures total edge capacitance, included once in CGSO/CGDO"
+    ],
+    "cgso": [
+      1.0000000000000002e-10,
+      "P-P-02 zero-bias differential, in SI units"
+    ],
+    "cgdo": [
+      1.0000000000000002e-10,
+      "P-P-02 zero-bias differential, in SI units"
+    ],
+    "cjs": [
+      0.0011,
+      "P-P-03 zero-bias differential, in SI units"
+    ],
+    "cjd": [
+      0.0011,
+      "P-P-03 zero-bias differential, in SI units"
+    ],
+    "cjsws": [
+      8.000000000000001e-11,
+      "P-P-04 zero-bias differential, in SI units"
+    ],
+    "cjswd": [
+      8.000000000000001e-11,
+      "P-P-04 zero-bias differential, in SI units"
+    ],
+    "cjswgs": [
+      2.0000000000000003e-10,
+      "P-P-05 zero-bias differential, in SI units"
+    ],
+    "cjswgd": [
+      2.0000000000000003e-10,
+      "P-P-05 zero-bias differential, in SI units"
+    ]
+  },
+  "solver": "SciPy least_squares, bounded trust-region reflective, unit coordinate scaling",
+  "difference_step": 0.002,
+  "difference_reason": "Round 1 one-sided normalized step, above the repeat noise of the measurement.",
+  "tolerances": {
+    "ftol": 1e-05,
+    "xtol": 1e-05,
+    "gtol": 1e-05
+  },
+  "tolerance_reason": "Use the SVT method 1e-5 for cost, step and gradient convergence to polish the endpoint after passing a target band. Acceptance never stops a start.",
+  "selection": "Lowest finite solver-endpoint loss among completed starts. Ties use start order.",
+  "diagnostic": "If every start is ineligible, measure the lowest finite observed objective iterate for diagnosis only. Exclude numerical probes. Ties use start and call order.",
+  "physical_exclusion": "gm-over-Is at Vds = 0 only (W-141)",
+  "physical_residual_order": [
+    "GATE-1",
+    "OFF-1-S",
+    "OFF-1-L",
+    "injection-velocity",
+    "monotonic-5e-08",
+    "gm-over-Is-5e-08",
+    "derivative-continuity-5e-08",
+    "source-drain-zero-5e-08",
+    "monotonic-1e-06",
+    "gm-over-Is-1e-06",
+    "derivative-continuity-1e-06",
+    "source-drain-zero-1e-06",
+    "monotonic-2e-06",
+    "gm-over-Is-2e-06",
+    "derivative-continuity-2e-06",
+    "source-drain-zero-2e-06",
+    "monotonic-1e-05",
+    "gm-over-Is-1e-05",
+    "derivative-continuity-1e-05",
+    "source-drain-zero-1e-05"
+  ],
+  "objective": "Sum of squared frozen HVT row/component residuals and SVT nominal physical violation residuals, each with unit weight. G-01 and G-03 are static verdicts.",
+  "row_residual_count": 25,
+  "residual_count": 45,
+  "tools": {
+    "ngspice": "** ngspice-44.2 : Circuit level simulation program",
+    "python": "3.12.16",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "relations": {
+    "toxm": "tracks TOXE for the physical oxide mapping",
+    "epsrox": "runtime default, must be exactly 3.9 for G-01",
+    "pigcd": "write the fresh runtime default explicitly for finite gate-current partition"
+  },
+  "bound_departures": {
+    "toxe": "G-01 physical thickness through G-02 upper inversion thickness",
+    "xj": "positive shallow junction, capped at the frozen short drawn gate length",
+    "vsat": "hole thermal injection ceiling, as in config.bounds for pMOS"
+  },
+  "ngate_start": {
+    "value": 1e+20,
+    "reason": "U2 section 3.3: degenerately doped poly with finite depletion"
+  },
+  "starts": {
+    "S0": {
+      "seed": null,
+      "parameters": {
+        "toxp": 1.5e-09,
+        "igcmod": 1,
+        "igbmod": 1,
+        "cf": 0,
+        "cgso": 1.0000000000000002e-10,
+        "cgdo": 1.0000000000000002e-10,
+        "cjs": 0.0011,
+        "cjd": 0.0011,
+        "cjsws": 8.000000000000001e-11,
+        "cjswd": 8.000000000000001e-11,
+        "cjswgs": 2.0000000000000003e-10,
+        "cjswgd": 2.0000000000000003e-10,
+        "epsrox": 3.9,
+        "pigcd": 1.0,
+        "vth0": -0.7,
+        "u0": 0.025000000000000005,
+        "ua": 1e-09,
+        "rdsw": 200.0,
+        "dvt0": 2.2,
+        "dvt1": 0.53,
+        "eta0": 0.08,
+        "nfactor": 1.0,
+        "cdsc": 0.00024,
+        "voff": -0.08000000000000007,
+        "aigc": 0.009799999999999998,
+        "lint": 0.0,
+        "toxe": 2.25e-09,
+        "vsat": 80000.0,
+        "xj": 5.000000000000001e-08,
+        "ngate": 1.0000000000000002e+20,
+        "pdiblc2": 0.0086,
+        "pclm": 1.3,
+        "pdiblc1": 0.39,
+        "toxm": 2.25e-09
+      },
+      "queried": {
+        "toxp": 3e-09,
+        "igcmod": 0.0,
+        "igbmod": 0.0,
+        "cf": 1.07725e-10,
+        "cgso": 1.03594e-09,
+        "cgdo": 1.03594e-09,
+        "cjs": 0.0005,
+        "cjd": 0.0005,
+        "cjsws": 5e-10,
+        "cjswd": 5e-10,
+        "cjswgs": 5e-10,
+        "cjswgd": 5e-10,
+        "epsrox": 3.9,
+        "pigcd": 1.0,
+        "vth0": -0.7,
+        "u0": 0.025,
+        "ua": 1e-09,
+        "rdsw": 200.0,
+        "dvt0": 2.2,
+        "dvt1": 0.53,
+        "eta0": 0.08,
+        "nfactor": 1.0,
+        "cdsc": 0.00024,
+        "voff": -0.08,
+        "aigc": 0.0098,
+        "lint": 0.0,
+        "toxe": 3e-09,
+        "vsat": 80000.0,
+        "xj": 1.5e-07,
+        "ngate": 0.0,
+        "pdiblc2": 0.0086,
+        "pclm": 1.3,
+        "pdiblc1": 0.39,
+        "toxm": 3e-09
+      },
+      "default_count": 888,
+      "reason": "Project defaults and the SVT method NGATE baseline onto the search bounds.",
+      "deck_sha256": "b19e35ef9fb806cd4c6efbc7dddf7a305852eb11939bf36b17a2a5d83389a8f9",
+      "defaults_sha256": "82a89e4ba953cf1123cbe0d522c903a251bd840da07b1aeb8e0b2ca988ec771e"
+    },
+    "S1": {
+      "seed": null,
+      "parameters": {
+        "toxp": 1.5e-09,
+        "igcmod": 1,
+        "igbmod": 1,
+        "cf": 0,
+        "cgso": 1.0000000000000002e-10,
+        "cgdo": 1.0000000000000002e-10,
+        "cjs": 0.0011,
+        "cjd": 0.0011,
+        "cjsws": 8.000000000000001e-11,
+        "cjswd": 8.000000000000001e-11,
+        "cjswgs": 2.0000000000000003e-10,
+        "cjswgd": 2.0000000000000003e-10,
+        "epsrox": 3.9,
+        "pigcd": 1.0,
+        "vth0": -0.44499999999999995,
+        "u0": 0.008,
+        "ua": 1e-09,
+        "rdsw": 180.0,
+        "dvt0": 2.2,
+        "dvt1": 0.53,
+        "eta0": 0.08,
+        "nfactor": 1.0,
+        "cdsc": 0.00024,
+        "voff": -0.08000000000000007,
+        "aigc": 0.009799999999999998,
+        "lint": 0.0,
+        "toxe": 2.25e-09,
+        "vsat": 80000.0,
+        "xj": 5.000000000000001e-08,
+        "ngate": 1.0000000000000002e+20,
+        "pdiblc2": 0.0086,
+        "pclm": 1.3,
+        "pdiblc1": 0.39,
+        "toxm": 2.25e-09
+      },
+      "queried": {
+        "toxp": 3e-09,
+        "igcmod": 0.0,
+        "igbmod": 0.0,
+        "cf": 1.07725e-10,
+        "cgso": 1.03594e-09,
+        "cgdo": 1.03594e-09,
+        "cjs": 0.0005,
+        "cjd": 0.0005,
+        "cjsws": 5e-10,
+        "cjswd": 5e-10,
+        "cjswgs": 5e-10,
+        "cjswgd": 5e-10,
+        "epsrox": 3.9,
+        "pigcd": 1.0,
+        "vth0": -0.7,
+        "u0": 0.025,
+        "ua": 1e-09,
+        "rdsw": 200.0,
+        "dvt0": 2.2,
+        "dvt1": 0.53,
+        "eta0": 0.08,
+        "nfactor": 1.0,
+        "cdsc": 0.00024,
+        "voff": -0.08,
+        "aigc": 0.0098,
+        "lint": 0.0,
+        "toxe": 3e-09,
+        "vsat": 80000.0,
+        "xj": 1.5e-07,
+        "ngate": 0.0,
+        "pdiblc2": 0.0086,
+        "pclm": 1.3,
+        "pdiblc1": 0.39,
+        "toxm": 3e-09
+      },
+      "default_count": 888,
+      "reason": "Project defaults and the SVT method NGATE baseline onto the search bounds. Use P-L-01 threshold, P-L-07 mobility and P-S-09 access centres.",
+      "deck_sha256": "b19e35ef9fb806cd4c6efbc7dddf7a305852eb11939bf36b17a2a5d83389a8f9",
+      "defaults_sha256": "82a89e4ba953cf1123cbe0d522c903a251bd840da07b1aeb8e0b2ca988ec771e"
+    },
+    "S2": {
+      "seed": 17003,
+      "parameters": {
+        "toxp": 1.5e-09,
+        "igcmod": 1,
+        "igbmod": 1,
+        "cf": 0,
+        "cgso": 1.0000000000000002e-10,
+        "cgdo": 1.0000000000000002e-10,
+        "cjs": 0.0011,
+        "cjd": 0.0011,
+        "cjsws": 8.000000000000001e-11,
+        "cjswd": 8.000000000000001e-11,
+        "cjswgs": 2.0000000000000003e-10,
+        "cjswgd": 2.0000000000000003e-10,
+        "epsrox": 3.9,
+        "pigcd": 1.0,
+        "vth0": -0.3341123001027433,
+        "u0": 0.005604453627976207,
+        "ua": 1.9080856546648363e-09,
+        "rdsw": 268.10328696386495,
+        "dvt0": 1.5941084215620769,
+        "dvt1": 0.3442418199917621,
+        "eta0": 0.021724324757320453,
+        "nfactor": 0.5586385211023772,
+        "cdsc": 0.0002,
+        "voff": -0.07034331579848452,
+        "aigc": 0.007900957923245827,
+        "lint": 1.6000000000000002e-10,
+        "toxe": 2.235e-09,
+        "vsat": 82148.02443706582,
+        "xj": 4.4624126335761707e-08,
+        "ngate": 9.410468940131192e+19,
+        "pdiblc2": 0.019735370962146094,
+        "pclm": 2.0036514613912235,
+        "pdiblc1": 0.3691927264751832,
+        "toxm": 2.235e-09
+      },
+      "queried": {
+        "toxp": 3e-09,
+        "igcmod": 0.0,
+        "igbmod": 0.0,
+        "cf": 1.07725e-10,
+        "cgso": 1.03594e-09,
+        "cgdo": 1.03594e-09,
+        "cjs": 0.0005,
+        "cjd": 0.0005,
+        "cjsws": 5e-10,
+        "cjswd": 5e-10,
+        "cjswgs": 5e-10,
+        "cjswgd": 5e-10,
+        "epsrox": 3.9,
+        "pigcd": 1.0,
+        "vth0": -0.7,
+        "u0": 0.025,
+        "ua": 1e-09,
+        "rdsw": 200.0,
+        "dvt0": 2.2,
+        "dvt1": 0.53,
+        "eta0": 0.08,
+        "nfactor": 1.0,
+        "cdsc": 0.00024,
+        "voff": -0.08,
+        "aigc": 0.0098,
+        "lint": 0.0,
+        "toxe": 3e-09,
+        "vsat": 80000.0,
+        "xj": 1.5e-07,
+        "ngate": 0.0,
+        "pdiblc2": 0.0086,
+        "pclm": 1.3,
+        "pdiblc1": 0.39,
+        "toxm": 3e-09
+      },
+      "default_count": 888,
+      "reason": "Project defaults and the SVT method NGATE baseline onto the search bounds. Use P-L-01 threshold, P-L-07 mobility and P-S-09 access centres. Add seeded Gaussian offsets of sigma 0.08 in normalized coordinates, clipped to [0.02,0.98].",
+      "deck_sha256": "b19e35ef9fb806cd4c6efbc7dddf7a305852eb11939bf36b17a2a5d83389a8f9",
+      "defaults_sha256": "82a89e4ba953cf1123cbe0d522c903a251bd840da07b1aeb8e0b2ca988ec771e"
+    }
+  }
+}

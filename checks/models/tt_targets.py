@@ -34,6 +34,7 @@ THRESHOLD_ROWS = {'N-S-01', 'N-S-02', 'N-L-01', 'N-L-02',
                   'P-S-01', 'P-S-02', 'P-L-01', 'P-L-02'}
 RELATIVE_TOLERANCE = 1e-6
 EDGE_ROWS = {p+'-P-0'+str(i) for p in ('N', 'P') for i in range(2, 6)}
+FAILED_SOURCE_DIFFERENCE = ': failed source measurement differs'
 
 
 def measure_both_edges(simulator, polarity, parameters):
@@ -46,6 +47,7 @@ def measure_both_edges(simulator, polarity, parameters):
         if row['id'] in EDGE_ROWS:
             other = assess(specifications[row['id']], source.values, source.errors)
             row['value'] = dict(drain=row['value'], source=other['value'])
+            row['source_verdict'] = other['verdict']
             if other['verdict'] != 'PASS':
                 row['verdict'] = 'FAIL'
     return result
@@ -84,8 +86,16 @@ def compare(rows, expected):
             errors.append(identifier + ': verdict differs')
         if after.get('unit') != before.get('unit'):
             errors.append(identifier + ': unit differs')
-        if not close_value(after.get('value'), before['value']):
-            errors.append(identifier + ': measured value differs')
+        value = after.get('value')
+        if close_value(value, before['value']):
+            continue
+        errors.append(identifier + ': measured value differs')
+        if (identifier in EDGE_ROWS and after['verdict'] == 'FAIL'
+                and after.get('source_verdict') == 'FAIL' and isinstance(value, dict)):
+            source = value.get('source')
+            if (type(source) in (int, float) and math.isfinite(source)
+                    and not close_value(source, before['value']['source'])):
+                errors.append(identifier + FAILED_SOURCE_DIFFERENCE)
     return errors
 
 
@@ -108,8 +118,11 @@ def outcome(result):
         return 2
     if result['negative_control']:
         if result.get('control') == 'previous_source_values':
-            failed = {r['id'] for r in result['rows'] if r['verdict'] == 'FAIL'}
-            return 0 if result['verdict'] == 'FAIL' and EDGE_ROWS & failed else 2
+            differences = result.get('differences', ())
+            source_difference = any(
+                identifier + FAILED_SOURCE_DIFFERENCE in differences
+                for identifier in EDGE_ROWS)
+            return 0 if result['verdict'] == 'FAIL' and source_difference else 2
         threshold_difference = any(
             difference == identifier + ': measured value differs'
             for difference in result['differences'] for identifier in THRESHOLD_ROWS)
@@ -181,7 +194,13 @@ def main(argv=None):
         if execution_errors:
             raise RuntimeError('native measurement execution failed; see build logs')
         rows = combine_rows(measured)
-        result['rows'] = [{k:r[k] for k in ('id','unit','value','verdict')} for r in rows]
+        reported_rows = []
+        for row in rows:
+            reported = {k: row[k] for k in ('id', 'unit', 'value', 'verdict')}
+            if args.asymmetry_control and row['id'] in EDGE_ROWS:
+                reported['source_verdict'] = row['source_verdict']
+            reported_rows.append(reported)
+        result['rows'] = reported_rows
         if any(not close_value(r['value'], r['value']) for r in result['rows']):
             raise RuntimeError('native measurement is missing or nonfinite')
         result['pass_count'] = sum(r['verdict']=='PASS' for r in rows)

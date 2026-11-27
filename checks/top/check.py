@@ -20,13 +20,13 @@ import time
 import unittest
 
 from checks.common import ROOT, command, main
-from checks.top.controls import (check_lvs_fault, exchanged_inputs, invalid_descriptions,
-                                 layout_fault, move_label)
+from checks.top.controls import (check_core_results, check_core_supplies, check_lvs_fault, exchanged_ota_routes,
+                                 invalid_descriptions, layout_fault, move_label)
+from checks.top.core_supply import DESCRIPTION as CORE_SUPPLY, exchanged_core_pads
 from checks.top.pad_pair import DESCRIPTION as PAD_PAIR
 from checks.top.pin_tests import check_pad_ports, check_pins
 from examples.analog.layout import build as analog
 from examples.analog.sim.netlist import render
-from generators.io.cells import SPECS
 from generators.io.frame import Frame
 from generators.io.views import LIBRARY
 from generators.klayout.generate import load_tech
@@ -56,12 +56,18 @@ def check_supply_routes(record):
         assert top - bottom == 2 * inputs.value('width', 'metal1'), (
             f'{supply}: metal1 supply wire must be twice the minimum width')
 
-        rows = defaultdict(set)
-        for layer, (left, bottom, right, _) in shapes:
-            if layer.startswith('via'):
-                rows[layer, bottom].add((left, right))
-        assert {layer for layer, _ in rows} == {'via1', 'via2', 'via3', 'via4'}, (
+        via_layers = {layer for layer, _ in shapes if layer.startswith('via')}
+        assert via_layers == {'via1', 'via2', 'via3', 'via4'}, (
             f'{supply}: missing or unexpected via levels')
+        rows = defaultdict(set)
+        for layer, (left, bottom, right, top) in shapes:
+            if layer in via_layers:
+                size = inputs.value('cut_size', layer)
+                width, height = right - left, top - bottom
+                assert (width, height) == (size, size), (
+                    f'{supply}: {layer} cut size must be {size} by {size} DBU, '
+                    f'got {width} by {height} DBU')
+                rows[layer, bottom].add((left, right))
         for (layer, bottom), cuts in rows.items():
             spacing = inputs.value('space', layer)
             # Shared route branches can record the same cut more than once.
@@ -108,13 +114,21 @@ def run(out):
         assert (destination/'top.cdl').read_bytes() == cdl.read_bytes(), f'CDL differs at seed {seed}'
     record = json.loads((chip/'placement.json').read_text())
     check_supply_routes(record)
+    short_cut_record = deepcopy(record)
+    cut = next(box for layer, box in short_cut_record['routes']['VDD'] if layer == 'via2')
+    cut[3] -= int(Frame().inputs.grid)
+    with unittest.TestCase().assertRaisesRegex(AssertionError, '^VDD: via2 cut size '):
+        check_supply_routes(short_cut_record)
+    detected = ['supply-cut-size']
+
     layout = db.Layout()
     layout.read(str(gds))
     top = layout.top_cell()
     check_pad_ports(top, cdl, record, fixture)
     cells = Counter(i.cell.name for i in top.each_inst())
     assert record['open_pins'] == fixture['open_pins']
-    assert cells.keys() == set(SPECS) | {'counter4', 'OTA5T'}
+    assert cells.keys() == {'IO_VDD', 'IO_VSS', 'IO_ANA', 'IO_IN', 'IO_OUT', 'IO_BIDIR',
+                            'IO_FILL_1', 'IO_FILL_5', 'IO_CORNER', 'counter4', 'OTA5T'}
     assert cells == Counter(p['cell'] for p in record['placements'])
     assert cells['IO_CORNER'] == 4 and cells['counter4'] == cells['OTA5T'] == 1
     width, height = record['die_dbu']
@@ -144,7 +158,15 @@ def run(out):
         assert result.netlist().top_circuit().name == result.reference.top_circuit().name == cell
         return result
 
-    def compare(label, physical, expected, netlist=reference, cell=top.name):
+    core_evidence = {}
+
+    def detect_lvs_fault(fault, report, pads=()):
+        evidence = check_lvs_fault(fault, report, pads)
+        if evidence is not None:
+            core_evidence[fault] = evidence
+        detected.append(fault)
+
+    def compare(label, physical, expected, netlist=reference, cell=top.name, *, pads=()):
         report = work/(label+'.lvsdb')
         log = work/(label+'.log')
         code, usage = measured([sys.executable, tools/'zpdk45_lvs.py', '--layout', physical,
@@ -158,7 +180,7 @@ def run(out):
         if expected == 0:
             assert devices == sum(1 for _ in result.reference.top_circuit().each_device())
         else:
-            check_lvs_fault(label, result)
+            detect_lvs_fault(label, result, pads)
         return usage, devices
 
     measurements['lvs'], counts['devices'] = compare('lvs', gds, 0)
@@ -168,12 +190,11 @@ def run(out):
     with unittest.TestCase().assertRaisesRegex(
             AssertionError, '^Pad list differs from the described slots and plate centres$'):
         check_pad_ports(top, cdl, changed_record, fixture)
-    detected = ['pad-list']
+    detected.append('pad-list')
     for fault in ('open', 'short', 'orientation', 'pad'):
         path = work/(fault+'.gds')
         layout_fault(gds, path, fault, record)
         compare(fault, path, 1)
-        detected.append(fault)
     move_label(work/'ota.gds', work/'moved.gds')
     changed = json.loads(description.read_text())
     ota, = (b for b in changed['blocks'] if b['cell'] == 'OTA5T')
@@ -183,7 +204,6 @@ def run(out):
     moved = assemble('moved-chip', changed_file)
     assert (moved/'top.cdl').read_bytes() == cdl.read_bytes()
     compare('label', moved/'top.gds', 1)
-    detected.append('label')
 
     def reject_wiring(label, fault, wiring, schematic):
         source = work/(label+'.json')
@@ -195,12 +215,11 @@ def run(out):
         assert result.returncode == 1 and 'LVS: mismatch (connectivity and drawn device parameters)' in (
             result.stdout.splitlines()), f'{label}: expected an independent-reference LVS mismatch'
         cell = wiring['name']
-        check_lvs_fault(fault, read_lvs(destination/'top.lvsdb', cell))
+        detect_lvs_fault(fault, read_lvs(destination/'top.lvsdb', cell))
         compare(label+'-self', destination/'top.gds', 0, destination/'top.cdl', cell)
-        detected.append(fault)
         return destination
 
-    reject_wiring('exchanged', 'exchanged-inputs', exchanged_inputs(fixture), reference)
+    reject_wiring('exchanged', 'exchanged-inputs', exchanged_ota_routes(fixture), reference)
     pair_source = work/'pad-pair.json'
     pair_source.write_text(json.dumps(PAD_PAIR))
     pair_reference = work/'pad-pair-reference.cdl'
@@ -208,7 +227,7 @@ def run(out):
     pair_reference.write_text('\n'.join(path.read_text() for path in pair_sources))
     pair = assemble('pad-pair', pair_source, extra=('--reference', pair_reference))
     fault = 'exchanged-pad-routes'
-    exchanged_pair = reject_wiring(fault, fault, exchanged_inputs(PAD_PAIR, ('VIN', 'VRAMP')),
+    exchanged_pair = reject_wiring(fault, fault, exchanged_ota_routes(PAD_PAIR, ('VIN', 'VRAMP')),
                                    pair_reference)
     pair_record = json.loads((pair/'placement.json').read_text())
     swapped_record = json.loads((exchanged_pair/'placement.json').read_text())
@@ -228,23 +247,81 @@ def run(out):
         check_pad_ports(label_layout.top_cell(), pair/'top.cdl', pair_record, PAD_PAIR)
     detected.append(fault)
 
-    fault = 'supply-pad-count'
+    def reject_count(fault, wiring, reference, messages):
+        source = work/(fault+'.json')
+        source.write_text(json.dumps(wiring))
+        result = subprocess.run([sys.executable, tools/'zpdk45_top.py', source, '--out', work/fault,
+                                 '--reference', reference], capture_output=True, text=True)
+        (work/(fault+'.log')).write_text(result.stdout + result.stderr)
+        assert result.returncode == 1 and 'LVS: match (connectivity and drawn device parameters)' in (
+            result.stdout.splitlines()), f'{fault}: expected rejection after LVS matched'
+        mismatches = {line for line in result.stderr.splitlines() if line.startswith('Supply pad count')}
+        assert mismatches == messages, result.stderr
+        detected.append(fault)
+
     changed_pair = json.loads(pair_source.read_text())
     power, = (pad for pad in changed_pair['pads'] if pad['cell'] == 'IO_VDD')
     power.update(cell='IO_VSS', port='VSS')
-    source = work/(fault+'.json')
-    source.write_text(json.dumps(changed_pair))
-    destination = work/fault
-    result = subprocess.run([sys.executable, tools/'zpdk45_top.py', source, '--out', destination,
-                             '--reference', pair_reference], capture_output=True, text=True)
-    (work/(fault+'.log')).write_text(result.stdout + result.stderr)
-    assert result.returncode == 1 and 'LVS: match (connectivity and drawn device parameters)' in (
-        result.stdout.splitlines()), f'{fault}: expected rejection after LVS matched'
-    assert set(result.stderr.splitlines()) >= {
+    reject_count('supply-pad-count', changed_pair, pair_reference, {
         'Supply pad count mismatch for IO_VDD: reference 1, placement 0',
         'Supply pad count mismatch for IO_VSS: reference 1, placement 2',
-    }, result.stderr
-    detected.append(fault)
+    })
+
+    core_source = work/'core.json'
+    core_source.write_text(json.dumps(CORE_SUPPLY))
+    core_ref = work/'core-reference.cdl'
+    core_sources = [Path(__file__).with_name('core_supply.cdl'), *sources[2:]]
+    core_ref.write_text('\n'.join(path.read_text() for path in core_sources))
+    core = assemble('core', core_source, extra=('--reference', core_ref))
+    core_cell = CORE_SUPPLY['name']
+    core_evidence['clean'] = check_core_supplies(read_lvs(core/'top.lvsdb', core_cell))
+    core_gds = core/'top.gds'
+    measurements['core_drc'], errors, _ = drc('core-drc', core_gds, 0)
+    counts['core_drc_violations'] = sum(errors.values())
+    assert not errors, errors
+    measurements['core_generated_lvs'], counts['core_devices'] = compare(
+        'core-generated', core_gds, 0, core/'top.cdl', core_cell)
+    core_record = json.loads((core/'placement.json').read_text())
+    core_layout = db.Layout()
+    core_layout.read(str(core_gds))
+    core_top = core_layout.top_cell()
+    check_pad_ports(core_top, core/'top.cdl', core_record, CORE_SUPPLY)
+    core_cells = Counter(i.cell.name for i in core_top.each_inst())
+    assert core_cells == Counter(p['cell'] for p in core_record['placements'])
+    assert core_cells == dict(IO_CORNER=4, IO_FILL_1=2, IO_FILL_5=1, IO_ANA=2,
+                              IO_VDD=1, IO_VSS=1, IO_CVDD=2, IO_CVSS=1, OTA5T=1)
+
+    for fault in ('core-supply-cut', 'core-ring-bridge', 'unjoined-core-plates'):
+        path = work/(fault+'.gds')
+        layout_fault(core_gds, path, fault, core_record)
+        compare(fault, path, 1, core_ref, core_cell, pads=core_record['pads'])
+    fault = 'exchanged-core-supplies'
+    reject_wiring(fault, fault, exchanged_ota_routes(CORE_SUPPLY, ('CVDD', 'CVSS')), core_ref)
+
+    unrouted = deepcopy(CORE_SUPPLY)
+    supply, = (net for net in unrouted['nets'] if net['name'] == 'CVDD')
+    supply['pins'].remove('east.CVDD')
+    supply['paths'] = [path for path in supply['paths'] if path['to'] != 'east.CVDD']
+    missing = deepcopy(unrouted)
+    missing['pads'] = [pad for pad in missing['pads'] if pad['instance'] != 'east']
+    reject_count('missing-core-pad', missing, core_ref, {
+        'Supply pad count mismatch for IO_CVDD on CVDD: reference 2, placement 1'})
+    missing_ref = work/'missing-core-reference.cdl'
+    missing_ref.write_text(core_ref.read_text().replace('Xeast VSS VDD CVDD IO_CVDD\n', ''))
+    reject_count('missing-reference-core-pad', CORE_SUPPLY, missing_ref, {
+        'Supply pad count mismatch for IO_CVDD on CVDD: reference 1, placement 2'})
+
+    east, = (pad for pad in unrouted['pads'] if pad['instance'] == 'east')
+    east['port'] = 'SPARE'
+    unrouted['open_pins']['east.CVDD'] = 'Spare power pad with no route.'
+    reject_count('renamed-open-core-pad', unrouted, core_ref, {
+        'Supply pad count mismatch for IO_CVDD on CVDD: reference 2, placement 1',
+        'Supply pad count mismatch for IO_CVDD on SPARE: reference 0, placement 1'})
+    reject_count('exchanged-core-pad-cells', exchanged_core_pads(missing), missing_ref, {
+        'Supply pad count mismatch for IO_CVDD on CVDD: reference 1, placement 0',
+        'Supply pad count mismatch for IO_CVDD on CVSS: reference 0, placement 1',
+        'Supply pad count mismatch for IO_CVSS on CVDD: reference 0, placement 1',
+        'Supply pad count mismatch for IO_CVSS on CVSS: reference 1, placement 0'})
 
     for fault, expected in [('antenna-attached', 0), ('antenna-cut', 1)]:
         path = work/(fault+'.gds')
@@ -254,7 +331,14 @@ def run(out):
     detected.append('antenna')
 
     refused = []
-    for fault, invalid, diagnostic in invalid_descriptions(fixture):
+    on_rail = deepcopy(CORE_SUPPLY)
+    supply, = (net for net in on_rail['nets'] if net['name'] == 'CVSS')
+    supply['name'] = 'VSS'
+    supply['pins'].append('coreg.VSS')
+    supply['paths'].append({'from': 'coreg.CVSS', 'to': 'coreg.VSS',
+                            'points': [[168065, 361000], [168065, 362000], [180000, 362000]]})
+    core_rail = ('core-on-ring', on_rail, 'VSS: route to coreg.CVSS must use pad port CVSS')
+    for fault, invalid, diagnostic in (*invalid_descriptions(fixture), core_rail):
         source = work/(fault+'-description.json')
         source.write_text(json.dumps(invalid))
         destination = work/(fault+'-output')
@@ -268,15 +352,20 @@ def run(out):
     for usage in measurements.values():
         assert usage['wall_seconds'] > 0 and usage['peak_rss_kib'] > 0
     assert counts['devices'] > 0 and counts['drc_violations'] == 0
+    check_core_results(counts, measurements, core_evidence)
     assert set(detected) == {'open', 'short', 'orientation', 'pad', 'label', 'exchanged-inputs',
                              'exchanged-pad-routes', 'exchanged-plate-labels', 'supply-pad-count',
-                             'antenna', 'pad-list'}
+                             'antenna', 'pad-list', 'supply-cut-size', 'core-supply-cut', 'exchanged-core-supplies',
+                             'missing-core-pad', 'missing-reference-core-pad', 'renamed-open-core-pad',
+                             'exchanged-core-pad-cells', 'core-ring-bridge', 'unjoined-core-plates'}
     assert set(refused) == {'overlap', 'ring-overlap', 'slot', 'pin', 'endpoint', 'crossing',
                             'unconnected', 'missing-port', 'duplicate-port', 'open-port-collision',
-                            'routed-port-collision', 'wrong-pad-net', 'top-port-collision'}
+                            'routed-port-collision', 'wrong-pad-net', 'top-port-collision',
+                            'core-on-ring'}
     counts['controls_detected'] = len(detected)
     counts['descriptions_refused'] = len(refused)
-    return dict(counts=counts, measurements=measurements, tool_versions={'klayout': version('klayout')})
+    return dict(counts=counts, measurements=measurements, core_supply_evidence=core_evidence,
+                tool_versions={'klayout': version('klayout')})
 
 
 if __name__ == '__main__':

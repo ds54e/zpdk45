@@ -40,8 +40,11 @@ class Inputs:
 
     def rule(self, rule_id):
         rule = next(r for r in self.rules if r["id"] == rule_id)
+        return self.rule_dbu(rule)
+
+    def rule_dbu(self, rule):
         scale = 1000 if rule["unit"] == "pm" else 1
-        return Fraction(rule["value"], scale) / self.dbu_nm
+        return Fraction(str(rule["value"])) / (scale * self.dbu_nm)
 
     def value(self, kind, layer, relative_to=None):
         matches = [r for r in self.rules if r["kind"] == kind and layer in r["layers"]
@@ -89,6 +92,10 @@ class Inputs:
 
     def parameters(self, name, supplied):
         device = json.loads((self.root / f"devices/{name}.json").read_text())
+        return device, self.validate_parameters(device, supplied)
+
+    def validate_parameters(self, device, supplied):
+        """Validate a device contract and return numeric dimensions in dbu."""
         if set(supplied) != set(device["parameters"]):
             raise ValueError("Supply exactly the declared parameters")
         out = {}
@@ -111,9 +118,9 @@ class Inputs:
             if not low <= number <= high or number % grid:
                 raise ValueError(f"{key} is outside its range or grid")
             out[key] = number / self.dbu_nm if spec["unit"] == "nm" else int(number)
-        if name == "via_stack" and out["top"] not in device["connections"][out["bottom"]]:
+        if device["name"] == "via_stack" and out["top"] not in device["connections"][out["bottom"]]:
             raise ValueError("Unsupported bottom/top connection")
-        return device, out
+        return out
 
     def rectangle(self, layer, box):
         coords = tuple(Fraction(v) for v in box)

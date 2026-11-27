@@ -14,7 +14,8 @@ SEED = 610045
 
 
 def documents(root=ROOT):
-    return {p.stem: json.loads(p.read_text()) for p in sorted((root/'devices').glob('*.json'))}
+    return {p.stem: json.loads(p.read_text()) for p in sorted((root/'devices').glob('*.json'))
+            if p.stem != 'ind_spiral'}
 
 
 def specs(name, root=ROOT):

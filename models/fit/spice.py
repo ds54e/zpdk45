@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 import time
-from .config import model
+from .config import model, model_spec
 
 
 class MeasurementError(RuntimeError):
@@ -30,12 +30,19 @@ class Deadline(TimeoutError):
 
 
 class Simulator:
-    def __init__(self, deadline=None, *, execution_log=None):
+    def __init__(self, deadline=None, *, execution_log=None, option='svt', scratch=None):
+        if option not in ('svt', 'hvt'):
+            raise ValueError(f'unknown threshold option {option}')
+        self.option = option
+        self.scratch = scratch
         self.executable = os.environ.get('NGSPICE', 'ngspice')
         self.deadline = deadline
         self.calls = 0
         self.last_excerpt = ''
-        self.execution_log = Path(execution_log) if execution_log is not None else Path('build/mod-tt-fixed-inputs/ngspice-executions.jsonl')
+        if execution_log is None:
+            directory = 'build/mod-tt-fixed-inputs' if option == 'svt' else 'build/model-fit/hvt'
+            execution_log = Path(directory) / 'ngspice-executions.jsonl'
+        self.execution_log = Path(execution_log)
         self._session = str(time.time_ns())
         self._invocations = 0
 
@@ -80,7 +87,7 @@ class Simulator:
         return result
 
     def version(self):
-        p = self._invoke([self.executable, '-n', '--version'], kind='version', text=True,
+        p = self._invoke([self.executable, '-n', '-Dno_spinit', '--version'], kind='version', text=True,
                            stdout=subprocess.PIPE,
                            timeout=self.remaining(10), check=True)
         output=p.stdout
@@ -91,13 +98,12 @@ class Simulator:
         return output.strip()
 
     def execute(self, deck, outputs=(), allow_error=False):
-        import numpy as np
-        with tempfile.TemporaryDirectory(prefix='r1-') as temp:
+        with tempfile.TemporaryDirectory(prefix='r1-', dir=self.scratch) as temp:
             path = Path(temp)
             (path/'bench.cir').write_text(deck)
             self.calls += 1
             try:
-                p = self._invoke([self.executable, '-n', '-b', 'bench.cir'], kind='bench', cwd=path,
+                p = self._invoke([self.executable, '-n', '-Dno_spinit', '-b', 'bench.cir'], kind='bench', cwd=path,
                                    text=True, stdout=subprocess.PIPE,
                                    timeout=self.remaining(180))
             except subprocess.TimeoutExpired as exc:
@@ -114,6 +120,9 @@ class Simulator:
                 return failed, self.last_excerpt
             if failed:
                 raise MeasurementError(self.last_excerpt)
+            if not outputs:
+                return output
+            import numpy as np
             result = {}
             for name in outputs:
                 file = path/name
@@ -127,15 +136,22 @@ class Simulator:
                 if not array.size or not np.all(np.isfinite(array)):
                     raise MeasurementError('empty or nonfinite output ' + name)
                 result[name] = array
-            return result if outputs else output
+            return result
 
-    def defaults(self, polarity):
+    def default_deck(self, polarity):
         # No process values supplied: the runtime is the default-value authority.
-        deck = ('BSIM4 default parameters\n' + model(polarity, {}, binned=False)
-                + 'vg g 0 1\nvd d 0 1\nvs s 0 0\n'
-                + 'm0 d g s 0 ' + ('nfet_core' if polarity == 'n' else 'pfet_core')
+        name, _ = model_spec(polarity, self.option)
+        bias = -1 if self.option == 'hvt' and polarity == 'p' else 1
+        return ('BSIM4 default parameters\n' + model(polarity, {}, binned=False, option=self.option)
+                + f'vg g 0 {bias}\nvd d 0 {bias}\nvs s 0 0\n'
+                + 'm0 d g s 0 ' + name
                 + ' l=1u w=1u ad=0 as=0 pd=0 ps=0\n'
                 + '.control\nop\nshowmod\nquit\n.endc\n.end\n')
+
+    def defaults(self, polarity, *, deck_path=None):
+        deck = self.default_deck(polarity)
+        if deck_path is not None:
+            Path(deck_path).write_text(deck)
         output = self.execute(deck)
         values = {}
         for line in output.splitlines():
@@ -155,8 +171,8 @@ class Simulator:
     def circuit(self, polarity, parameters, devices, vg=0, vd=0, temp=27,
                 gate_ac=0, drain_ac=0, save_split=False, exchanged=False):
         sign = 1 if polarity == 'n' else -1
-        name = 'nfet_core' if polarity == 'n' else 'pfet_core'
-        lines = ['Transistor terminal measurements', model(polarity, parameters),
+        name, _ = model_spec(polarity, self.option)
+        lines = ['Transistor terminal measurements', model(polarity, parameters, option=self.option),
                  '.options reltol=1e-7 abstol=1e-18 vntol=1e-9',
                  '.temp ' + str(temp),
                  f'vg g 0 dc {sign*vg:.15g} ac {gate_ac}',

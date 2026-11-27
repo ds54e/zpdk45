@@ -6,16 +6,19 @@ import json
 import re
 import math
 from decimal import Decimal
+from functools import cache
 from numbers import Real
 
 ROOT = Path(__file__).resolve().parents[2]
+
+def _spice_range(parameters):
+    return {dimension.lower()+bound: float(Decimal(str(parameters[dimension][bound]))*Decimal('1e-9'))
+            for dimension in ('L','W') for bound in ('min','max')}
+
 def device_range():
     devices = [json.loads((ROOT/'devices'/name).read_text())['parameters']
                for name in ('nfet_core.json','pfet_core.json')]
-    result = []
-    for parameters in devices:
-        result.append({dimension.lower()+bound: float(Decimal(str(parameters[dimension][bound]))*Decimal('1e-9'))
-                       for dimension in ('L','W') for bound in ('min','max')})
+    result = [_spice_range(parameters) for parameters in devices]
     if result[0] != result[1]:
         raise ValueError('core MOS ranges differ')
     return result[0]
@@ -38,7 +41,17 @@ def fixed_inputs(polarity):
     if FIX_OXIDE_RELATION: values.update(toxp=thickness,toxm=thickness)
     return values
 
-FIXED_INPUTS = {p:fixed_inputs(p) for p in ('n','p')}
+@cache
+def _svt_inputs():
+    return {p:fixed_inputs(p) for p in ('n','p')}
+
+
+def __getattr__(name):
+    # Preserve the legacy dict API without opening electrical inputs on import.
+    if name == 'FIXED_INPUTS':
+        return _svt_inputs()
+    raise AttributeError(name)
+
 OWNER_OXIDE_DECISION = (
     'The base start method fixes TOXP and TOXM to TOXE at 1.5 nm and EPSROX to 3.9. '
     'Gate depletion and charge-centroid parameters remain free. '
@@ -58,14 +71,15 @@ G02_FREE_CONTROLS = {
 DETERMINED_ROWS = ('G-01','G-03')
 
 def validate_fixed(polarity, parameters, free=(), require=True):
-    overlap=set(free)&set(FIXED_INPUTS[polarity])
+    fixed = _svt_inputs()[polarity]
+    overlap=set(free)&set(fixed)
     if overlap: raise ValueError('G-01 fixed inputs in free set: '+','.join(sorted(overlap)))
-    for key,value in FIXED_INPUTS[polarity].items():
+    for key,value in fixed.items():
         if (require or key in parameters) and parameters.get(key)!=value:
             raise ValueError('G-01 fixed input differs: '+key)
 
 def input_audit(polarity):
-    mappings={'G-01':list(FIXED_INPUTS[polarity]),'P-02':['cgso','cgdo'],
+    mappings={'G-01':list(_svt_inputs()[polarity]),'P-02':['cgso','cgdo'],
               'P-03':['cjs','cjd'],'P-04':['cjsws','cjswd'],'P-05':['cjswgs','cjswgd']}
     return [{'polarity':polarity,'id':r['id'],'exact':bool(r['tolerance'].get('exact')),
              'mapping':mappings.get(r['id'],mappings.get(r['id'][2:],[])),
@@ -125,7 +139,7 @@ BOUNDS = {
 
 
 def bounds(polarity):
-    result = {k:v for k,v in BOUNDS.items() if k not in FIXED_INPUTS[polarity]}
+    result = {k:v for k,v in BOUNDS.items() if k not in _svt_inputs()[polarity]}
     validate_fixed(polarity, {}, result, require=False)
     if polarity == 'p':
         result['vsat'] = (2e4, 1e5, 'linear', 'hole thermal injection ceiling')
@@ -164,14 +178,37 @@ def spice_number(value):
     return format(converted,'.17g')
 
 
-def model(polarity, parameters, binned=True, *, check_fixed=False):
-    if check_fixed: validate_fixed(polarity, parameters)
-    name = ('nfet_core' if polarity == 'n' else 'pfet_core')
+@cache
+def _hvt_contracts(root):
+    from generators.pcells.contracts import load_contracts
+    return load_contracts(root)
+
+
+def model_spec(polarity, option='svt'):
+    """Select the public SPICE name and bin limits together."""
+    if polarity not in ('n', 'p'):
+        raise ValueError(f'unknown polarity {polarity}')
+    if option == 'svt':
+        return polarity + 'fet_core', RANGE
+    if option != 'hvt':
+        raise ValueError(f'unknown threshold option {option}')
+    contract = _hvt_contracts(ROOT)[polarity + 'fet_hvt']
+    if contract['threshold'] != option or contract['core'] != polarity + 'fet_core':
+        raise ValueError('HVT contract polarity or threshold differs')
+    return contract['spice_model'], _spice_range(contract['parameters'])
+
+
+def model(polarity, parameters, binned=True, *, check_fixed=False, option='svt'):
+    name, limits = model_spec(polarity, option)
+    if check_fixed:
+        if option != 'svt':
+            raise ValueError('legacy fixed inputs require SVT')
+        validate_fixed(polarity, parameters)
     if binned:
         name += '.1'
     values = {'level': 54, 'version': 4.8, 'tnom': 27, **parameters}
     if binned:
-        values.update(RANGE)
+        values.update(limits)
         values['binunit'] = 1
     tokens={key:spice_number(value) for key,value in values.items()}
     # BSIM VERSION is a structural identifier: preserve its pinned spelling.
@@ -191,6 +228,9 @@ def _width_option():
             if type(value) is not str or value != 'per_finger':
                 raise ValueError('MOS width_semantics must be explicit per_finger')
             seen.add(path.stem)
+        elif path.stem in ('nfet_hvt', 'pfet_hvt'):
+            if 'width_semantics' in contract and contract['width_semantics'] != 'per_finger':
+                raise ValueError('HVT MOS width_semantics must be per_finger')
         elif 'width_semantics' in contract:
             raise ValueError('width_semantics is only supported on core MOS contracts')
     if seen != required:

@@ -57,20 +57,35 @@ def connectivity(synth, top, cells, pins, ports, tap, design_buffers=(), clock_r
         if bit in mapped and mapped[bit] != net:
             raise ValueError('Synthesized connectivity changed')
         mapped[bit] = net
+
+    # Each platform supply terminal can have one box per power strap.
+    supply_ports = {'VDD', 'VSS'}
+    layout_ports = set()
+    for name, _, _ in ports:
+        if name not in supply_ports and name in layout_ports:
+            raise ValueError(f'Duplicate layout port name: {name}')
+        layout_ports.add(name)
     expected_ports = set()
     for name,port in module['ports'].items():
         bits = port['bits']
+        offset = port.get('offset', 0)
         # Yosys orders bits from the right bound of the Verilog range.
         if port.get('upto'):
             bits = bits[::-1]
-        for index, bit in enumerate(bits, start=port.get('offset', 0)):
-            public = name if len(bits) == 1 else f'{name}[{index}]'
+        for index, bit in enumerate(bits, start=offset):
+            indexed = f'{name}[{index}]'
+            # Yosys JSON omits the range for both scalars and [0:0] ports.
+            if len(bits) > 1 or offset or (name not in layout_ports and indexed in layout_ports):
+                public = indexed
+            else:
+                public = name
+            if public in expected_ports:
+                raise ValueError('Public ports changed')
             expected_ports.add(public)
             if public in data_drivers and port['direction'] != 'output':
                 raise ValueError('Data buffer drives a top-level input')
             bind(bit,buffer_root(public,data_drivers))
-    # Supply terminals are emitted by the platform.
-    if {p[0] for p in ports} != expected_ports|{'VDD','VSS'}:
+    if layout_ports != expected_ports | supply_ports:
         raise ValueError('Public ports changed')
     for name,cell in before.items():
         for pin,bits in cell['connections'].items():
@@ -102,26 +117,70 @@ def connectivity(synth, top, cells, pins, ports, tap, design_buffers=(), clock_r
 
 
 def timing(text):
-    if text.splitlines().count('TIMING_COMPLETE') != 1 or re.search(r'\[ERROR|^Error:|\[WARNING',text,re.M):
+    if re.search(r'\[ERROR|^Error:|\[WARNING', text, re.M):
         raise ValueError('Incomplete or diagnostic timing report')
+    markers = ('LIMIT_SLEW_BEGIN', 'LIMIT_SLEW_END', 'LIMIT_CAPACITANCE_BEGIN',
+               'LIMIT_CAPACITANCE_END', 'TIMING_COMPLETE')
+    lines = text.splitlines()
+    marker_lines = [(index, line) for index, line in enumerate(lines) if line in markers]
+    found_markers = [line for _, line in marker_lines]
+    for marker in markers:
+        count = found_markers.count(marker)
+        if count == 0:
+            raise ValueError(f'Missing timing report marker {marker}')
+        if count > 1:
+            raise ValueError(f'Duplicate timing report marker {marker}')
+    for found, expected in zip(found_markers, markers):
+        if found != expected:
+            raise ValueError(f'Out-of-order timing report marker {found}, expected {expected}')
+    slew_begin, slew_end, cap_begin, cap_end, _ = (index for index, _ in marker_lines)
+
+    summary_positions = {}
+    for mode in ('max', 'min'):
+        marker = f'SUMMARY {mode}'
+        positions = [index for index, line in enumerate(lines) if line == marker]
+        if not positions:
+            raise ValueError(f'Missing timing summary {marker}')
+        if len(positions) > 1:
+            raise ValueError(f'Duplicate timing summary {marker}')
+        index = positions[0]
+        if index >= slew_begin:
+            raise ValueError(f'Out-of-order timing summary {marker}, expected before LIMIT_SLEW_BEGIN')
+        summary_positions[mode] = index
+    if summary_positions['max'] > summary_positions['min']:
+        raise ValueError('Out-of-order timing summary SUMMARY min, expected SUMMARY max first')
+
+    number = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
     result = {}
-    for label,mode in (('setup','max'),('hold','min')):
-        found = re.findall(r'^SUMMARY '+mode+r'\nworst slack '+mode+r' ([-+\d.eE]+)\ntns '+mode+r' ([-+\d.eE]+)$',text,re.M)
-        if len(found)!=1 or not all(math.isfinite(float(v)) for v in found[0]):
+    for label, mode in (('setup', 'max'), ('hold', 'min')):
+        index = summary_positions[mode]
+        readings = re.fullmatch(rf'worst slack {mode} ({number})\ntns {mode} ({number})',
+                                '\n'.join(lines[index + 1:index + 3]))
+        values = tuple(map(float, readings.groups())) if readings else ()
+        if not values or not all(map(math.isfinite, values)):
             raise ValueError('Missing finite timing summary')
-        result[label+'_slack_ns'],result[label+'_tns_ns'] = map(float,found[0])
-    for name, unit in (('slew', 'ps'), ('capacitance', 'ff')):
-        begin,end = 'LIMIT_'+name.upper()+'_BEGIN','LIMIT_'+name.upper()+'_END'
-        if text.splitlines().count(begin)!=1 or text.splitlines().count(end)!=1:
-            raise ValueError('Missing limit report')
-        section = text.split(begin+'\n')[1].split(end+'\n')[0]
-        rows = re.findall(r'^\s*\S+\s+[-+\d.eE]+\s+([-+\d.eE]+)\s+[-+\d.eE]+'
-                          r'\s+\((MET|VIOLATED)\)\s*$', section, re.M)
-        values = [float(value) for value, _ in rows]
-        if (len(rows) != section.count('(MET)') + section.count('(VIOLATED)')
-                or any(not math.isfinite(value) or value < 0 for value in values)):
-            raise ValueError(f'Malformed {name} check row')
-        result[name+'_violations'] = sum(status == 'VIOLATED' for _, status in rows)
+        result[f'{label}_slack_ns'], result[f'{label}_tns_ns'] = values
+    pin_row = re.compile(rf'\s*(\S+)\s+{number}\s+({number})\s+{number}(?=\s|$)')
+    for name, unit, begin, end in (('slew', 'ps', slew_begin, slew_end),
+                                   ('capacitance', 'ff', cap_begin, cap_end)):
+        values = []
+        violations = 0
+        for line in lines[begin + 1:end]:
+            row = pin_row.match(line)
+            if row is None:
+                if '(MET)' in line or '(VIOLATED)' in line:
+                    raise ValueError(f'Malformed {name} check row')
+                continue
+            pin, actual = row.groups()
+            verdict = line[row.end():].strip()
+            if verdict not in ('(MET)', '(VIOLATED)'):
+                raise ValueError(f'Malformed {name} check row for pin {pin} (expected one terminal verdict)')
+            value = float(actual)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f'Malformed {name} check row for pin {pin}')
+            values.append(value)
+            violations += verdict == '(VIOLATED)'
+        result[name+'_violations'] = violations
         result[f'max_{name}_{unit}'] = max(values) * 1000 if values else None
     return result
 

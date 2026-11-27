@@ -149,6 +149,30 @@ class PreStateTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 bench.launch_error_v(invalid, Decimal(0))
 
+    def test_conditioned_measurement_requires_dc_reference_before_launch(self):
+        cell = 'XOR2_X1'
+        arc = self.arc(cell, 'B', {'A': 0})
+        state = topology.pre_states(cell, arc, True)[0]
+        launches = []
+
+        def execute(deck):
+            launches.append(deck)
+            return ('delay = 1.1e-11\ntransition = 2e-11\ny_before = 0.0006\n'
+                    'y_at_launch = 0.0006\ny_after = 1\n')
+
+        args = execute, cell, arc, True, 10, 1, self.specs, 'tt', config.SHIPPED_GRID, state
+        with self.assertRaises(ValueError) as caught:
+            bench.measure_conditioned(*args, dc_output_v=None)
+        self.assertIs(type(caught.exception), ValueError)
+        self.assertEqual(caught.exception.args, ('Missing DC output voltage',))
+        self.assertEqual(len(launches), 0)
+
+        timing = bench.measure_conditioned(*args, dc_output_v=Decimal('0.0006'))
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(timing, dict(delay=1.1e-11, transition=2e-11, y_before=0.0006,
+                                      y_after=1.0, dc_output_v=0.0006, launch_error_v=0.0,
+                                      dwell_ps=500, settling_retries=[]))
+
     def test_reference_uses_the_initial_operating_point_and_reuses_it_per_state(self):
         def log(y):
             return ('Initial Transient Solution\n--------------------------\n\n'

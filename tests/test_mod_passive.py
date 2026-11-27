@@ -10,7 +10,7 @@ import re
 import shutil
 import tempfile
 import unittest
-from models.passive.generate import DEVICES, Inputs, render
+from models.passive.generate import Inputs, render, render_inductor
 from test_devices import resolve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +30,13 @@ class PassiveTests(unittest.TestCase):
     def samples(self):
         rng=random.Random(4701)
         for name, selection, bounds in self.domains():
+            if name == 'ind_spiral':
+                # Use the legal corners, grid points and fixed-seed draws.
+                from checks.pcells.inductor import samples
+                for row in samples():
+                    if not row.reason:
+                        yield name, row.parameters
+                continue
             base={'bottom':selection[0],'top':selection[1]} if selection else {}
             keys=[k for k in bounds if k not in base]
             axes=[]
@@ -43,15 +50,21 @@ class PassiveTests(unittest.TestCase):
                 yield name,dict(base,**dict(zip(keys,point)))
 
     def test_generator_deterministic_and_committed(self):
-        text=render(ROOT)
-        self.assertEqual(text,render(ROOT))
-        self.assertEqual(text,(ROOT/'models/lib/zpdk45_passive.lib').read_text())
-        self.assertEqual(re.findall(r'^\.subckt (\w+)',text,re.M),list(DEVICES)*3)
-        for name,c in self.data.contracts.items():
-            header=next(s for s in text.splitlines() if s.startswith('.subckt '+name+' '))
-            self.assertEqual(header.split(' params:')[0].split()[2:],[t['name'] for t in c['terminals']])
-            self.assertTrue(all(p+'=-1' in header for p in c['parameters']))
-        self.assertEqual(text.count('sqrt(-1)'),12)
+        for filename, generate, devices, nested in (
+                ('zpdk45_passive.lib', render, ['res_poly', 'cap_mom', 'dio_np', 'dio_pn'], []),
+                ('zpdk45_inductor.lib', render_inductor, ['ind_spiral'], ['spiral_body'])):
+            with self.subTest(library=filename):
+                text = generate(ROOT)
+                self.assertEqual(text, generate(ROOT))
+                self.assertEqual(text, (ROOT/'models/lib'/filename).read_text())
+                self.assertEqual(re.findall(r'^\.subckt (\w+)', text, re.M), (devices+nested)*3)
+                self.assertEqual(text.count('sqrt(-1)'), len(devices)*3)
+                for name in devices:
+                    contract = self.data.contracts[name]
+                    header = next(line for line in text.splitlines() if line.startswith(f'.subckt {name} '))
+                    terminals, parameters = header.split(' params: ')
+                    self.assertEqual(terminals.split()[2:], [t['name'] for t in contract['terminals']])
+                    self.assertEqual(parameters.split(), [p+'=-1' for p in contract['parameters']])
 
     def test_bounds_from_independent_contract_resolver(self):
         for name,selection,bounds in self.domains():

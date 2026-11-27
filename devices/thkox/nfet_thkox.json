@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "name": "nfet_thkox",
+  "polarity": "nmos",
+  "cdl_class": "nfet_thkox",
+  "layout_class": "nfet_thkox",
+  "spice_model": "nfet_thkox",
+  "spice_wrapper": "nfet_thkox_x",
+  "terminals": [
+    {
+      "name": "D",
+      "role": "drain",
+      "layer": "metal1"
+    },
+    {
+      "name": "G",
+      "role": "gate",
+      "layer": "metal1"
+    },
+    {
+      "name": "S",
+      "role": "source",
+      "layer": "metal1"
+    },
+    {
+      "name": "B",
+      "role": "body contacted by a dedicated local tap tied to S",
+      "layer": "pwell"
+    }
+  ],
+  "width_semantics": "per_finger",
+  "parameters": {
+    "W": {
+      "type": "number",
+      "unit": "nm",
+      "min": 1000,
+      "max": 1250,
+      "grid": {
+        "rule": "GRID.1"
+      }
+    },
+    "L": {
+      "type": "number",
+      "unit": "nm",
+      "values": [
+        180,
+        1800
+      ],
+      "grid": {
+        "rule": "GRID.1"
+      }
+    },
+    "NF": {
+      "type": "integer",
+      "unit": "count",
+      "min": 1,
+      "max": 1,
+      "grid": 1
+    },
+    "M": {
+      "type": "integer",
+      "unit": "count",
+      "min": 1,
+      "max": 1,
+      "grid": 1
+    }
+  },
+  "range_policy": "Project values. Reject unknown, nonfinite, boolean, off-grid and unsupported dimensions or counts on the guarded X path.",
+  "spice_arguments": {
+    "w": "W * NF * 1e-9 (total metres)",
+    "l": "L * 1e-9 (drawn metres)",
+    "nf": "NF",
+    "m": "M",
+    "ad": "total drawn drain area, m^2",
+    "as": "total drawn source area, m^2",
+    "pd": "full drawn drain perimeter including gate edge, m",
+    "ps": "full drawn source perimeter including gate edge, m"
+  },
+  "layers": [
+    "active",
+    "poly",
+    "contact",
+    "metal1",
+    "pwell",
+    "nimplant",
+    "pimplant",
+    "thkox"
+  ],
+  "layout": {
+    "well": "pwell",
+    "channel_implant": "nimplant",
+    "tap_implant": "pimplant",
+    "isolation": "One dedicated well and active island. No abutted or shared active, shared tap, dummy gate or mixed well. Join common rails in metal.",
+    "source_and_body_net": "ground",
+    "drain": "Separate driven net even when VD equals VS. Preserve D/S identity at the source-tied tap.",
+    "marker": "One thkox rectangle in the well encloses the entire connected poly-active gate. No vtg or vth overlap, second gate, orphan marker, or contact with another active island or a tap. The marker can cross its own diffusion."
+  },
+  "bench": {
+    "mode": "unloaded settled DC",
+    "supply_V": 1.8,
+    "temperature_C": 27,
+    "source_and_body_V": 0,
+    "VBS_V": 0,
+    "VGS_equals_VGB": true,
+    "VDS_equals_VDB": true,
+    "VGS_V": [
+      0,
+      1.8
+    ],
+    "VDS_V": [
+      0,
+      1.8
+    ],
+    "VGD_V": [
+      -1.8,
+      1.8
+    ],
+    "slices": {
+      "transfer_VDS_V": 0.1,
+      "output_VGS_V": 1.8,
+      "probe_VGS_V": [
+        1.0,
+        0
+      ],
+      "probe_VDS_V": 1.8
+    },
+    "exclusions": [
+      "source/drain reversal",
+      "forward body junction bias",
+      "floating or independently biased well",
+      "external drive",
+      "transients",
+      "power sequencing or loss of rail"
+    ],
+    "sweep_step_magnitude_V": 0.01
+  }
+}

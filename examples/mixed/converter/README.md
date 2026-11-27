@@ -38,7 +38,7 @@ trip and reached both logic rails across that range at typical, 27 °C.
 Lower inputs have larger trip error. Higher inputs leave less headroom
 below the 1 V ramp ceiling. [Comparator measurements](../../../docs/limits.md#analog-examples)
 
-With this ramp and clock the converter can return codes 3 through 14 and
+At typical, this ramp and clock can give codes 3 through 14 and
 timeout code 15 (at or above range). The timeout region starts at about
 0.92 V and includes the 0.95 V end point.
 
@@ -73,7 +73,10 @@ whether to allow one code or two.
 An idle-high comparator can indicate reversed inputs or a missing external
 bias source. Both faults can produce the polarity diagnostic.
 
-Run these commands from the kit root with the pinned tools selected.
+The full mixed check runs the conversions and the die checks together.
+Run it from the checkout root with the pinned tools selected. It requires
+the kit at the checkout's `build/pdk`, even if `PDK_ROOT` and `PDK` point
+to a kit elsewhere.
 
 ```sh
 make pdk
@@ -83,9 +86,45 @@ python checks/mixed/check.py --out build/mixed.json
 The result records each conversion and the layout checks. Each run keeps
 its assembler input (`die.json`), independent netlist (`schematic.cdl`),
 layout (`die/top.gds`) and native reports under `build/checks/mixed/run-*/`.
-The pre-layout
-transients cover selected DC inputs at typical, 1.0 V and 27 °C. They
-give no linearity, noise, metastability or speed specification.
+The pre-layout transients give no linearity, noise, metastability or
+speed specification.
+
+## Slow and fast corners
+
+The 2.5 ns clock and ramp settings were chosen at typical. A separate part
+of the mixed check uses the same ten inputs, mapped circuit, ramp, clock,
+2 pF output loads and 1.0 V supply at the slow transistor corner (125 °C)
+and fast transistor corner (−40 °C).
+
+The check reads the code and `done` on the pads three quarters of a cycle
+after each buffered clock edge. The start edge is edge 0. Completion means
+`done` asserted and the code could be read, including for code 15 at timeout.
+The comparator delay runs from the first rising ramp crossing of the input
+voltage to the first rising comparator output crossing of 0.5 V. A negative
+delay means the comparator crossed first. A dash marks a missing observation.
+The corner measurements are descriptive.
+
+<!-- corner table -->
+| Input (V) | Slow code | Slow done edge | Slow delay (ps) | Slow completed | Fast code | Fast done edge | Fast delay (ps) | Fast completed |
+| ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
+| 0.55 | 3 | 4 | 1609.6 | Yes | 3 | 4 | 1499.0 | Yes |
+| 0.625 | 5 | 6 | 1296.1 | Yes | 5 | 6 | 1177.1 | Yes |
+| 0.7 | 8 | 9 | 1036.8 | Yes | 8 | 9 | 985.7 | Yes |
+| 0.775 | 10 | 11 | 798.8 | Yes | 10 | 11 | 843.5 | Yes |
+| 0.85 | 12 | 13 | 511.7 | Yes | 12 | 13 | 693.6 | Yes |
+| 0.8577 | 12 | 13 | 473.4 | Yes | 12 | 13 | 676.3 | Yes |
+| 0.875 | 13 | 14 | 366.5 | Yes | 13 | 14 | 628.5 | Yes |
+| 0.91 | 14 | 15 | 174.6 | Yes | 14 | 15 | 575.5 | Yes |
+| 0.93 | 15 | 15 | 20.4 | Yes | 15 | 15 | 565.5 | Yes |
+| 0.95 | 15 | 15 | -100.4 | Yes | 15 | 15 | 657.2 | Yes |
+<!-- end corner table -->
+
+The run directory contains `corner-measurements.json` and
+`corner-measurements.md`. The mixed check requires all 20 corner conversions
+to complete and match `corners.toml`, with delay compared to one decimal
+place in picoseconds. An incomplete conversion stays in the report with its
+input, any readings available and the reason it failed to complete.
+[Published corner record](corners.toml) · [Refresh the measurements](#refresh-the-measurement-records)
 
 ## Die layout
 
@@ -106,9 +145,62 @@ A logic pad's buffered core signal has a separate net name.
 | South | Right to left | done, rst_n, start, ramp_en, filler, ibias |
 | East | Top to bottom | filler, filler, filler |
 
-The check compares each named pad's position and orientation with the pin
-plan and reads back the instances from GDS. Whole-die DRC found zero
-violations and 433 density warnings. Both LVS comparisons matched 672 MOSFETs
+### Build and check the die
+
+From the checkout root, select the pinned tools and export `PDK_ROOT` as
+the absolute parent of the installed kit and `PDK` as the kit's directory name.
+[Build and select a kit](../../../docs/guide/install.md#build-the-kit)
+
+The commands create a fresh work directory under `build/` and run only the
+layout flow. Keep `flow/merged.gds` and `flow/routed.cdl` from the same
+controller run. The die description reads both files along with
+`comparator.gds` and `comparator.cdl` relative to `die.json`.
+
+<!-- guide: converter-die -->
+```sh
+(
+set -eu
+checkout=$(pwd -P)
+mkdir -p "$checkout/build"
+work=$(mktemp -d "$checkout/build/converter-die-XXXXXX")
+cd "$work"
+
+rtl="$checkout/examples/digital/ramp_ctrl"
+python "$checkout/tools/zpdk45_flow.py" --pdk "$PDK_ROOT/$PDK" \
+  --top ramp_ctrl --verilog "$rtl/ramp_ctrl.v" --sdc "$rtl/ramp_ctrl.sdc" \
+  --hold-dont-touch reset_sample --hold-dont-touch cmp_sample --out flow
+
+PYTHONPATH="$checkout" python -m examples.analog.layout.build comparator comparator.gds
+cp "$PDK_ROOT/$PDK/examples/analog/netlist/comparator.spice" comparator.cdl
+PYTHONPATH="$checkout" python - <<'PY'
+from checks.common import write_json
+from checks.mixed.converter import connections
+from examples.mixed.converter.layout import description
+
+write_json('die.json', description(connections()))
+PY
+
+cat "$checkout/examples/mixed/converter/schematic.cdl" comparator.cdl flow/routed.cdl \
+  "$PDK_ROOT/$PDK/libs.ref/zpdk45_io/cdl/zpdk45_io.cdl" > schematic.cdl
+python "$checkout/tools/zpdk45_top.py" die.json --pdk "$PDK_ROOT/$PDK" \
+  --out die --reference schematic.cdl
+python "$checkout/tools/zpdk45_drc.py" --layout die/top.gds --top CONVERTER \
+  --report die/drc.lyrdb
+python "$checkout/tools/zpdk45_lvs.py" --layout die/top.gds --mixed-netlist die/top.cdl \
+  --cell CONVERTER --report die/generated.lvsdb
+printf 'Die files and reports are in %s\n' "$work"
+)
+```
+
+The assembler compares the GDS with `schematic.cdl`, which starts with the
+hand-written top schematic, and writes `die/top.lvsdb`. The last command
+compares the same GDS with the assembler's `die/top.cdl`. Both comparisons
+should report a match. DRC should report zero violations and list density
+warnings separately in its summary and `die/drc.lyrdb`.
+
+The full mixed check also compares each named pad's position and orientation
+with the pin plan and reads back the instances from GDS. Whole-die DRC found
+zero violations and 433 density warnings. Both LVS comparisons matched 672 MOSFETs
 and 24 clamp diodes. The comparisons checked connectivity and drawn device
 parameters against the hand-written top schematic and the assembler's CDL. The controller's
 ten added signal and clock buffers account for the 40 extra MOSFETs
@@ -207,13 +299,28 @@ their supplies on top of their plate-to-block drops. The budgets
 above cover only the block currents. The pad-cell drops have no budget.
 <!-- end io supply -->
 
-To repeat the measurement, use the directory containing `die.json`,
+### Refresh the measurement records
+
+To repeat the current measurement, use the directory containing `die.json`,
 `die/placement.json`, `comparator.cdl` and `flow/routed.cdl` from a mixed
 check as `$run`.
 
 ```sh
 python -m examples.mixed.converter.measure_currents "$run" --out examples/mixed/converter/currents.toml
 python -m examples.mixed.converter.supply_budget
+```
+
+To refresh `corners.toml` and the corner table above, use the JSON written
+by the mixed check's `--out` option. The command also accepts a result that
+reported a difference from the published record.
+
+```sh
+python -m examples.mixed.converter.refresh_corners build/mixed.json
+```
+
+After refreshing either record, regenerate the published limits.
+
+```sh
 python -m models.fit.limits
 ```
 

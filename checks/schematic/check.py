@@ -9,6 +9,7 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
+from collections.abc import Mapping
 import copy
 import json
 import os
@@ -19,10 +20,12 @@ import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[2]
-from checks.common import write_json, job_budget
+from generators.klayout import release
+from checks.common import error_summary, write_json, job_budget
+from checks.schematic.installed import BENCHES, LIBRARIES, SYMBOLS, validate_kit
 from checks.schematic.oracle import check_netlist, check_ranges, swap_ds
 from checks.schematic.waveforms import assess, UNKNOWN
-from generators.symbols import generate as symbols, schematic, testbench
+from generators.symbols import generate as symbols, schematic
 
 
 class Unavailable(RuntimeError):
@@ -42,8 +45,9 @@ class Native:
                 raise Unavailable('pinned ' + name + ' is not executable')
         self.install = self.work/'install'
         self.pdk = self.install/'zpdk45'
-        self.symbol_dir = schematic.install(self.pdk)
-        self.library_dir = self.pdk/'libs.tech/ngspice'
+        self.library_dir = self.pdk/LIBRARIES
+        self.symbol_dir = self.pdk/SYMBOLS
+        self.benches = validate_kit(ROOT, self.work, copy_to=self.pdk)
         self.generated = self.work/'generated'
         self.generated.mkdir()
         # Xschem writes startup preferences even in headless mode. Isolate only
@@ -188,7 +192,7 @@ def run(native, counts):
         extra = ('C {model_selector_'+Path(other['library']).stem+'_'+other['section']+'.sym} '
                  '500 400 0 0 {name=SECOND_SELECTOR}\n')
         changed = native.netlist(control, 'selection-'+str(index), extra=extra)
-        if other['instances'][0]['flavor'] != 'passive':
+        if other['instances'][0]['flavor'] != 'passive' and other['library'] != 'zpdk45_thkox.lib':
             native.selector_conflict(changed, 'selection-'+str(index), 'transistor')
             counts['selector_refusals'] += 1
         else:
@@ -196,18 +200,23 @@ def run(native, counts):
             assert check_netlist(changed, control, native.library_dir, commands=[lib])
             counts['mixed_selections'] += 1
 
-    passive = copy.deepcopy(next(c for c in cases if c['instances'][0]['flavor']=='passive'))
+    passive = copy.deepcopy(next(c for c in cases if c['library'] == 'zpdk45_passive.lib'))
     passive['instances'] = passive['instances'][:1]
     for index, other in enumerate(c for c in cases if c['instances'][0]['flavor']=='passive'):
         extra = ('C {model_selector_'+Path(other['library']).stem+'_'+other['section']+'.sym} '
                  '500 400 0 0 {name=SECOND_SELECTOR}\n')
         changed = native.netlist(passive, 'passive-selection-'+str(index), extra=extra)
-        native.selector_conflict(changed, 'passive-selection-'+str(index), 'passive')
-        counts['selector_refusals'] += 1
+        if other['library'] == 'zpdk45_inductor.lib':
+            lib = '.lib '+str(native.library_dir/other['library'])+' '+other['section']
+            assert check_netlist(changed, passive, native.library_dir, commands=[lib])
+            counts['mixed_selections'] += 1
+        else:
+            native.selector_conflict(changed, 'passive-selection-'+str(index), 'passive')
+            counts['selector_refusals'] += 1
 
     baselines = {}
-    for index, (case, meta, command) in enumerate(schematic.bench_cases(native.symbol_dir)):
-        text = native.netlist(case, 'bench-'+str(index), command)
+    for index, (case, meta, command) in enumerate(native.benches):
+        text = native.netlist_file(native.pdk/BENCHES/case['file'], 'bench-'+str(index))
         # Verify bench netlists too, allowing exactly their stimulus commands.
         cmd = (native.symbol_dir/command).read_text().split('format="', 1)[1].split('"', 1)[0].splitlines()
         assert check_netlist(text, case, native.library_dir, commands=cmd), case['file']
@@ -267,11 +276,25 @@ def main(argv=None):
         native = Native(Path(tempfile.mkdtemp(prefix='run-', dir=work)))
         result['tool_versions'] = native.preflight()
         run(native, result['counts'])
+        from checks.schematic import hvt
+        result['hvt'] = hvt.run(native)
+        if release.includes('checks/schematic/thkox.py'):
+            from checks.schematic import thkox
+            thkox_result = thkox.run(native)
+            loaded = thkox_result.get('loaded') if isinstance(thkox_result, Mapping) else None
+            controls = loaded.get('controls') if isinstance(loaded, Mapping) else None
+            if not isinstance(controls, Mapping) or not controls:
+                raise ValueError('thkox.loaded.controls must be a non-empty mapping')
+            loaded_count = len(controls)
+            result['thkox'] = thkox_result
+            result['counts']['loaded_negative_controls'] = loaded_count
+            result['counts']['negative_controls'] += loaded_count
         result['status'], code = 'pass', 0
     except Exception as exc:
         code = 2 if isinstance(exc, Unavailable) else 1
         (work/'error.log').write_text(traceback.format_exc())
-        result['error'] = 'See build/checks/schematic/error.log'
+        reason = error_summary(str(exc)) or type(exc).__name__
+        result['error'] = reason+'; see build/checks/schematic/error.log'
     result['wall_seconds'] = round(time.monotonic()-start, 3)
     result['limits'] = ['Schematic benches check finite data and broad project response bounds at 27 C; transistor benches use the guarded typical section.',
                         'Varactor symbols and all five global-corner selectors are covered; dedicated model checks establish voltage and temperature behavior.',

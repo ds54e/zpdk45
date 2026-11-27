@@ -108,13 +108,47 @@ class PlatformTests(unittest.TestCase):
                 used += width
             self.assertLessEqual(rows, choices.usable_rows())
 
+    def assert_fixture_connections(self, text, masters):
+        bus = re.search(r'^module [^\n]*\boutput (\[\d+:\d+\]) q\b', text, re.M)
+        self.assertIsNotNone(bus, 'Missing q bus range in module header')
+        self.assertEqual(bus[1], f'[{len(masters) - 1}:0]', 'q bus range')
+
+        instances = re.findall(r'^[ \t]*(?!module\b)(\w+)[ \t]+(\w+)[ \t]*\((.*)\);$',
+                               text, re.M)
+        self.assertCountEqual([(master, instance) for master, instance, _ in instances],
+                              [(master, f'cell_{index:02d}') for index, master in enumerate(masters)])
+        for master, instance, connections in instances:
+            index = int(instance.removeprefix('cell_'))
+            # Topology lists the inputs, then the output, then the two supplies.
+            *inputs, output = topology(master)[0][:-2]
+            ports = re.findall(r'\.(\w+)\(([^()]*)\)', connections)
+            connected_pins = {pin for pin, _ in ports}
+            for pin in inputs:
+                self.assertIn(pin, connected_pins, f'{master} {instance} input {pin}')
+            output_nets = [net.strip() for pin, net in ports if pin == output]
+            bit = f'q[{index}]'
+            self.assertEqual(output_nets, [bit], f'{master} {instance}.{output} must drive {bit} once')
+
     def test_fixture_all_pins_and_masters(self):
         text = fixture.generate()
         self.assertEqual(text, fixture.generate())
-        for index, name in enumerate(fixture.LOGIC):
-            line = next(line for line in text.splitlines() if f'{name} cell_{index:02d} ' in line)
-            for pin in set(topology(name)[0])-{'VDD','VSS'}:
-                self.assertIn('.'+pin+'(',line)
+        self.assert_fixture_connections(text, fixture.LOGIC)
+        for index, batch in enumerate(fixture.BATCHES):
+            with self.subTest(batch=index):
+                text = fixture.generate(batch)
+                self.assertEqual(text, fixture.generate(batch))
+                self.assert_fixture_connections(text, batch)
+
+    def test_fixture_rejects_wrong_output_bit_and_bus_range(self):
+        text = fixture.generate()
+        self.assert_fixture_connections(text, fixture.LOGIC)
+        redirected = text.replace('.Y(q[1])', '.Y(q[0])', 1)
+        with self.assertRaisesRegex(AssertionError, r'NAND2_X1 cell_01\.Y must drive q\[1\] once'):
+            self.assert_fixture_connections(redirected, fixture.LOGIC)
+        last = len(fixture.LOGIC) - 1
+        shortened = text.replace(f'output [{last}:0] q', f'output [{last - 1}:0] q', 1)
+        with self.assertRaisesRegex(AssertionError, 'q bus range'):
+            self.assert_fixture_connections(shortened, fixture.LOGIC)
 
     def test_track_and_pdn_sources(self):
         texts = scripts('recorded-tt-default.lib')
@@ -176,7 +210,7 @@ class ReceiptTests(unittest.TestCase):
         self.assertIn('check_power_grid -net $net',baseline)
         self.assertIn('POWER_GRID_OK $net',baseline)
 
-    def test_power_control_requires_clean_baseline_readback(self):
+    def test_power_control_requires_clean_baseline_and_disconnection_verdicts(self):
         from checks.digital.platform import check
         good=''.join(f'[INFO PSM-0040] All shapes on net {n} are connected.\nPOWER_GRID_OK {n}\n'
                      for n in ('VDD','VSS'))
@@ -192,11 +226,41 @@ class ReceiptTests(unittest.TestCase):
                         check.power_grid_control(out,Path('kit'),counts)
                         self.assertEqual(counts['power_grid_readback_checks_passed'],2)
                         self.assertEqual(counts['power_grid_disconnection_controls'],2)
+                        self.assertEqual(counts['removed_power_via1_instances'], 1)
                         self.assertEqual(native.call_count,2)
                     else:
                         with self.assertRaises(AssertionError):
                             check.power_grid_control(out,Path('kit'),counts)
                         self.assertEqual(native.call_count,1)
+
+            for net in ('VDD', 'VSS'):
+                tool_connected = f'[INFO PSM-0040] All shapes on net {net} are connected.'
+                script_connected = f'POWER_GRID_OK {net}'
+                tool_disconnected = f'[ERROR PSM-0069] Check connectivity failed on {net}.'
+                script_disconnected = f'DISCONNECTED {net} PSM-0069'
+                for reason, verdict, log in (
+                    ('conflicting', tool_connected, broken + tool_connected + '\n'),
+                    ('conflicting', script_connected, broken + script_connected + '\n'),
+                    ('repeated', tool_disconnected, broken + tool_disconnected + '\n'),
+                    ('repeated', script_disconnected, broken + script_disconnected + '\n'),
+                    ('missing', tool_disconnected, broken.replace(tool_disconnected + '\n', '')),
+                    ('missing', script_disconnected, broken.replace(script_disconnected + '\n', '')),
+                ):
+                    with self.subTest(net=net, reason=reason, verdict=verdict):
+                        counts = {}
+                        with (patch.object(check, 'native', side_effect=[self.result(good), self.result(log)]),
+                              self.assertRaises(AssertionError) as error):
+                            check.power_grid_control(out, Path('kit'), counts)
+                        self.assertIn(net, str(error.exception))
+                        self.assertIn(reason, str(error.exception))
+                        self.assertIn(verdict, str(error.exception))
+                        self.assertEqual(counts, {'power_grid_readback_checks_passed': 2})
+
+            counts = {}
+            with (patch.object(check, 'native', side_effect=[self.result(good), self.result(broken, 1)]),
+                  self.assertRaisesRegex(AssertionError, 'Disconnected-grid control did not finish')):
+                check.power_grid_control(out, Path('kit'), counts)
+            self.assertEqual(counts, {'power_grid_readback_checks_passed': 2})
 
     def test_missing_digital_tool_is_not_a_pass(self):
         from checks.digital.platform.check import run

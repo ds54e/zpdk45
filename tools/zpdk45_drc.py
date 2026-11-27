@@ -3,7 +3,7 @@
 """Run the generated predictive zpdk45 DRC deck with the pinned application.
 
 Exit codes: 0 clean (possibly density warnings), 1 violations, 2 input/tool error.
-Generated artifacts are cached next to the report in .zpdk45-drc-cache.
+Each invocation generates its deck in a private temporary directory.
 """
 import sys
 from pathlib import Path
@@ -38,20 +38,24 @@ def deck(cache, tech=ROOT / 'tech'):
         outputs = {name: (target / name).read_text() for name in expected}
         generate.audit(outputs, doc)
     except (OSError, ValueError):
-        target = generate.generate(cache, tech)
+        # Rebuild from the same technology snapshot used for report validation.
+        target = generate.generate(cache, doc=doc)
     return target / 'drc/zpdk45.drc', doc
 
 
 def report_counts(path, doc):
-    """Parse native report XML; unknown categories and invalid references fail."""
+    """Parse marker counts from a structurally valid native report."""
     root = ET.parse(path).getroot()
-    if root.tag != 'report-database' or root.find('categories') is None or root.find('items') is None:
+    item_lists = root.findall('items')
+    if (root.tag != 'report-database' or root.find('categories') is None
+            or len(item_lists) != 1 or root.find('item') is not None):
         raise CLIError('Invalid DRC report structure')
+    items = item_lists[0]
     rules = {r['id']: r for r in generate.output_rules(doc)}
     categories = set()
     if any(node.tag != 'category' for node in root.find('categories')):
         raise CLIError('Invalid DRC report categories')
-    if any(node.tag != 'item' for node in root.find('items')):
+    if any(node.tag != 'item' for node in items):
         raise CLIError('Invalid DRC report items')
     for category in root.findall('./categories/category'):
         name = category.findtext('name')
@@ -59,7 +63,7 @@ def report_counts(path, doc):
             raise CLIError('Invalid DRC report category')
         categories.add(name)
     counts = Counter()
-    for item in root.findall('./items/item'):
+    for item in items:
         # KLayout serializes category references as quoted category paths.
         if len(item.findall('category')) != 1:
             raise CLIError('Invalid DRC report item')
@@ -91,13 +95,16 @@ def report_complete(path, generated, doc):
         raise CLIError('Incomplete DRC report; missing categories: ' + ', '.join(sorted(missing)))
 
 
-def invoke(command, timeout=300):
+def invoke(command, timeout=300, *, stream_rule=None):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
                                 env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
     except (OSError, subprocess.SubprocessError):
         raise CLIError('KLayout application could not run') from None
     if result.returncode:
+        if 'ZPDK45_UNREADABLE_STREAM' in result.stderr.splitlines():
+            prefix = f'{stream_rule}: ' if stream_rule else ''
+            raise CLIError(prefix + 'unverifiable input stream') from None
         if 'ZPDK45_FILL_TOUCH' in result.stderr.splitlines():
             raise CLIError('Fill touches drawn metal')
         raise CLIError('KLayout application failed') from subprocess.CalledProcessError(
@@ -109,7 +116,13 @@ def run(layout, report, application, top=None):
     layout, report = Path(layout).resolve(), Path(report).resolve()
     if not layout.is_file():
         raise CLIError('Layout is missing or is not a file')
-    if layout == report:
+    try:
+        same_file = layout == report or report.samefile(layout)
+    except (FileNotFoundError, NotADirectoryError):
+        same_file = False
+    except OSError:
+        raise CLIError('Report is not writable') from None
+    if same_file:
         raise CLIError('Report must differ from layout')
     if not application or application == 'wheel':
         raise CLIError('Set TOOLS_PREFIX or specify --klayout')
@@ -139,6 +152,10 @@ def run(layout, report, application, top=None):
         raise CLIError('Report is not writable') from None
     with tempfile.TemporaryDirectory(prefix='zpdk45-drc-') as directory:
         generated, doc = deck(Path(directory))
+        policy = generate.oxide_policy(doc)
+        stream_rule = next((r['id'] for r in policy['rules'] if r['kind'] == 'supported_drawing'),
+                           None) if policy else None
+        selected_args = []
         if top is not None:
             if not top:
                 raise CLIError('Top cell must be nonempty')
@@ -146,7 +163,12 @@ def run(layout, report, application, top=None):
             selector = directory / 'select.rb'
             selected = directory / 'selected.gds'
             selector.write_text('''layout = RBA::Layout.new
-layout.read($input)
+begin
+  layout.read($input)
+rescue RuntimeError
+  $stderr.puts "ZPDK45_UNREADABLE_STREAM"
+  raise
+end
 cell = layout.cell($top)
 raise "Unknown top cell" unless cell
 options = RBA::SaveLayoutOptions.new
@@ -155,11 +177,14 @@ options.select_cell(cell.cell_index)
 layout.write($selected, options)
 ''')
             invoke([app, '-b', '-r', str(selector), '-rd', f'input={layout}',
-                    '-rd', f'top={top}', '-rd', f'selected={selected}'])
+                    '-rd', f'top={top}', '-rd', f'selected={selected}'], stream_rule=stream_rule)
             if not selected.is_file():
                 raise CLIError('Top cell selection failed')
-            layout = selected
-        invoke([app, '-b', '-r', str(generated), '-rd', f'input={layout}', '-rd', f'report={report}'])
+            # Limit the native checks to this cell. Keep the original GDS for
+            # the drawing-form check, which needs the unrevised STRANS and AREF.
+            selected_args = ['-rd', f'selected_layout={selected}']
+        invoke([app, '-b', '-r', str(generated), '-rd', f'input={layout}', '-rd', f'report={report}', *selected_args],
+               stream_rule=stream_rule)
         if not report.is_file():
             raise CLIError('KLayout did not write a report')
         counts, warnings = report_counts(report, doc)

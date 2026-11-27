@@ -5,9 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # Transistor model targets
 
-[nMOS](nmos.json) and [pMOS](pmos.json) list the transistor fitting targets and
-the room-temperature mismatch targets. Each entry gives the quantity, value,
-unit, measurement conditions, tolerance, source class and any source records.
+[nMOS](nmos.json) and [pMOS](pmos.json) list the standard-threshold fitting
+targets and the room-temperature mismatch targets. Each entry gives the
+quantity, value, unit, measurement conditions, tolerance, source class and
+any source records.
 The four shared gate-stack entries appear in both files.
 
 - `ROADMAP` values come from published roadmaps. The class specifies when a
@@ -29,13 +30,29 @@ outside the public tree. The records do not say whether the pilot was the
 earlier fixed-input fit or another trial, or whether it moved any target
 and in which direction.
 
-Of the 72 target rows, 35 list a source and 37 list no source. Of the 37 rows
-without a source, 35 are project values. The other two, `P-L-11` and
+Of the 72 standard-threshold target rows, 35 list a source and 37 list no
+source. Of the 37 rows without a source, 35 are project values. The other
+two, `P-L-11` and
 `P-P-02`, keep their preprint and roadmap classifications in the frozen
 data, but no record in the tree supports either value for the pMOS device.
 Read both as project values. The labels will change when the targets are
 next fitted.
 Some project values cite sources as cross-checks or for a derivation.
+
+## High-threshold target inventory
+
+The high-threshold pair is qualified at the typical corner, 27 °C and 1.0 V.
+The threshold magnitude target is 95 mV above the corresponding
+standard-threshold target at 50 nm and 1 µm drawn length. All nominal and
+paired rows are project values. Paired rows compare the two threshold
+options under the same conditions. Deferred rows identify measurements
+outside nominal qualification.
+
+| Device | Nominal rows | Paired rows | Deferred rows |
+| --- | ---: | ---: | ---: |
+| [High-threshold nMOS](hvt/nmos.json) | 23 | 8 | 13 |
+| [High-threshold pMOS](hvt/pmos.json) | 23 | 8 | 13 |
+| Total | 46 | 16 | 26 |
 
 ## Reasons for project values
 

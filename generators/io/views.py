@@ -3,7 +3,7 @@
 """The IO abstracts and netlists share the ports and dimensions of the GDS."""
 from collections import defaultdict
 from pathlib import Path
-import shutil
+from generators.klayout.release import installed_text
 
 from generators.digital.stdcells import gds
 from generators.digital.stdcells.junction import decimal
@@ -17,7 +17,7 @@ from .logic import LOGIC_PORTS
 LIBRARY = 'zpdk45_io'
 SITE = 'zpdk45_io_site'
 CORNER_SITE = 'zpdk45_io_corner_site'
-USES = {'VSS': 'GROUND', 'VDD': 'POWER'}
+USES = {'VSS': 'GROUND', 'VDD': 'POWER', 'CVSS': 'GROUND', 'CVDD': 'POWER'}
 
 
 def direction(name, pin):
@@ -140,5 +140,5 @@ def install(out):
     (library / 'verilog' / f'{LIBRARY}.v').write_text(
         '\n'.join(verilog(cell) for cell in cells if cell.name in LOGIC_PORTS))
     for name in ('README.md', 'README.logic.md'):
-        shutil.copyfile(Path(__file__).with_name(name), library / name)
+        (library / name).write_text(installed_text('generators/io/'+name))
     return library

@@ -13,9 +13,11 @@ for analog design, and Yosys, OpenROAD and OpenSTA for digital design.
 and no sign-off claim. The Z stands for zero silicon.
 
 **AI-generated models.** The compact models start from BSIM4 defaults and
-are fitted to 45 nm-generation targets. Of the 72 target rows, 31 have a roadmap,
+are fitted to 45 nm-generation targets. Of the 72 standard-threshold target rows, 31 have a roadmap,
 textbook, preprint or peer-reviewed paper classification. The other 41 are
-project values, with their reasons recorded where known. See the
+project values, with their reasons recorded where known. The high-threshold
+pair has 46 nominal project target rows, 16 paired comparison rows and 26
+deferred rows. See the
 [model targets](../../models/targets/README.md) for source counts and the
 reasons for project values.
 Contamination from training data cannot be excluded. The
@@ -30,9 +32,13 @@ technology files. See [NOTICE](../../NOTICE) for attribution.
 - [Install ZPDK45](install.md)
 - [Plot an nMOS drain-current curve](first-exercise.md)
 - [Take the OTA from schematic to post-layout simulation](analog-flow.md)
+- [Compare standard- and high-threshold inverters](hvt-inverter.md)
+- [Simulate corners, temperature and Monte Carlo mismatch](corners-and-monte-carlo.md)
 - [Lay out and check your own analog cell](own-layout.md)
 - [Simulate a synthesized counter and read its routed timing](digital-flow.md)
 - [Route and check your own digital design](own-digital-design.md)
+- [Work with the installed SRAM views](sram-views.md)
+- [Route a core design with LibreLane](librelane.md)
 - [Build and check a pad ring](io-ring.md)
 - [Simulate the four-bit converter](converter.md)
 - [Standard-cell catalog](reference/standard-cells.md)

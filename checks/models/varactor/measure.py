@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Native terminal-admittance and charge-cycle measurements; raw data in build."""
+from itertools import pairwise
 import math
 import os
 from pathlib import Path
 import re
 import subprocess
 
+from checks.common import ROOT
 from models.passive.varactor import FREQUENCY
 
 
@@ -30,11 +32,19 @@ def invoke(out, text, *, refusal=False):
     return log
 
 
-def table(path, columns, count=None):
-    lines = path.read_text().splitlines()
-    values = [list(map(float, line.split())) for line in lines[1:]]
+def table(path, expected_vectors, count=None):
+    with path.open() as handle:
+        observed_vectors = tuple(handle.readline().split())
+        if observed_vectors != expected_vectors:
+            location = path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+            raise AssertionError(
+                f'vector mismatch in {location} (expected {" ".join(expected_vectors)!r}, '
+                f'observed {" ".join(observed_vectors)!r})'
+            )
+        values = [list(map(float, line.split())) for line in handle]
     assert values and (count is None or len(values) == count), 'missing measurement rows'
-    assert all(len(row) == columns and all(map(math.isfinite,row)) for row in values), 'invalid measurement'
+    assert all(len(row) == len(expected_vectors) and all(map(math.isfinite, row))
+               for row in values), 'invalid measurement'
     return values
 
 
@@ -58,7 +68,9 @@ def ac(out, library, corner, temperature, params, biases, **instances):
     invoke(out, '\n'.join(lines+['quit', '.endc', '.end', '']))
     rows = []
     for n, voltage in enumerate(biases):
-        frequency, gate, well = table(out/f'sample-{n}.dat',3,1)[0]
+        frequency, gate, well = table(
+            out/f'sample-{n}.dat', ('frequency', 'imag(i(Vg))', 'imag(i(Vw))'), count=1
+        )[0]
         assert frequency == FREQUENCY, 'wrong probe frequency'
         cap = -gate/(2*math.pi*frequency)
         assert cap > 0, 'wrong capacitance sign'
@@ -77,7 +89,14 @@ def transient(out, library, corner, temperature, params, **instances):
               'tran 0.5n 4u 0 0.5n', 'wrdata transient.dat i(Vg) i(Vw) v(g,nw)',
               'quit','.endc','.end','']
     invoke(out,'\n'.join(lines))
-    rows = table(out/'transient.dat',4)
+    rows = table(out/'transient.dat', ('time', 'i(Vg)', 'i(Vw)', 'v(g,nw)'))
+    for sample, (previous, current) in enumerate(pairwise(rows), start=2):
+        if current[0] <= previous[0]:
+            raise AssertionError(
+                f'transient time must be strictly increasing at samples {sample - 1} and {sample} '
+                f'({previous[0]} s, {current[0]} s)'
+            )
+
     def current_at(t):
         for a,b in zip(rows,rows[1:]):
             if a[0] <= t <= b[0]:
@@ -87,7 +106,14 @@ def transient(out, library, corner, temperature, params, **instances):
     cycles=[]
     for cycle in range(1,4):
         lo,hi=cycle/1e6,(cycle+1)/1e6
-        samples=[(lo,current_at(lo))]+[(r[0],r[1]) for r in rows if lo<r[0]<hi]+[(hi,current_at(hi))]
+        cycle_rows = [row for row in rows if lo < row[0] < hi]
+        assert any(row[3] < 0 for row in cycle_rows), f'cycle {cycle} missing negative swing in v(g,nw)'
+        assert any(row[3] > 0 for row in cycle_rows), f'cycle {cycle} missing positive swing in v(g,nw)'
+        samples = (
+            [(lo, current_at(lo))]
+            + [(row[0], row[1]) for row in cycle_rows]
+            + [(hi, current_at(hi))]
+        )
         signed=sum((b[0]-a[0])*(a[1]+b[1])/2 for a,b in zip(samples,samples[1:]))
         absolute=sum((b[0]-a[0])*(abs(a[1])+abs(b[1]))/2 for a,b in zip(samples,samples[1:]))
         assert absolute > 0, 'no transient charge delivered'

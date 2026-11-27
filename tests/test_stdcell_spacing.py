@@ -107,7 +107,7 @@ def bucket_boundary_cases():
         x1, y1, x2, y2 = box
         return [('active', (x1, y1, x2, y2+cut)), ('poly', (x1, y1-cut, x2, y2))]
 
-    def cases(rule, window, layer, witness, shapes):
+    def cases(rule, window, layer, witness, shapes, added_box=None):
         # Strict predicates need the witness just inside the query. Half-DBU
         # coordinates give positive overlap while a one-DBU trim still drops
         # the witness's bucket. These rectangles go straight to the oracle.
@@ -132,7 +132,20 @@ def bucket_boundary_cases():
                 rectangles.extend(inputs.rectangle(name, coords) for name, coords in padding)
             cell = Cell(rule, 2*span, 2*span, tuple(rectangles), (), (), (), ())
             edge = boundary - 1 if side == 'left' else boundary + half_dbu
-            yield rule, window, side, cell, boundary, edge, place(witness)
+            added = None if added_box is None else dict(rule=rule, box_dbu=place(added_box))
+            yield rule, window, side, cell, boundary, edge, place(witness), added
+
+    def coverage_cases(rule, layer, source, outer, shapes):
+        # Only the tip covers the final half DBU of the query at these y
+        # coordinates. Dropping its bucket adds the source's coverage finding.
+        x1, y1, x2, y2 = outer
+        body, tip = (x1, y1, 0, y2), (0, y1, x2, y2)
+        return cases(rule, f'{layer} coverage', layer, tip,
+                     [*shapes, (layer, body), (layer, tip)], added_box=source)
+
+    def expand(box, margin):
+        x1, y1, x2, y2 = box
+        return x1-margin, y1-margin, x2+margin, y2+margin
 
     witness = right_box(0)
     margin = inputs.rule('POLY.5')
@@ -166,8 +179,39 @@ def bucket_boundary_cases():
         margin = inputs.rule(rule)
         source = left_box(half_dbu-margin)
         shapes = gate_shapes(source) if layer == 'gate' else [(layer, source)]
+        # If an inside hit is missed when enclosure fails, the expanded
+        # intersection still emits the same finding. When enclosure passes,
+        # at least one rectangle covering the source at a retained x position
+        # also intersects its interior. A one-sided trim keeps an endpoint
+        # (buckets are closed), and trimming both ends keeps the midpoint.
         yield from cases(rule, 'expanded implant intersection', 'nimplant', witness,
                          [*shapes, ('nimplant', witness)])
+        for material in ('nimplant', 'pimplant'):
+            yield from coverage_cases(rule, material, source, expand(source, margin), shapes)
+
+    for rule, inner, outer in (('CONTACT.4', 'contact', 'active'),
+                               ('CONTACT.5', 'contact', 'poly'),
+                               ('ACTIVE.3', 'active', 'nwell')):
+        margin = inputs.rule(rule)
+        source = left_box(half_dbu-margin)
+        yield from coverage_cases(rule, outer, source, expand(source, margin), [(inner, source)])
+
+    source = left_box(half_dbu)
+    for layer in ('active', 'poly'):
+        yield from coverage_cases('CONTACT.3', layer, source, source, [('contact', source)])
+    yield from coverage_cases('PRJ.IMPLANT.1', 'nimplant', source, source, [('active', source)])
+
+    x1, y1, x2, y2 = source
+    endcap = inputs.rule('POLY.3')
+    # Keep a single gate crossing spanning the bucket boundary. Only its top
+    # endcap is split, so dropping the tip cannot change the gate itself.
+    yield from coverage_cases('POLY.3', 'poly', source, (x1, y2, x2, y2+endcap),
+                              [('active', source), ('poly', (x1, y1-endcap, x2, y2))])
+    margin = inputs.rule('POLY.4')
+    source = left_box(half_dbu-margin)
+    x1, y1, x2, y2 = source
+    yield from coverage_cases('POLY.4', 'active', source, (x1-margin, y1, x2+margin, y2),
+                              [('poly', (x1, y1-endcap, x2, y2+endcap))])
 
     rule = 'METAL1.5'
     conditions = next(r['conditions'] for r in inputs.rules if r['id'] == rule)
@@ -290,12 +334,12 @@ class SpacingTests(unittest.TestCase):
         def widen(index, start, end):
             return candidates(index, start-widening, end+widening)
 
-        for rule, window, side, cell, boundary, edge, witness in bucket_boundary_cases():
+        for rule, window, side, cell, boundary, edge, witness, added in bucket_boundary_cases():
             with self.subTest(rule=rule, window=window, witness_side=side):
                 expected = unpruned_findings(cell)
                 self.assertEqual(check(cell)['findings'], expected)
                 findings = [f for f in expected if f['rule'] == rule]
-                self.assertEqual(len(findings), 1)
+                self.assertEqual(len(findings), 1 if added is None else 0)
                 if rule == 'CONTACT.6':
                     self.assertIn('CONTACT.2', {f['rule'] for f in expected})
                 with patch.object(BoxIndex, 'candidates', widen):
@@ -313,7 +357,11 @@ class SpacingTests(unittest.TestCase):
 
                 for trim in (1, grid):
                     with self.subTest(trim_dbu=trim), patch.object(BoxIndex, 'candidates', narrow):
-                        self.assertNotIn(findings[0], check(cell)['findings'])
+                        narrowed = check(cell)['findings']
+                        if added is None:
+                            self.assertNotIn(findings[0], narrowed)
+                        else:
+                            self.assertCountEqual(narrowed, [*expected, added])
 
     def test_wide_run_pruning_preserves_strict_threshold(self):
         cell = parallel_control(row('normal',NAMES))

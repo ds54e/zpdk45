@@ -15,6 +15,7 @@ from checks.drc.verify import verify, marker_center
 from checks.drc.density_oracle import (array_shapes, expected_density, compare_density,
     boundary_controls, validate_boundary_hand_expectations, to_dbu)
 from checks.drc.runtime import invoke, items, identities
+from checks.drc import hvt, thkox
 from generators.klayout.generate import generate, load_tech, reached_rules
 
 
@@ -75,6 +76,33 @@ def run(out):
     result=subprocess.run(args+['--klayout',str(out/'missing-tool')],capture_output=True,text=True)
     assert result.returncode==2
     counts['cli_cases']=3
+    families = [('hvt', hvt.public_cases)]
+    has_oxide = any('io_policy' in rule for rule in doc["rules.json"]["rules"])
+    if has_oxide:
+        families.append(('thkox', thkox.public_cases))
+    for family, coupons in families:
+        for bad in (False, True):
+            label = family + ('-bad' if bad else '-clean')
+            cases = coupons(doc, bad)
+            layout, report = out/(label+'.gds'), out/(label+'.lyrdb')
+            locations = write_layout(cases, layout, doc)
+            result = subprocess.run([sys.executable, str(ROOT/'tools/zpdk45_drc.py'),
+                                     '--layout', str(layout), '--report', str(report)],
+                                    capture_output=True, text=True)
+            (out/(label+'.log')).write_text(result.stdout+'\n'+result.stderr)
+            assert result.returncode == int(bad), label + ' public DRC exit differs'
+            verify(items(report), locations)
+            counts[label] = len(cases)
+    counts["oxide_free_slanted_gates"] = thkox.check_oxide_free(out, doc)
+    if has_oxide:
+        counts["exact_io_coupons"] = thkox.check_exact_array(out, doc)
+        counts["io_placement_coupons"] = thkox.check_placements(out, doc, deck)
+        counts["io_shape_representations"] = thkox.check_shape_representations(out, doc)
+        counts["io_plain_path_coupons"] = thkox.check_plain_paths(out, doc)
+        counts["io_hairpin_coupons"] = thkox.check_hairpins(out, doc)
+        counts["io_rounded_placement"] = thkox.check_rounded_placement(out, doc)
+        counts["io_library_structure"] = thkox.check_library_structure(out, doc)
+        counts["io_mutation_mismatches"] = thkox.check_reference_mutations(out, doc, deck)
     return dict(counts=counts, tool_versions={'klayout':identities()['tools']['klayout']['version']},
                 limits=['Wide-spacing comparisons include L shapes, holes and triangles. The triangles alone produce no markers and do not establish that the rectilinear guard is necessary.'])
 

@@ -26,8 +26,17 @@ counts. Use these symbols for typical, global-corner and Monte Carlo runs.
 | --- | --- | --- |
 | `zpdk45_mc.lib` | `tt`, `tt_mc`, `ss_mc`, `ff_mc`, `fs_mc`, `sf_mc` | Guarded transistors |
 | `zpdk45_corner.lib` | `ff`, `ss`, `fs`, `sf` | Guarded transistors |
+| `zpdk45_hvt_x.lib` | `tt` | Guarded high-threshold transistors |
+| `zpdk45_hvt.lib` | `tt` | Unchecked high-threshold transistors |
 | `zpdk45_passive.lib` | `typ`, `high`, `low` | Resistor, MOM capacitor, both diodes |
+| `zpdk45_inductor.lib` | `typ`, `high`, `low` | Square spiral inductor |
 | `zpdk45.lib` | `tt` | Unchecked transistors |
+
+Use `nfet_hvt.sym` and `pfet_hvt.sym` for the guarded high-threshold pair.
+For a schematic with both threshold families, place one
+`model_selector_mixed_tt.sym`. It selects the `tt` sections of
+`zpdk45_mc.lib` and `zpdk45_hvt_x.lib` together. The mixed selection supports
+the typical corner only.
 
 The direct base-model forms are named `nfet_core_unchecked.sym` and
 `pfet_core_unchecked.sym` and labelled **unchecked**. They bypass the
@@ -37,20 +46,45 @@ corner library; use the guarded symbols to select corners or mismatch. See
 
 Each `model_selector_<library stem>_<section>.sym` has a fixed library and
 section, with no editable section attribute. Choose one transistor selector
-and, when needed, one passive selector. The installed `selector.tcl` helper
+and, when needed, one passive selector and one inductor selector. The installed `selector.tcl` helper
 counts selector components during netlisting. Multiple transistor selectors,
 including two copies of the same selector, print "ZPDK45 selector conflict:
 select only one transistor section". The helper emits an invalid include with
 the same message instead of library statements, so the simulator's first error
-names the conflict. Multiple passive selectors are refused in the same way.
+names the conflict. The helper also refuses multiple passive selectors or
+multiple inductor selectors.
 A repeat netlist operation recounts the components without retaining state.
 
-Set `PDK_ROOT` to the installation parent and `PDK` to its directory name in
-the environment inherited by Xschem. Add
+Set `PDK_ROOT` to the absolute path of the installation parent and `PDK` to
+the kit directory name. Export both variables before starting Xschem. Add
 `$env(PDK_ROOT)/$env(PDK)/libs.tech/xschem/zpdk45` to `XSCHEM_LIBRARY_PATH` in
-your Xschem startup file. For the local build, the parent is `build` and the
-directory name is `pdk`. Installation paths containing whitespace are not
-supported. Keep `selector.tcl` with the generated symbols.
+your Xschem startup file. For a local build, run
+`export PDK_ROOT="$PWD/build" PDK=pdk` from the checkout. Use an installation
+path without whitespace. Keep `selector.tcl` with the generated symbols.
+
+**Missing model library.** If you see `zpdk45_missing_library` in the netlist
+after Xschem loads `selector.tcl`, the selected kit is missing a model library
+that the selector needs. For `model_selector_zpdk45_mc_tt.sym`, which selects
+the typical models for guarded core transistors, run the following command in
+the shell with the same `PDK_ROOT` and `PDK` exports.
+
+```sh
+test -f "$PDK_ROOT/$PDK/libs.tech/ngspice/zpdk45_mc.lib"
+```
+
+The command prints nothing. Exit status `0` means the path points to a regular
+file, and `1` means the file is missing or the path points to something else.
+Check the status with `echo "$?"` immediately after running the command. If
+the check fails, point `PDK_ROOT` and `PDK` at a complete kit or restore the
+complete kit in the selected directory. Restart Xschem from the shell with
+those exports and generate the netlist again.
+
+If the command returns `0` but you still see the marker, check for
+`zpdk45_passive.lib` for the resistor, MOM capacitor and diodes,
+`zpdk45_varactor.lib` for the varactor, `zpdk45_inductor.lib` for an inductor
+selector, `zpdk45_hvt_x.lib` for guarded high-threshold transistors
+(`zpdk45_hvt.lib` for unchecked ones), or both `zpdk45_mc.lib` and
+`zpdk45_hvt_x.lib` for the mixed selector.
 
 For headless runs in a restricted environment, set `XSCHEM_TMP_DIR` to a
 writable scratch directory in the startup file. The native check provides
@@ -72,6 +106,9 @@ files; interactive edits are checked by the simulation subcircuits. The
 `zpdk45_*_min`, `_max`, `_grid` and `_values` symbol properties document the
 resolved contract and are verified against it; they do not change its limits.
 
+The spiral symbol has ordered A and B pins. Enter DOUT, W and S in nm
+and N in whole turns. Each inductor selector uses the same nominal spiral.
+
 The varactor symbol has G and NW pins and W, L and NF parameters in the
 passive nm convention. Select one of tt, ff, ss, fs or sf from
 `zpdk45_varactor.lib`. It has no M parameter. Tap, via stack and guard ring
@@ -83,8 +120,8 @@ The package contains 30 guarded typical transistor benches: both polarities,
 five geometries and three DC sweeps. Geometry samples include the contract
 minimum and maximum, short and long devices, and a two-finger device. The
 passive benches cover both sizes of every electrical passive device in each
-section. The capacitors use zero-bias AC capacitance; the resistor and diodes
-use DC current sweeps. All run at 27 C. Bias grids and sampling choices are project
+section. The capacitors use zero-bias AC capacitance; the resistor, spiral and
+diodes use DC current sweeps. All run at 27 C. Bias grids and sampling choices are project
 values. These checks include broad project response bounds; the separate model
 checks cover transistor targets and the varactor's voltage and temperature response.
 

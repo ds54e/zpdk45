@@ -12,11 +12,28 @@ library and its timing results are predictive.
 
 ## Start, count and read a conversion
 
-Pulse `start` for one rising edge of `clk` while `ramp_en` is low. The
-controller raises `ramp_en` and clears `done` and `data` on that edge. It
-ignores requests while `ramp_en` is high. When the conversion ends,
-`ramp_en` falls and `done` rises. The controller holds `data` and `done`
-until the next accepted start or reset.
+Outside reset, the idle controller samples the level of `start` on each
+rising edge of `clk`. A high level while `ramp_en` is low starts a
+conversion, raises `ramp_en` and clears `done` and `data`. The controller
+ignores `start` while `ramp_en` is high. On the completion edge, `ramp_en`
+falls and `done` rises. If `start` stays high, the next rising clock edge
+starts another conversion and clears `done` and `data`.
+
+With `cmp` held low, the outputs have these values after each listed
+rising edge of `clk`.
+
+| Start request | Clock edge | `ramp_en` | `done` | `data` |
+| --- | --- | --- | --- | --- |
+| One-edge pulse | Completion | 0 | 1 | 15 |
+| One-edge pulse | Next rising edge | 0 | 1 | 15 |
+| Held high | Completion | 0 | 1 | 15 |
+| Held high | Next rising edge | 1 | 0 | 0 |
+
+Sample `data` while `done` is high. With `start` held high, the result is
+valid for one clock period after completion. To keep the result, use a
+one-edge pulse or bring `start` low before the next rising edge after
+completion. The controller holds `data` and `done` until the next accepted
+start or reset.
 
 The controller samples `cmp` through two flip-flops. Count the start edge as
 edge 0. If the second flip-flop goes high at edge 5, the controller reads
@@ -54,12 +71,12 @@ flip-flops. The paths between the sampling stages and into the rest of the
 design are timed. The command protects the wires between the sampling
 stages from hold repair.
 
-Select the pinned tools with `TOOLS_PREFIX` and run from the kit root
-using the pinned Python interpreter.
+Follow the [installation guide](../../../docs/guide/install.md) to build
+the kit and set the tool and kit paths. Run these commands from the
+checkout root.
 
 ```sh
-make pdk
-python tools/zpdk45_flow.py --top ramp_ctrl \
+python tools/zpdk45_flow.py --pdk "$PDK_ROOT/$PDK" --top ramp_ctrl \
   --verilog examples/digital/ramp_ctrl/ramp_ctrl.v \
   --sdc examples/digital/ramp_ctrl/ramp_ctrl.sdc \
   --hold-dont-touch reset_sample --hold-dont-touch cmp_sample --out build/ramp_ctrl
@@ -67,7 +84,31 @@ python tools/zpdk45_drc.py --layout build/ramp_ctrl/merged.gds \
   --report build/ramp_ctrl/drc.lyrdb
 python tools/zpdk45_lvs.py --layout build/ramp_ctrl/merged.gds \
   --routed-netlist build/ramp_ctrl/routed.cdl --cell ramp_ctrl \
+  --netgen-setup "$PDK_ROOT/$PDK/libs.tech/klayout/lvs/zpdk45_setup.tcl" \
   --report build/ramp_ctrl/lvs.rpt
+```
+
+From the checkout root, check that hold repair accepted both net names.
+`reset_sample` carries the sampled reset between its two flip-flops, and
+`cmp_sample` carries the sampled comparator signal between its two flip-flops.
+This command succeeds only when both complete lines appear in the log.
+
+```sh
+grep -Fx 'HOLD_PROTECTED_NET reset_sample' build/ramp_ctrl/hold-repair.log &&
+grep -Fx 'HOLD_PROTECTED_NET cmp_sample' build/ramp_ctrl/hold-repair.log
+```
+
+If `build/ramp_ctrl/hold-repair.log` says `Unknown hold repair net: cmp_sampl`,
+the hold repair stage stopped because it could not find that name. The log
+can still show `HOLD_PROTECTED_NET reset_sample` from before the failure.
+Look in `build/ramp_ctrl/synth.json` under `modules.ramp_ctrl.netnames` for
+the synthesized spelling. Correct the corresponding `--hold-dont-touch`
+flag and rerun the flow with `--out` pointing to a fresh directory, keeping
+the other routing arguments.
+
+To run the example check, use a kit built at `build/pdk`.
+
+```sh
 ZPDK45_JOBS=6 python checks/digital/ramp/check.py --out build/ramp-check.json
 ```
 
@@ -81,7 +122,8 @@ three corners. The typical corner requires zero slew and capacitance
 violations. The check records the peak values and violation counts at each
 corner.
 
-The check exercises the same conversions in the RTL and mapped cell
+The check also verifies the wiring of the sampling flip-flops in the
+synthesized design. It exercises the same conversions in the RTL and mapped cell
 netlist, including a short comparator pulse before start, reset during a
 ramp and a new conversion after completion. It tests a bypassed comparator
 synchronizer, a result that changes after completion, a stuck `done` and

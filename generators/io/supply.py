@@ -19,14 +19,13 @@ def place_supply(frame, net, add):
     # landing, to the right of the stack's origin by half a cut.
     first_cut = stack[levels[CORE_METAL] + 1]['via_layer']
     offset = frame.rule_dbu('cut_size', first_cut) // (2 * inputs.grid) * inputs.grid
-    x = frame.core_x[net] + int(offset)
+    x = frame.core_x[net.removeprefix('C')] + int(offset)
     span = VIA_COLUMNS // 2 * pitch
     half_width = span + size // 2
     # Keep each column on the same x coordinate all the way down the stack.
     columns = range(x - span, x + span + 1, pitch)
-    rail_y = frame.rail_center(net)
-    # The VDD core drop passes inward of its plate and stops above the VSS rail.
-    core_y = rail_y if net == 'VSS' else frame.rail_width + frame.dbu(2_000)
+    # Only the ring ground pad shares its core drop with the inner rail.
+    core_y = frame.rail_center('VSS') if net == 'VSS' else frame.rail_width + frame.dbu(2_000)
     plate_y = (frame.plate_box[1] + frame.plate_box[3]) // 2
     strap_cuts = []
 
@@ -58,7 +57,7 @@ def place_supply(frame, net, add):
     drop(STRAP_METAL, PAD_METAL, plate_y)
     core_cuts = drop(CORE_METAL, STRAP_METAL, core_y, rail=net == 'VSS')[CORE_METAL]
     if net == 'VDD':
-        drop(RAIL_METAL, STRAP_METAL, rail_y, rail=True)
+        drop(RAIL_METAL, STRAP_METAL, frame.rail_center(net), rail=True)
     add(STRAP_METAL, inputs.landing(STRAP_METAL, strap_cuts))
     left, _, right, high = inputs.landing(CORE_METAL, core_cuts)
     return add(CORE_METAL, (min(left, x - half_width), 0,

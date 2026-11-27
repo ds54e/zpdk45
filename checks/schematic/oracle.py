@@ -34,7 +34,9 @@ def specifications(contract, values=None, root=ROOT):
             result[name] = {'values': ','.join(spec['values'])}
         else:
             result[name] = {}
-            for key in ('min', 'max', 'grid'):
+            if 'values' in spec:
+                result[name]['values'] = ','.join(map(number, spec['values']))
+            for key in ('grid',) if 'values' in spec else ('min', 'max', 'grid'):
                 value = resolver.resolve(spec[key])
                 result[name][key] = number(Decimal(value.numerator)/Decimal(value.denominator))
     return result
@@ -49,10 +51,18 @@ def check_ranges(text, contract, root=ROOT):
 
 
 def device_expected(record, root=ROOT):
-    contract = json.loads((root/'devices'/(record['contract']+'.json')).read_text())
+    path = Path('devices') / (record['contract'] + '.json')
+    if (root / 'devices/thkox' / path.name).is_file():
+        path = Path('devices/thkox') / path.name
+    if (root / path).is_file():
+        contract = json.loads((root / path).read_text())
+    else:
+        from generators.pcells.contracts import load_contracts
+        contract = load_contracts(root)[record['contract']]
     flavor, values = record['flavor'], record['values']
     parts = [record['name']] + [record['nets'][t['name']] for t in contract['terminals']]
-    parts.append(contract.get('spice_model', contract['name']) + ('_x' if flavor == 'X' else ''))
+    model = contract.get('spice_model', contract['name'])
+    parts.append(contract.get('spice_wrapper', model + '_x') if flavor == 'X' else model)
     for name, spec in contract['parameters'].items():
         if 'reference' in spec:
             ref = spec['reference']
@@ -102,11 +112,15 @@ def check_netlist(text, case, library_dir, root=ROOT, commands=()):
     return sorted(actual) == sorted(expected)
 
 
-def swap_ds(text):
+def swap_pins(text, first, second):
     lines = text.splitlines(keepends=True)
     d, s = [next(i for i, line in enumerate(lines) if line.startswith('B 5 ') and '{name='+pin+' ' in line)
-            for pin in ('D', 'S')]
+            for pin in (first, second)]
     dbox, dattrs = lines[d].split(' {', 1)
     sbox, sattrs = lines[s].split(' {', 1)
     lines[d], lines[s] = sbox+' {'+dattrs, dbox+' {'+sattrs
     return ''.join(lines)
+
+
+def swap_ds(text):
+    return swap_pins(text, 'D', 'S')

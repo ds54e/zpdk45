@@ -18,6 +18,12 @@ identified by the digest in the OpenROAD image record.
 See the [tool environment instructions](../../env/README.md#tool-environment)
 for the download and installation steps.
 
+The LibreLane example check installs LibreLane offline from the wheels in
+`$TOOLS_PREFIX/share/zpdk45/librelane-wheels/`. The native tool installation
+and the container build both supply these wheels. To add them to an existing
+tool installation, follow the wheels-only update in the
+[tool environment instructions](../../env/README.md#tool-environment).
+
 ## Tool container
 
 Build the `zpdk45-tools` image using the [tool environment instructions](../../env/README.md#tool-environment).
@@ -52,12 +58,22 @@ before running these commands.
 ```sh
 export TOOLS_PREFIX="${TOOLS_PREFIX:-$PWD/build/tools}"
 export PATH="$TOOLS_PREFIX/bin:$PATH"
+(
 make tools-check
+) && (
 make pdk
-export PDK_ROOT="$PWD/build"
-export PDK=pdk
+) &&
+export PDK_ROOT="$PWD/build" PDK=pdk
 ```
 
-The build writes `build/pdk`. `PDK_ROOT` is its parent directory and `PDK` is
-its directory name. Xschem uses both to find symbols and simulation libraries.
+A successful build writes `build/pdk`. The commands then set `PDK_ROOT` to its
+parent directory and `PDK` to its directory name. Xschem uses both to find
+symbols and simulation libraries.
 Keep the source checkout for the layout and verification commands.
+
+If you move or rename the kit, set `PDK_ROOT` to the absolute path of its
+new parent and `PDK` to the kit directory's name. For example, for a kit
+at `/path/to/kits/zpdk45`, run
+`export PDK_ROOT=/path/to/kits PDK=zpdk45`. Use a path without spaces so
+Xschem can load the models. Keep those exports when you run the exercises
+from the checkout root, or set them again in a new shell.

@@ -6,8 +6,10 @@ from copy import deepcopy
 from decimal import Decimal
 import itertools
 import json
+import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -410,6 +412,93 @@ class FillTest(unittest.TestCase):
             fill("metal1", [], [0, 0, 1000000, 1000000], 65, 65)
         with self.assertRaisesRegex(ValueError, "windows exceed resource limit"):
             density("metal1", [], [0, 0, 1000000000, 1000000000])
+
+    def test_cli_rejects_repeated_layout_fields(self):
+        cases = [
+            ("full then empty", b"rects",
+             '{"layer":"metal1","rects":[[0,0,1000,1000]],"rects":[],"die":[0,0,1000,1000]}'),
+            ("empty then full", b"rects",
+             '{"layer":"metal1","rects":[],"rects":[[0,0,1000,1000]],"die":[0,0,1000,1000]}'),
+            ("identical fill tiles", b"tile_nm",
+             '{"layer":"metal1","rects":[],"die":[0,0,1000,1000],'
+             '"tile_nm":65,"tile_nm":65,"gap_nm":65}'),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "layout.json"
+            command = [sys.executable, str(ROOT / "generators/fill/report.py"), str(path)]
+            for label, field, layout in cases:
+                with self.subTest(case=label):
+                    path.write_text(layout)
+                    result = subprocess.run(command, capture_output=True)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(field, result.stderr)
+                    self.assertEqual(result.stdout, b"")
+
+    def test_cli_nested_object_layer_diagnostic(self):
+        layout = '{"layer":{"x":1,"x":2},"rects":[],"die":[0,0,1000,1000]}'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "layout.json"
+            path.write_text(layout)
+            command = [sys.executable, str(ROOT / "generators/fill/report.py"), str(path)]
+            result = subprocess.run(command, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(result.stderr.decode("utf-8"),
+                             "report: unsupported fill layer {'x': 2}; expected metal1–metal10\n")
+
+    def test_cli_density_with_unique_layout_fields(self):
+        die = [0, 0, 1000, 1000]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "layout.json"
+            command = [sys.executable, str(ROOT / "generators/fill/report.py"), str(path)]
+            for rects, area in [([die], 1_000_000), ([], 0)]:
+                with self.subTest(rects=rects):
+                    path.write_text(json.dumps({"layer": "metal1", "rects": rects, "die": die}))
+                    result = subprocess.run(command, capture_output=True, check=True)
+                    report = json.loads(result.stdout)
+                    self.assertEqual([row["metal_area_nm2"] for row in report["before"]], [area])
+
+    def test_readme_rectangle_density_example(self):
+        readme = (ROOT / "generators/fill/README.md").read_text(encoding="utf-8")
+        _, heading, section = readme.partition("\n## Rectangle command\n")
+        self.assertTrue(heading, "Missing rectangle command section")
+        example = re.search(r"(?ms)^```sh\n(.*?)^```$", section.split("\n## ", 1)[0])
+        self.assertIsNotNone(example, "Missing rectangle command shell block")
+        commands = example.group(1)
+        empty_geometry = '"rects": []'
+        self.assertEqual(commands.count(empty_geometry), 1)
+
+        env = dict(os.environ, RECTANGLE_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1")
+        python_function = 'python() { "$RECTANGLE_PYTHON" "$@"; }\n'
+        die = [0, 0, 1000, 1000]
+        cases = [
+            ("empty", [], True, False),
+            ("full", [die], False, True),
+            ("half full", [[0, 0, 500, 1000]], False, False),
+        ]
+        for name, rects, below, above in cases:
+            with self.subTest(layout=name), tempfile.TemporaryDirectory() as directory:
+                checkout = Path(directory)
+                (checkout / "generators").symlink_to(ROOT / "generators", target_is_directory=True)
+                recipe = commands.replace(empty_geometry, f'"rects": {json.dumps(rects)}')
+                result = subprocess.run(["sh", "-c", python_function + recipe], cwd=checkout,
+                                        env=env, capture_output=True, text=True, timeout=10)
+                # The recipe stops if the reporter exits with a nonzero status.
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                work, = (checkout / "build").iterdir()
+                layout = json.loads((work / "layout.json").read_text(encoding="utf-8"))
+                self.assertEqual(layout, {"layer": "metal1", "rects": rects, "die": die})
+                report_path = work / "density.json"
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+                self.assertEqual(report["fill_rects_nm"], [])
+                self.assertEqual(report["before"], report["after"])
+                window, = report["after"]
+                self.assertIs(window["below_minimum"], below)
+                self.assertIs(window["above_maximum"], above)
+                self.assertEqual(result.stdout.splitlines(), [
+                    f"{int(below)} below the minimum, {int(above)} above the maximum",
+                    f"Report saved to {report_path.relative_to(checkout)}",
+                ])
 
     def test_cli_byte_identical_and_errors(self):
         layout = {"layer": "metal9", "rects": [[5100, 5100, 5900, 5900]],

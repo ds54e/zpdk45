@@ -152,7 +152,8 @@ class TechDataTest(unittest.TestCase):
 
     def test_layer_map(self):
         expect = {"active": 1, "pwell": 2, "nwell": 3, "nimplant": 4, "pimplant": 5, "vtg": 6, "vth": 7,
-                  "thkox": 8, "poly": 9, "contact": 10, "text": 239, "polyres": 30, "pad": 31, "momcap": 32}
+                  "thkox": 8, "poly": 9, "contact": 10, "text": 239, "polyres": 30, "pad": 31, "momcap": 32,
+                  "inductor": 33}
         for n in range(1, 11):
             expect[f"metal{n}"] = 9 + 2 * n
         for n in range(1, 10):
@@ -161,7 +162,7 @@ class TechDataTest(unittest.TestCase):
         for n in range(1, 11):
             self.assertEqual(self.layer_by_name[f"metal{n}"]["purposes"], {"drawing": 0, "label": 1, "pin": 2, "fill": 3})
         self.assertEqual(self.layer_by_name["text"]["purposes"], {"drawing": 0})          # docs/decisions.md C2: 239/0
-        for name in ("polyres", "pad", "momcap"):
+        for name in ("polyres", "pad", "momcap", "inductor"):
             self.assertEqual(self.layer_by_name[name]["origin"], "PROJECT_ADDITION")
             self.assertEqual(self.layer_by_name[name]["purposes"], {"drawing": 0})
 
@@ -259,18 +260,19 @@ class TechDataTest(unittest.TestCase):
                     self.assertIn(row[key], self.layer_by_name, row["name"])
 
     def test_every_drawn_layer_has_rules(self):
+        markers = {"momcap", "inductor"}
         for rule in self.rules['rules']:
-            self.assertNotIn('momcap', json.dumps(rule), rule['id'])
+            for marker in markers:
+                self.assertNotIn(marker, json.dumps(rule), rule['id'])
         covered = {n for r in self.rules["rules"] if r["id"] != "GRID.1" for n in r["layers"] + r.get("relative_to", [])}
         for layer in self.layers["layers"]:
-            # docs/decisions.md / NO_MOMCAP_DRC_RULE: momcap is a nonphysical ID,
-            # with identity and structural grid checked explicitly elsewhere.
-            # Every pre-existing physical-layer requirement remains unchanged.
-            if layer["name"] in ("text", "thkox", "momcap"):
+            # The two nonphysical device markers have their grid checked by
+            # the respective PCell geometry tests.
+            if layer["name"] in {"text", "thkox"} | markers:
                 continue
             self.assertIn(layer["name"], covered, layer["name"])
         self.assertEqual(set(self.rule_by_id["GRID.1"]["layers"]),
-                         set(self.layer_by_name) - {"text", "momcap"})
+                         set(self.layer_by_name) - {"text"} - markers)
 
     def test_adr_spot_checks(self):
         r = self.rule_by_id
@@ -319,7 +321,7 @@ class TechDataTest(unittest.TestCase):
         self.assertEqual((r["PRJ.DENSITY.1"]["value"], r["PRJ.DENSITY.2"]["value"]), (20, 80))
         self.assertEqual(r["PRJ.DENSITY.1"]["conditions"]["window_nm"], 100000)
         for identifier in ("PRJ.DENSITY.1", "PRJ.DENSITY.2"):
-            self.assertEqual(r[identifier]["severity"], {"v0.5": "warning", "v0.8": "error"})
+            self.assertEqual(r[identifier]["severity"], {"v0.5": "warning"})
         for n in range(1, 11):
             self.assertEqual(r[f"METAL{n}_ANTENNA"]["value"], 300)
             self.assertEqual(r[f"METAL{n}_ANTENNA"]["layers"], [f"metal{n}"])

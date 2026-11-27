@@ -17,12 +17,49 @@ import json
 import os
 import subprocess
 import tempfile
+from generators.fill import FillEngine
 from generators.fill.gds import TIMEOUT_SECONDS, MAX_FILE_BYTES, REFUSALS, layer_selection
 from generators.klayout.generate import load_tech
 from generators.klayout.manifest import executable
 from tools.zpdk45_drc import Parser, CLIError
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def report_totals(data, layers, engine):
+    records = data['layers']
+    if not isinstance(records, list):
+        raise ValueError('Invalid fill report layer list')
+    remaining = set(layers)
+    count = residual = 0
+    for record in records:
+        name = record['layer']
+        if name not in remaining:
+            raise ValueError('Unexpected or repeated fill report layer')
+        remaining.remove(name)
+        shapes = record['fill_shapes']
+        windows = record['after']
+        if type(shapes) is not int or shapes < 0:
+            raise ValueError('Invalid fill shape count')
+        if not isinstance(windows, list) or not windows:
+            raise ValueError('Invalid fill report final windows')
+        minimum = engine._rule('PRJ.DENSITY.1', 'density_min', 'percent', name)['value'] / 100
+        maximum = engine._rule('PRJ.DENSITY.2', 'density_max', 'percent', name)['value'] / 100
+        count += shapes
+        for window in windows:
+            fraction = window['fraction']
+            if type(fraction) not in (int, float) or not 0 <= fraction <= 1:
+                raise ValueError('Invalid fill report density fraction')
+            below = window['below_minimum']
+            above = window['above_maximum']
+            if type(below) is not bool or type(above) is not bool:
+                raise ValueError('Invalid fill report density flags')
+            if below != (fraction < minimum) or above != (fraction > maximum):
+                raise ValueError('Fill report density flags contradict the fraction')
+            residual += below or above
+    if remaining:
+        raise ValueError('Missing requested fill report layer')
+    return count, residual
 
 
 def run(layout, output, report, layers, top=None, keepouts=None):
@@ -36,7 +73,8 @@ def run(layout, output, report, layers, top=None, keepouts=None):
         raise CLIError('Output and report destinations must be files')
     if output.suffix.lower() != '.gds':
         raise CLIError('Output must be a GDS file')
-    layer_selection(layers, load_tech())
+    tech = load_tech()
+    layer_selection(layers, tech)
     if keepouts and Path(keepouts).stat().st_size > MAX_FILE_BYTES:
         raise CLIError('Keepouts exceed the supported file size')
     blocks = json.loads(Path(keepouts).read_text()) if keepouts else []
@@ -56,23 +94,23 @@ def run(layout, output, report, layers, top=None, keepouts=None):
             token = token.decode('ascii') if token in {t.encode('ascii') for t in REFUSALS} else 'READER_FAILURE'
             raise CLIError(f'{token}: {REFUSALS[token]}')
         data = json.loads((work/'report.json').read_text())
+        count, residual = report_totals(data, layers, FillEngine(tech['rules.json']))
+        summary = f'Fill: {count} shapes, {residual} density windows remain; see report'
         data['output_gds_sha256'] = hashlib.sha256((work/'filled.gds').read_bytes()).hexdigest()
         # Stage the report before publishing either result; do not truncate a
         # previous output when an invalid report destination is supplied.
-        with tempfile.NamedTemporaryFile(dir=report.parent, prefix='.zpdk45-fill-', delete=False) as staged:
-            staged.write((json.dumps(data, indent=2, sort_keys=True, allow_nan=False)+'\n').encode('utf-8'))
-            staged_path = Path(staged.name)
+        staged = tempfile.NamedTemporaryFile(dir=report.parent, prefix='.zpdk45-fill-', delete=False)
         try:
+            with staged:
+                staged.write((json.dumps(data, indent=2, sort_keys=True, allow_nan=False)+'\n').encode('utf-8'))
             os.replace(work/'filled.gds', output)
             try:
-                os.replace(staged_path, report)
+                os.replace(staged.name, report)
             except OSError:
                 raise CLIError('Report replacement failed; the output GDS was already replaced; rerun to publish a matching pair') from None
         finally:
-            staged_path.unlink(missing_ok=True)
-    residual = sum(w['below_minimum'] or w['above_maximum'] for l in data['layers'] for w in l['after'])
-    count = sum(l['fill_shapes'] for l in data['layers'])
-    print(f'Fill: {count} shapes, {residual} density windows remain; see report')
+            Path(staged.name).unlink(missing_ok=True)
+    print(summary)
     return int(bool(residual))
 
 

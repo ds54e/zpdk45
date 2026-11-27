@@ -20,7 +20,7 @@ from checks.common import job_budget
 def main(argv=None):
     parser = Parser(description=__doc__,allow_abbrev=False)
     parser.add_argument('--top',required=True)
-    parser.add_argument('--verilog',nargs='+',required=True)
+    parser.add_argument('--verilog',nargs='+',action='extend',required=True)
     parser.add_argument('--sdc',required=True)
     parser.add_argument('--out',required=True)
     parser.add_argument('--pdk',default=ROOT/'build/pdk')

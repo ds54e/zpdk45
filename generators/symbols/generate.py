@@ -19,6 +19,7 @@ import argparse
 import json
 import re
 from decimal import Decimal
+from generators.klayout import release
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENT = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
@@ -29,12 +30,8 @@ def number(value):
 
 
 def contracts(root=ROOT):
-    result = []
-    for path in sorted((Path(root) / 'devices').glob('*.json')):
-        contract = json.loads(path.read_text())
-        if contract.get('spice_model'):
-            result.append(contract)
-    return result
+    """Core transistors that also provide a direct-model interface."""
+    return [c for c in all_contracts(root).values() if c.get('spice_model') and 'bench' not in c]
 
 
 def library_interfaces(path):
@@ -128,6 +125,11 @@ def specifications(contract, root=ROOT):
         else:
             if spec['type'] not in ('number', 'integer') or spec['unit'] not in ('nm', 'count'):
                 raise ValueError('unsupported numeric parameter')
+            if 'values' in spec:
+                values = [Decimal(str(v)) for v in spec['values']]
+                if not values or any(not v.is_finite() for v in values):
+                    raise ValueError('invalid discrete dimensions')
+                spec.update(values=values, min=min(values), max=max(values))
             for key in ('min', 'max', 'grid'):
                 value = spec[key]
                 if isinstance(value, dict):
@@ -138,7 +140,7 @@ def specifications(contract, root=ROOT):
                 spec[key] = Decimal(str(value))
             if (not all(spec[k].is_finite() for k in ('min', 'max', 'grid'))
                     or spec['grid'] <= 0 or not 0 < spec['min'] <= spec['max']
-                    or any(spec[k] % spec['grid'] for k in ('min', 'max'))
+                    or any(v % spec['grid'] for v in spec.get('values', [spec['min'], spec['max']]))
                     or (spec['type'] == 'integer' and any(
                         spec[k] != spec[k].to_integral_value() for k in ('min', 'max', 'grid')))):
                 raise ValueError('invalid range')
@@ -188,15 +190,21 @@ def with_ranges(text, specs):
     """Expose resolved contract bounds for inspection, not editable limits."""
     fields = []
     for name, spec in specs.items():
-        for key in ('values',) if spec['type'] == 'enum' else ('min', 'max', 'grid'):
-            value = ','.join(spec[key]) if key == 'values' else number(spec[key])
+        keys = ('values', 'grid') if 'values' in spec else ('min', 'max', 'grid')
+        for key in (('values',) if spec['type'] == 'enum' else keys):
+            value = ','.join(map(str, spec[key])) if key == 'values' else number(spec[key])
             fields.append('zpdk45_' + name + '_' + key + '=' + value)
     return text.replace('K {type=primitive\n', 'K {type=primitive\n' + '\n'.join(fields) + '\n')
 
 
 def all_contracts(root=ROOT):
-    return {c['name']: c for c in (json.loads(p.read_text())
-            for p in sorted((Path(root) / 'devices').glob('*.json')))}
+    return resolve_interfaces(release.device_contracts(root))
+
+
+def resolve_interfaces(devices):
+    from generators.pcells.contracts import _core
+    return {name: {**_core(name, devices), **doc} if 'interface_from' in doc else doc
+            for name, doc in devices.items()}
 
 
 def metal_indices(contract):
@@ -235,7 +243,7 @@ def resolved_specifications(contract, root=ROOT, connection=None):
             ref = spec['reference']
             spec = dict(cs[ref['device']]['parameters'][ref['parameter']])
         if spec['type'] != 'enum':
-            for key in ('min', 'max', 'grid'):
+            for key in ('grid',) if 'values' in spec else ('min', 'max', 'grid'):
                 value = inputs.resolve(spec[key])
                 spec[key] = Decimal(value.numerator) / Decimal(value.denominator)
             if spec['unit'] == 'metal_index':
@@ -258,30 +266,64 @@ def discover(root=ROOT):
     """Classify from declared names; section lists are never hard-coded."""
     from models.fit.junction_geometry import PARAMETERS
     cs = all_contracts(root)
-    mos = contracts(root)
+    mos = [c for c in cs.values() if c.get('spice_model')]
     m_names = {c['spice_model'] for c in mos}
-    x_names = {c['spice_model'] + '_x' for c in mos}
-    libraries = {p.name: library_interfaces(p)
-                 for p in sorted((Path(root) / 'models/lib').glob('*.lib'))}
+    pairs = {}
+    io = [c for c in mos if 'bench' in c]
+    for c in mos:
+        if 'bench' in c:
+            continue
+        pairs.setdefault(c.get('threshold', 'svt'), []).append(c)
+    # An inherited family must cover the same core polarities as SVT.
+    core_models = {c['spice_model'] for c in pairs.get('svt', [])}
+    for threshold, pair in pairs.items():
+        if threshold == 'svt':
+            continue
+        parents = [cs[c['interface_from']]['spice_model'] for c in pair]
+        if len(parents) != len(core_models) or set(parents) != core_models:
+            raise ValueError(f'{threshold} contracts require one variant of each core polarity')
+    tech = Path(root) / 'tech'
+    owners = release.ownership(tech)
+    selected = release.kit_version(tech)
+    libraries = {p.name: library_interfaces(p) for p in sorted((Path(root) / 'models/lib').glob('*.lib'))
+                 if owners.includes('models/lib/'+p.name, selected)}
     if not libraries:
         raise ValueError('no libraries')
-    for sections in libraries.values():
+    for library, sections in libraries.items():
+        if library == 'zpdk45_thkox.lib':
+            if set(sections) != {'tt'}:
+                raise ValueError('only nominal thick-oxide models are supported')
+            info = sections['tt']
+            if ({c['polarity'] for c in io} != {'nmos', 'pmos'} or len(io) != 2 or info['models']
+                    or set(info['subckts']) != {wrapper_name(c) for c in io}):
+                raise ValueError('expected only the two guarded thick-oxide interfaces')
+            for c in io:
+                check_interface(c, info['subckts'][wrapper_name(c)])
+            info.update(family='guarded IO transistors', devices=[c['name'] for c in io])
+            continue
         # Every section in a library must serve that library's whole family.
         passive_names = set().union(*(set(s['subckts']) & (cs.keys() - m_names)
                                       for s in sections.values()))
         for info in sections.values():
             models, subckts = info['models'], info['subckts']
             families = []
-            if models & m_names:
-                if not m_names <= models:
-                    raise ValueError('section lacks contract models')
-                families.append('M-form')
-            if subckts.keys() & x_names:
-                if not x_names <= subckts.keys():
-                    raise ValueError('section lacks MOS wrappers')
-                for c in mos:
-                    check_interface(c, subckts[c['spice_model'] + '_x'], PARAMETERS)
-                families.append('X-form MOS')
+            for threshold, pair in pairs.items():
+                for family, available in [('M-form', models), ('X-form MOS', subckts.keys())]:
+                    guarded = family == 'X-form MOS'
+                    names = {c['name']: wrapper_name(c) if guarded else c['spice_model']
+                             for c in pair}
+                    expected = set(names.values())
+                    if not expected & available:
+                        continue
+                    missing = expected - available
+                    if missing:
+                        label = 'MOS wrappers' if guarded else 'contract models'
+                        raise ValueError(f'{threshold} section lacks {label}: ' + ', '.join(sorted(missing)))
+                    if guarded:
+                        for c in pair:
+                            check_interface(c, subckts[names[c['name']]], PARAMETERS)
+                    families.append(family)
+                    info.update(threshold=threshold, devices=list(names))
             if passive_names:
                 if not passive_names <= subckts.keys():
                     raise ValueError('section lacks passive subckts')
@@ -312,10 +354,14 @@ def primitive(contract, fmt, defaults):
     return '\n'.join(lines) + '\n'
 
 
+def wrapper_name(contract):
+    return contract.get('spice_wrapper', contract['spice_model'] + '_x')
+
+
 def x_symbol(contract, root=ROOT):
     text = unchecked_symbol(contract, root)
     text = text.replace('@pinlist ' + contract['spice_model'],
-                        '@pinlist ' + contract['spice_model'] + '_x')
+                        '@pinlist ' + wrapper_name(contract))
     text = text.replace('name=M1', 'name=X1')
     lines = text.splitlines(keepends=True)
     for i, line in enumerate(lines):
@@ -324,6 +370,10 @@ def x_symbol(contract, root=ROOT):
                 line = line.replace(' ' + name + '=', ' ' + name.lower() + '=')
             lines[i] = line
     text = ''.join(lines)
+    if 'bench' not in contract:
+        text = text.replace('K {type=primitive\n',
+                            'K {type=primitive\nthreshold_family=' +
+                            contract.get('threshold', 'svt') + '\n')
     return text.replace('T {' + contract['name'] + ' unchecked}',
                         'T {' + contract['name'] + '}')
 
@@ -368,19 +418,45 @@ def selector(sections, section=None, library_path='zpdk45.lib', family='M-form')
         raise ValueError('library path must be a library basename')
     if any(c in family for c in '{}"\n\r'):
         raise ValueError('invalid family label')
+    return _selector_symbol((library_path,), chosen, family)
+
+
+def _selector_symbol(libraries, section, family):
     # Source a relocatable helper on each evaluation. It counts selectors in
     # the schematic, so repeated netlisting has no persistent counter state.
     helper = '$env(PDK_ROOT)/$env(PDK)/libs.tech/xschem/zpdk45/selector.tcl'
-    group = 'passive' if family.startswith('passive:') else 'transistor'
+    if 'zpdk45_inductor.lib' in libraries:
+        group = 'inductor'
+    elif 'zpdk45_thkox.lib' in libraries:
+        group = 'thkox'
+    else:
+        group = 'passive' if family.startswith('passive:') else 'transistor'
     label = {'X-form MOS': 'guarded transistors',
              'M-form': 'unchecked transistors (direct model)'}.get(family, family)
-    expression = '[source ' + helper + '][zpdk45_select ' + library_path + ' ' + chosen + ']'
+    first, *rest = libraries
+    arguments = ' '.join([first, section, *rest])
+    expression = f'[source {helper}][zpdk45_select {arguments}]'
+    title = ' + '.join(libraries) + ' ' + section
     return '\n'.join(['v {xschem version=3.4.7 file_version=1.2}', 'G {}',
-        'K {type=netlist_commands', 'zpdk45_selector=' + group,
+        'K {type=netlist_commands', 'zpdk45_selector=' + group, 'selector_library=' + first,
         f'format="tcleval({expression})"',
         'template="name=MODEL_SELECTOR"', 'only_toplevel=true}', 'V {}', 'S {}', 'E {}',
-        'B 4 0 0 300 80 {}', 'T {' + library_path + ' ' + chosen + '} 5 10 0 0 0.2 0.2 {}',
+        'B 4 0 0 300 80 {}', 'T {' + title + '} 5 10 0 0 0.2 0.2 {}',
         'T {' + label + '} 5 35 0 0 0.2 0.2 {}', ''])
+
+
+MIXED_LIBRARIES = ('zpdk45_mc.lib', 'zpdk45_hvt_x.lib')
+MIXED_SYMBOL = 'model_selector_mixed_tt.sym'
+
+
+def mixed_selector(libraries, section='tt'):
+    if section != 'tt':
+        raise ValueError(f'unsupported mixed Vt section: {section}')
+    for library, threshold in zip(MIXED_LIBRARIES, ('svt', 'hvt')):
+        info = libraries.get(library, {}).get(section, {})
+        if info.get('family') != 'X-form MOS' or info.get('threshold') != threshold:
+            raise ValueError(f'missing guarded {threshold} pair in {library}')
+    return _selector_symbol(MIXED_LIBRARIES, section, 'guarded mixed-Vt transistors')
 
 
 def generate(out, root=ROOT):
@@ -394,17 +470,25 @@ def generate(out, root=ROOT):
                 raise ValueError('symbol filename collision')
             contents[name] = selector(sections, section, library, info['family'])
             if info['family'] == 'X-form MOS':
-                for c in contracts(root):
+                for c in (cs[n] for n in info['devices']):
                     contents[c['name'] + '.sym'] = symbol(c, root)
                     contents[c['name'] + '_x.sym'] = x_symbol(c, root)
+            elif info['family'] == 'guarded IO transistors':
+                for name in info['devices']:
+                    contents[name + '.sym'] = symbol(cs[name], root)
             elif info['family'].startswith('passive:'):
                 for device in sorted(info['subckts'].keys() & cs.keys()):
                     contents[device + '.sym'] = passive_symbol(cs[device], libraries, root)
+    if MIXED_LIBRARIES[1] in libraries:
+        contents[MIXED_SYMBOL] = mixed_selector(libraries)
     dest = Path(out) / 'libs.tech/xschem/zpdk45'
     dest.mkdir(parents=True, exist_ok=True)
     for name, data in sorted(contents.items()):
         (dest / name).write_text(data)
-    (dest / 'selector.tcl').write_text((Path(__file__).with_name('selector.tcl')).read_text())
+    groups = ['transistor', 'passive']
+    groups.extend(name for name in ('inductor', 'thkox') if 'zpdk45_'+name+'.lib' in libraries)
+    helper = Path(__file__).with_name('selector.tcl').read_text()
+    (dest / 'selector.tcl').write_text(helper.replace('@GROUPS@', ' '.join(groups)))
     return dest
 
 

@@ -5,6 +5,61 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 release notes
 
+## 1.1
+
+This is release 1.1. The [check results page](status.md) shows which
+measurements are available. A row marked “not run” has no result for this kit.
+
+- **Use high-threshold transistors.** The kit adds `nfet_hvt` and `pfet_hvt`
+  with the core devices' geometry and terminals and a higher threshold
+  magnitude set by the project. Checks cover the installed ngspice models
+  and Xschem symbols, the threshold marker in KLayout and layout-versus-
+  schematic comparison that distinguishes the two threshold families. The
+  installed inverter example compares leakage and switching delays at the
+  same load. The high-threshold
+  models are qualified only at the typical corner, 1.0 V and 27 °C.
+  [Compare the inverters](guide/hvt-inverter.md) ·
+  [High-threshold model limits](limits.md#high-threshold-transistors)
+- **Route a digital core with LibreLane.** The kit supplies a movable
+  configuration for LibreLane 3.0.17 and the standard-cell library. The
+  counter, divider, ramp controller and fractional-N controller are examples
+  for placement, routing, timing, design rule and layout-versus-schematic checks.
+  The flow covers single-clock standard-cell cores and uses wire resistance
+  and capacitance estimated from placement for timing.
+  [Route a core design with LibreLane](guide/librelane.md)
+- **Check noise in the standard-threshold transistor models.** The noise
+  report gives simulated flicker noise, white noise and the frequency where
+  they are equal. The checks compare 136 cases with calculations from the
+  model equations. The results are predictive and there are no measured
+  noise data for this process.
+  [Core MOS noise results](mos-noise.md#what-the-comparison-checks) ·
+  [Model library guide](guide/reference/models.md)
+- **The standard-threshold fit skips the ngspice startup script.** With
+  `-n` alone, ngspice 44.2 still looks for `spinit` and runs it if found.
+  The 1.0 fit records did not describe the lookup. The pinned tools supply
+  no script, and 1.0 replays reported it missing. The fit launcher now uses
+  `-Dno_spinit`. A test script confirmed the lookup was disabled, and replay
+  measurements matched. The shipped card and fit values are unaffected.
+  [Fit read log](../models/fit/log/shipped/read-log.md#11-verification-reads) ·
+  [Pinned tool setup](guide/install.md)
+- **Use a four-word SRAM.** Instantiate `ZPDK45_SRAM_4X2` for four two-bit
+  words with one rising-edge read/write port. In the installed kit,
+  `libs.ref/zpdk45_sram/macro.json` describes the ports and word layout.
+  `libs.ref/zpdk45_sram/views.json` identifies the GDS layout, CDL netlist,
+  block LEF, functional Verilog and synthesis black box by filename and hash.
+  This release installs an early and a late Liberty file at each of
+  TT, SS and FF. The timing record in
+  `libs.ref/zpdk45_sram/liberty/record.json` identifies those six files and
+  records the simulations used to build their tables.
+  `CLK` loads its driver by about 22 fF (21.79 fF at TT, 21.57 fF at SS,
+  22.02 fF at FF), above the 16 fF maximum for standard-cell outputs with
+  characterized drive (`TIEHI/Y` and `TIELO/Y` have no rating), and release
+  1.1 has no characterized kit driver for this load.
+  The limits page gives the clock pulse widths, write-only periods and
+  the conditions used to measure setup and hold.
+  [Instantiate and time the SRAM](guide/digital-flow.md#use-an-explicit-sram-instance) ·
+  [SRAM timing limits](limits.md#sram-read-timing)
+
 ## 1.0
 
 ZPDK45 is an open, predictive process design kit for planar 45 nm CMOS
@@ -72,7 +127,8 @@ Xschem, KLayout, netgen and OpenROAD ([project overview](../README.md)).
   5 Ω). The pad openings and spacing are placeholder project values; DRC
   checks the cells against them, and a pad plate drawn alone can exceed the
   metal10 density limit.
-  [IO cells](../generators/io/README.md) · [Signal pads](../generators/io/README.logic.md) ·
+  The installed IO notes are at `libs.ref/zpdk45_io/README.md`.
+  [Signal pads](../generators/io/README.logic.md) ·
   [IO cell catalog](guide/reference/io-cells.md) · [Build a pad ring](guide/io-ring.md)
 - **Assemble and check a die.** `tools/zpdk45_top.py` builds a die from a
   description: the pad ring with a port name per pad, blocks with their
@@ -99,9 +155,9 @@ Xschem, KLayout, netgen and OpenROAD ([project overview](../README.md)).
 
 ### What was checked
 
-The [status page](status.md) lists 30 checks from the complete run with the
-pinned tools. All passed. The run took longer than the 1,800-second budget.
-Run `make check` to regenerate the page.
+The published 1.0 check inventory lists 49 checks. All passed with the
+pinned tools. The run took longer than the 1,800-second budget.
+See the [check results for this kit](status.md).
 
 | Group | What the checks show |
 | --- | --- |
@@ -204,7 +260,8 @@ with physical measurements, and no check compares anything with silicon.
   protection, and the supply pads have no current rating. Their drive, delay
   and threshold values are simulation results at 1.0 V and 27 °C, not
   specifications, and the IO cells have no Liberty view.
-  [IO cells](../generators/io/README.md) · [IO signal pad limits](limits.md#io-signal-pads)
+  See the installed IO notes at `libs.ref/zpdk45_io/README.md` and the
+  [IO signal pad limits](limits.md#io-signal-pads).
 - The converter is simulated at ten inputs from 0.55 to 0.95 V with one ramp,
   one 2.5 ns clock and an ideal supply, at the typical corner and 27 °C,
   before layout. It can return only the codes 3 through 14 and the timeout
@@ -262,7 +319,6 @@ Follow the [contribution guide](../CONTRIBUTING.md) and include tests with chang
 
 Release 1.0 passed the complete set of checks in the pinned tool environment
 and completed the roadmap's IO cells, mixed-signal example and guide.
-[Check results](status.md)
-SRAM macros, LibreLane configuration, multiple threshold voltages,
-thick-oxide I/O devices and inductors are planned for later.
+Release 1.1 adds high-threshold transistors, LibreLane and SRAM views.
+Thick-oxide transistors and the spiral inductor are planned for a later release.
 [Roadmap](roadmap.md)

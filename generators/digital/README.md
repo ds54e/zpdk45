@@ -121,6 +121,10 @@ must be empty or absent. `ZPDK45_JOBS` controls the process budget.
 Repeat `--hold-dont-touch NET` to protect synthesized nets by exact name
 from hold repair.
 
+Group source files as `--verilog leaf.v top.v` or repeat the option as
+`--verilog leaf.v --verilog top.v`. Both forms pass the files to synthesis
+in the order given.
+
 The flow synthesizes the design with the typical maximum library. It keeps the
 installed floorplan and deterministic tapped packing when the synthesized
 cell and tap area fits within 55% of its unmirrored row area. Larger

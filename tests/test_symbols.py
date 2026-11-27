@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Pure Python syntax/contract oracle; these tests do not run Xschem."""
+"""Symbol syntax and contract checks without running Xschem."""
 import copy
 import itertools
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -12,15 +13,18 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from generators.klayout import release
+from unittest.mock import patch
 from decimal import Decimal
 
 from generators.symbols.generate import (generate, unchecked_symbol as symbol, selector, library_names,
                                          discover, passive_symbol, all_contracts,
                                          resolved_specifications, metal_indices,
-                                         library_interfaces, x_symbol)
+                                         library_interfaces, x_symbol, MIXED_LIBRARIES, MIXED_SYMBOL)
 from generators.pcells.passive import DiodeInputs, PassiveInputs
 from generators.pcells.tapvia import Inputs
 from checks.models.libraries import LIBRARIES as SECTIONS
+from models.fit.thkox.library import LIBRARY as IO_LIBRARY
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,6 +35,10 @@ def read_contracts():
         contract = json.loads(path.read_text())
         if 'spice_model' in contract:
             result.append(contract)
+    for path in sorted((ROOT / 'devices/hvt').glob('*.json')):
+        variant = json.loads(path.read_text())
+        core = next(c for c in result if c['name'] == variant['interface_from'])
+        result.append({**core, **variant})
     return result
 
 
@@ -54,12 +62,28 @@ def specs(contract, connection=None, root=ROOT):
             parent = json.loads((root/'devices'/ (ref['device']+'.json')).read_text())
             spec = result[name] = parent['parameters'][ref['parameter']]
         if spec['type'] != 'enum':
+            if 'values' in spec:
+                spec.update(min=min(spec['values']), max=max(spec['values']))
             for key in ('min', 'max', 'grid'):
                 value = resolver.resolve(spec[key])
                 spec[key] = Decimal(value.numerator) / Decimal(value.denominator)
             if not spec['min'] <= spec['max'] or spec['grid'] <= 0:
                 raise ValueError('empty range')
     return result
+
+
+def reuse_specifications(resolve):
+    """Share resolved bounds for the same contract, source and connection."""
+    references = {}
+
+    def reuse(contract, connection=None, root=ROOT):
+        stack = None if connection is None else tuple((type(value), value) for value in connection)
+        key = (json.dumps(contract), root, stack)
+        if key not in references:
+            references[key] = resolve(contract, connection=connection, root=root)
+        return references[key]
+
+    return reuse
 
 
 def connections(contract):
@@ -96,7 +120,8 @@ def validate(contract, values):
             if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
                 raise ValueError('non-numeric value')
             v = Decimal(str(value))
-            if not v.is_finite() or not spec['min'] <= v <= spec['max'] or v % spec['grid']:
+            if (not v.is_finite() or not spec['min'] <= v <= spec['max'] or v % spec['grid']
+                    or ('values' in spec and v not in spec['values'])):
                 raise ValueError('out of range or off grid')
             if spec['type'] == 'integer' and v != v.to_integral_value():
                 raise ValueError('fractional count')
@@ -216,6 +241,8 @@ def independent_libraries(root=ROOT):
     """Read names/interfaces only; do not use the generator's library parser."""
     libraries = {}
     for path in sorted((root/'models/lib').glob('*.lib')):
+        if not release.includes('models/lib/'+path.name):
+            continue
         sections = libraries[path.name] = {}
         current = None
         depth = 0
@@ -342,20 +369,27 @@ class SymbolsTests(unittest.TestCase):
             yield contract['name'] + '_unchecked', contract, 'M'
             yield contract['name'], contract, 'X'
             yield contract['name'] + '_x', contract, 'X'
-        for name in ('res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'):
-            yield name, all_contracts()[name], 'passive'
+        for name in ('res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos', 'ind_spiral'):
+            if release.includes('devices/'+name+'.json'):
+                yield name, all_contracts()[name], 'passive'
 
     def test_parse_back_and_range_netlists(self):
+        self.enterContext(patch.object(sys.modules[__name__], 'specs', reuse_specifications(specs)))
         libraries = independent_libraries()
-        self.assertEqual(len(list(self.dest.glob('*.sym'))), 30)
+        self.assertEqual(len(list(self.dest.glob('*.sym'))),
+                         39 + 4 * release.includes('devices/ind_spiral.json') + 3 * release.includes('devices/thkox'))
         for name, contract, flavor in self.cases():
             with self.subTest(symbol=name):
                 text = (self.dest/(name+'.sym')).read_text()
                 self.assert_contract(text, contract, flavor)
                 for library, sections in libraries.items():
+                    passive_library = {'var_nmos': 'zpdk45_varactor.lib',
+                                       'ind_spiral': 'zpdk45_inductor.lib'}.get(contract['name'], 'zpdk45_passive.lib')
                     serves = (library == 'zpdk45.lib' if flavor == 'M' else
                               library in ('zpdk45_mc.lib', 'zpdk45_corner.lib') if flavor == 'X' else
-                              library == ('zpdk45_varactor.lib' if contract['name']=='var_nmos' else 'zpdk45_passive.lib'))
+                              library == passive_library)
+                    if contract.get('threshold') == 'hvt':
+                        serves = library == ('zpdk45_hvt.lib' if flavor == 'M' else 'zpdk45_hvt_x.lib')
                     if not serves:
                         continue
                     for info in sections.values():
@@ -370,7 +404,9 @@ class SymbolsTests(unittest.TestCase):
     def test_selector_names_and_absence(self):
         libraries = independent_libraries()
         actual = {lib: tuple(sections) for lib, sections in libraries.items()}
-        self.assertEqual(actual, {**SECTIONS,'zpdk45_varactor.lib':('tt','ff','ss','fs','sf')})
+        self.assertEqual(actual, {**SECTIONS, **({'zpdk45_thkox.lib': ('tt',)} if release.includes('devices/thkox') else {}),
+                                  'zpdk45_hvt.lib': ('tt',),
+                                  'zpdk45_hvt_x.lib': ('tt',), 'zpdk45_varactor.lib':('tt','ff','ss','fs','sf')})
         self.assertEqual({lib: tuple(sections) for lib, sections in discover().items()}, actual)
         self.assertEqual(library_names(ROOT/'models/lib/zpdk45.lib'),
                          {n: s['models'] for n, s in libraries['zpdk45.lib'].items()})
@@ -380,7 +416,10 @@ class SymbolsTests(unittest.TestCase):
             shutil.copyfile(path, installed/path.name)
         env = {'PDK_ROOT': str(self.output/'installation'), 'PDK': 'zpdk45'}
         selectors = list(self.dest.glob('model_selector_*.sym'))
-        self.assertEqual(len(selectors), 19)
+        self.assertEqual(len(selectors), 1 + sum(map(len, libraries.values())))
+        mixed = self.dest/'model_selector_mixed_tt.sym'
+        selectors.remove(mixed)
+        self.assertIn('[zpdk45_select zpdk45_mc.lib tt zpdk45_hvt_x.lib]', mixed.read_text())
         emitted = set()
         for path in selectors:
             text = path.read_text()
@@ -391,6 +430,8 @@ class SymbolsTests(unittest.TestCase):
             label = {'X-form MOS': 'guarded transistors',
                      'M-form': 'unchecked transistors (direct model)'}.get(family, family)
             self.assertIn('T {'+label+'}', text)
+            if Path(library).name == 'zpdk45_inductor.lib':
+                self.assertIn('zpdk45_selector=inductor\n', text)
             for key in env:
                 with self.assertRaises(ValueError):
                     expand_selector(text, {k: v for k, v in env.items() if k != key}, libraries)
@@ -403,6 +444,177 @@ class SymbolsTests(unittest.TestCase):
         for empty in ({}, {'tt': set()}, {'tt': {'models': set(), 'subckts': {}}}):
             with self.assertRaises(ValueError):
                 selector(empty)
+
+    def relocate_selector_kit(self, library_names):
+        kit = self.output/'relocated'/'renamed_pdk'
+        symbols = kit/'libs.tech/xschem/zpdk45'
+        shutil.copytree(self.dest, symbols)
+        libraries = kit/'libs.tech/ngspice'
+        libraries.mkdir()
+        for name in library_names:
+            shutil.copyfile(ROOT/'models/lib'/name, libraries/name)
+
+        (self.output/'evaluate-selector.tcl').write_text('''
+set count [lindex $argv 0]
+set expressions [lrange $argv 1 $count]
+set instances {}
+foreach {family group library} [lrange $argv [expr {$count + 1}] end] {
+    dict set instances [dict size $instances] [dict create \\
+        cell::threshold_family $family cell::zpdk45_selector $group cell::selector_library $library]
+}
+proc xschem {args} {
+    if {$args eq {get instances}} {
+        return [dict size $::instances]
+    }
+    lassign $args command target index property
+    if {[llength $args] == 4 && $command eq "getprop" && $target eq "instance"} {
+        return [dict get $::instances $index $property]
+    }
+    error "unexpected xschem call: $args"
+}
+set i 0
+foreach expression $expressions {
+    puts "evaluation [incr i]"
+    puts [subst $expression]
+}
+''')
+        return kit
+
+    def evaluate_selectors(self, kit, instances, evaluations):
+        symbols = kit/'libs.tech/xschem/zpdk45'
+        texts = {name: (symbols/(name+'.sym')).read_text() for name in instances}
+        expressions = []
+        for name in evaluations:
+            fmt, _, _ = parse(texts[name])
+            expression = re.fullmatch(r'tcleval\((.+)\)', fmt)
+            self.assertIsNotNone(expression, fmt)
+            expressions.append(expression[1])
+        keys = ('threshold_family', 'zpdk45_selector', 'selector_library')
+        properties = []
+        for name in instances:
+            values = dict(re.findall(r'^(' + '|'.join(keys) + r')=(.*)$', texts[name], re.M))
+            properties.extend(values.get(key, '') for key in keys)
+        return subprocess.run(
+            ['tclsh', str(self.output/'evaluate-selector.tcl'), str(len(expressions)),
+             *expressions, *properties],
+            env={**os.environ, 'PDK_ROOT': str(kit.parent), 'PDK': kit.name},
+            capture_output=True, text=True)
+
+    def test_mixed_tt_selector_tcl(self):
+        kit = self.relocate_selector_kit(('zpdk45_mc.lib', 'zpdk45_hvt_x.lib'))
+        libraries = kit/'libs.tech/ngspice'
+        devices = ('nfet_core', 'nfet_hvt')
+        mixed = 'model_selector_mixed_tt'
+        core = 'model_selector_zpdk45_mc_tt'
+        cards = f'.lib {libraries}/zpdk45_mc.lib tt\n.lib {libraries}/zpdk45_hvt_x.lib tt'
+        conflict = 'ZPDK45 selector conflict: select only one transistor section'
+        unsupported = 'ZPDK45 unsupported mixed Vt section zpdk45_mc.lib tt'
+        cases = (
+            ('mixed TT', (mixed,), (mixed, mixed), [cards, cards], ''),
+            ('duplicate transistor selector', (mixed, mixed), (mixed,),
+             [f'.include "{conflict}"'], conflict+'\n'),
+            ('mixed families with core selector', (core,), (core,), [f'.include "{unsupported}"'], ''),
+        )
+        for case, selectors, evaluations, expected, expected_stderr in cases:
+            with self.subTest(case=case):
+                result = self.evaluate_selectors(kit, devices + selectors, evaluations)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, ''.join(
+                    f'evaluation {i}\n{output}\n' for i, output in enumerate(expected, 1)))
+                self.assertEqual(result.stderr, expected_stderr)
+
+    def test_thkox_selector_tcl(self):
+        io_stem = f'model_selector_{Path(IO_LIBRARY).stem}'
+        io_devices = ('nfet_thkox', 'pfet_thkox')
+        if not release.includes('models/lib/'+IO_LIBRARY):
+            self.assertEqual(list(self.dest.glob(f'{io_stem}_*.sym')), [])
+            for name in io_devices:
+                self.assertFalse((self.dest/(name+'.sym')).exists())
+            return
+
+        sections = independent_libraries()
+        io_section, = sections[IO_LIBRARY]
+        io_selector = f'{io_stem}_{io_section}'
+        svt_library, hvt_library = MIXED_LIBRARIES
+        mixed_section, = sections[svt_library].keys() & sections[hvt_library].keys()
+
+        guarded = ('nfet_core', 'pfet_core')
+        devices_by_library = {
+            'zpdk45.lib': ('nfet_core_unchecked', 'pfet_core_unchecked'),
+            'zpdk45_corner.lib': guarded,
+            'zpdk45_mc.lib': guarded,
+        }
+        cases = {
+            f'model_selector_{Path(library).stem}_{section}': (devices, ((library, section),))
+            for library, devices in devices_by_library.items() for section in SECTIONS[library]
+        }
+        cases[Path(MIXED_SYMBOL).stem] = (
+            guarded + ('nfet_hvt', 'pfet_hvt'),
+            tuple((library, mixed_section) for library in MIXED_LIBRARIES))
+        kit = self.relocate_selector_kit(devices_by_library.keys() | set(MIXED_LIBRARIES) | {IO_LIBRARY})
+        libraries = kit/'libs.tech/ngspice'
+
+        def evaluate(core_selector):
+            devices, _ = cases[core_selector]
+            selectors = (core_selector, io_selector)
+            return self.evaluate_selectors(kit, devices + io_devices + selectors, selectors)
+
+        def check(result, core_selector):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            outputs = re.fullmatch(r'evaluation 1\n(.*?)evaluation 2\n(.*)', result.stdout, re.S)
+            self.assertIsNotNone(outputs, result.stdout)
+            core_output, io_output = outputs.groups()
+            self.assertEqual(io_output, f'.lib {libraries/IO_LIBRARY} {io_section}\n',
+                             'unexpected IO section cards')
+            _, cards = cases[core_selector]
+            self.assertEqual(core_output, ''.join(f'.lib {libraries/library} {section}\n'
+                                                 for library, section in cards),
+                             'unexpected core section cards')
+            self.assertEqual(result.stderr, '', 'unexpected stderr')
+
+        for core_selector in cases:
+            with self.subTest(core_selector=core_selector):
+                check(evaluate(core_selector), core_selector)
+
+        core_selector = 'model_selector_zpdk45_mc_ff_mc'
+        helper = kit/'libs.tech/xschem/zpdk45/selector.tcl'
+        original = helper.read_text()
+        marker = '    set lines {}\n'
+        self.assertEqual(original.count(marker), 1)
+        controls = (
+            ('set section tt', '', 'unexpected core section cards'),
+            ('puts stderr "unexpected warning for IO with ff_mc"', 'unexpected warning for IO with ff_mc\n',
+             'unexpected stderr'),
+        )
+        try:
+            for command, stderr, diagnostic in controls:
+                with self.subTest(control=command):
+                    helper.write_text(original.replace(marker, f'''
+    if {{$library eq "zpdk45_mc.lib" && $section eq "ff_mc" && $counts(thkox) == 1}} {{
+        {command}
+    }}
+''' + marker))
+                    result = evaluate(core_selector)
+                    self.assertEqual(result.stderr, stderr)
+                    with self.assertRaisesRegex(AssertionError, diagnostic):
+                        check(result, core_selector)
+        finally:
+            helper.write_text(original)
+        with self.subTest(control='restored helper'):
+            check(evaluate(core_selector), core_selector)
+
+    def test_generated_mixed_tt_and_inductor_selectors_have_distinct_groups(self):
+        for name, group, library in (
+                ('mixed_tt', 'transistor', 'zpdk45_mc.lib'),
+                ('zpdk45_inductor_typ', 'inductor', 'zpdk45_inductor.lib')):
+            with self.subTest(selector=name):
+                path = self.dest / f'model_selector_{name}.sym'
+                if not release.includes('models/lib/'+library):
+                    self.assertFalse(path.exists())
+                    continue
+                text = path.read_text()
+                self.assertIn(f'zpdk45_selector={group}\n', text)
+                self.assertIn(f'selector_library={library}\n', text)
 
     def test_negative_controls(self):
         contract = self.contracts[0]
@@ -509,6 +721,7 @@ class SymbolsTests(unittest.TestCase):
         return root
 
     def test_each_bound_and_invalid_values(self):
+        self.enterContext(patch.object(sys.modules[__name__], 'specs', reuse_specifications(specs)))
         for name, contract, flavor in self.cases():
             text = (self.dest/(name+'.sym')).read_text()
             nets = {t['name']: 'net_'+t['name'] for t in contract['terminals']}
@@ -691,7 +904,7 @@ class SymbolsTests(unittest.TestCase):
         (root/'models/lib').mkdir(parents=True)
         (root/'models/lib/zpdk45.lib').write_text('.lib present\n.model nfet_core.1 nmos\n.model pfet_core.1 pmos\n.endl present\n')
         contract = copy.deepcopy(self.contracts[0])
-        contract['name'] = 'synthetic_contract'
+        contract.update(name='synthetic_contract', release='v0.5')
         contract['parameters']['variant'] = {'type':'enum','unit':None,'values':['first','second']}
         (root/'devices/synthetic_contract.json').write_text(json.dumps(contract))
         dest = generate(self.output/'new-output', root=root)

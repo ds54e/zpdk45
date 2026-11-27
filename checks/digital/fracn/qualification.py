@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the routed fractional-N controller, its behavior and resource use."""
 from collections import Counter
+from decimal import Decimal
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,6 +20,19 @@ from generators.digital.flow.physical import inventory
 from generators.digital.stdcells.install import VERILOG_VIEW
 
 RESET_SYNC_NET = 'reset_sample'
+# Inside an unquoted token, quotes, hashes and semicolons are literal.
+DEF_TOKEN = re.compile(r'(?P<comment>#[^\r\n]*)|"(?:\\.|[^"\\])*"|[^\s#"]\S*|(?P<invalid>")')
+DEF_DECIMAL_NUMBER = re.compile(r'-?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE]([+-]?[0-9]+))?')
+DEF_HEX_NUMBER = re.compile(
+    r'-?0x([0-9a-f]+(?:\.[0-9a-f]*)?|\.[0-9a-f]+)(?:p([+-]?[0-9]+))?', re.I | re.ASCII)
+DEF_SECTIONS = {
+    'ASSERTIONS', 'BLOCKAGES', 'COMPONENTS', 'CONSTRAINTS', 'DEFAULTCAP', 'FILLS', 'FPC', 'GROUPS',
+    'IOTIMINGS', 'NETS', 'NONDEFAULTRULES', 'PARTITIONS', 'PINPROPERTIES', 'PINS',
+    'PROPERTYDEFINITIONS', 'REGIONS', 'SCANCHAINS', 'SLOTS', 'SPECIALNETS', 'STYLES',
+    'TIMINGDISABLES', 'VIAS',
+}
+ROW_FORM = re.compile(
+    r'ROW \S+ \S+ (\d+) (\d+) N DO (\d+) BY 1 STEP (\d+) 0 ;', re.I | re.ASCII)
 
 
 class ProcessMemory:
@@ -114,19 +129,108 @@ def hold_margins(repair_log, check_log, hold_buffers):
         values = re.findall(rf'^HOLD_{label}\nworst slack min ([-+0-9.eE]+)$', log, re.M)
         assert len(values) == 1, f'Missing {label} hold margin report'
         slacks[f'estimated_hold_{label.lower()}_ns'] = float(values[0])
-    direct = re.findall(r'^HOLD_DIRECT ([-+0-9.eE]+) \S+ \S+$', check_log, re.M)
-    assert len(direct) == 1, 'Missing direct hold margin report'
-    slacks['estimated_hold_direct_ns'] = float(direct[0])
-    assert slacks['estimated_hold_direct_ns'] >= choices.DIRECT_HOLD_MARGIN_NS, (
+    direct_records = [line for line in check_log.splitlines()
+                      if line.split(maxsplit=1)[:1] == ['HOLD_DIRECT']]
+    direct_error = 'Expected one finite measurement in the direct hold margin report'
+    assert len(direct_records) == 1, direct_error
+    measured = re.fullmatch(r'HOLD_DIRECT ([-+0-9.eE]+) \S+ \S+', direct_records[0])
+    assert measured, direct_error
+    try:
+        direct_slack = float(measured[1])
+    except ValueError as error:
+        raise AssertionError(direct_error) from error
+    assert math.isfinite(direct_slack), direct_error
+    slacks['estimated_hold_direct_ns'] = direct_slack
+    assert direct_slack >= choices.DIRECT_HOLD_MARGIN_NS, (
         'Estimated fast-corner direct hold margin missed')
     assert slacks['estimated_hold_other_ns'] >= choices.HOLD_MARGIN_NS, (
         'Estimated fast-corner hold margin missed')
     return slacks
 
 
+def def_tokens(definition):
+    for token in DEF_TOKEN.finditer(definition):
+        assert token.lastgroup != 'invalid', 'Unterminated quoted string in DEF'
+        if token.lastgroup != 'comment':
+            yield token
+
+
+def valid_defaultcap_count(value):
+    """Check the count exactly, including OpenROAD's hexadecimal spellings."""
+    decimal = DEF_DECIMAL_NUMBER.fullmatch(value)
+    number = decimal or DEF_HEX_NUMBER.fullmatch(value)
+    if not number:
+        return False
+    significand, exponent = number.groups()
+    whole, _, fraction = significand.partition('.')
+    digits = whole + fraction
+    significant_digits = digits.rstrip('0')
+    if not significant_digits:
+        return True  # Zero can have either sign.
+    if value.startswith('-'):
+        return False
+    required_exponent = len(fraction) - (len(digits) - len(significant_digits))
+    if not decimal:
+        # A hexadecimal digit contributes four bits. The final nonzero digit
+        # can supply additional trailing zero bits to make the count integral.
+        last_digit = int(significant_digits[-1], 16)
+        trailing_zero_bits = (last_digit & -last_digit).bit_length() - 1
+        required_exponent = 4 * required_exponent - trailing_zero_bits
+    return Decimal(exponent or '0') >= required_exponent
+
+
+def placement_rows(definition):
+    """Read top-level rows and retain their orientation spans in the original DEF."""
+    tokens = def_tokens(definition)
+    section = None
+    for first in tokens:
+        keyword = first[0].upper()
+        if keyword == ';':
+            continue
+        if keyword == 'END':
+            closing = next(tokens, None)
+            expected = section or 'DESIGN'
+            assert closing and closing[0].upper() == expected, f'Expected END {expected} in DEF'
+            if section is None:
+                return
+            section = None
+            continue
+        if section is None and keyword == 'BEGINEXT':
+            closing = next((token for token in tokens if token[0].upper() == 'ENDEXT'), None)
+            assert closing, 'Missing ENDEXT in DEF'
+            continue
+        if section is None and keyword in DEF_SECTIONS:
+            section = keyword
+            # These two headers have no terminating semicolon.
+            if section == 'PROPERTYDEFINITIONS':
+                continue
+            if section == 'DEFAULTCAP':
+                count = next(tokens, None)
+                assert count, 'Missing DEFAULTCAP count in DEF'
+                assert valid_defaultcap_count(count[0]), 'Invalid DEFAULTCAP count in DEF'
+                continue
+
+        fields = [first] if section is None and keyword == 'ROW' else None
+        for token in tokens:
+            if fields is not None:
+                fields.append(token)
+            if token[0] == ';':
+                break
+        if fields is not None:
+            name = fields[1][0] if len(fields) > 1 and fields[1][0] != ';' else first[0]
+            row = ROW_FORM.fullmatch(' '.join(token[0] for token in fields))
+            assert row, f'Unsupported placement row {name}'
+            yield name, tuple(map(int, row.groups())), fields[5].span()
+    assert section is None, f'Missing END {section} in DEF'
+
+
 def powered_rows(definition, row_height, rail_layer):
-    rows = set(re.findall(
-        r'^ROW \S+ \S+ (\d+) (\d+) N DO (\d+) BY 1 STEP (\d+) 0 ;$', definition, re.M))
+    names, rows = set(), set()
+    for name, geometry, _ in placement_rows(definition):
+        assert name not in names, f'Duplicate placement row {name}'
+        assert geometry not in rows, f'Duplicate placement row geometry for {name}'
+        names.add(name)
+        rows.add(geometry)
     assert rows, 'Missing unmirrored placement rows'
     special = definition.split('SPECIALNETS ', 1)[1].split('END SPECIALNETS', 1)[0]
     for net, offset in (('VDD', row_height), ('VSS', 0)):
@@ -135,8 +239,7 @@ def powered_rows(definition, row_height, rail_layer):
         rails = {(int(x1), int(x2), int(y1)) for x1, y1, x2, y2 in re.findall(
             rf'\b{rail_layer} \d+ \+ SHAPE FOLLOWPIN '
             r'\( (\d+) (\d+) \) \( (\d+) (\d+) \)', body[1]) if y1 == y2}
-        expected = {(x, x + sites * pitch, y + offset)
-                    for x, y, sites, pitch in (map(int, row) for row in rows)}
+        expected = {(x, x + sites * pitch, y + offset) for x, y, sites, pitch in rows}
         assert rails == expected, f'Incomplete {net} followpins across the placement rows'
     return len(rows)
 
@@ -187,8 +290,18 @@ def check_design(work, runner, _lvs, top, source, constraints, counts, measureme
                                    lef, re.M | re.S)[1])
     pdn = (pdk/'libs.tech/openroad/pdn.tcl').read_text()
     rail_layer = re.search(r'^add_pdn_stripe -grid core -layer (\w+).* -followpins$', pdn, re.M)[1]
-    counts['powered_placement_rows'] = powered_rows((flow/'routed.def').read_text(),
-        round(row_height_um * inventory_counts['UNITS']), rail_layer)
+    definition = (flow/'routed.def').read_text()
+    row_height = round(row_height_um * inventory_counts['UNITS'])
+    counts['powered_placement_rows'] = powered_rows(definition, row_height, rail_layer)
+    row_name, _, (start, end) = next(placement_rows(definition))
+    mirrored = definition[:start] + 'FS' + definition[end:]
+    try:
+        powered_rows(mirrored, row_height, rail_layer)
+    except AssertionError as error:
+        if str(error) != f'Unsupported placement row {row_name}':
+            raise
+    else:
+        raise AssertionError(f'Mirrored placement row {row_name} was accepted')
     liberty = read(pdk/LIBERTY_PATH).path('tt')
     functional = verify(work, source, flow/'synth.v', liberty,
                         liberty.parent.parent/VERILOG_VIEW, job_budget())
@@ -199,7 +312,7 @@ def check_design(work, runner, _lvs, top, source, constraints, counts, measureme
     measurements['functional_stage_wall_seconds'] = {
         stage['name']: stage['wall_seconds'] for stage in receipt['stages']}
     return dict(mapped_controls, serial_read_bit_flip_detected=control, low_fraction_bits_detected=True,
-                wide_divider_truncation_detected=True)
+                wide_divider_truncation_detected=True, mirrored_row_detected=True)
 
 
 def run(out):

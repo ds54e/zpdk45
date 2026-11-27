@@ -1,0 +1,286 @@
+{
+  "schema_version": 1,
+  "platform": "linux/amd64",
+  "inputs": [
+    {
+      "name": "librelane-wheel-anyio",
+      "version": "4.16.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "anyio-4.16.0-py3-none-any.whl",
+      "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026"
+    },
+    {
+      "name": "librelane-wheel-certifi",
+      "version": "2026.10.23",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/32/d1/a3652fe2c19134d0d15922177821d863cbd7e842d53a21bbe7e8e3a1b5ac/certifi-2026.10.23-py3-none-any.whl",
+      "license": "MPL-2.0",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "certifi-2026.10.23-py3-none-any.whl",
+      "sha256": "e9b54de76e530bb6cf0ccd036787103acb58fd42ba930ea8bf948ddbaa2f61d1"
+    },
+    {
+      "name": "librelane-wheel-ciel",
+      "version": "2.6.1",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/d7/05/1fdc10f1387cde76a2dbfe923e926e94b40fb326693244279173f9ffd193/ciel-2.6.1-py3-none-any.whl",
+      "license": "Apache-2.0",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "ciel-2.6.1-py3-none-any.whl",
+      "sha256": "7d9464ff8d3c6897206ea401beef87ebac3c4dd6b5823f755d409a78f04f17c9"
+    },
+    {
+      "name": "librelane-wheel-click",
+      "version": "8.2.1",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/85/32/10bb5764d90a8eee674e9dc6f4db6a0ab47c8c4d0d83c27f7c39ac415a4d/click-8.2.1-py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "click-8.2.1-py3-none-any.whl",
+      "sha256": "61a3265b914e850b85317d0b3109c7f8cd35a670f963866005d6ef1d5175a12b"
+    },
+    {
+      "name": "librelane-wheel-cloup",
+      "version": "3.1.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/21/07/644976263e2d346935b35305908bf89eb660ced7fbc7292b096f38c0a80d/cloup-3.1.0-py2.py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "cloup-3.1.0-py2.py3-none-any.whl",
+      "sha256": "f4cfbdcdc96d30bcbd8c75eaffb0651e9c57180f2aee4b300cf0dd168b8415ed"
+    },
+    {
+      "name": "librelane-wheel-Deprecated",
+      "version": "1.3.1",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/84/d0/205d54408c08b13550c733c4b85429e7ead111c7f0014309637425520a9a/deprecated-1.3.1-py2.py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "deprecated-1.3.1-py2.py3-none-any.whl",
+      "sha256": "597bfef186b6f60181535a29fbe44865ce137a5079f295b479886c82729d5f3f"
+    },
+    {
+      "name": "librelane-wheel-h11",
+      "version": "0.16.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/04/4b/29cac41a4d98d144bf5f6d33995617b185d14b22401f75ca86f384e87ff1/h11-0.16.0-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "h11-0.16.0-py3-none-any.whl",
+      "sha256": "63cf8bbe7522de3bf65932fda1d9c2772064ffb3dae62d55932da54b31cb6c86"
+    },
+    {
+      "name": "librelane-wheel-httpcore",
+      "version": "1.0.9",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/7e/f5/f66802a942d491edb555dd61e3a9961140fd64c90bce1eafd741609d334d/httpcore-1.0.9-py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "httpcore-1.0.9-py3-none-any.whl",
+      "sha256": "2d400746a40668fc9dec9810239072b40b4484b640a8c38fd654a024c7a1bf55"
+    },
+    {
+      "name": "librelane-wheel-httpx",
+      "version": "0.28.1",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/2a/39/e50c7c3a983047577ee07d2a9e53faf5a69493943ec3f6a384bdc792deb2/httpx-0.28.1-py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "httpx-0.28.1-py3-none-any.whl",
+      "sha256": "d909fcccc110f8c7faf814ca82a9a4d816bc5a6dbfea25d6591d6985b8ba59ad"
+    },
+    {
+      "name": "librelane-wheel-idna",
+      "version": "3.20",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "idna-3.20-py3-none-any.whl",
+      "sha256": "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c"
+    },
+    {
+      "name": "librelane-wheel-librelane",
+      "version": "3.0.17",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/d8/6d/9b64a5e3d83643135a5e1af057f2265a7cf5965098a3e0f2c221836e61bd/librelane-3.0.17-py3-none-any.whl",
+      "license": "Apache-2.0",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "librelane-3.0.17-py3-none-any.whl",
+      "sha256": "3ef87874f8d2541bed29f874aaf797efb59688272d7e84ddd54b8eb8040ef98f"
+    },
+    {
+      "name": "librelane-wheel-lln-libparse",
+      "version": "0.56.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/26/c8/62aba6be91c70cde84e4c6b3c3a3699f09658ebd216f58795cd39e25605c/lln_libparse-0.56.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "Apache-2.0 AND ISC AND MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "lln_libparse-0.56.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "c80f36761883c7fe7a26f5d2c2a74c945900bc99e9739194682587b8c50f55d1"
+    },
+    {
+      "name": "librelane-wheel-lxml",
+      "version": "6.1.3",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/0a/20/e022dbc6b4753a9bc9fc5fb28a27163430c1731b9913997f6544c1b2518c/lxml-6.1.3-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "lxml-6.1.3-cp312-cp312-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "909f4e927bb051f7740d6367285fc60cdcfdaf0258c2dba4ff5ba7eadadc250c"
+    },
+    {
+      "name": "librelane-wheel-markdown-it-py",
+      "version": "4.2.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/b3/81/4da04ced5a082363ecfa159c010d200ecbd959ae410c10c0264a38cac0f5/markdown_it_py-4.2.0-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "markdown_it_py-4.2.0-py3-none-any.whl",
+      "sha256": "9f7ebbcd14fe59494226453aed97c1070d83f8d24b6fc3a3bcf9a38092641c4a"
+    },
+    {
+      "name": "librelane-wheel-mdurl",
+      "version": "0.1.2",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "mdurl-0.1.2-py3-none-any.whl",
+      "sha256": "84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8"
+    },
+    {
+      "name": "librelane-wheel-packaging",
+      "version": "26.3",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl",
+      "license": "Apache-2.0 OR BSD-2-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "packaging-26.3-py3-none-any.whl",
+      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c"
+    },
+    {
+      "name": "librelane-wheel-pcpp",
+      "version": "1.30",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/01/ca/ada7f39c5a0977893e0ef809b1617b259b2d76f6382a7abad00dd6d77904/pcpp-1.30-py2.py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "pcpp-1.30-py2.py3-none-any.whl",
+      "sha256": "05fe08292b6da57f385001c891a87f40d6aa7f46787b03e8ba326d20a3297c6e"
+    },
+    {
+      "name": "librelane-wheel-psutil",
+      "version": "7.2.2",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/b5/70/5d8df3b09e25bce090399cf48e452d25c935ab72dad19406c77f4e828045/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "076a2d2f923fd4821644f5ba89f059523da90dc9014e85f8e45a5774ca5bc6f9"
+    },
+    {
+      "name": "librelane-wheel-Pygments",
+      "version": "2.21.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl",
+      "license": "BSD-2-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "pygments-2.21.0-py3-none-any.whl",
+      "sha256": "2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9"
+    },
+    {
+      "name": "librelane-wheel-PyYAML",
+      "version": "6.0.3",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc"
+    },
+    {
+      "name": "librelane-wheel-RapidFuzz",
+      "version": "3.14.6",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/13/da/49ab137f788a0e03e872d4c6b3d5c9c6c6bed4e4ccea381f69c4d186341b/rapidfuzz-3.14.6-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "rapidfuzz-3.14.6-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "0debb5f43662ea84d2f0228a0c7407ff647f9c3d13f3b692efff0cde46eebce0"
+    },
+    {
+      "name": "librelane-wheel-rich",
+      "version": "15.0.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/82/3b/64d4899d73f91ba49a8c18a8ff3f0ea8f1c1d75481760df8c68ef5235bf5/rich-15.0.0-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "rich-15.0.0-py3-none-any.whl",
+      "sha256": "33bd4ef74232fb73fe9279a257718407f169c09b78a87ad3d296f548e27de0bb"
+    },
+    {
+      "name": "librelane-wheel-semver",
+      "version": "3.1.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/be/02/bce7a1d70e9d0f6ea8623c16386138c251b5855af6cd3a11433d3fba4e66/semver-3.1.0-py3-none-any.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "semver-3.1.0-py3-none-any.whl",
+      "sha256": "6e4998f8b4762acdfea85f9bfd5b4032e0bb50038dc04bf82011b42d5d1145c5"
+    },
+    {
+      "name": "librelane-wheel-typing_extensions",
+      "version": "4.16.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "license": "PSF-2.0",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "typing_extensions-4.16.0-py3-none-any.whl",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+    },
+    {
+      "name": "librelane-wheel-wheel",
+      "version": "0.48.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/2e/29/69cfbb602cd91690c55d38ba9fe53e6a7e76a6fa647bf38f19c138d25449/wheel-0.48.0-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "wheel-0.48.0-py3-none-any.whl",
+      "sha256": "3217dcc807155e45db462d7ef2431f5ddda0d7273b700d05a67b271ceb1287ab"
+    },
+    {
+      "name": "librelane-wheel-wrapt",
+      "version": "2.5.2",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/dd/26/a6caa9a84ef5db4a273787949cea7ab51f6001d2548768af4c8e3c49debd/wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "license": "BSD-2-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "wrapt-2.5.2-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl",
+      "sha256": "092472b7b1494deef40dac5e9f6295013a9d51b112b5fbc4350f64dc2574e46a"
+    },
+    {
+      "name": "librelane-wheel-yamlcore",
+      "version": "0.0.4",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/b1/47/632498fd9a3fe4f175e5de71162dd8cd9b2141180a98f0bef6af293aeaa6/yamlcore-0.0.4-py3-none-any.whl",
+      "license": "MIT",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "yamlcore-0.0.4-py3-none-any.whl",
+      "sha256": "f82a7f7d16baf6531a8c3266b0b63ece251ee2abaf2b9eee040a2f64c8fc618d"
+    },
+    {
+      "name": "librelane-wheel-zstandard",
+      "version": "0.25.0",
+      "kind": "file",
+      "url": "https://files.pythonhosted.org/packages/53/60/7be26e610767316c028a2cbedb9a3beabdbe33e2182c373f71a1c0b88f36/zstandard-0.25.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "license": "BSD-3-Clause",
+      "source": "sources/librelane-3.0.17.json",
+      "filename": "zstandard-0.25.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "5a56ba0db2d244117ed744dfa8f6f5b366e14148e00de44723413b2f3938a902"
+    }
+  ]
+}

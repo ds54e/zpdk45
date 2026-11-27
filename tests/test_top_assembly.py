@@ -4,11 +4,14 @@
 from contextlib import redirect_stderr
 from copy import deepcopy
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from checks.top.check import check_supply_routes
+from checks.top.controls import check_core_results
 from generators.io.frame import Frame
 from generators.top.description import ROTATIONS, bind, block_bounds, pad_ports, point, ring, route_paths
 from generators.top.routing import Routing
@@ -52,7 +55,7 @@ class PlacementTests(unittest.TestCase):
 
     def test_required_plate_ports(self):
         for cell, terminal in [('IO_ANA', 'ANA'), ('IO_IN', 'PAD'), ('IO_OUT', 'PAD'),
-                               ('IO_BIDIR', 'PAD')]:
+                               ('IO_BIDIR', 'PAD'), ('IO_CVDD', 'CVDD'), ('IO_CVSS', 'CVSS')]:
             pad = dict(instance='probe', cell=cell)
             pin = f'probe.{terminal}'
             with self.subTest(cell=cell):
@@ -67,6 +70,9 @@ class PlacementTests(unittest.TestCase):
         logic = dict(instance='input', cell='IO_IN', port='Vin')
         with self.assertRaisesRegex(ValueError, r'Duplicate pad port Vin.*probe.ANA.*input.PAD'):
             pad_ports([analog, logic])
+        for pad in (analog, logic):
+            with self.subTest(pad=pad), self.assertRaisesRegex(ValueError, 'Duplicate pad port'):
+                pad_ports([pad, dict(pad, instance='other')])
         with self.assertRaisesRegex(ValueError, r'probe.ANA: port vdd conflicts with ring rail VDD'):
             pad_ports([dict(analog, port='vdd')])
 
@@ -80,6 +86,22 @@ class PlacementTests(unittest.TestCase):
                 self.assertEqual(pad_ports([first, dict(second, port=rail)]), expected)
                 with self.assertRaisesRegex(ValueError, f'first.{rail}: port VP must match ring rail {rail}'):
                     pad_ports([dict(first, port='VP')])
+
+    def test_only_same_polarity_core_plates_share_an_exact_port_name(self):
+        first = dict(instance='first', cell='IO_CVDD', port='CorePower')
+        for cell, port in [('IO_CVDD', 'corepower'), ('IO_CVSS', 'CorePower'),
+                           ('IO_ANA', 'CorePower'), ('IO_IN', 'CorePower')]:
+            second = dict(instance='second', cell=cell, port=port)
+            for pads in ([first, second], [second, first]):
+                with self.subTest(pads=pads), self.assertRaisesRegex(ValueError, 'Duplicate pad port'):
+                    pad_ports(pads)
+
+    def test_core_plate_cannot_be_named_for_a_ring_rail(self):
+        for cell in ('IO_CVDD', 'IO_CVSS'):
+            for port in ('VDD', 'vss'):
+                with self.subTest(cell=cell, port=port), self.assertRaisesRegex(
+                        ValueError, 'conflicts with ring rail'):
+                    pad_ports([dict(instance='core', cell=cell, port=port)])
 
     def test_wire_grid(self):
         for bad in (None, [1], [True, 5], [5.0, 0], [3, 5]):
@@ -177,6 +199,39 @@ class NetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'Net name collision at ota.INP: ota_INP'):
             bind([], access, set(), open_pins, {'probe.ANA': 'OTA_inp'})
 
+    def test_shared_core_supply_requires_all_plates_on_one_routed_net(self):
+        for terminal, port in [('CVDD', 'CorePower'), ('CVSS', 'CVSS')]:
+            with self.subTest(terminal=terminal):
+                pads = pad_ports([dict(instance=i, cell='IO_'+terminal, port=port)
+                                  for i in ('left', 'right')])
+                left, right = pads
+                block = 'ota.' + terminal[1:]
+                access = {left: [('metal1', 0, 5)], right: [('metal1', 5, 0)],
+                          block: [('metal2', 5, 5)]}
+                paths = [{'from': left, 'to': block, 'points': [[0, 5], [5, 5]]},
+                         {'from': right, 'to': block, 'points': [[5, 0], [5, 5]]}]
+                net = dict(name=port, pins=list(access), layers=['metal1', 'metal2'], paths=paths)
+                self.assertEqual(bind([net], access, set(), {}, pads), dict.fromkeys(access, port))
+                self.assertEqual(len(route_paths(net, access, 5, self.metals)), 2)
+                with self.assertRaisesRegex(ValueError, 'disconnected pins'):
+                    route_paths(dict(net, paths=paths[:1]), access, 5, self.metals)
+                for missing in (left, right):
+                    partial = dict(net, pins=[pin for pin in access if pin != missing])
+                    with self.assertRaisesRegex(ValueError, f'reserved for pad port {missing}'):
+                        bind([partial], access, set(), {missing: 'Unused'}, pads)
+                with self.assertRaisesRegex(ValueError, 'Shared pad port .* requires a route'):
+                    bind([], access, set(), dict.fromkeys(access, 'Unused'), pads)
+
+    def test_single_core_plate_can_be_open_but_cannot_join_a_ring_route(self):
+        for terminal, rail in [('CVDD', 'VDD'), ('CVSS', 'VSS')]:
+            pin = 'core.'+terminal
+            pads = pad_ports([dict(instance='core', cell='IO_'+terminal, port='Supply')])
+            self.assertEqual(bind([], {pin: []}, set(), {pin: 'Unused'}, pads), {pin: 'Supply'})
+            ring_pin = 'power.'+rail
+            net = dict(name=rail, pins=[ring_pin, pin])
+            with self.assertRaisesRegex(ValueError, f'route to {pin} must use pad port Supply'):
+                bind([net], dict.fromkeys(net['pins']), {ring_pin}, {}, pads)
+
     def test_top_port_name_cannot_match_cell_name(self):
         for port in ('CHIP', 'chip'):
             with self.subTest(port=port), self.assertRaisesRegex(
@@ -256,7 +311,258 @@ class NetTests(unittest.TestCase):
             route.stack(1, 2, via_cuts=2)
 
 
+class SupplyRouteCheckTests(unittest.TestCase):
+    def test_each_cut_has_the_required_width_and_height(self):
+        inputs = Frame().inputs
+        grid = int(inputs.grid)
+        route = Routing(inputs, (20000, 20000))
+        for supply, y in (('VDD', 2000), ('VSS', 4000)):
+            route.path(supply, [(2000, y), (10000, y)], ['metal1'], ['metal5', 'metal1'],
+                       width_multiple=2, via_cuts=2)
+        record = json.loads(json.dumps({'routes': route.geometry}))
+        check_supply_routes(record)
+
+        for supply, shapes in record['routes'].items():
+            first_cut = next(i for i, (layer, _) in enumerate(shapes) if layer == 'via2')
+            shared = deepcopy(record)
+            shared['routes'][supply].append(deepcopy(shapes[first_cut]))
+            check_supply_routes(shared)
+            shared['routes'][supply][-1][1][3] -= grid
+
+            narrowed = deepcopy(record)
+            # Move the left cut's outside edge so its gap to the next cut stays the same.
+            narrowed['routes'][supply][first_cut][1][0] += grid
+            for dimension, changed in (('height', shared), ('width', narrowed)):
+                with (self.subTest(supply=supply, dimension=dimension),
+                      self.assertRaisesRegex(AssertionError, rf'^{supply}: via2 cut size ')):
+                    check_supply_routes(changed)
+
+
+class CoreCheckTests(unittest.TestCase):
+    def test_verdict_requires_measurements_and_extracted_faults(self):
+        counts = dict(core_devices=10, core_drc_violations=0)
+        measurements = {'core_drc': {}, 'core_generated_lvs': {}}
+        clean_bodies = [('nfet_core', 'CVSS')]*4 + [('pfet_core', 'CVDD')]*2
+        evidence = {
+            'clean': dict(supply_conductors=4, power_terminals=6, ota_bodies=clean_bodies),
+            'core-supply-cut': [0, 6],
+            'unjoined-core-plates': 2,
+            'core-ring-bridge': [['CVSS', 'VSS']],
+            'exchanged-core-supplies': [('nfet_core', 'CVDD')]*4 + [('pfet_core', 'CVSS')]*2,
+        }
+        check_core_results(counts, measurements, evidence)
+        for key in measurements:
+            with self.subTest(missing=key), self.assertRaises(AssertionError):
+                check_core_results(counts, {k: v for k, v in measurements.items() if k != key}, evidence)
+        for key in evidence:
+            with self.subTest(missing=key), self.assertRaises(AssertionError):
+                check_core_results(counts, measurements, {k: v for k, v in evidence.items() if k != key})
+        for key, value in [('core_devices', 0), ('core_drc_violations', 1)]:
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                check_core_results({**counts, key: value}, measurements, evidence)
+        for key, value in [('clean', dict(evidence['clean'], supply_conductors=3)),
+                           ('clean', dict(evidence['clean'], ota_bodies=[])),
+                           ('core-supply-cut', [1, 5]), ('unjoined-core-plates', 1),
+                           ('core-ring-bridge', [['CVDD', 'VSS']]), ('exchanged-core-supplies', clean_bodies)]:
+            with self.subTest(key=key, value=value), self.assertRaises(AssertionError):
+                check_core_results(counts, measurements, {**evidence, key: value})
+
+
 class CommandTests(unittest.TestCase):
+    def test_non_array_lists_refused_before_assembly(self):
+        die = 4*Frame().pitch
+        empty = dict(name='CHIP', die_dbu=[die, die], pads=[], blocks=[], nets=[])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            description = root/'chip.json'
+            reference = root/'reference.cdl'
+            # The top-name callback would reject this reference if called.
+            reference.write_text('.subckt OTHER VSS VDD\n.ends OTHER\n')
+            output = root/'output'
+            command = [str(description), '--out', str(output)]
+            for field in ('pads', 'blocks', 'nets'):
+                for invalid in ({}, '', None, 1, True):
+                    description.write_text(json.dumps(dict(empty, **{field: invalid})))
+                    for options in ([], ['--reference', str(reference)]):
+                        with (self.subTest(field=field, value=invalid, reference=bool(options)),
+                              patch('generators.top.assemble.Assembly') as assembly,
+                              redirect_stderr(io.StringIO()) as diagnostic):
+                            self.assertEqual(zpdk45_top.main(command + options), 2)
+                            self.assertEqual(diagnostic.getvalue().strip(),
+                                             f"Assembly failed: {field!r} must be a JSON array")
+                            assembly.assert_not_called()
+                            self.assertFalse(output.exists())
+
+    def test_missing_field_reported_before_non_array_list(self):
+        die = 4*Frame().pitch
+        data = dict(name='CHIP', die_dbu=[die, die], pads={}, nets=[])
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            description = root/'chip.json'
+            description.write_text(json.dumps(data))
+            reference = root/'reference.cdl'
+            reference.write_text('.subckt CHIP VSS VDD\n.ends CHIP\n')
+            output = root/'output'
+            command = [str(description), '--out', str(output)]
+            for options in ([], ['--reference', str(reference)]):
+                with (self.subTest(reference=bool(options)),
+                      patch('generators.top.assemble.Assembly') as assembly,
+                      redirect_stderr(io.StringIO()) as diagnostic):
+                    self.assertEqual(zpdk45_top.main(command + options), 2)
+                    self.assertEqual(diagnostic.getvalue().strip(),
+                                     'Assembly failed: Expected fields name die_dbu pads blocks nets '
+                                     f'(optional: open_pins), got {data!r}')
+                    assembly.assert_not_called()
+                    self.assertFalse(output.exists())
+
+    def test_duplicate_description_fields_refused_before_assembly(self):
+        die = 4*Frame().pitch
+        cases = {
+            'pads': ('"pads": [{"instance": "power", "cell": "IO_VDD", "side": "north", "slot": 0}], '
+                     '"pads": []'),
+            'slot': ('"pads": [{"instance": "power", "cell": "IO_VDD", "side": "north", '
+                     '"slot": 0, "slot": 1}]'),
+        }
+        for field, pads in cases.items():
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                description = root/'chip.json'
+                description.write_text(f'{{"name": "CHIP", "die_dbu": [{die}, {die}], '
+                                       f'{pads}, "blocks": [], "nets": []}}')
+                output = root/'output'
+                diagnostic = io.StringIO()
+                with patch('generators.top.assemble.Assembly') as assembly, redirect_stderr(diagnostic):
+                    status = zpdk45_top.main([str(description), '--out', str(output)])
+                self.assertEqual(status, 2)
+                self.assertEqual(diagnostic.getvalue().strip(), f'Assembly failed: Duplicate JSON field {field!r}')
+                self.assertFalse(output.exists())
+                assembly.assert_not_called()
+
+    def test_description_passes_arrays_to_placement_in_input_order(self):
+        die = 4*Frame().pitch
+        populated = [dict(instance='ground', cell='IO_VSS', side='north', slot=1),
+                     dict(instance='power', cell='IO_VDD', side='north', slot=0)]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            description = root/'chip.json'
+            output = root/'output'
+            for pads in ([], populated):
+                data = dict(name='CHIP', die_dbu=[die, die], pads=pads, blocks=[], nets=[])
+                description.write_text(json.dumps(data))
+                with self.subTest(pads=pads), patch('generators.top.assemble.Assembly') as assembly:
+                    self.assertEqual(zpdk45_top.main([str(description), '--out', str(output)]), 0)
+                    assembly.assert_called_once()
+                    self.assertEqual(assembly.call_args.args[0], data)
+                    assembly.return_value.write.assert_called_once_with(output)
+
+    def test_core_supply_pad_counts_through_repeated_children(self):
+        reference = '''
+.subckt IO_CVDD VSS VDD CVDD
+.ends IO_CVDD
+.subckt IO_CVSS VSS VDD CVSS
+.ends IO_CVSS
+.subckt CHILD VSS VDD P G
+Xp VSS VDD P IO_CVDD
+Xg VSS VDD G IO_CVSS
+.ends CHILD
+.subckt CHIP VSS VDD P G
+Xa VSS VDD P G CHILD
+Xb VSS VDD P G CHILD
+.ends CHIP
+'''
+        pads = [dict(cell=cell, port=port) for cell, port in (('IO_CVSS', 'G'), ('IO_CVDD', 'P'))
+                for _ in range(2)]
+        self.assertEqual(list(zpdk45_top.supply_pad_mismatches(pads, reference, 'CHIP')), [])
+        for pad in pads[::2]:
+            placed = pads.copy()
+            placed.remove(pad)
+            self.assertEqual(list(zpdk45_top.supply_pad_mismatches(placed, reference, 'CHIP')),
+                             [f"Supply pad count mismatch for {pad['cell']} on {pad['port']}: "
+                              "reference 2, placement 1"])
+
+    def test_core_pad_counts_follow_positional_ports_for_each_instance(self):
+        reference = '''
+.subckt IO_CVDD cvdd VSS VDD
+.ends
+.subckt IO_CVSS VSS cvss VDD
+.ends
+.subckt PAIR Power Ground
+Xp POWER ringg ringp io_cvdd
+Xg ringg ground ringp IO_CVSS
+.ends
+.subckt WRAPPER A B
+Xpair b a Pair
+.ends
+.subckt CHIP Analog Digital Return
+Xa return Analog WRAPPER
+Xd RETURN Digital wrapper
+.ends
+'''
+        pads = [dict(cell='IO_CVDD', port='Analog'), dict(cell='IO_CVDD', port='Digital'),
+                dict(cell='IO_CVSS', port='Return'), dict(cell='IO_CVSS', port='Return')]
+
+        def mismatches():
+            return list(zpdk45_top.supply_pad_mismatches(pads, reference, 'CHIP'))
+
+        self.assertEqual(mismatches(), [])
+        pads[1]['port'] = 'Analog'
+        self.assertEqual(mismatches(), [
+            'Supply pad count mismatch for IO_CVDD on Analog: reference 1, placement 2',
+            'Supply pad count mismatch for IO_CVDD on Digital: reference 1, placement 0',
+        ])
+        pads[1].update(cell='IO_CVSS', port='Digital')
+        pads[2]['cell'] = 'IO_CVDD'
+        self.assertEqual(mismatches(), [
+            'Supply pad count mismatch for IO_CVDD on Digital: reference 1, placement 0',
+            'Supply pad count mismatch for IO_CVDD on Return: reference 0, placement 1',
+            'Supply pad count mismatch for IO_CVSS on Digital: reference 0, placement 1',
+            'Supply pad count mismatch for IO_CVSS on Return: reference 2, placement 1',
+        ])
+
+    def test_child_local_plate_net_cannot_claim_a_top_port(self):
+        reference = '''
+.subckt IO_CVDD VSS VDD CVDD
+.ends
+.subckt CHILD G P
+Xp G P Core IO_CVDD
+.ends
+.subckt CHIP VSS VDD Core
+Xa VSS VDD CHILD
+Xb VSS VDD CHILD
+.ends
+'''
+        pads = [dict(cell='IO_CVDD', port='Core')] * 2
+        self.assertEqual(list(zpdk45_top.supply_pad_mismatches(pads, reference, 'CHIP')), [
+            'Supply pad count mismatch for IO_CVDD on Core: reference 0, placement 2',
+            'Supply pad count mismatch for IO_CVDD on Xa/Core: reference 1, placement 0',
+            'Supply pad count mismatch for IO_CVDD on Xb/Core: reference 1, placement 0',
+        ])
+
+    def test_core_pad_on_top_wire_uses_its_first_reference_spelling(self):
+        reference = '''
+.subckt IO_CVDD VSS VDD CVDD
+.ends
+.subckt BLOCK P
+.ends
+.subckt CHIP VSS VDD
+Xload CorePower BLOCK
+Xp VSS VDD corepower IO_CVDD
+.ends
+'''
+        pads = [dict(cell='IO_CVDD', port='CorePower')]
+        self.assertEqual(list(zpdk45_top.supply_pad_mismatches(pads, reference, 'CHIP')), [])
+
+    def test_reference_core_pad_needs_its_plate_terminal(self):
+        reference = '''
+.subckt IO_CVDD VSS VDD other
+.ends
+.subckt CHIP G P Core
+Xp G P Core IO_CVDD
+.ends
+'''
+        with self.assertRaisesRegex(ValueError, 'IO_CVDD: missing plate terminal CVDD in reference'):
+            list(zpdk45_top.supply_pad_mismatches([], reference, 'CHIP'))
+
     def test_supply_pad_counts_include_a_child_pad(self):
         reference = '''
 .subckt IO_VDD VSS VDD
@@ -322,19 +628,40 @@ Xparent VSS VDD Chip
                     ValueError, rf'^RECURSIVE_HIERARCHY: {cycle}$'):
                 list(zpdk45_top.supply_pad_mismatches([], reference, 'CHIP'))
 
-    def test_reference_top_case_mismatch_refused_before_lvs(self):
+    def assert_reference_top_refused(self, reference_cell, message):
         with tempfile.TemporaryDirectory() as temporary:
-            reference = Path(temporary)/'reference.cdl'
-            reference.write_text('.subckt Chip VSS VDD\n.ends Chip\n')
+            root = Path(temporary)
+            description = root/'chip.json'
+            die = [3*Frame().pitch]*2
+            description.write_text(json.dumps(dict(name='CHIP', die_dbu=die, pads=[], blocks=[], nets=[])))
+            reference = root/'reference.cdl'
+            reference.write_text(f'.subckt {reference_cell} VSS VDD\n.ends {reference_cell}\n')
+            output = root/'output'
+            output.mkdir()
+
+            def write_layout(destination):
+                destination.mkdir()
+                (destination/'top.gds').touch()
+
             diagnostic = io.StringIO()
-            with (patch.object(zpdk45_top, 'assemble', return_value='CHIP'),
+            with (patch('generators.top.assemble.Assembly') as assembly,
                   patch.object(zpdk45_top.zpdk45_lvs, 'main', return_value=2) as lvs,
                   redirect_stderr(diagnostic)):
-                self.assertEqual(zpdk45_top.main(['chip.json', '--out', 'chip', '--reference',
-                                                 str(reference)]), 2)
-        lvs.assert_not_called()
-        self.assertEqual(diagnostic.getvalue().strip(),
-                         'Assembly failed: Reference top subcircuit Chip must match the case of layout cell CHIP')
+                assembly.return_value.top.name = 'CHIP'
+                assembly.return_value.write.side_effect = write_layout
+                self.assertEqual(zpdk45_top.main([str(description), '--out', str(output/'chip'),
+                                                 '--reference', str(reference)]), 2)
+            self.assertEqual(diagnostic.getvalue().strip(), f'Assembly failed: {message}')
+            self.assertEqual(list(output.iterdir()), [])
+            assembly.assert_not_called()
+            lvs.assert_not_called()
+
+    def test_reference_top_case_mismatch_refused_before_assembly(self):
+        self.assert_reference_top_refused(
+            'Chip', 'Reference top subcircuit Chip must match the case of layout cell CHIP')
+
+    def test_reference_without_top_subcircuit_refused(self):
+        self.assert_reference_top_refused('OTHER', 'MISSING_SUBCKT')
 
     def test_missing_reference_refused_before_assembly(self):
         # A file cannot contain the requested reference.

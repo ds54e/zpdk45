@@ -4,6 +4,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from itertools import islice
 import math
 import re
 
@@ -120,36 +121,70 @@ class Wire:
     resistors: list[tuple[str, str, float]] = field(default_factory=list)
 
 
+_SPEF_QUOTED = r'"(?:\\.|[^"\\])*"'
+_SPEF_TOKEN = re.compile(rf'{_SPEF_QUOTED}|(?:\\.|[^\s"\\])+')
+_SPEF_COMMENTS = re.compile(
+    rf'{_SPEF_QUOTED}|\\.|(?P<comment>//[^\r\n]*|/\*.*?\*/)|(?P<unclosed>/\*)', re.S)
+_SPEF_LINE_END = re.compile(r'[\r\n\f\v]')
+_SPEF_UNIT_FOLLOWERS = {
+    '*SPEF', '*DESIGN', '*DATE', '*VENDOR', '*PROGRAM', '*VERSION', '*DESIGN_FLOW',
+    '*DIVIDER', '*DELIMITER', '*BUS_DELIMITER', '*T_UNIT', '*C_UNIT', '*R_UNIT', '*L_UNIT',
+    '*POWER_NETS', '*GROUND_NETS', '*NAME_MAP', '*PORTS', '*PHYSICAL_PORTS',
+    '*DEFINE', '*PDEFINE', '*D_NET', '*R_NET', '*D_PNET', '*R_PNET',
+}
+
+
+def _spef_code(text):
+    def mask(match):
+        if match['unclosed']:
+            raise ValueError('Unterminated SPEF block comment')
+        # Retain source offsets and physical line breaks.
+        return re.sub(r'[^\r\n]', ' ', match[0]) if match['comment'] else match[0]
+
+    return _SPEF_COMMENTS.sub(mask, text)
+
+
+@dataclass(frozen=True)
+class _LoadSite:
+    total_span: tuple[int, int]
+    cap_end: int
+    next_cap: int
+
+
 @dataclass
 class Spef:
     wires: dict[str, Wire]
-    # Original rows are retained to add the control at the exact driver node.
     text: str
     cap_scale: float
-    cap_rows: dict[str, tuple[int, int, int]]
+    load_sites: dict[str, _LoadSite]
     raw_nodes: dict[tuple[str, str], str]
 
     def with_load(self, net, terminal, added_ff):
         if not math.isfinite(added_ff) or added_ff <= 0:
             raise ValueError('Added load must be finite and positive')
-        lines = self.text.splitlines()
-        header, first, end = self.cap_rows[net]
-        index = 1 + max((int(line.split()[0]) for line in lines[first:end]), default=0)
-        keyword, name, total = lines[header].split()
-        lines[header] = f'{keyword} {name} {float(total) + added_ff / self.cap_scale:.15g}'
-        lines.insert(end, f'{index} {self.raw_nodes[net, terminal]} {added_ff / self.cap_scale:.15g}')
-        return '\n'.join(lines) + '\n'
+        site = self.load_sites[net]
+        start, end = site.total_span
+        text = self.text
+        added = added_ff / self.cap_scale
+        total = float(text[start:end]) + added
+        new_row = f'{site.next_cap} {self.raw_nodes[net, terminal]} {added:.15g}'
+        insertion = max(text.rfind('\n', end, site.cap_end), text.rfind('\r', end, site.cap_end)) + 1
+        if insertion <= end or text[insertion:site.cap_end].strip():
+            # A block comment can end on the row that closes the capacitor section.
+            insertion = site.cap_end
+            new_row = '\n' + new_row
+        return f'{text[:start]}{total:.15g}{text[end:insertion]}{new_row}\n{text[insertion:]}'
 
 
 def read_spef(text):
     """Read uncoupled placement SPEF, converting to ohms and femtofarads."""
-    lines = text.splitlines()
+    source = _spef_code(text)
     names = {}
     wires = {}
     section = None
     delimit = cap_scale = resistance_scale = None
-    no_pin_cap = False
-    cap_rows, raw_nodes = {}, {}
+    pin_cap = None
+    load_sites, raw_nodes = {}, {}
 
     def unescape(value):
         return re.sub(r'\\(.)', r'\1', value)
@@ -165,58 +200,108 @@ def read_spef(text):
             raise ValueError('Invalid SPEF element value')
         return result
 
-    for index, row in enumerate(lines):
-        if not row.strip() or row.lstrip().startswith('//'):
+    def unit_scale(key, factors):
+        operands = list(islice(tokens, 2))
+        if len(operands) == 2:
+            value, unit = operands
+            factor = factors.get(unit[0].upper())
+            following = _SPEF_TOKEN.search(source, unit.end())
+            if factor is not None and (following is None or following[0] in _SPEF_UNIT_FOLLOWERS):
+                return amount(value[0], factor)
+        raise ValueError(f'Invalid SPEF {key} declaration')
+
+    # Header fields are whitespace separated. Keep looking for unit keywords
+    # through the end of the file, including on lines with other records.
+    tokens = _SPEF_TOKEN.finditer(source)
+    body_start = None
+    before_net = True
+    design_flow = False
+    for token in tokens:
+        key = token[0]
+        if design_flow and key.startswith('"'):
+            fields = key[1:-1].split()
+            if fields and fields[0] == 'PIN_CAP':
+                if pin_cap is not None:
+                    raise ValueError('Duplicate SPEF PIN_CAP field')
+                pin_cap = fields[1:]
             continue
-        key, *fields = row.split()
-        if key == '*DESIGN_FLOW':
-            no_pin_cap = '"PIN_CAP NONE"' in row
-        elif key == '*DELIMITER':
-            delimit, = fields
-        elif key == '*C_UNIT':
-            value, unit = fields
-            cap_scale = amount(value, {'PF': 1000., 'FF': 1., 'F': 1e15}[unit.upper()])
+        design_flow = False
+        if key == '*C_UNIT':
+            if cap_scale is not None:
+                raise ValueError(f'Duplicate SPEF {key}')
+            cap_scale = unit_scale(key, {'PF': 1000., 'FF': 1., 'F': 1e15})
         elif key == '*R_UNIT':
-            value, unit = fields
-            resistance_scale = amount(value, {'OHM': 1., 'KOHM': 1000.}[unit.upper()])
-        elif key == '*NAME_MAP':
-            section = 'names'
-        elif key == '*PORTS':
-            section = 'ports'
-        elif key == '*D_NET':
-            if section in ('net', 'conn', 'cap', 'res') or not all((delimit, cap_scale, resistance_scale)):
+            if resistance_scale is not None:
+                raise ValueError(f'Duplicate SPEF {key}')
+            resistance_scale = unit_scale(key, {'OHM': 1., 'KOHM': 1000.})
+        elif before_net:
+            if key == '*DESIGN_FLOW':
+                design_flow = True
+            elif key == '*DELIMITER':
+                delimit, = (field[0] for field in islice(tokens, 1))
+            elif key in ('*NAME_MAP', '*PORTS', '*D_NET'):
+                if body_start is None:
+                    body_start = token.start()
+                if key == '*D_NET':
+                    if not all((delimit, cap_scale, resistance_scale)):
+                        raise ValueError('Missing SPEF units or unclosed net')
+                    before_net = False
+
+    if before_net:
+        raise ValueError('Incomplete placement SPEF')
+    if pin_cap != ['NONE']:
+        raise ValueError('Expected placement SPEF without included pin capacitance (PIN_CAP NONE)')
+    cursor = body_start
+    while (token := _SPEF_TOKEN.search(source, cursor)) is not None:
+        key = token[0]
+        if key == '*D_NET':
+            if section in ('net', 'conn', 'cap', 'res'):
                 raise ValueError('Missing SPEF units or unclosed net')
-            if not no_pin_cap:
-                raise ValueError('Expected placement SPEF without included pin capacitance')
-            raw, value = fields
-            net = name(raw)
+            raw, value = islice(_SPEF_TOKEN.finditer(source, token.end()), 2)
+            if source[raw.end():value.start()].strip():
+                raise ValueError('Invalid SPEF net total')
+            net = name(raw[0])
             if net in wires:
                 raise ValueError(f'Duplicate SPEF net {net}')
             wire = wires[net] = Wire()
-            total = amount(value, cap_scale)
-            header, first, end = index, None, None
+            total = amount(value[0], cap_scale)
+            total_span = value.span()
+            cap_end, last_cap = None, 0
             section = 'net'
+            cursor = value.end()
+            continue
+
+        line_end = _SPEF_LINE_END.search(source, token.end())
+        row_end = line_end.start() if line_end else len(source)
+        row = source[token.start():row_end]
+        _, *fields = row.split()
+        cursor = row_end
+        if key == '*NAME_MAP':
+            section = 'names'
+        elif key == '*PORTS':
+            section = 'ports'
         elif key in ('*CONN', '*CAP', '*RES'):
             expected = {'*CONN': 'net', '*CAP': 'conn', '*RES': 'cap'}[key]
             if section != expected:
                 raise ValueError(f'Unexpected {key} section')
             section = key[1:].lower()
-            if key == '*CAP':
-                first = index + 1
-            elif key == '*RES':
-                end = index
+            if key == '*RES':
+                cap_end = token.start()
         elif key == '*END':
             if section not in ('cap', 'res') or not wire.terminals:
                 raise ValueError('Incomplete SPEF net')
             if not math.isclose(sum(wire.capacitors.values()), total, rel_tol=2e-5, abs_tol=1e-6):
                 raise ValueError(f'SPEF capacitance sum differs on {net}')
-            cap_rows[net] = (header, first, index if end is None else end)
+            load_sites[net] = _LoadSite(total_span, token.start() if cap_end is None else cap_end,
+                                        last_cap + 1)
             section = None
         elif section == 'names' and re.fullmatch(r'\*\d+', key):
             label, = fields
             if key in names:
                 raise ValueError(f'Duplicate SPEF name {key}')
             names[key] = label
+        elif section == 'net' and key != '*V':
+            raise ValueError(f'Unexpected SPEF record after net total: {row}')
         elif section == 'conn':
             if key not in ('*I', '*P') or len(fields) < 2 or fields[1] not in ('I', 'O', 'B'):
                 raise ValueError(f'Unsupported SPEF terminal: {row}')
@@ -232,6 +317,7 @@ def read_spef(text):
                 raise ValueError(f'Expected a ground capacitor in placement SPEF: {row}')
             raw, value = fields
             node = name(raw)
+            last_cap = max(last_cap, int(key))
             wire.capacitors[node] = wire.capacitors.get(node, 0.) + amount(value, cap_scale)
         elif section == 'res':
             if not key.isdecimal() or len(fields) != 3:
@@ -240,7 +326,7 @@ def read_spef(text):
             wire.resistors.append((name(a), name(b), amount(value, resistance_scale)))
     if section in ('net', 'conn', 'cap', 'res') or not wires:
         raise ValueError('Incomplete placement SPEF')
-    return Spef(wires, text, cap_scale, cap_rows, raw_nodes)
+    return Spef(wires, text, cap_scale, load_sites, raw_nodes)
 
 
 def checked_wire(net, driver, terminals, spef, *, design=None):

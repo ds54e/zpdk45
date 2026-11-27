@@ -16,11 +16,11 @@ from generators.klayout.netlist_ref import parse
 from generators.pcells.tapvia import Inputs, ROOT
 
 
-def assert_device_structure(case, cell):
+def assert_device_structure(case, cell, *, inputs=None):
     """Check paired gate columns and implant enclosure independently of emission."""
     if not cell.devices:
         return
-    i = Inputs()
+    i = Inputs() if inputs is None else inputs
     active = [r for r in cell.rectangles if r.layer == i.layers['active']['gds_layer']]
     poly = [r for r in cell.rectangles if r.layer == i.layers['poly']['gds_layer']]
     columns = [{p.x1 for a in active if a.y1 == y for p in poly
@@ -61,8 +61,9 @@ class StdCells(unittest.TestCase):
 
 
 
-    def assert_implant_contact_clearance(self, cell):
-        i=Inputs(); margin=i.rule('IMPLANT.2')
+    def assert_implant_contact_clearance(self, cell, *, inputs=None):
+        i = Inputs() if inputs is None else inputs
+        margin = i.rule('IMPLANT.2')
         implants=[r for r in cell.rectangles
                   if r.layer in (i.layers['nimplant']['gds_layer'],
                                  i.layers['pimplant']['gds_layer'])]
@@ -75,8 +76,9 @@ class StdCells(unittest.TestCase):
             self.assertTrue(enclosed or dx*dx+dy*dy>=margin*margin,
                             'Contact must be enclosed by or separated from implant by IMPLANT.2')
 
-    def assert_field_poly_clearance(self, cell):
-        i=Inputs(); margin=i.rule('POLY.5')
+    def assert_field_poly_clearance(self, cell, *, inputs=None):
+        i = Inputs() if inputs is None else inputs
+        margin = i.rule('POLY.5')
         active=[r for r in cell.rectangles if r.layer==i.layers['active']['gds_layer']]
         poly=[r for r in cell.rectangles if r.layer==i.layers['poly']['gds_layer']]
         for a,p in itertools.product(active,poly):
@@ -99,9 +101,11 @@ class StdCells(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError,'POLY.5'):
             self.assert_field_poly_clearance(broken)
 
-    def assert_cell_routing_layers(self, cell):
-        i=Inputs()
-        self.assertEqual(architecture.load()['routing_layers'],['metal1'])
+    def assert_cell_routing_layers(self, cell, *, inputs=None, routing_layers=None):
+        i = Inputs() if inputs is None else inputs
+        if routing_layers is None:
+            routing_layers = architecture.load()['routing_layers']
+        self.assertEqual(routing_layers,['metal1'])
         forbidden={entry['gds_layer'] for name,entry in i.layers.items()
                    if name.startswith('via') or (name.startswith('metal') and name!='metal1')}
         self.assertFalse(any(r.layer in forbidden for r in cell.rectangles+cell.pins),

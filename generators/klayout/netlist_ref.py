@@ -12,9 +12,11 @@ from pathlib import Path
 import re
 import tempfile
 from generators.klayout import lvs
+from generators.klayout import release
 
 ROOT = Path(__file__).resolve().parents[2]
-SELECTOR_INVENTORY = ROOT/'build/pdk/libs.tech/klayout/lvs/library_selectors.json'
+SELECTOR_INVENTORY_PATH = Path('libs.tech/klayout/lvs/library_selectors.json')
+SELECTOR_INVENTORY = ROOT/'build/pdk'/SELECTOR_INVENTORY_PATH
 TOP_LEVEL_HINT = 'EXPECTED_TOP_SUBCKT: set Xschem option top_is_subckt to true'
 IDENT = re.compile(r'[A-Za-z][A-Za-z0-9_]*\Z')
 NUMBER = re.compile(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(meg|[tgkmunpf])?\Z', re.I)
@@ -23,16 +25,35 @@ SCALES = dict(t=12, g=9, meg=6, k=3, m=-3, u=-6, n=-9, p=-12, f=-15)
 
 def contracts(root=ROOT):
     """MOS interfaces come directly from device contracts."""
-    return [c for p in sorted((Path(root)/'devices').glob('*.json'))
-            if (c := json.loads(p.read_text())).get('spice_model')]
+    directory = Path(root)/'devices'
+    tech = Path(root)/'tech'
+    selected = release.kit_version(tech)
+    owners = release.ownership(tech)
+    core = {p.stem: c for p in sorted(directory.glob('*.json'))
+            if (c := json.loads(p.read_text())).get('spice_model')
+            and owners.includes('devices/'+p.name, selected, c)}
+    result = list(core.values())
+    if (directory/'hvt').is_dir():
+        installed = (Path(root)/'libs.tech').is_dir()
+        reader, _ = release.mos_reader(not installed or release.uses_oxide(tech, selected))
+        for variant in reader.load_contracts(root).values():
+            if variant['threshold'] != 'hvt':
+                continue
+            name = f"devices/hvt/{variant['name']}.json"
+            if owners.includes(name, selected, json.loads((Path(root)/name).read_bytes())):
+                result.append(core[variant['core']] | {
+                    key: variant[key] for key in ('name', 'spice_model', 'spice_wrapper', 'layers')})
+    result.extend(lvs.io_contracts(directory, owners, selected).values())
+    return result
 
 
-def guarded_contracts(root=ROOT):
+def guarded_contracts(root=ROOT, *, devices=None):
     """Use the contract-derived alias convention of the library/symbol generators.
 
     Reading a reference must never load the electrical model libraries.
     """
-    return {c['spice_model'].lower()+'_x': c for c in contracts(root)}
+    return {c.get('spice_wrapper', c['spice_model']+'_x').lower(): c
+            for c in (contracts(root) if devices is None else devices)}
 
 
 def instance_name(word):
@@ -51,8 +72,12 @@ def reject_library_definition(words, guarded):
         raise ValueError('LIBRARY_DEFINITION_NOT_SUPPORTED')
 
 
-def kit_selector(words):
-    """Check names using the build inventory, never the selected file's contents.
+class LibrarySelectorInventoryError(ValueError):
+    """The kit's list of allowed library names and sections could not be read."""
+
+
+def kit_selector(words, *, kit=None):
+    """Check names using the kit inventory, never the selected file's contents.
 
     The reference path is never resolved, stat'ed or opened. Its basename
     identifies a kit library; electrical contents do not participate in LVS.
@@ -66,11 +91,18 @@ def kit_selector(words):
         filename = filename[1:-1]
     if not filename or filename.endswith('/') or '"' in filename or "'" in filename:
         raise ValueError('UNSUPPORTED_LIBRARY_SELECTOR')
+    path = SELECTOR_INVENTORY if kit is None else Path(kit)/SELECTOR_INVENTORY_PATH
     try:
-        inventory = json.loads(SELECTOR_INVENTORY.read_text())
+        inventory = json.loads(path.read_text())
+        if not isinstance(inventory, dict) or any(
+                not isinstance(sections, list) or not all(isinstance(section, str) for section in sections)
+                for sections in inventory.values()):
+            raise ValueError('Invalid library selector list')
     except (OSError, ValueError):
-        raise ValueError('MISSING_LIBRARY_SELECTOR_INVENTORY: run make pdk') from None
-    if Path(filename).name not in inventory or words[2] not in inventory[Path(filename).name]:
+        raise LibrarySelectorInventoryError(
+            'MISSING_LIBRARY_SELECTOR_INVENTORY: run make pdk or select a complete kit. '
+            f'Could not read {path}') from None
+    if words[2] not in inventory.get(Path(filename).name, ()):
         raise ValueError('UNSUPPORTED_LIBRARY_SELECTOR')
 
 
@@ -91,14 +123,17 @@ def number(text):
         return value
 
 
-def namespace():
+def namespace(root=ROOT):
+    helper = lvs.REFERENCE_HELPER
+    if Path(root) != ROOT and (Path(root)/'tech').is_dir():
+        helper = lvs.reference_helper(lvs.load_tech(Path(root)/'tech'))
     ns = {'__name__': 'netlist_reference_validation'}
-    exec(compile(lvs.REFERENCE_HELPER.replace('__EXPECTED_TOOLS__', '{}'), 'zpdk45_reference.py', 'exec'), ns)
+    exec(compile(helper.replace('__EXPECTED_TOOLS__', '{}'), 'zpdk45_reference.py', 'exec'), ns)
     return ns
 
 
 def passive(words, contracts):
-    """Read X<name> in the passive library's required, plain-decimal nm syntax.
+    """Read flat passive subcircuit calls with plain-decimal drawn parameters.
 
     The X prefix denotes a subcircuit call; the remaining name is the device
     identity in the flat reference (for example XRES becomes RES). Keep the
@@ -137,14 +172,15 @@ def passive(words, contracts):
     return dict(name=name, device=kind, parameters=supplied), nodes, contract['terminals']
 
 
-def parse(text, cell, root=ROOT):
+def parse(text, cell, root=ROOT, *, kit=None):
     if not cell or not IDENT.fullmatch(cell):
         raise ValueError('MISSING_OR_INVALID_CELL')
     mos_contracts = {c['spice_model'].lower(): c for c in contracts(root)}
-    guarded = guarded_contracts(root)
-    validator = namespace()
+    guarded = guarded_contracts(devices=mos_contracts.values())
+    validator = namespace(root)
     # The helper already embeds the extracted device set from devices/. MOS
-    # names are supplied by the existing symbol contracts; no extra file read.
+    # names come from their model contracts. Geometry-only passives such as
+    # ind_spiral need no model library or symbol to declare a reference.
     mos_names = {c['name'] for c in mos_contracts.values()}
     passives = {name: c for name, c in validator['MOS_SPEC']['devices'].items()
                 if name not in mos_names}
@@ -191,7 +227,7 @@ def parse(text, cell, root=ROOT):
                 continue
             raise ValueError(TOP_LEVEL_HINT if not found else 'UNSUPPORTED_OUTSIDE_CARD')
         if tag == '.lib':
-            kit_selector(words)
+            kit_selector(words, kit=kit)
             ignored.append(line)
             continue
         if tag.startswith('.'):
@@ -248,8 +284,9 @@ def parse(text, cell, root=ROOT):
         supplied.setdefault('M', Decimal(1))
         # Validate counts before dividing total width, so a fractional or zero
         # NF is diagnosed as a count error, not an incidental width error.
-        if guarded_mos:
-            bounds = validator['MOS_SPEC']['devices'][contract['name']]['parameters']
+        device = validator['MOS_SPEC']['devices'].get(contract['name'], {})
+        if guarded_mos or 'body_tap' in device:
+            bounds = device['parameters']
             for key in ('NF', 'M'):
                 validator['parameter_dbu'](supplied[key], key, bounds[key])
         for key in ('W', 'L'):
@@ -310,7 +347,7 @@ def hierarchy_name(path, name):
     return 'H' + '_'.join(part.lower().encode('utf-8').hex() for part in (*path, name))
 
 
-def subcircuits(text, root=ROOT):
+def subcircuits(text, root=ROOT, *, kit=None):
     """Read definitions without opening external cards or model libraries."""
     guarded = guarded_contracts(root)
     lines = []
@@ -351,7 +388,7 @@ def subcircuits(text, root=ROOT):
                 raise ValueError('UNSUPPORTED_OUTSIDE_CARD' if definitions else TOP_LEVEL_HINT)
             ignored.append(line)
         elif tag == '.lib':
-            kit_selector(words)
+            kit_selector(words, kit=kit)
             ignored.append(line)
         elif tag.startswith('.'):
             raise ValueError('UNSUPPORTED_DOT_CARD')
@@ -362,7 +399,7 @@ def subcircuits(text, root=ROOT):
     return definitions, ignored
 
 
-def flatten(text, cell, root=ROOT):
+def flatten(text, cell, root=ROOT, *, kit=None):
     """Flatten a positional, parameter-free hierarchy to the strict flat subset.
 
     MOS/passive parameters still pass through parse's contract validation.
@@ -371,10 +408,10 @@ def flatten(text, cell, root=ROOT):
     """
     if not cell or not IDENT.fullmatch(cell):
         raise ValueError('MISSING_OR_INVALID_CELL')
-    definitions, ignored = subcircuits(text, root)
+    definitions, ignored = subcircuits(text, root, kit=kit)
     if cell.lower() not in definitions:
         raise ValueError('MISSING_SUBCKT')
-    passive_names = set(namespace()['MOS_SPEC']['devices']) - {c['name'] for c in contracts(root)}
+    passive_names = set(namespace(root)['MOS_SPEC']['devices']) - {c['name'] for c in contracts(root)}
     guarded = guarded_contracts(root)
     name, top_ports, _ = definitions[cell.lower()]
     top_labels = {p.lower() for p in top_ports}
@@ -430,15 +467,15 @@ def flatten(text, cell, root=ROOT):
     return '\n'.join(['.subckt '+name+' '+' '.join(top_ports), *output, '.ends '+name])+'\n', ignored
 
 
-def parse_hierarchical(text, cell, root=ROOT):
+def parse_hierarchical(text, cell, root=ROOT, *, kit=None):
     """Add hierarchy while preserving byte-equal results for flat callers."""
     # The legacy route retains every flat error token and ignored-card order.
     headers = re.findall(r'^\s*\.subckt\s+(\S+)', text, re.I | re.M)
     calls = re.findall(r'^\s*[xX]\S*\s+([^\n]+)', text, re.M)
     if len(headers) <= 1 and not any(
             call.split()[-1].lower() in {h.lower() for h in headers} for call in calls):
-        return parse(text, cell, root)
-    flat, ignored = flatten(text, cell, root)
+        return parse(text, cell, root, kit=kit)
+    flat, ignored = flatten(text, cell, root, kit=kit)
     spec, _ = parse(flat, cell, root)
     return spec, ignored
 

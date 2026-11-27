@@ -10,6 +10,7 @@ if __name__ == '__main__':
 
 import json
 import math
+from generators.sram.timing.stimulus import Point
 
 ROOT=Path(__file__).resolve().parents[2]
 IMPLICATIONS={
@@ -58,7 +59,7 @@ def analog_lines(root=ROOT):
 
 
 def converter_lines(root=ROOT):
-    from checks.mixed import converter
+    from checks.mixed import converter, corners
     from examples.mixed.converter.supply_budget import (
         RECORD, io_pad_drops, io_pad_lines, output_wire_lines, recorded_currents,
         supply_drops, supply_lines,
@@ -74,12 +75,22 @@ def converter_lines(root=ROOT):
             f'Each output pad drives {converter.PAD_LOAD_PF:g} pF. The ramp, bias, input and clock use ideal',
             f'external sources. The bench uses one ramp slope of {converter.SLOPE_V_NS * 1000:g} mV/ns and',
             f'one {converter.PERIOD_PS / 1000:g} ns clock. The controller timing constraint is 2 ns.', '',
-            'With this ramp and clock the converter can return codes 3 through 14',
+            'At typical, this ramp and clock can give codes 3 through 14',
             'and timeout code 15 (at or above range). The timeout region starts at about',
             f'{converter.TIMEOUT_REGION_V:g} V and includes the {converter.HI:g} V end point.', '',
             'These conversions establish no linearity, noise or speed specification.',
-            'Extracted wiring, other corners and temperatures, and synchronizer',
-            'metastability are outside the simulation.', '',
+            'Extracted wiring and synchronizer metastability are outside the simulation.', '',
+            '### Slow and fast corners', '',
+            f'The {converter.PERIOD_PS / 1000:g} ns clock and ramp settings were chosen at typical.',
+            f'The same ten inputs, ramp, clock, pad loads and {converter.SUPPLY_V} V supply were used',
+            'at the slow transistor corner (125 °C) and fast transistor corner (−40 °C).',
+            'The table gives the pad code and completion edge (start is edge 0). The delay',
+            'uses the first rising crossing of ramp equality and of 0.5 V at the comparator',
+            'output. A negative delay means the comparator crossed first.',
+            'The pad readings use samples three quarters of a cycle after each buffered',
+            'clock edge. Code 15 with `done` asserted counts as a completion. A dash',
+            'marks a missing observation. The corner measurements are descriptive.', '',
+            *corners.published_table(root), '',
             '### Converter die layout', '',
             'The 480 × 300 µm die has 24 top-level instances, including 14 pads.',
             'Whole-die DRC found zero violations and 433 density warnings.',
@@ -926,8 +937,479 @@ def flow_lines():
             'predictive and establish no silicon, manufacturing or sign-off validation.', '']
 
 
-def render(root=ROOT):
+# Registered SS slow read at 160 ps / 4 fF, recorded to 0.001 ps. The
+# crossings for each consecutive read are in DOUT[0], DOUT[1] order.
+SRAM_SS_READ = dict(clock_slew_ps=160, load_ff=4, period_ps=Point().period_ps,
+                    target_crossings_ps=(671.269, 643.033),
+                    neighbor_crossings_ps=(644.490, 669.909))
+
+
+def sram_receiver_setup_ps(root=ROOT):
+    from generators.digital.liberty.config import CORNERS
+    from generators.digital.liberty.writer import read_values
+
+    view_maxima = []
+    for _, _, label in CORNERS.values():
+        path = Path(root) / 'liberty' / f'zpdk45_std__{label}__max.lib'
+        values = read_values(path.read_text())
+        setup = [value for key, value in values.items()
+                 if key[:4] == ('DFF_X1', 'CLK', 'D', 'setup_rising')]
+        if not setup:
+            raise ValueError(f'{path.name}: missing DFF_X1 CLK-to-D setup data')
+        view_maxima.append(max(setup))
+    return 1000 * max(view_maxima)
+
+
+def sram_lines(root=ROOT):
+    from generators.digital.liberty.config import CORNERS
+    from generators.sram.contract import CONTRACT_PATH, load_contract
+    from generators.sram.timing.stimulus import (
+        ARRIVAL_MARGIN_PS, QUALIFIED_CYCLE_PS, READBACK_OPEN_PS, RECEIVER_SETUP_PS,
+        SETTLED_HIGH, SETTLED_LOW, ports_by_role,
+    )
+    from generators.sram.timing.sweep import (
+        CONSTRAINT_LOAD_FF, EXTENDED_PERIOD_PS, FOLLOWUP_CLOCK_PS, GRID, PAIRS, ROWS, max_load_ff,
+    )
+
+    contract = load_contract(Path(root) / CONTRACT_PATH.relative_to(ROOT))
+    receiver_setup = sram_receiver_setup_ps(root)
+    view_count = len(CORNERS)
+    view_count_text = {1: 'one', 2: 'two', 3: 'three'}.get(view_count, str(view_count))
+    view_noun = 'library' if view_count == 1 else 'libraries'
+    pin = ports_by_role(contract)['read_data']['name']
+    limit = max_load_ff(contract)
+    slew_count = len(GRID.slews_ps)
+    legal_loads = tuple(load for load in GRID.loads_ff if load <= limit)
+    overloads = tuple(load for load in GRID.loads_ff if load > limit)
+    slew_axis = ', '.join(f'{slew:g}' for slew in GRID.slews_ps)
+    load_axis = ', '.join(f'{load:g}' for load in GRID.loads_ff)
+    near_row, far_row = ROWS
+    near_neighbor, far_neighbor = near_row ^ 1, far_row ^ 1
+    pairs = ', '.join(f'({clock}, {data})' for clock, data in PAIRS)
+    read = SRAM_SS_READ
+    latest = max(max(read['target_crossings_ps']), max(read['neighbor_crossings_ps']))
+    margin = READBACK_OPEN_PS - latest
+    target_crossings = ' and '.join(f'{time:.3f}' for time in read['target_crossings_ps'])
+    neighbor_crossings = ' and '.join(f'{time:.3f}' for time in read['neighbor_crossings_ps'])
+    above_limit = ' and '.join(f'{load:g}' for load in overloads)
+    overload_lines = [
+        f'Each bit of {pin} supports at most {limit:g} fF of combined wire and receiver load.',
+        f'The {above_limit} fF points use a {EXTENDED_PERIOD_PS:,} ps read cycle to measure delays and',
+        'transitions beyond that limit.', '',
+    ] if overloads else []
+    return ['## SRAM read timing', '',
+            f"The routed {contract.data['words']}-word, {contract.data['bits_per_word']}-bit SRAM samples on the "
+            f"{contract.data['sample']['edge']} clock edge. The",
+            'predictive simulations include resistance and capacitance estimated from',
+            'the routed wires and a capacitive load on each output bit. In the tests,',
+            f'row {near_row} represents addresses near the column periphery and',
+            f'row {far_row} represents addresses at the far end. Their adjacent words are in rows',
+            f'{near_neighbor} and {far_neighbor}, respectively.',
+            'The write flips the target word from binary 01 to 10 or from 10 to 01.',
+            'The next two edges read the target and neighbor. The neighbor has either',
+            'the same new word or its complement, so consecutive reads can switch',
+            'between 01 and 10 in both directions.', '',
+            f'At legal loads, each bit of both words must stay at or below {SETTLED_LOW:g} VDD',
+            f'for low or at or above {SETTLED_HIGH:g} VDD for high, from {READBACK_OPEN_PS} ps after its',
+            'launching CLK 50% crossing until the next rising edge. The window comes',
+            f'from the {QUALIFIED_CYCLE_PS} ps cycle used to qualify the core. It reserves {RECEIVER_SETUP_PS} ps for',
+            f'DFF_X1 setup, rounded up from {receiver_setup:g} ps across the {view_count_text} maximum timing {view_noun}.',
+            f'It also reserves {ARRIVAL_MARGIN_PS} ps for clock and data uncertainty (project value).', '',
+            f'The first sampled load is {min(GRID.loads_ff):g} fF.',
+            'There is no lower load check. At zero load, the capacitance check reports',
+            '`MET` and the read tables extrapolate to a shorter delay than at the first sampled load.',
+            f'Each {pin} bit supports a maximum load of {limit:g} fF. Liberty stores the limit',
+            f'as `max_capacitance`. For a larger load, put a buffer after {pin} and keep',
+            'the wire and buffer input within that limit.',
+            f'The read-window requirement applies at loads up to {limit:g} fF.', '',
+            f"In the SS pilot with {read['period_ps']:,.0f} ps between edges, row {far_row} read 10 and",
+            f'row {far_neighbor} read 01. In {pin}[0], {pin}[1] order, the rail crossings were',
+            f'{target_crossings} ps after the target launch and',
+            f'{neighbor_crossings} ps after the neighbor launch.',
+            f"At SS with {read['clock_slew_ps']:g} ps clock slew and {read['load_ff']:g} fF load, "
+            f'the settling margin is {margin:.1f} ps.', '',
+            f'The propagation tables cross clock slews of {slew_axis} ps with',
+            f'output loads of {load_axis} fF. The read grid has',
+            f'{slew_count * len(GRID.loads_ff)} combinations per corner, with {slew_count * len(legal_loads)} legal'
+            f' and {slew_count * len(overloads)} overload points.',
+            f'Keep CLK and input slews at the macro pins within {min(GRID.slews_ps):g}–{max(GRID.slews_ps):g} ps.',
+            'OpenSTA extrapolates the read tables without a warning. Compare the pin',
+            'reports with both ends of the measured range even when STA reports a path.',
+            'The example uses `set_max_transition` to check the upper bound on data pins',
+            'and propagated clocks. For an ideal clock, compare the `Slew` column at',
+            '`mem/CLK` with the measured range by hand.',
+            'STA gives no diagnostic below the first sampled slew.',
+            '[Inspect pin slews in the read example](guide/digital-flow.md#use-an-explicit-sram-instance).', '',
+            'The early and late bounds are selected independently for each bit,',
+            'polarity and quantity. Delay runs from CLK 50% to DOUT 50%. Output',
+            'transitions run from 20% to 80% on a rise and 80% to 20% on a fall.', '',
+            *overload_lines,
+            'A stronger output stage could raise the load limit in a later release.',
+            'Measure write timing again, including cases in which a stronger output',
+            'stage also changes the routing or the write path.', '',
+            f'Setup and hold measurements use {len(PAIRS)} slew pairs, with clock slew first',
+            f'and input slew second, in ps. The sampled pairs are {pairs}.',
+            f'The other {slew_count ** 2 - len(PAIRS)} combinations of the seven clock and seven input slews',
+            'were left unmeasured.',
+            f'Both outputs carry {CONSTRAINT_LOAD_FF:g} fF during these measurements. The follow-up reads',
+            f'use {FOLLOWUP_CLOCK_PS:g} ps clock slew. Each setup or hold value in Liberty is the largest',
+            'signed passing requirement across the sampled pairs for that pin, mode',
+            'and input edge. Address checks apply in read and write, data checks on',
+            'writes, WE checks when CS is high, and CS checks in all modes. Both',
+            'timing views use the same scalar values, including negative hold times.',
+            'Changing the pin slew leaves these scalar requirements unchanged.', '']
+
+
+def selected_thkox_layout(selection):
+    from generators.klayout.release import LAYOUT_OPTION, read
+
+    path = selection.directory.parent / LAYOUT_OPTION
+    if path.is_file():
+        declaration = read(path)
+        if selection.includes(LAYOUT_OPTION, declaration):
+            return declaration
+    return None
+
+
+def selected_loaded_range(selection, devices):
+    if not selection.oxide:
+        return None
+    from checks.models.thkox.loaded import DECLARATION, read_range
+
+    path = selection.directory.parent / DECLARATION
+    if not path.exists() or not selection.includes(DECLARATION):
+        return None
+    contracts = {name: contract for name, contract in devices.items() if 'bench' in contract}
+    declaration = read_range(path, contracts)
+    return declaration if selection.includes(DECLARATION, declaration) else None
+
+
+def loaded_dc_conditions(declaration, bench):
+    from checks.models.thkox.loaded_bench import ARM_OHM, TERMINATION_OHM
+
+    return [
+        f"The predictive models cover {declaration['mode']} at {bench['supply_V']} V",
+        f"and {bench['temperature_C']} °C in the `tt` section. The checks solve both",
+        'polarities of a resistive load with a 0 V or 1 V latch input.',
+        f'Each of the two settled states uses both {ARM_OHM} Ω arms and the',
+        f'{TERMINATION_OHM} Ω differential termination.',
+        f'The {ARM_OHM} Ω arms alone, disabled output and start-up remain unverified.',
+    ]
+
+
+def loaded_bias_ranges(bounds):
+    def signed(value):
+        return f'{value:+}'.removesuffix('.0').replace('-', '−') if value else '0'
+
+    labels = {'VSB_V': 'V_SB', 'VGB_V': 'V_GB', 'VDB_V': 'V_DB'}
+    return tuple(f"`{labels[key]}` [{signed(bounds[key][0])}, {signed(bounds[key][1])}] V"
+                 for key in labels)
+
+
+def loaded_range_scope(modes):
+    from checks.models.thkox.loaded import LOADED_VSB_REACH_V
+
+    nmos = f"{LOADED_VSB_REACH_V['n']:+.3f}"
+    pmos = f"{LOADED_VSB_REACH_V['p']:+.3f}".replace('-', '−')
+    lines = [
+        f'The loaded circuit reaches only `V_SB` = {nmos} V for nMOS and {pmos} V',
+        'for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.',
+        'Under reverse bias, the sweep checked only the direction and monotonicity of',
+        'the threshold shift, the sign of the body current and an upper bound on',
+        'its magnitude. Body-effect values are unfitted BSIM4 defaults.',
+        'The simulator’s minimum conductance sets the body current seen in the sweep,',
+        'so these results give no leakage value.',
+    ]
+    if 'separate' not in modes:
+        lines.extend(['', 'An off-rail source can be simulated. In layout, S is strapped to the body tap.'])
+    return lines
+
+
+def thkox_layout_scope(layout):
+    if layout is None:
+        return [
+            'Each thick-oxide PCell has one well, one transistor island and one contacted',
+            'body tap. B lands on the tap’s metal1. The default layout straps S to B.',
+        ]
+
+    unit = layout['unit']
+    default = layout['default']
+    landing = unit['B'].removeprefix('tap ')
+    lines = [
+        f"Each unit has {unit['wells']} well, {unit['transistor_islands']} transistor island "
+        f"and {unit['contacted_taps']} contacted body tap.",
+        f"Connect parallel units in {unit['parallel_connections']}. B lands on the tap’s `{landing}`.",
+        f"In the default `body={default}` layout, the tap-side source is {layout['source'][default]}.",
+    ]
+    for mode in layout['options']:
+        lines.extend([
+            f"With `body={mode}`, the strap is absent. Route S and B independently.",
+            f"Keep the {layout['source'][mode]} of the gate so mixed LVS can identify S.",
+        ])
+    return lines
+
+
+def sram_period_lines(collection=None):
+    from generators.sram.timing.stimulus import READBACK_OPEN_PS
+    from generators.sram.timing.sweep import CORNERS_ORDER
+
+    lines = ['At each corner, the Liberty minimum period uses the longest measured passing',
+             f'bound among access pairs that include a read. It preserves the {READBACK_OPEN_PS} ps',
+             'readback window. Write-only minimum periods are reported separately as',
+             'measurements. STA checks the Liberty period and the high and low pulse',
+             'widths against the clock waveform.', '']
+    if collection is None:
+        return lines
+    if collection['complete'] is not True:
+        raise ValueError('SRAM minimum periods require a complete checked collection')
+    bounds = collection['bounds']
+    published = {row['point'][0]: row['most_restrictive'] for row in bounds['minimum_period']}
+    lines += ['| Corner | Liberty minimum (ps) | Limiting access pair | Write-only minimum (ps) |',
+              '| --- | ---: | --- | ---: |']
+    for corner in CORNERS_ORDER:
+        read = published[corner]
+        write = max(row['most_restrictive']['value'] for row in bounds['write_only_periods']
+                    if row['point'][0] == corner)
+        lines.append(f'| {corner.upper()} | {read["value"]:.12g} | {read["case"]["mode"]} | {write:.12g} |')
+    return [*lines, '']
+
+
+def sram_clock_failures(evidence, contract):
+    from generators.sram.timing.sweep import UnsettledReadbackWord, settled_word
+
+    failures = []
+    for cycle, expected in sorted(evidence['expected_words'].items(), key=lambda item: int(item[0])):
+        levels = evidence['readback'].get(cycle)
+        if levels is None:
+            reason = 'read window closed'
+        else:
+            try:
+                observed = settled_word(contract, levels, f'cycle {cycle}')
+            except UnsettledReadbackWord:
+                reason = 'unsettled'
+            else:
+                if observed == expected:
+                    continue
+                reason = f'observed `{observed:02b}`'
+        failures.append(f'cycle {cycle}, expected `{expected:02b}` ({reason})')
+    if evidence['clipped_clock_edges']:
+        failures.append('clock missed its 20–80% swing')
+    return ', '.join(failures)
+
+
+def sram_clock_lines(record, contract):
+    from generators.sram.timing.sweep import CORNERS_ORDER, GRID, max_load_ff
+
+    bounds = record['bounds']
+    widths = ('min_pulse_width_high', 'min_pulse_width_low')
+    limits = {
+        (corner, axis): max((row['most_restrictive'] for row in bounds['clock_limits']
+                             if tuple(row['point'][:2]) == (corner, axis)),
+                            key=lambda winner: winner['value'])
+        for corner in CORNERS_ORDER for axis in widths
+    }
+    periods = {row['point'][0]: row['most_restrictive'] for row in bounds['minimum_period']}
+    writes = {tuple(row['point']): row['most_restrictive']
+              for row in bounds['write_only_periods']}
+    lines = [
+        '### Clock measurements', '',
+        f'Clock pulse widths and periods were measured with {max_load_ff(contract):g} fF on each output. For',
+        'each high or low width, both Liberty views use the largest passing value',
+        'across clock slews, rows, histories and the four ordered read/write pairs.', '',
+        '| Corner | Minimum high width (ps) | Minimum low width (ps) |',
+        '| --- | ---: | ---: |',
+    ]
+    for corner in CORNERS_ORDER:
+        high, low = (limits[corner, axis]['value'] for axis in widths)
+        lines.append(f'| {corner.upper()} | {high:.12g} | {low:.12g} |')
+    lines += [
+        '', 'The write/write measurements below give the passing minimum period for',
+        'each clock slew.', '',
+        '| CLK slew (ps) | ' + ' | '.join(f'{corner.upper()} (ps)' for corner in CORNERS_ORDER) + ' |',
+        '| ---: |' + ' ---: |' * len(CORNERS_ORDER),
+    ]
+    for slew in GRID.slews_ps:
+        cells = [f'{writes[corner, "minimum_period", slew]["value"]:.12g}' for corner in CORNERS_ORDER]
+        lines.append(f'| {slew:g} | ' + ' | '.join(cells) + ' |')
+    lines += [
+        '', 'After stressing two consecutive accesses at cycles 5 and 6, the clock',
+        'tests read back the priming, target and neighbor words at normal spacing',
+        'in cycles 7 through 9. An unsettled or wrong follow-up word fails the',
+        'trial. The limits use the passing endpoint of each fail/pass bracket.',
+        'Simulator errors, invalid rail readings and unreadable initial priming',
+        'reads are excluded from these endpoints.', '',
+        'The table gives the endpoints for the high and low pulse widths, the',
+        'read-inclusive periods and the longest write/write period at each corner.', '',
+        '| Corner | Limit | Access pair | CLK slew (ps) | Target row | Failed (ps) | Passing (ps) | What failed |',
+        '| --- | --- | --- | ---: | ---: | ---: | ---: | --- |',
+    ]
+    for corner in CORNERS_ORDER:
+        longest_write = max((writes[corner, 'minimum_period', slew] for slew in GRID.slews_ps),
+                            key=lambda winner: winner['value'])
+        for label, winner in (
+            ('High width', limits[corner, widths[0]]), ('Low width', limits[corner, widths[1]]),
+            ('Read-inclusive period', periods[corner]), ('Write/write period', longest_write),
+        ):
+            case = winner['case']
+            bracket = record['brackets'][winner['piece']]
+            failed = record['clock_endpoints'][bracket['fail_piece']]
+            failure = sram_clock_failures(failed, contract)
+            lines.append(f'| {corner.upper()} | {label} | {case["mode"]} | {case["clock_ps"]:g} '
+                         f'| {case["row"]} | {bracket["fail_ps"]:.12g} | {winner["value"]:.12g} | {failure} |')
+    return [*lines, '']
+
+
+def sram_power_lines(bounds, contract):
+    from generators.digital.liberty.config import GRID_LOADS_FF
+    from generators.sram.timing.sweep import CORNERS_ORDER
+
+    pins = [pin for port in contract.data['ports_in_order'] if port['direction'] == 'input'
+            for pin in contract.port_bits[port['name']]]
+    power = bounds['power']
+    lines = [
+        '### Input capacitance and standby leakage', '',
+        'Input capacitance is the measured charge divided by the voltage step.',
+        'For each pin and edge, both Liberty views use the maximum across the',
+        'seven measured slews. The pin capacitance is the larger of the two',
+        'edge values.', '',
+        '| Input | ' + ' | '.join(f'{corner.upper()} rise / fall (fF)' for corner in CORNERS_ORDER) + ' |',
+        '| --- |' + ' ---: |' * len(CORNERS_ORDER),
+    ]
+    clock_caps = []
+    for pin in pins:
+        cells = []
+        for corner in CORNERS_ORDER:
+            rise, fall = (max(row['evidence']['capacitance_ff'] for row in power
+                              if row['case']['corner'] == corner and row['case']['pin'] == pin
+                              and row['case']['direction'] == direction)
+                          for direction in ('rise', 'fall'))
+            cells.append(f'{rise:.12g} / {fall:.12g}')
+            if pin == contract.data['sample']['pin']:
+                clock_caps.append(max(rise, fall))
+        lines.append(f'| `{pin}` | ' + ' | '.join(cells) + ' |')
+    standard_limit = max(GRID_LOADS_FF)
+    if all(cap > standard_limit for cap in clock_caps):
+        clock_loads = ', '.join(f'{cap:.2f} fF at {corner.upper()}'
+                                for corner, cap in zip(CORNERS_ORDER, clock_caps, strict=True))
+        lines += ['', f'`CLK` loads its driver by about {round(max(clock_caps))} fF ({clock_loads}),',
+                  f'above the {standard_limit:g} fF maximum for standard-cell outputs with characterized drive.',
+                  'The constant outputs `TIEHI/Y` and `TIELO/Y` lack both a load rating and',
+                  'switching timing arcs and cannot drive a clock. Release 1.1 has no',
+                  'characterized kit driver for this load.']
+    lines += [
+        '', 'Standby is an average over 1 ns in idle with all four rows set to the same word.',
+        'Both Liberty views store the largest standby power among the four word',
+        'patterns at each corner as `cell_leakage_power` in µW.', '',
+        '| Corner | Maximum standby power (µW) | Supply current (µA) | Stored word |',
+        '| --- | ---: | ---: | --- |',
+    ]
+    for corner in CORNERS_ORDER:
+        row = max((row for row in power if row['case']['kind'] == 'standby' and row['case']['corner'] == corner),
+                  key=lambda row: row['evidence']['leakage_uw'])
+        leakage, current = (row['evidence'][key] for key in ('leakage_uw', 'standby_ua'))
+        lines.append(f'| {corner.upper()} | {leakage:.12g} | {current:.12g} | `{row["case"]["word"]:02b}` |')
+    return [*lines, '']
+
+
+def sram_energy_lines(bounds):
+    from generators.sram.timing.sweep import CORNERS_ORDER, EXTENDED_PERIOD_PS, PERIOD_PS
+
+    ranges = {tuple(row['point']): row for row in bounds['access_energy']}
+    lines = [
+        '### Supply energy per access', '',
+        'The `bounds.access_energy` entries give gross energy in the measurement',
+        'record. Each range covers both target rows, both neighbor histories,',
+        'both target words and the measured slew/load points. Energy is the time',
+        'integral of power drawn from VDD over one access cycle,',
+        'including standby and output load. The write interval updates the',
+        'target to the word shown. The read interval is the next access, which',
+        f'reads the updated target. Each interval is {PERIOD_PS:,.0f} ps at legal loads',
+        f'and {EXTENDED_PERIOD_PS:,} ps at overloads.',
+        '[Measurement record](../sram/liberty/record.json).', '',
+        '| Corner | Operation | Output load | Range (fJ/access) | Minimum measured with | Maximum measured with |',
+        '| --- | --- | --- | ---: | --- | --- |',
+    ]
+
+    def conditions(row):
+        case = row['case']
+        history = 'matching' if case['history'] else 'complementary'
+        return (f'{case["load_ff"]:g} fF, {case["clock_ps"]:g} ps, row {case["row"]}, '
+                f'{history}, word `{case["word"]:02b}`')
+
+    for corner in CORNERS_ORDER:
+        for operation in ('read', 'write'):
+            for group in ('legal', 'overload'):
+                entry = ranges[corner, operation, group]
+                low, high = entry['minimum'], entry['maximum']
+                lines.append(
+                    f'| {corner.upper()} | {operation} | {group.title()} | '
+                    f'{low["energy_fj"]:.12g}–{high["energy_fj"]:.12g} '
+                    f'| {conditions(low)} | {conditions(high)} |')
+    return [*lines, '']
+
+
+def sram_measured_lines(record, contract):
+    from generators.sram.timing.stimulus import READBACK_OPEN_PS
+
+    bounds = record['bounds']
+    floor = {}
+    for row in bounds['minimum_period']:
+        winner = row['most_restrictive']
+        bracket = record['brackets'][winner['piece']]
+        failed = record['clock_endpoints'][bracket['fail_piece']]
+        if bracket['fail_ps'] == READBACK_OPEN_PS and '5' not in failed['readback']:
+            floor.setdefault(winner['value'], []).append(row['point'][0].upper())
+    floor_lines = [
+        f'The {period:.3f} ps {"/".join(sorted(corners, reverse=True))} read period reflects the '
+        f'{READBACK_OPEN_PS:g} ps readback-window floor, and faster operation is unmeasured.'
+        for period, corners in floor.items()
+    ]
+    cases = record.get('cases', {})
+    coverage = []
+    if cases.get('provisional') is True:
+        coverage = ['The timing was measured in circuit simulations. The provisional flag only',
+                    'marks that the raw data file was written during collection.', '']
+    if cases:
+        coverage += [
+            f'The timing check runs {len(cases["verified_replay_bounds"]):,} independent electrical replay decks',
+            f'from the original collection of {cases["completed_cases"]:,} cases. The samples check',
+            f'verifies that inventory, the compact record’s {cases["verified_decks"]:,} deck receipts',
+            'and its stored evidence, including the replay references, without running',
+            'electrical decks.',
+            '[Run the timing and samples checks](guide/digital-flow.md#use-an-explicit-sram-instance).', '',
+        ]
+    return [
+        *sram_period_lines(dict(complete=True, bounds=bounds)),
+        *floor_lines, *([''] if floor_lines else []),
+        *coverage,
+        *sram_clock_lines(record, contract),
+        *sram_power_lines(bounds, contract),
+        *sram_energy_lines(bounds),
+    ]
+
+
+def sram_timing_lines(root, collection=None):
+    from generators.sram.contract import CONTRACT_PATH, load_contract
+    from generators.sram.liberty_release import MEASURED, _read_bytes, _unique_fields, regenerate_release
+
+    lines = sram_lines(root)
+    if collection is not None:
+        return lines + sram_period_lines(collection)
+    path = root / 'sram/liberty/record.json'
+    if not path.exists() and not path.is_symlink():
+        return lines + ['Release timing remains unqualified.', ''] + sram_period_lines()
+    record = json.loads(_read_bytes(path), object_pairs_hook=_unique_fields)
+    if record.get('provenance') != MEASURED:
+        raise ValueError(f'{path.name}: SRAM timing limits require measured provenance')
+    contract = load_contract(root / CONTRACT_PATH.relative_to(ROOT))
+    regenerate_release(record, contract=contract)
+    return lines + sram_measured_lines(record, contract)
+
+
+def render(root=ROOT, *, sram_timing=None):
+    from generators.klayout.release import Projection, device_contracts
     root=Path(root)
+    selection = Projection(root/'tech')
     capacitance, leakage = grid_lines(root)
     expected=json.loads((root/'checks/models/tt_targets.expected.json').read_text())
     measurements={r['id']:r for r in expected['rows']}
@@ -967,6 +1449,20 @@ def render(root=ROOT):
             'Global corners describe threshold shifts, not measured process spread.',
             'Local mismatch interpolation and passive approximations need separate',
             'validation for a particular design.','',
+            '## High-threshold transistors','',
+            'The high-threshold nMOS and pMOS are qualified at the typical corner,',
+            '27 °C and 1.0 V. The project threshold magnitude targets shift by',
+            '95 mV at 50 nm and 1 µm drawn length for each polarity. Temperature,',
+            'process corners, mismatch, noise and peak transition frequency are',
+            'outside this qualification. The optimizer used a 5% inward margin',
+            'in the fit loss only. The shipped checks use the original acceptance bands.', '',
+            '### Transconductance at zero drain bias','',
+            # W-141 applies to both high-threshold polarities.
+            'At Vds = 0 there is no channel current. The source current comes from',
+            'gate leakage, so the gm/Is check measures the gate-current response.',
+            'The shipped standard-threshold nMOS and pMOS models both fail this',
+            'check at zero drain bias. High-threshold model acceptance excludes',
+            'only this drain-bias line from the gm/Is check.','',
             '## Simulator multipliers','',
             'In ngspice 44.2, using `M` on any instance of a subcircuit causes',
             'element-line multipliers inside that subcircuit to be dropped for',
@@ -975,6 +1471,54 @@ def render(root=ROOT):
             'This is simulator behaviour, not a kit parameter or model rule.',
             'Use separate devices or an explicit value expression for an internal',
             'element multiplier when also using a subcircuit instance multiplier.','',
+            ]
+    if selection.oxide:
+        devices = device_contracts(root)
+        layout = selected_thkox_layout(selection)
+        lines += [
+            '## Thick-oxide transistors', '',
+            'The kit provides guarded nMOS and pMOS models and their Xschem symbols',
+            'for unloaded, settled 1.8 V DC at 27 °C. KLayout checks the design rules',
+            'for the thick-oxide marker around IO transistors.',
+            *thkox_layout_scope(layout), '',
+            'The models are predictions fitted at 27 °C.',
+            'The project chose the absolute threshold voltages and drive currents.',
+            'There are no measurements of this pair at 1.8 V. Core corner and',
+            'Monte Carlo runs leave both devices on their 27 °C nominal models.', '',
+            'For the unloaded slices, tie source and body to ground for nMOS and to',
+            'the 1.8 V supply for pMOS. The unloaded slices exclude external drive.',
+            'The model wrappers check drawn geometry. The nominal checks also verify',
+            'the supply, temperature, body connection and voltages at all four',
+            'terminals.', '',
+            'In voltage magnitudes relative to source, sweep gate from 0 to 1.8 V',
+            'with drain at 0.10 V, or sweep drain from 0 to 1.8 V with gate at 1.8 V.',
+            'Two further points use 1.8 V drain with gate at 0 or 1.0 V.',
+            'The pMOS gate and drain voltages are negative relative to its source.', '',
+            'Curve shapes are compared with measurements in a different process.',
+            'For nMOS the output comparison uses fractions of each supply voltage.',
+            'The published curves lack the gate labels needed to match absolute',
+            'gate overdrive. The checks give no switching or reliability rating.', '',
+            ]
+        loaded = selected_loaded_range(selection, devices)
+        if loaded is not None:
+            lines += [
+                '### Loaded DC and reverse body bias', '',
+                *loaded_dc_conditions(loaded, devices[next(iter(loaded['devices']))]['bench']),
+                'Tie the body to ground for nMOS and to the 1.8 V supply for pMOS.',
+                'The intervals are inclusive. `V_SB`, `V_GB` and `V_DB` are the',
+                'source, gate and drain voltages measured from the body.', '',
+                '| Device | Source to body | Gate to body | Drain to body |',
+                '| --- | --- | --- | --- |',
+                *(f"| {devices[name]['polarity'][0]}MOS | " + ' | '.join(loaded_bias_ranges(bounds)) + ' |'
+                  for name, bounds in loaded['devices'].items()), '',
+                'Preserve the source and drain orientation and the sign of `V_DS`.',
+                'With the gate on the body rail, `V_GS` can reach `−V_SB`. The other',
+                '`V_GS`, `V_GD` and `V_DS` limits follow the unloaded ranges.',
+                'Forward body junctions, floating wells, independent well drive',
+                'and transients are outside these checks.', '',
+                *loaded_range_scope(selection.body_modes), '',
+            ]
+    lines += [
             '## Checked transistor instances','',
             'Use `nfet_core_x` and `pfet_core_x` for checks against the declared',
             'ranges, the geometry grid and whole finger and multiplier counts.',
@@ -1089,6 +1633,39 @@ def render(root=ROOT):
             'the formula and project temperature coefficients in the passive library',
             'header, checked within 0.1 % at -40, 27 and 125 °C. The low, typical',
             'and high multipliers are project values, not measured process spread.','',
+            ]
+    if selection.includes('devices/ind_spiral.json'):
+        lines += [
+            'The square spiral is a nominal series R–L model for DC and low frequency.',
+            'The `typ`, `high` and `low` sections of `zpdk45_inductor.lib`',
+            'use the same nominal resistance and inductance. The spiral has no',
+            'characterized process corners. The passive library `zpdk45_passive.lib`',
+            'does not define `ind_spiral`.',
+            'Resistance includes both metals from pin centre to pin centre and the',
+            'nominal via9 cut resistance. The addition of 0.386 squares per metal10',
+            "elbow is a project value chosen to match the kit's layout resistance extraction.",
+            "The extractor's formula for a right-angle metal10 bend adds",
+            '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the',
+            '1.2 µm bend coupon. The correction comes from that formula and has no',
+            'physical measurement basis.',
+            'A field solution for a uniform-sheet right-angle bend gives about −0.44',
+            'squares relative to the same centreline count. The elbow term accounts',
+            "for up to about 6% of the model's DC resistance. Using the field correction",
+            'would lower the modeled DC resistance by up to about 13% of the model',
+            'value, as for a two-turn coil with 120 µm span, 23 µm width and 1.5 µm',
+            'spacing.', '',
+            'The rectangular-bar sum gives the partial inductance of the open path',
+            'from A to B. It omits winding and substrate capacitance, bend and via',
+            'fields, external leads and the return path, and skin and proximity effects.',
+            'There is no RF quality factor, self-resonance or silicon validation.', '',
+            'In the [LC tank](guide/spiral-inductor.md), the circuit model of a 1.402 pF',
+            'MOM capacitor across a grounded four-turn coil gives a 2.88 GHz impedance',
+            'peak near 79.7 Ω and a 355 ps ring-down period with a 195 ps amplitude decay',
+            'time at 27 °C (numerical band 1%). This frequency is far above the DC and',
+            'low-frequency range of the coil model and the winding capacitance has no',
+            'established upper bound, so the resonance is a circuit-model demonstration only.', '',
+            ]
+    lines += [
             'Monte Carlo multipliers instantiate independent random copies. Their',
             'individual currents need not be identical. The library check measures',
             'exact current scaling with instance mismatch offsets neutralized at',
@@ -1159,6 +1736,7 @@ def render(root=ROOT):
               'KLayout reading are checked. The digital smoke check reads technology and cell',
               'LEF in OpenROAD and compares layer, via, library-cell and instance counts.',
               'It checks no routing or rules in OpenROAD.', '']
+    lines += sram_timing_lines(root, sram_timing)
     lines += platform_lines()
     lines += flow_lines()
     lines += liberty_lines(root)
@@ -1171,14 +1749,28 @@ def render(root=ROOT):
               'The [top assembler](../generators/top/README.md) places blocks in an IO ring',
               'and draws straight metal segments and vias from explicit waypoints.',
               'The whole top has DRC and LVS checks. LVS against the generated CDL',
-              'checks the wiring in the description. Analog and logic pads carry explicit',
-              'port names on their plates. LVS against a separately written CDL shows which',
-              'circuit each named port connects to. With `--reference`, the assembler also',
-              'compares power and ground pad counts by cell type throughout the CDL hierarchy.',
+              'checks the wiring in the description. Analog, logic and core supply pads',
+              'carry explicit port names on their plates. LVS against a separately written',
+              'CDL shows which circuit each named port connects to. With `--reference`, the',
+              'assembler compares placed supply pad counts with the counts in the CDL hierarchy.',
+              'It counts each ring supply pad type separately and counts each core supply',
+              'pad type separately on each plate net.',
               'Each port\'s slot comes from the description alone. Compare the pad list in',
               '`placement.json` with the bonding plan. The assembler refuses a signal net',
               'on two plates, such as separate force and sense pads.',
               'DRC counts the density warnings that remain on the example die.',
+              '',
+              'Core supply pads use separate metal nets at the same nominal 1.0 V and ground',
+              'as the ring. Pads of the same core supply type may share one port when the',
+              'top wires join all their contacts. Core supply pads have no protection device.',
+              'The analog and logic pad diodes clamp to the ring rails. The core supplies',
+              'have no clamps to those rails. LVS reports separately routed core and ring',
+              'grounds as distinct nets. It omits the p-type substrate that joins them.',
+              'The routed OTA example with core supply pads passes whole-die DRC and',
+              'matches a separately written CDL with four distinct supply nets.',
+              'Its core supply wires use minimum width and single-cut vias. The example',
+              'shows connectivity and gives no current rating.',
+              '',
               'The fill command accepts only flat layouts within its size limit.',
               'There is no routing search, timing across blocks, power analysis or',
               'electromigration check.', '']
@@ -1196,15 +1788,20 @@ def render(root=ROOT):
               'The library has no Liberty timing view. It carries no qualification',
               'for bonding, probing or bumps, electrostatic discharge, or latch-up.', '']
     lines += ['## Supply pad resistance', '',
-              'The plate feeds the matching metal1 core contact and metal3 rail through',
-              'wide metal and via arrays. The resistance estimates use the drawn metal',
+              'All four supply pads feed a metal1 core contact through wide metal and via arrays.',
+              'In `IO_VDD` and `IO_VSS` the plate also feeds the matching metal3 ring rail.',
+              'In `IO_CVDD` and `IO_CVSS` both ring rails are isolated from the plate.',
+              'Feed the ring with `IO_VDD` and `IO_VSS` even when the core has its own pads.',
+              'The resistance estimates use the drawn metal',
               'and cuts, the nominal stack values and ideal contacts.',
               f'Tiles measure at most {MAX_TILE_NM / 1000:g} µm on each side, or '
               f'{CORE_MAX_TILE_NM / 1000:g} µm on metal1.',
               'Halving both sizes changes each estimate by less than 0.01 Ω.',
               'The rail estimate ends at the rail inside the pad. The pads have no',
               'current rating or electromigration qualification.',
-              'See the [supply pad resistance table](../generators/io/README.md#supply-path-resistance).', '']
+              ('See the [supply pad resistance table](../generators/io/README.md#supply-path-resistance).'
+               if selection.includes('devices/ind_spiral.json') else
+               'See “Supply path resistance” in the installed IO notes at `libs.ref/zpdk45_io/README.md`.'), '']
     io_logic = (root/'generators/io/README.logic.md').read_text()
     _, heading, body = io_logic.partition('# IO signal pads\n')
     if not heading:
@@ -1212,8 +1809,28 @@ def render(root=ROOT):
     lines += ['## IO signal pads', '', *body.strip().replace('\n## ', '\n### ').splitlines(), '']
     from models.passive.varactor_limits import lines as varactor_lines
     lines += varactor_lines(root)
+    if selection.oxide:
+        oxide_rules = selection.data['thkox.json']['rules']
+        forms = next(rule['drawing_forms'] for rule in oxide_rules if rule['kind'] == 'supported_drawing')
+        dbu_nm = selection.data['layers.json']['database_unit_nm']['value']
+        lines += ['## Thick-oxide layout', '', forms['user_text'].format(database_unit_nm=dbu_nm), '']
+    if selection.omitted:
+        if not selection.oxide:
+            lines.append('<a name="thick-oxide-transistors"></a>')
+        items = ' and '.join(f"the {group['label']} (release {group['release'].removeprefix('v')})"
+                             for group in selection.omitted)
+        selected = '.'.join(map(str, selection.version))
+        lines += [f'The source tree includes {items}, which release {selected} omits '
+                  'and which cannot be used with it.', '']
     return '\n'.join(lines)
 
 
 if __name__=='__main__':
-    (ROOT/'docs/limits.md').write_text(render())
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--reviewed-sram-timing', type=Path,
+                        help='complete checked SRAM collection accepted for release')
+    args = parser.parse_args()
+    collection = json.loads(args.reviewed_sram_timing.read_text()) if args.reviewed_sram_timing else None
+    (ROOT/'docs/limits.md').write_text(render(sram_timing=collection))

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "kind": "layout_option",
+  "release": "1.2",
+  "bases": ["nfet_thkox", "pfet_thkox"],
+  "default": "tied",
+  "options": ["separate"],
+  "unit": {
+    "wells": 1,
+    "transistor_islands": 1,
+    "contacted_taps": 1,
+    "B": "tap metal1",
+    "parallel_connections": "metal"
+  },
+  "source": {
+    "tied": "strapped to B",
+    "separate": "tap wholly on S side"
+  }
+}

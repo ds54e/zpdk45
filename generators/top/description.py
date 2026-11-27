@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import re
 
 from generators.io.cells import SPECS
-from generators.io.frame import SUPPLIES
+from generators.io.frame import CORE_SUPPLIES, SUPPLIES
 
 SIDES = ('north', 'west', 'south', 'east')
 ROTATIONS = ('R0', 'R90', 'R180', 'R270')
@@ -99,8 +99,11 @@ def pad_ports(pads):
             raise ValueError(f'{pin}: port {port} conflicts with ring rail {port.upper()}')
         key = port.lower()
         if key in owners:
-            raise ValueError(f'Duplicate pad port {port} on {owners[key]} and {pin}')
-        owners[key] = pin
+            previous, previous_terminal = owners[key]
+            if terminal not in CORE_SUPPLIES or terminal != previous_terminal or port != ports[previous]:
+                raise ValueError(f'Duplicate pad port {port} on {previous} and {pin}')
+        else:
+            owners[key] = pin, terminal
         ports[pin] = port
     return ports
 
@@ -181,7 +184,10 @@ def bind(nets, access, rail_pins, open_pins, plate_ports=None, *, top_name=None)
     bound = {pin: pin.split('.')[1] for pin in sorted(rail_pins)}
     reserved = {s.lower() for s in SUPPLIES}
     plate_ports = plate_ports or {}
-    external = {port.lower(): pin for pin, port in plate_ports.items() if pin not in rail_pins}
+    external = defaultdict(list)
+    for pin, port in plate_ports.items():
+        if pin not in rail_pins:
+            external[port.lower()].append(pin)
     declared = set()
     for net in nets:
         identity = name(net['name'])
@@ -200,11 +206,15 @@ def bind(nets, access, rail_pins, open_pins, plate_ports=None, *, top_name=None)
             if pin in bound and bound[pin] != identity:
                 raise ValueError(f'Two nets {bound[pin]} and {identity} on pin {pin}')
             bound[pin] = identity
-        if key in external and external[key] not in net['pins']:
-            raise ValueError(f'{identity}: net name is reserved for pad port {external[key]}')
+        for pin in external.get(key, ()):
+            if pin not in net['pins']:
+                raise ValueError(f'{identity}: net name is reserved for pad port {pin}')
         if key in reserved and not any(pin in rail_pins and bound[pin] == identity
                                        for pin in net['pins']):
             raise ValueError(f'{identity}: supply net must include a matching ring pin')
+    for key, pins in external.items():
+        if len(pins) > 1 and key not in declared:
+            raise ValueError(f'Shared pad port {plate_ports[pins[0]]} requires a route joining {", ".join(pins)}')
     for pin in open_pins:
         if pin in bound:
             raise ValueError(f'Open pin {pin} is connected to {bound[pin]}')

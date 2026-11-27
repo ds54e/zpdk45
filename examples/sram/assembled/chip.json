@@ -1,0 +1,44 @@
+{
+  "name": "SRAM_CHIP",
+  "die_dbu": [600000, 480000],
+  "pads": [
+    {"instance": "ring_power", "cell": "IO_VDD", "side": "north", "slot": 0, "port": "VDD"},
+    {"instance": "ring_ground", "cell": "IO_VSS", "side": "north", "slot": 2, "port": "VSS"},
+    {"instance": "core_power", "cell": "IO_CVDD", "side": "south", "slot": 0, "port": "CVDD"},
+    {"instance": "core_ground", "cell": "IO_CVSS", "side": "south", "slot": 2, "port": "CVSS"},
+    {"instance": "clock_input", "cell": "IO_IN", "side": "west", "slot": 0, "port": "CLK_IN"},
+    {"instance": "reset_input", "cell": "IO_IN", "side": "west", "slot": 1, "port": "RESET_IN"},
+    {"instance": "data_high", "cell": "IO_OUT", "side": "east", "slot": 0, "port": "DATA_1"},
+    {"instance": "data_low", "cell": "IO_OUT", "side": "east", "slot": 1, "port": "DATA_0"}
+  ],
+  "blocks": [
+    {
+      "instance": "controller", "cell": "sram_controller",
+      "gds": "../../../build/sram/assembled/controller/merged.gds",
+      "netlist": "../../../build/sram/assembled/controller/routed.cdl",
+      "origin": [150000, 240000], "orientation": "R0"
+    },
+    {
+      "instance": "sram", "cell": "ZPDK45_SRAM_4X2",
+      "gds": "../../../build/pdk/libs.ref/zpdk45_sram/gds/ZPDK45_SRAM_4X2.gds",
+      "netlist": "../../../build/pdk/libs.ref/zpdk45_sram/cdl/ZPDK45_SRAM_4X2.cdl",
+      "origin": [320000, 240000], "orientation": "R0"
+    }
+  ],
+  "connections": [
+    {"name": "core_clk", "pins": ["clock_input.Y", "controller.clk", "sram.CLK"]},
+    {"name": "core_reset", "pins": ["reset_input.Y", "controller.reset"]},
+    {"name": "mem_cs", "pins": ["controller.sram_cs", "sram.CS"]},
+    {"name": "mem_we", "pins": ["controller.sram_we", "sram.WE"]},
+    {"name": "addr_1", "pins": ["controller.sram_addr[1]", "sram.A[1]"]},
+    {"name": "addr_0", "pins": ["controller.sram_addr[0]", "sram.A[0]"]},
+    {"name": "write_1", "pins": ["controller.sram_din[1]", "sram.DIN[1]"]},
+    {"name": "write_0", "pins": ["controller.sram_din[0]", "sram.DIN[0]"]},
+    {"name": "read_1", "pins": ["sram.DOUT[1]", "controller.sram_dout[1]"]},
+    {"name": "read_0", "pins": ["sram.DOUT[0]", "controller.sram_dout[0]"]},
+    {"name": "result_1", "pins": ["controller.readback[1]", "data_high.A"]},
+    {"name": "result_0", "pins": ["controller.readback[0]", "data_low.A"]},
+    {"name": "CVDD", "pins": ["core_power.CVDD", "controller.VDD", "sram.VDD"]},
+    {"name": "CVSS", "pins": ["core_ground.CVSS", "controller.VSS", "sram.VSS"]}
+  ]
+}

@@ -17,11 +17,12 @@ import re
 import subprocess
 from checks.common import job_budget, ROOT,main,write_json,CheckFailure
 from checks.drc.runtime import identities
-from checks.lvs import fixtures as wiring, gate_diagnostics
+from generators.klayout import release
+from checks.lvs import fixtures as wiring, gate_diagnostics, inductor
 from checks.lvs.devices import fixtures as mos,res_fixtures as res,dio_fixtures as dio,mom_fixtures as mom
 from checks.lvs.devices import records as mos_records,res_records,dio_records,mom_records
 from checks.lvs.devices import var_fixtures as var, var_records
-from checks.lvs.devices import slanted_fixtures
+from checks.lvs.devices import hvt, slanted_fixtures
 from checks.lvs.mult import fixtures as mult
 from checks.lvs.netlist import mixed_cases
 from checks.lvs.netlist.passive_cases import registered_cases
@@ -76,6 +77,10 @@ def run(out):
                 changed=dict(case,reference=deepcopy(case['reference']))
                 changed['reference']['devices'][0]['parameters'][key]=value
                 add('mult_bad_'+row['id']+key,changed,mult.write_layout,'mismatch')
+    positive_layouts = sum(e[3] == 'match' for e in entries)
+    negative_layouts = len(entries) - positive_layouts
+    for name, case, cause in hvt.recognition_cases():
+        add('hvt_'+name, case, mos.write_layout, 'recognition' if cause else 'match', cause)
     def execute(entry):
         identity,case,directory,expected,cause,oracle=entry
         native=directory/'reference.native'
@@ -95,11 +100,12 @@ def run(out):
             if expected=='match' and oracle:
                 assert sorted(map(oracle.key,oracle.records(result.stdout)))==sorted(map(oracle.key,oracle.expected_records(case))), identity+': integer extraction differs'
         return expected
-    errors=[];observed=Counter()
+    errors=[];observed=Counter();hvt_counts=Counter()
     with ThreadPoolExecutor(max_workers=job_budget()) as pool:
         futures=[(e[0],pool.submit(execute,e)) for e in entries]
         for identity,future in futures:
-            try:observed[future.result()]+=1
+            counts = hvt_counts if identity.startswith('hvt_') else observed
+            try:counts[future.result()]+=1
             except Exception as exc:errors.append(identity+': '+str(exc))
     # Public SPICE CLI: valid passive references, changed parameters and pins,
     # unsupported devices and malformed values. Exit 2 is distinct from mismatch.
@@ -109,7 +115,7 @@ def run(out):
     cli_cases = [(*row, 'netlist') for row in flat_cases]+[
         ('guarded_'+identity, case, text, expected, diagnostic, mode)
         for identity, case, text, expected, diagnostic, mode in mode_cases()+routed_dimension_cases()]+xschem_cases(out/'xschem')
-    for identity,case,text,expected,diagnostic,mode in cli_cases:
+    for identity,case,text,expected,diagnostic,mode in [*cli_cases, *hvt.cli_cases()]:
         directory=out/('cli_'+identity);directory.mkdir(exist_ok=True)
         res.write_layout(case,directory/'layout.gds')
         (directory/'reference.spice').write_text(text)
@@ -124,9 +130,15 @@ def run(out):
             errors.append('cli_'+identity+': missing comparison report')
         if expected == 2 and report.exists():
             errors.append('cli_'+identity+': unexpected comparison report')
-        observed['cli_cases']+=1
+        counts = hvt_counts if identity.startswith('hvt_') else observed
+        counts['cli_cases']+=1
     mixed_counts = mixed_cases.run(out/'mixed')
-    counts=dict(**mixed_counts, completed=dict(observed),positive_layouts=sum(e[3]=='match' for e in entries),negative_layouts=sum(e[3]!='match' for e in entries),
+    if release.includes('devices/thkox'):
+        from checks.lvs import thkox_body
+        mixed_counts['thkox_body'] = thkox_body.run(out/'thkox_body')
+    if release.includes('checks/lvs/inductor.py'):
+        mixed_counts['inductor'] = inductor.run(out/'inductor')
+    counts=dict(**mixed_counts, hvt=dict(hvt_counts), completed=dict(observed),positive_layouts=positive_layouts,negative_layouts=negative_layouts,
                 mos_samples=len(mos.samples()),resistor_samples=len(res.samples()),diode_samples=len(dio.samples()),
                 varactor_samples=sum(len(c['reference']['devices']) for c in var.positive_cases()),mom_samples=len(mom.samples()),multiplier_samples=len(mult.samples()),cli_cases=observed['cli_cases'], **setup_counts, **gate_counts)
     write_json(out/'details.json',dict(counts=counts,observed=dict(observed),errors=errors))

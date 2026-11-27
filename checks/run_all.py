@@ -13,21 +13,24 @@ from env.python_requirement import require_python
 require_python()
 
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import argparse
 from hashlib import sha256
 import json
-from itertools import repeat
 import math
 import os
 import subprocess
 import time
 import tempfile
+from generators.klayout import release
 from checks.common import ROOT, BUILD, write_json, job_budget, error_summary
+from checks.status_inputs import input_digests
 
 TOOL_LOCK = ROOT/'env/tools.lock.json'
 
 CHECKS = {
     'digital/counter': 'Counter: RTL to routed GDS, DRC, LVS and timing',
+    'digital/librelane': 'LibreLane digital examples: tapped placement, routing, timing, DRC and LVS',
     'digital/fracn': 'Fractional-N controller: RTL to routed GDS, DRC, LVS and timing',
     'digital/divider': 'Divider: RTL to routed GDS, DRC, LVS and timing',
     'digital/ramp': 'Ramp controller: RTL to routed GDS, DRC, LVS and timing',
@@ -38,6 +41,7 @@ CHECKS = {
     'liberty': 'Liberty: file identities, independent samples and corner ordering',
     'cells': 'Standard cells: GDS, LEF, CDL, DRC and LVS',
     'io': 'IO pads and ring: GDS, LEF, CDL, DRC, LVS and clamp diodes',
+    'io/openroad': 'OpenROAD placement of IO pads, corners and fillers with rail abutment',
     'top': 'Mixed-signal top assembly, whole-chip DRC and LVS',
     'techlef': 'Technology LEF: exact data and KLayout reading',
     'full-tests': 'Complete pure Python assertions, grids and seeded sweeps',
@@ -47,14 +51,30 @@ CHECKS = {
     'pcells/passive': 'Passive layouts across corners, grid points and seeded samples',
     'pcells/technology': 'Application loading of technology, layer mapping and PCell library',
     'models/libraries': 'Model library interfaces, parameter limits and electrical controls',
+    'models/hvt/nominal': 'High-threshold transistor models: typical behavior, geometry and parameter limits',
     'models': 'Reproduction of shipped transistor target measurements',
+    'models/thkox/installed': 'Installed thick-oxide transistors: signed DC curves, geometry and limits',
+    'models/thkox': 'Nominal thick-oxide thresholds and drive currents at two lengths',
     'models/varactor': 'MOS varactor: charge, capacitance, corners, temperature and layout',
+    'models/noise': 'Core transistor noise: flicker, white floor, gate-referred spectra and corners',
     'models/junction': 'Transistor junction capacitance versus drawn diffusion geometry',
     'models/grid': 'Transistor convergence and physical sanity over geometry, corners and temperature',
     'examples': 'Analog inverter, current mirror and five-transistor OTA',
+    'examples/hvt_inverter': 'Matched standard- and high-threshold inverters: DRC, LVS, leakage and delay',
+    'sram/tile': 'Tapped SRAM tile and mirrored seams: DRC, LVS and junction geometry',
+    'sram/functional': 'SRAM Verilog: port agreement, explicit synthesis instance and routed core replay',
+    'sram/bit': 'Six-transistor SRAM bit: write, read, hold and margins',
+    'sram/abstract': 'Routed SRAM abstract: GDS, LEF and CDL agreement and OpenROAD access',
+    'sram/core': 'Routed SRAM core: DRC, LVS, junctions, route loads and synchronous accesses',
+    'sram/array': 'SRAM array: eight physical sites, addressed wordlines and both data paths',
+    'sram/column': 'Loaded SRAM column: near and far reads, writes and unselected row retention',
+    'sram/timing/samples': 'Measured SRAM timing coverage, readback and constraint bounds',
+    'sram/pilot': 'Routed SRAM timing pilot: read delays, write timing limits and OpenSTA paths',
+    'sram/timing': 'Installed SRAM timing: explicit-instance paths, clock limits and electrical replay',
+    'sram/assembled': 'Assembled SRAM example: controller operation and signal connections',
     'guide': ('User guide: installation, nMOS sweep, OTA post-layout simulation, counter, '
               'custom digital design, pad ring, converter and custom analog layout'),
-    'schematic': 'Schematic device lines, library selectors and characterization benches',
+    'schematic': 'Schematic device lines, mixed-threshold selection and characterization benches',
     'pex': 'Parasitic extraction coupons and analog SPICE netlists',
     'pex/complete': 'Complete parallel wire sections, reference cases and refusal controls',
     'pex/field': 'Electrostatic field solver: exact geometries and published capacitance formulas',
@@ -64,9 +84,9 @@ CHECKS = {
 # standalone comparison at two processes with a fresh section store.
 TYPICAL_SECONDS = {
     'full-tests': 836.429,
-    'pcells': 801.8,
-    'lvs': 773.358,
-    'liberty': 584.757,
+    'pcells': 985.5,
+    'lvs': 676.0,
+    'liberty': 1207.9,
     'digital/fracn': 360.1,
     'models/libraries': 314.558,
     'pex': 268.794,
@@ -78,15 +98,33 @@ TYPICAL_SECONDS = {
     'pcells/passive': 164.497,
     'cells': 146.387,
     'models': 104.748,
+    'models/thkox': 6.987,
+    'models/thkox/installed': 11.0,
     'pex/field': 104.587,
     'digital/divider': 100.896,
     'models/junction': 74.578,
-    'guide': 62.974,
+    'models/hvt/nominal': 12.5,
+    'models/noise': 25.0,
+    'guide': 120.9,
     'digital/platform': 50.182,
     'io': 43.317,
+    'io/openroad': 0.988,
     'top': 30.0,
     'examples': 42.236,
+    'examples/hvt_inverter': 26.8,
+    'sram/bit': 2.0,
+    'sram/column': 10.0,
+    'sram/core': 180.0,
+    'sram/array': 20.0,
+    'sram/tile': 30.0,
+    'sram/functional': 1.0,
+    'sram/abstract': 5.0,
+    'sram/pilot': 232.218,
+    'sram/timing/samples': 0.274,
+    'sram/timing': 1766.675,
+    'sram/assembled': 0.149,
     'digital/counter': 26.620,
+    'digital/librelane': 400.0,
     'digital/ramp': 25.329,
     'models/varactor': 23.052,
     'schematic': 12.078,
@@ -95,10 +133,26 @@ TYPICAL_SECONDS = {
     'techlef': 0.172,
 }
 
+CHECKS['models/inductor'], TYPICAL_SECONDS['models/inductor'] = (
+    'Spiral inductor: layout resistance comparison, partial inductance and schematic pins', 40.734)
+
+CHECKS['examples/tank'], TYPICAL_SECONDS['examples/tank'] = (
+    'Passive LC tank: impedance peak, ring-down, DRC and flat LVS', 28.744)
+
+CHECKS['kit/inventory'] = 'Installed files, rules, layers and devices for the kit version'
+TYPICAL_SECONDS['kit/inventory'] = 1.0
+ALL_CHECKS = CHECKS.copy()
 SCRIPTS = {name: ('tests/run_tests.py' if name=='full-tests' else
            'checks/models/libraries.py' if name=='models/libraries' else
+           'checks/models/thkox/installed.py' if name=='models/thkox/installed' else
+           'checks/models/hvt/nominal.py' if name=='models/hvt/nominal' else
            'checks/pex/field.py' if name=='pex/field' else
            'checks/'+name+'/check.py') for name in CHECKS}
+SCRIPTS['sram/timing/samples'] = 'checks/sram/timing/samples.py'
+for name, path in list(SCRIPTS.items()):
+    if not release.includes(path):
+        del CHECKS[name], TYPICAL_SECONDS[name], SCRIPTS[name]
+
 # These executable helpers run as part of the named aggregate check.
 CHILD_SCRIPTS = {'checks/models/tt_targets.py': 'models',
                  'checks/pcells/application.py': 'pcells/technology'}
@@ -116,7 +170,7 @@ def unregistered(root=ROOT):
     found.update(path for path in CHILD_SCRIPTS if (root/path).is_file())
     registered = {path for name, path in SCRIPTS.items() if name in CHECKS}
     registered.update(path for path, owner in CHILD_SCRIPTS.items() if owner in CHECKS)
-    return sorted(found-registered)
+    return sorted(path for path in found-registered if release.includes(path))
 
 
 def missing_children(root=ROOT):
@@ -125,6 +179,7 @@ def missing_children(root=ROOT):
 
 def check_order():
     return sorted(CHECKS, key=lambda name: (-TYPICAL_SECONDS.get(name, math.inf), name))
+
 
 
 def exit_code(rows):
@@ -225,8 +280,8 @@ def render(rows, seconds, budget):
            f'Tool lock SHA-256 ([env/tools.lock.json](../env/tools.lock.json)) is `{digest}`.','',
            '| Covers | Result | Wall seconds | Key numbers |','| --- | --- | --- | --- |']
     for row in rows:
-        counts = display_counts(row)
         status = row['status']
+        counts = {} if status == 'not run' and not row['counts'] else display_counts(row)
         if status == 'pass' and any(key.startswith('known') and type(value) in (int, float) and value != 0
                                     for key, value in counts.items()):
             status = 'pass (known failures listed)'
@@ -242,8 +297,9 @@ def render(rows, seconds, budget):
         label = CHECKS.get(row['name'], row['name'])
         wall_seconds = f"{row['wall_seconds']:.1f}" if 'wall_seconds' in row else '—'
         lines.append(f"| {label} | {status} | {wall_seconds} | {'; '.join(values)} |")
-    lines+=['',f'- Total wall time: {seconds:.1f} seconds; process budget: {budget}.',
-            '- Run time budget (1800 seconds): '+('within budget.' if seconds<=1800 else 'over budget.'),'']
+    if seconds is not None:
+        lines+=['',f'- Total wall time: {seconds:.1f} seconds; process budget: {budget}.',
+                '- Run time budget (1800 seconds): '+('within budget.' if seconds<=1800 else 'over budget.'),'']
     for row in rows:
         if row.get('tool_versions'):
             lines.append('- '+CHECKS.get(row['name'], row['name'])+': '+', '.join(k+' '+str(v).splitlines()[0] for k,v in row['tool_versions'].items())+'.')
@@ -251,10 +307,42 @@ def render(rows, seconds, budget):
     return '\n'.join(lines)+'\n'
 
 
+def run_core_with_export(name, jobs, section_store):
+    from checks.sram.functional.check import CORE_RECEIPT, record_core_export
+
+    receipt = BUILD/'sram/functional'/CORE_RECEIPT
+    receipt.unlink(missing_ok=True)
+    started_ns = time.time_ns()
+    core = run_one(name, jobs, section_store)
+    if core['status'] == 'pass':
+        try:
+            record_core_export(BUILD/'sram/core', BUILD/'sram/core.json', receipt, started_ns)
+        except (OSError, ValueError) as exc:
+            print(f'SRAM core export receipt: {exc}', flush=True)
+    return core
+
+
 def run_checks(concurrent, per_check):
+    paired = {'sram/core', 'sram/functional'} <= CHECKS.keys()
     with tempfile.TemporaryDirectory(prefix='pex-sections-', dir=BUILD) as store:
         with ThreadPoolExecutor(max_workers=concurrent) as pool:
-            return list(pool.map(run_one, check_order(), repeat(per_check), repeat(store)))
+            futures = {}
+
+            def replay_after_core(producer, name, jobs, section_store):
+                if producer is None:
+                    return dict(name=name, status='could not run', counts={},
+                                error='SRAM replay requires sram/core to be submitted first')
+                producer.result()
+                return run_one(name, jobs, section_store)
+
+            for name in check_order():
+                check = run_one
+                if paired and name == 'sram/core':
+                    check = run_core_with_export
+                elif name == 'sram/functional':
+                    check = partial(replay_after_core, futures.get('sram/core'))
+                futures[name] = pool.submit(check, name, per_check, store)
+            return [future.result() for future in futures.values()]
 
 
 def run(argv=None):
@@ -266,14 +354,17 @@ def run(argv=None):
     scratch=BUILD/'tmp';scratch.mkdir(exist_ok=True)
     os.environ['TMPDIR']=str(scratch)
     start=time.monotonic()
+    inputs = input_digests(ROOT, CHECKS)
     # Start the longest checks first.
     rows = run_checks(concurrent, per_check)
     rows += [dict(name=p, status='not run', counts={}, error='Check script is unregistered') for p in unregistered()]
     rows += [dict(name=p, status='not run', counts={}, error='Registered child script is missing')
              for p in missing_children()]
     seconds=time.monotonic()-start
-    (ROOT/'docs/status.md').write_text(render(rows,seconds,budget))
-    write_json(BUILD/'results.json',dict(results=rows,wall_seconds=seconds,process_budget=budget,budget_seconds=1800,over_budget=seconds>1800))
+    table = render(rows,seconds,budget).encode()
+    (ROOT/'docs/status.md').write_bytes(table)
+    write_json(BUILD/'results.json',dict(results=rows,wall_seconds=seconds,process_budget=budget,budget_seconds=1800,
+               over_budget=seconds>1800, input_digests=inputs, status_sha256=sha256(table).hexdigest()))
     print('\n'.join(summary(r) for r in rows))
     print(f'Wall time: {seconds:.1f} seconds')
     if seconds>1800:

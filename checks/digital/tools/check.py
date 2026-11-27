@@ -58,11 +58,19 @@ def control_detected(name, result):
 
 
 def slacks(text):
+    lines = [line.split() for line in text.splitlines() if line.strip()]
+    number = r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?'
     values = {}
     for kind, delay in (('SETUP', 'max'), ('HOLD', 'min')):
-        found = re.findall(kind + r'\s+worst slack ' + delay + r'\s+([-+\d.eE]+)', text)
-        assert len(found) == 1 and math.isfinite(float(found[0])), 'missing finite ' + kind + ' slack'
-        values[kind.lower() + '_slack_ns'] = float(found[0])
+        error = f'expected one complete, finite {kind} slack reading'
+        markers = [index for index, line in enumerate(lines) if line == [kind]]
+        readings = [index for index, line in enumerate(lines) if line[:3] == ['worst', 'slack', delay]]
+        assert len(markers) == 1 and readings == [markers[0] + 1], error
+        fields = lines[readings[0]][3:]
+        assert len(fields) == 1 and re.fullmatch(number, fields[0]), error
+        value = float(fields[0])
+        assert math.isfinite(value), error
+        values[kind.lower() + '_slack_ns'] = value
     return values
 
 
@@ -72,6 +80,15 @@ def database_counts(text, expected):
     actual = dict(zip(('layers', 'vias', 'library_cells', 'instances'), map(int, found[0])))
     assert actual == expected, 'OpenROAD counts disagree with generated kit inputs'
     return actual
+
+
+def require_link_counts(stdout, reader, expected):
+    """Require one inventory line whose decimal fields match the expected counts."""
+    lines = [line.split() for line in stdout.splitlines()]
+    linked = [fields[1:] for fields in lines if fields[:1] == ['LINKED']]
+    assert len(linked) == 1 and len(linked[0]) == len(expected) and all(
+        re.fullmatch(f'0*{count}', field) for field, count in zip(linked[0], expected)
+    ), f'{reader} expected exactly one LINKED line with counts {expected}'
 
 
 def installed_smoke(out, command, pdk, libraries):
@@ -85,12 +102,15 @@ def installed_smoke(out, command, pdk, libraries):
         ('verilog', f'read_verilog "{library/VERILOG_VIEW}"'),
     ):
         script = out/f'installed-{label}.ys'
+        output = out/f'installed-{label}.json'
         script.write_text(view+'\nread_verilog installed.v\n'
                           'hierarchy -check -top route_fixture\n'
-                          f'proc\nwrite_json installed-{label}.json\n')
+                          f'proc\nwrite_json {output.name}\n')
+        output.unlink(missing_ok=True)
         result = command('yosys', ['-Q', '-T', '-s', script.name], f'installed-{label}')
         assert result.returncode == 0, f'Yosys cannot link the installed {label} view'
-        modules = json.loads((out/f'installed-{label}.json').read_text())['modules']
+        assert output.is_file(), f'Yosys installed {label} view did not write {output.name}'
+        modules = json.loads(output.read_text())['modules']
         instances = modules['route_fixture']['cells']
         assert len(instances) == len(masters) and {cell['type'] for cell in instances.values()} == set(masters), (
             f'Yosys installed {label} instance inventory differs')
@@ -99,8 +119,8 @@ def installed_smoke(out, command, pdk, libraries):
     sta_script = out/'installed-sta.tcl'
     sta_script.write_text(link + 'puts "LINKED [llength [get_cells *]]"\nexit\n')
     result = command('sta', ['-exit', sta_script.name], 'installed-sta')
-    assert clean(result, allow_readline=True) and f'LINKED {len(masters)}' in result.stdout.splitlines(), (
-        'OpenSTA cannot link the installed views')
+    assert clean(result, allow_readline=True), 'OpenSTA cannot link the installed views'
+    require_link_counts(result.stdout, 'OpenSTA', (len(masters),))
     road = out/'installed-road.tcl'
     road.write_text(f'read_lef {quote(pdk/"libs.tech/lef/zpdk45.tech.lef")}\n'
                     f'read_lef {quote(library/"lef/zpdk45_std.lef")}\n' + link +
@@ -108,8 +128,8 @@ def installed_smoke(out, command, pdk, libraries):
                     ' incr masters [llength [$lib getMasters]] }\n'
                     'puts "LINKED $masters [llength [[ord::get_db_block] getInsts]]"\nexit\n')
     result = command('openroad', ['-exit', road.name], 'installed-road')
-    assert clean(result) and f'LINKED {len(ALL_NAMES)} {len(masters)}' in result.stdout.splitlines(), (
-        'OpenROAD cannot link the installed views')
+    assert clean(result), 'OpenROAD cannot link the installed views'
+    require_link_counts(result.stdout, 'OpenROAD', (len(ALL_NAMES), len(masters)))
     return dict(installed_lef_cells=len(ALL_NAMES), installed_linked_signal_cells=len(masters))
 
 
@@ -173,6 +193,16 @@ def run(out):
     result = command('sta', ['-exit', 'timing.tcl'], 'timing')
     assert clean(result, allow_readline=True), 'OpenSTA warning or error; see timing.log'
     slack = slacks(result.stdout)
+    malformed, changes = re.subn(r'^([ \t]*worst[ \t]+slack[ \t]+max[ \t]+\S+)(?=[ \t]*$)',
+                                r'\g<1>x', result.stdout, flags=re.M)
+    assert changes == 1, 'could not corrupt one OpenSTA SETUP slack value'
+    try:
+        slacks(malformed)
+    except AssertionError as error:
+        assert 'SETUP slack' in str(error), 'OpenSTA timing control did not report a SETUP slack error'
+    else:
+        raise AssertionError('malformed OpenSTA SETUP slack was accepted')
+    controls = 1
     reading = ('read_lef technology.lef\nread_lef cells.lef\nread_liberty fixture.lib\n'
                'read_verilog mapped.v\nlink_design counter\n')
     (out / 'database.tcl').write_text(reading + '''set db [ord::get_db]
@@ -187,7 +217,6 @@ exit
     assert clean(result), 'OpenROAD warning or error; see database.log'
     counts = database_counts(result.stdout, dict(layers=expected_tech['layers'],
         vias=expected_tech['fixed_vias'], library_cells=len(ALL_NAMES), instances=len(cells)))
-    controls = 0
     (out / 'unknown.v').write_text('module counter(input clk); MISSING_FIXTURE_CELL bad(.A(clk)); endmodule\n')
     (out / 'broken.lib').write_text('library (broken) { cell ( syntax error }\n')
     for name, script in [('unknown-cell', reading.replace('mapped.v', 'unknown.v')),
@@ -211,7 +240,29 @@ exit
         (out / 'missing-library.log').write_text(result.stdout + result.stderr)
         assert control_detected('missing-library', result), 'missing-library lacks its launcher diagnostic'
         controls += 1
-    counts.update(installed_smoke(out, command, pdk, libraries))
+    installed_stdout = {}
+
+    def installed_command(tool, arguments, label):
+        result = command(tool, arguments, label)
+        if tool in ('sta', 'openroad'):
+            installed_stdout[tool] = result.stdout
+        return result
+
+    installed = installed_smoke(out, installed_command, pdk, libraries)
+    counts.update(installed)
+    instances = installed['installed_linked_signal_cells']
+    for tool, reader, expected, conflict in (
+        ('sta', 'OpenSTA', (instances,), 'LINKED 0'),
+        ('openroad', 'OpenROAD', (installed['installed_lef_cells'], instances), 'LINKED 0 0'),
+    ):
+        try:
+            require_link_counts(f'{installed_stdout[tool]}\n{conflict}\n', reader, expected)
+        except AssertionError as error:
+            assert str(error).startswith(f'{reader} expected exactly one LINKED line'), (
+                f'{reader} conflicting LINKED control lacks its specific diagnostic')
+        else:
+            raise AssertionError(f'{reader} accepted a conflicting LINKED count')
+        controls += 1
     counts.update(negative_controls=controls, **slack)
     return dict(counts=counts, tool_versions=versions, limits=[
         'The six-cell tool fixture uses invented timing. The installed release smoke checks structural linking.'])

@@ -3,22 +3,24 @@
 """Check the fixed IO frame, ring placement and deterministic installation."""
 from dataclasses import replace
 from fractions import Fraction
-from math import isfinite
+from math import inf, isfinite
 from pathlib import Path
 import re
 import struct
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from checks.io.check import fixtures
-from checks.io.fixtures import drawn, oriented, pad_rules, ring, single_supply_core_cut
+from checks.io.fixtures import (drawn, oriented, pad_rules, ring, short_core_to_ground,
+                                single_supply_core_cut, supply_measurements, supply_ring)
+from checks.io.spice import Spice, drivers, leakage_and_clamps, receivers
 from checks.io.views import check_installed_gds, moved_pin
 from generators.digital.stdcells import gds
 from generators.digital.stdcells.lef import box, intersection
 from generators.io import resistance
 from generators.io.cells import SPECS, build
-from generators.io.frame import CORE_METAL, PAD_METAL, Frame
+from generators.io.frame import CORE_METAL, PAD_METAL, RAIL_METAL, Frame
 from generators.io.logic import LOGIC_PORTS, OUTPUT_FINGERS, Mos
 from generators.io.resistance import SUPPLY_PATH_LIMIT_OHM, supply_resistances
 from generators.io.views import LIBRARY, cdl, install, lef, write_gds
@@ -100,26 +102,33 @@ class IOCells(unittest.TestCase):
     def test_supply_pad_resistance_and_single_cut_control(self):
         readme = Path(__file__).resolve().parents[1] / 'generators/io/README.md'
         text = readme.read_text(encoding='utf-8')
-        for name in ('IO_VDD', 'IO_VSS'):
+        for name in ('IO_VDD', 'IO_VSS', 'IO_CVDD', 'IO_CVSS'):
             with self.subTest(name=name):
                 cell = self.cells[name]
-                nominal = supply_resistances(cell)
-                for resistance in nominal.values():
-                    self.assertGreater(resistance, 0)
-                    self.assertLessEqual(resistance, SUPPLY_PATH_LIMIT_OHM)
-                self.assertIn(f"| `{name}` | {nominal['core']:.2f} | {nominal['rail']:.2f} |", text)
-                control = supply_resistances(single_supply_core_cut(cell, self.frame))
+                nominal = supply_measurements(cell)
+                ring_pad = name in ('IO_VDD', 'IO_VSS')
+                self.assertEqual(set(nominal), {'core', 'rail'} if ring_pad else {'core', 'VSS', 'VDD'})
+                for port, resistance in nominal.items():
+                    if port in ('VSS', 'VDD'):
+                        self.assertEqual(resistance, inf)
+                    else:
+                        self.assertGreater(resistance, 0)
+                        self.assertLessEqual(resistance, SUPPLY_PATH_LIMIT_OHM)
+                rail = f"{nominal['rail']:.2f}" if ring_pad else 'Isolated'
+                self.assertIn(f"| `{name}` | {nominal['core']:.2f} | {rail} |", text)
+                control = supply_measurements(single_supply_core_cut(cell, self.frame))
                 self.assertTrue(isfinite(control['core']))
                 self.assertGreater(control['core'], SUPPLY_PATH_LIMIT_OHM)
-                self.assertAlmostEqual(control['rail'], nominal['rail'])
+                if ring_pad:
+                    self.assertAlmostEqual(control['rail'], nominal['rail'])
 
     def test_supply_pad_resistance_mesh_converges(self):
-        for name in ('IO_VDD', 'IO_VSS'):
+        for name in ('IO_VDD', 'IO_VSS', 'IO_CVDD', 'IO_CVSS'):
             cell = self.cells[name]
-            nominal = supply_resistances(cell)
+            nominal = supply_measurements(cell)
             with patch.multiple(resistance, MAX_TILE_NM=resistance.MAX_TILE_NM // 2,
                                 CORE_MAX_TILE_NM=resistance.CORE_MAX_TILE_NM // 2):
-                finer = supply_resistances(cell)
+                finer = supply_measurements(cell)
             for port in nominal:
                 with self.subTest(name=name, port=port):
                     self.assertAlmostEqual(nominal[port], finer[port], delta=.01)
@@ -169,7 +178,7 @@ class IOCells(unittest.TestCase):
         layout, spice, placements = ring(self.cells)
         self.assertEqual((layout.width, layout.height), (self.frame.pitch*11,)*2)
         self.assertEqual(len(drawn(layout, 'pad', self.frame)), 12)
-        plain = self.cells.keys() - LOGIC_PORTS.keys()
+        plain = {'IO_VDD', 'IO_VSS', 'IO_ANA', 'IO_CORNER', 'IO_FILL_1', 'IO_FILL_5'}
         self.assertEqual(set(placements), {(turns, cell) for turns in range(4) for cell in plain})
         self.assertEqual(len(placements), 24)
         definitions = ''.join(cdl(cell) for cell in self.cells.values())
@@ -181,6 +190,34 @@ class IOCells(unittest.TestCase):
         self.assertEqual(len(spec['devices']), 8)
         self.assertEqual(clamps, {(kind, a, k) for ana in ('ANA_0', 'ANA_90', 'ANA_180', 'ANA_270')
                                   for kind, a, k in (('dio_np', 'VSS', ana), ('dio_pn', ana, 'VDD'))})
+
+    def test_core_supply_ports_and_ring(self):
+        for net, use in (('CVDD', 'POWER'), ('CVSS', 'GROUND')):
+            cell = self.cells[f'IO_{net}']
+            self.assertEqual({pin.name: {p.layer for p in pin.ports} for pin in cell.terminals},
+                             {'VSS': {RAIL_METAL}, 'VDD': {RAIL_METAL}, net: {CORE_METAL, PAD_METAL}})
+            self.assertIn(f'  PIN {net}\n    DIRECTION INOUT ;\n    USE {use} ;', lef((cell,)))
+            opening, = drawn(cell, 'pad', self.frame)
+            plate, = drawn(cell, PAD_METAL, self.frame)
+            self.assertEqual(box(opening), self.frame.opening_box)
+            self.assertEqual(box(plate), self.frame.plate_box)
+            self.assertEqual(cdl(cell).splitlines()[0], f'.subckt IO_{net} VSS VDD {net}')
+
+        layout, circuit, placements = supply_ring(self.cells)
+        self.assertCountEqual([name for _, name in placements], ['IO_CORNER']*4 +
+                              ['IO_VSS', 'IO_VDD', 'IO_CVSS', 'IO_CVDD'])
+        definitions = ''.join(cdl(cell) for cell in self.cells.values())
+        spec, ignored = parse_hierarchical(definitions+circuit, layout.name)
+        self.assertEqual(ignored, [])
+        supplies = ('VSS', 'VDD', 'CVSS', 'CVDD')
+        self.assertCountEqual(spec['expected_nets'], [[net] for net in supplies])
+        plate_layer = self.frame.inputs.layers[PAD_METAL]['gds_layer']
+        self.assertCountEqual([net for layer, _, net, _, _ in layout.labels if layer == plate_layer],
+                              supplies)
+        shorted = short_core_to_ground(self.cells['IO_CVSS'], self.frame)
+        paths = supply_measurements(shorted)
+        self.assertTrue(0 < paths['VSS'] < inf)
+        self.assertEqual(paths['VDD'], inf)
 
     def test_netlist_matches_drawn_diode_dimensions(self):
         cell = self.cells['IO_ANA']
@@ -235,6 +272,88 @@ class IOCells(unittest.TestCase):
         changed, = (d for d in smaller.devices if isinstance(d, Mos) and d.name == 'DRIVER_N')
         self.assertEqual(changed.fingers, expected.fingers - 1)
         self.assertEqual({d for d in smaller.devices} - {changed}, set(nominal.devices) - {expected})
+
+    def test_receiver_dc_grid(self):
+        pad = tuple(i/200 for i in range(201))
+        time = (0, 1, 1.1, 4.1, 4.2, 7)
+        edges = (0, 0, 1, 1, 0, 0)
+        spice = Mock()
+        spice.run.return_value = (pad, pad, pad)
+        spice.transient.return_value = (time, edges, edges, edges)
+        expected = dict(threshold_v=.5, delay_rise_ns=0, delay_fall_ns=0)
+        self.assertEqual(receivers(spice), {'IO_IN': expected, 'IO_BIDIR': expected})
+
+        for index, voltage in ((100, pad[99]), (0, .001)):
+            with self.subTest(index=index, voltage=voltage):
+                faulty_pad = list(pad)
+                faulty_pad[index] = voltage
+                spice.run.return_value = (faulty_pad, pad, pad)
+                spice.transient.reset_mock()
+                with self.assertRaisesRegex(AssertionError, rf'Receiver DC grid: sample {index}\b'):
+                    receivers(spice)
+                spice.transient.assert_not_called()
+
+    def test_pad_transient_scale(self):
+        def command_stub(argv, log, *, cwd, timeout):
+            (cwd/'pad-transient.dat').write_text(f'{scale} v(pad)\n0 0\n1e-11 1\n')
+            return Mock(stdout='', stderr='')
+
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('checks.io.spice.command', side_effect=command_stub)):
+            work = Path(folder)
+            spice = Spice(work, work, 'tt', '')
+            scale = 'time'
+            self.assertEqual(spice.transient('pad-transient', '', .01, ('v(pad)',)),
+                             ((0, .01), (0, 1)))
+            scale = 'frequency'
+            with self.assertRaisesRegex(AssertionError, r"^pad-transient: expected transient scale 'time'"):
+                spice.transient('pad-transient', '', .01, ('v(pad)',))
+
+    def test_pad_operating_point_rows(self):
+        time = (0, 1, 1.1, 26.1, 26.2, 55)
+        edges = (0, 0, 1, 1, 0, 0)
+
+        def driver_levels(spice):
+            return {pad: (levels['vol_v'], levels['voh_v']) for pad, levels in drivers(spice).items()}
+
+        def command_stub(argv, log, *, cwd, timeout):
+            deck = (cwd/argv[-1]).read_text().splitlines()
+            self.assertIn('op', deck)
+            wrdata = next(line for line in deck if line.startswith('wrdata '))
+            _, data, *signals = wrdata.split()
+            self.assertEqual(data, f'{name}.dat')
+            rows = [' '.join(('v(vdd)', *signals))]
+            rows.extend(' '.join(map(str, row)) for row in table)
+            (cwd/data).write_text('\n'.join(rows) + '\n')
+            return Mock(stdout='', stderr='')
+
+        expected_clamps = {
+            'below': dict(pad_v=-.48, source_a=-2e-6, diode_a=2e-9),
+            'above': dict(pad_v=1.47, source_a=3e-6, diode_a=3e-9),
+        }
+        cases = (
+            ('driver-levels', driver_levels, (1, .01, .99, .02, .98),
+             {'IO_OUT': (.01, .99), 'IO_BIDIR': (.02, .98)}),
+            ('pad-currents', leakage_and_clamps,
+             (1, 1e-9, -2e-9, 3e-9, -4e-9) + (-.48, 2e-6, 2e-9, 1.47, -3e-6, 3e-9)*3,
+             (dict(a0_pad0_a=-1e-9, a0_pad1_a=2e-9, a1_pad0_a=-3e-9, a1_pad1_a=4e-9),
+              dict.fromkeys(('IO_IN', 'IO_OUT', 'IO_BIDIR'), expected_clamps))),
+        )
+        with (tempfile.TemporaryDirectory() as folder,
+              patch('checks.io.spice.command', side_effect=command_stub)):
+            work = Path(folder)
+            spice = Spice(work, work, 'ss', '')
+            with patch.object(spice, 'transient', return_value=(time, edges, edges, edges)):
+                for name, measure, nominal, expected in cases:
+                    conflicting = (nominal[0], *reversed(nominal[1:]))
+                    for table in ((nominal,), (), (nominal, conflicting)):
+                        with self.subTest(bench=name, rows=len(table)):
+                            if len(table) == 1:
+                                self.assertEqual(measure(spice), expected)
+                            else:
+                                diagnostic = f'{name}: expected one operating-point data row, got {len(table)}'
+                                with self.assertRaisesRegex(AssertionError, f'^{diagnostic}$'):
+                                    measure(spice)
 
     def test_stale_installed_gds_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -15,6 +15,29 @@ CALIBRATION = Path(__file__).with_name("calibration.json")
 CAL_GEOMETRY = {"wf_nm": 1000, "l_nm": 200, "nf": 1, "m": 1}
 
 
+def _validate_native_decks(decks):
+    if not isinstance(decks, list):
+        raise ValueError("calibration receipt native_decks must be an array")
+    required = {f"{polarity}_{shift}_{bias}"
+                for polarity in ("n", "p") for shift in (-1, 0, 1) for bias in ("0.05", "1")}
+    seen = set()
+    for row in decks:
+        label = row["label"]
+        if not isinstance(label, str) or label not in required:
+            raise ValueError(f"unexpected calibration run label {label!r}")
+        if label in seen:
+            raise ValueError(f"duplicate calibration run {label}")
+        status = row.get("exit_status")
+        if type(status) is not int or status != 0:
+            raise ValueError(f"calibration run {label} requires integer exit_status 0 (got {status!r})")
+        if row.get("passed") is not True:
+            raise ValueError(f"calibration run {label} requires passed=true")
+        seen.add(label)
+    missing = required - seen
+    if missing:
+        raise ValueError(f"missing calibration runs for {', '.join(sorted(missing))}")
+
+
 def calibration(path=None):
     """Read module-local CAL provenance, including in the mutated-root control."""
     try:
@@ -26,6 +49,7 @@ def calibration(path=None):
         receipt = record["receipt"]
         if (receipt["phase"], receipt["execution"], receipt["verdict"]) != ("CAL", "RUN", "PASS"):
             raise ValueError("successful CAL receipt required")
+        _validate_native_decks(receipt.get("native_decks"))
         values = {p: Decimal(str(record["k"][p])) for p in ("n", "p")}
         if any(not k.is_finite() or k <= 0 for k in values.values()):
             raise ValueError("calibration k must be finite and positive")
@@ -123,13 +147,16 @@ def embedded_model(card, model):
 def verify_base(library, working_directory=None):
     """Verify legacy tt includes or every wrapper-local renamed base copy."""
     library = Path(library)
+    directory = library.parent
+    installed_kit = directory.resolve().parts[-2:] == ("libs.tech", "ngspice")
+    search_directory = directory if installed_kit else Path(working_directory or directory)
     text = library.read_text()
     includes = re.findall(r"^\.lib\s+(\S+)\s+tt\s*$", text, re.M | re.I)
     for name in includes:
         candidate = Path(name)
         if not candidate.is_absolute():
-            local = Path(working_directory or library.parent) / candidate
-            candidate = local if local.exists() else library.parent / candidate
+            local = search_directory / candidate
+            candidate = local if local.exists() else directory / candidate
         if sha256(candidate) != CARD_SHA256:
             raise ValueError("tt include SHA-256 mismatch")
     embedded = re.findall(r"(?m)^\.model (zpdk45_[np]fet_core\.1) [^\n]+\n(?:\+[^\n]*\n)+", text)
@@ -139,10 +166,11 @@ def verify_base(library, working_directory=None):
         header = re.findall(r"^\* (?:Required tt SHA-256|base-card-sha256): ([0-9a-f]{64})$", text, re.M)
         if header != [CARD_SHA256]:
             raise ValueError("embedded base SHA-256 mismatch")
-        candidates = [Path(working_directory or library.parent) / "zpdk45.lib",
-                      library.parent / "zpdk45.lib",
-                      Path(__file__).resolve().parents[2] / "models/lib/zpdk45.lib"]
-        card = next((p for p in candidates if p.exists()), None)
+        card = directory / "zpdk45.lib"
+        if not installed_kit:
+            candidates = (search_directory / card.name, card,
+                          Path(__file__).resolve().parents[2] / "models/lib" / card.name)
+            card = next((p for p in candidates if p.exists()), None)
         if card is None or sha256(card) != CARD_SHA256:
             raise ValueError("embedded base SHA-256 mismatch")
         for model in ("nfet_core", "pfet_core"):

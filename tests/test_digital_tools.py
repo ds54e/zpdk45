@@ -15,7 +15,7 @@ import unittest
 
 from unittest import mock
 
-from tests.test_env import WorkspaceTest, ENV, ROOT, oci_archive, executable
+from tests.test_env import ToolPrefixTest, WorkspaceTest, ENV, ROOT, oci_archive, executable
 import digital_tools as digital
 import check_tools
 import install_tools
@@ -257,7 +257,8 @@ class ExtractionTests(WorkspaceTest):
         prefix = self.root / 'prefix'
         prefix.mkdir(); (prefix / 'sentinel').write_text('unchanged')
         argv = ['install_tools.py', '--cache', str(cache), '--prefix', str(prefix)]
-        with mock.patch.object(install_tools, 'load_lock', return_value=pins), \
+        wheel_inputs = lock.load_lock(lock.LIBRELANE_LOCK)
+        with mock.patch.object(install_tools, 'load_lock', side_effect=[pins, wheel_inputs]), \
              mock.patch.object(install_tools, 'verify_cache'), \
              mock.patch.object(install_tools, 'BUILD_ROOT', self.root / 'build'), \
              mock.patch.object(install_tools, 'run', return_value=mock.Mock(stdout='3.12.15')), \
@@ -390,7 +391,7 @@ printf '%s\\n' "$@"
         self.assertIn('library outside installation', result.stderr)
 
 
-class DigitalVersionTests(WorkspaceTest):
+class DigitalVersionTests(ToolPrefixTest):
     def test_every_digital_wrong_or_missing_version_fails_despite_path(self):
         for name in check_tools.DIGITAL_COMMANDS:
             for missing in (False, True):
@@ -403,7 +404,7 @@ class DigitalVersionTests(WorkspaceTest):
                     expected = {'openroad': '26Q1-2938-g0e2d771c5e', 'sta': '3.1.0',
                                 'yosys': 'Yosys 0.63+post (git sha1 fixture)'}[name]
                     executable(fallback / name, 'print(' + repr(expected) + ')\n')
-                    result = self.invoke([sys.executable, ENV / 'check_tools.py', '--prefix', prefix],
+                    result = self.invoke([sys.executable, self.env / 'check_tools.py', '--prefix', prefix],
                         env=dict(os.environ, PATH=str(fallback) + os.pathsep + os.environ['PATH']))
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(name + ':', result.stdout)
@@ -464,12 +465,16 @@ class DigitalVersionTests(WorkspaceTest):
              mock.patch.object(install_tools, 'check_rpm'), \
              mock.patch.object(install_tools, 'extract_source', return_value=self.root), \
              mock.patch.object(install_tools, 'install_klayout'), \
+             mock.patch.object(install_tools, 'install_librelane_wheels'), \
              mock.patch.object(install_tools, 'run', return_value=mock.Mock(stdout='3.12.15')) as commands, \
              mock.patch.object(install_tools.digital_tools, 'prepare') as prepare, \
              mock.patch.object(install_tools.digital_tools, 'install') as install, \
              mock.patch.dict(os.environ), mock.patch.object(sys, 'argv', argv):
             install_tools.main()
-        self.assertTrue(verify.call_args.kwargs['files_only'])
+        self.assertEqual(verify.call_args_list, [
+            mock.call(lock.load_lock(), self.root / 'native-cache', files_only=True),
+            mock.call(lock.load_lock(lock.LIBRELANE_LOCK), self.root / 'native-cache', files_only=True),
+        ])
         prepare.assert_not_called()
         install.assert_not_called()
         self.assertEqual(commands.call_args.args[0][-2:], ['--digital', 'omit'])
@@ -478,7 +483,7 @@ class DigitalVersionTests(WorkspaceTest):
         prefix = self.fake_prefix()
         for name in digital.PROGRAMS:
             (prefix / 'bin' / name).unlink()
-        command = [sys.executable, ENV / 'check_tools.py', '--prefix', prefix, '--digital', 'omit']
+        command = [sys.executable, self.env / 'check_tools.py', '--prefix', prefix, '--digital', 'omit']
         result = self.invoke(command)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('digital tools: absent', result.stdout)
@@ -488,13 +493,15 @@ class DigitalVersionTests(WorkspaceTest):
         self.assertIn('ngspice: FAIL', result.stdout)
 
     def test_invalid_environment_selection_cannot_skip_digital_tools(self):
-        result = self.invoke([sys.executable, ENV / 'check_tools.py', '--prefix', self.fake_prefix()],
+        result = self.invoke([sys.executable, self.env / 'check_tools.py', '--prefix', self.fake_prefix()],
                              env=dict(os.environ, TOOLS_DIGITAL='mistyped'))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('TOOLS_DIGITAL must', result.stderr)
 
 
 class SmokeProtocolTests(WorkspaceTest):
+    GOOD_TIMING_REPORT = 'SETUP\nworst slack max 1.2\nHOLD\nworst slack min -0.1\n'
+
     def test_controls_require_the_specific_fault_diagnostic(self):
         messages = {
             'unknown-cell': '[ERROR ORD-2013] instance bad LEF master MISSING_FIXTURE_CELL not found.',
@@ -514,15 +521,45 @@ class SmokeProtocolTests(WorkspaceTest):
         self.assertFalse(control_detected('missing-library',
             subprocess.CompletedProcess([], 0, '', messages['missing-library'] + '\n')))
 
-    def test_diagnostics_and_missing_or_nonfinite_slacks_fail(self):
+    def test_diagnostics_fail(self):
         self.assertTrue(clean(subprocess.CompletedProcess([], 0, 'ok', '')))
         for code, text in [(1, 'ok'), (0, 'Warning: invalid input'), (0, '[ERROR STA] bad')]:
             self.assertFalse(clean(subprocess.CompletedProcess([], code, text, '')))
-        good = 'SETUP\nworst slack max 1.2\nHOLD\nworst slack min -0.1\n'
-        self.assertEqual(slacks(good), dict(setup_slack_ns=1.2, hold_slack_ns=-0.1))
-        for bad in (good.replace('HOLD', 'OTHER'), good.replace('1.2', '1e999'), good + good):
-            with self.assertRaises(AssertionError):
-                slacks(bad)
+
+    def test_slacks_accept_signed_values_and_whitespace(self):
+        expected = dict(setup_slack_ns=1.2, hold_slack_ns=-0.1)
+        self.assertEqual(slacks(self.GOOD_TIMING_REPORT), expected)
+        self.assertEqual(slacks('OpenSTA 3.1.0\r\n\tSETUP \r\n\r\n worst  slack\tmax +1.2E+0 \r\n'
+                                ' HOLD\t\r\nworst slack min -1e-1\t\r\n'), expected)
+
+    def test_slacks_require_complete_unambiguous_readings(self):
+        for kind, delay, value in (('SETUP', 'max', '1.2'), ('HOLD', 'min', '-0.1')):
+            marker = kind + '\n'
+            row = f'worst slack {delay} {value}\n'
+            block = marker + row
+            malformed_row = row.replace(value, value + 'garbage')
+            faults = {
+                'damaged marker': 'NO_' + block,
+                'numeric suffix': marker + malformed_row,
+                'incomplete exponent': marker + row.replace(value, value + 'e'),
+                'extra number': marker + row.replace(value, value + ' 0'),
+                'missing row': marker,
+                'line between marker and row': marker + 'Timing report\n' + row,
+                'overflow': marker + row.replace(value, '1e999'),
+                'repeated row': block + row,
+                'repeated marker': block + block,
+                'repeated marker without a row': block + marker,
+                'repeated marker with a malformed row': block + marker + malformed_row,
+            }
+            for fault, replacement in faults.items():
+                with self.subTest(kind=kind, fault=fault), self.assertRaisesRegex(
+                        AssertionError, f'\\b{kind} slack\\b'):
+                    slacks(self.GOOD_TIMING_REPORT.replace(block, replacement))
+
+    def test_slacks_reject_interleaved_readings(self):
+        setup, setup_row, hold, hold_row = self.GOOD_TIMING_REPORT.splitlines(keepends=True)
+        with self.assertRaisesRegex(AssertionError, r'\bSETUP slack\b'):
+            slacks(setup + hold + setup_row + hold_row)
 
     def test_only_one_exact_readline_notice_is_allowed_for_sta(self):
         notice = READLINE_NOTICE + '\n'

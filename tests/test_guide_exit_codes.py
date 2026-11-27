@@ -8,11 +8,12 @@ import io
 import json
 from pathlib import Path
 import re
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, run as run_shell
 import tempfile
 import unittest
 from unittest.mock import patch
 
+from checks.guide.pages import BLOCK
 from generators.klayout.manifest import validate_manifest
 from tools import zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top
 
@@ -144,7 +145,7 @@ class GuideExitCodes(unittest.TestCase):
                     self.assert_source_codes_documented(path.name, changed, rows[path.name])
 
     def cases_drc(self):
-        def invoke(argv, timeout=300):
+        def invoke(argv, timeout=300, *, stream_rule=None):
             if '-v' in argv:
                 return CompletedProcess(argv, 0, VERSION, '')
             self.report.touch()
@@ -167,7 +168,9 @@ class GuideExitCodes(unittest.TestCase):
             job = json.loads(Path(argv[-1]).read_text())
             Path(job['output']).touch()
             Path(job['report']).write_text(json.dumps({'layers': [
-                {'after': [{'below_minimum': residual, 'above_maximum': False}], 'fill_shapes': 1}
+                {'layer': 'metal1', 'fill_shapes': 1,
+                 'after': [{'fraction': 0.0 if residual else 0.5,
+                            'below_minimum': residual, 'above_maximum': False}]}
             ]}))
             return CompletedProcess(argv, 0, b'', b'')
 
@@ -182,9 +185,46 @@ class GuideExitCodes(unittest.TestCase):
         args = ['--top', 'TOP', '--verilog', 'design.v', '--sdc', 'timing.sdc',
                 '--out', str(self.work/'flow')]
         with patch.object(zpdk45_flow, 'run') as run:
-            yield 'Flow completed', zpdk45_flow.main(args)
+            yield 'All stages completed. Post-route slack can be negative', zpdk45_flow.main(args)
             run.side_effect = zpdk45_flow.StageFailure('Routing failed')
             yield 'Invalid input or flow failure', zpdk45_flow.main(args)
+
+    def test_flow_timing_example_shows_both_modes_at_all_corners(self):
+        guide = (ROOT/'docs/guide/exit-codes.md').read_text(encoding='utf-8')
+        commands = [script for label, script in BLOCK.findall(guide)
+                    if label == 'counter-timing-summary']
+        self.assertEqual(len(commands), 1)
+        command, = commands
+
+        timings = {
+            'tt': (('1.200', '0.000'), ('0.090', '0.000')),
+            'ss': (('-3.187', '-12.730'), ('0.120', '0.000')),
+            'ff': (('1.550', '0.000'), ('-0.020', '-0.045')),
+        }
+        counter = Path('build/counter4')
+        (self.work/counter).mkdir(parents=True)
+        expected = []
+        for corner, readings in timings.items():
+            report = counter/f'timing-{corner}.log'
+            lines = []
+            for mode, (slack, tns) in zip(('max', 'min'), readings, strict=True):
+                summary = [f'SUMMARY {mode}', f'worst slack {mode} {slack}', f'tns {mode} {tns}']
+                expected.extend(f'{report}:{line}' for line in summary)
+                lines.extend([*summary, 'Startpoint: clk', 'Endpoint: q[0]'])
+            (self.work/report).write_text('\n'.join([*lines, 'TIMING_COMPLETE']) + '\n', encoding='utf-8')
+
+        def assert_summaries(script):
+            result = run_shell(['sh', '-c', script], cwd=self.work, capture_output=True,
+                               text=True, check=True, timeout=10)
+            self.assertCountEqual(result.stdout.splitlines(), expected)
+
+        assert_summaries(command)
+        slow_report = str(counter/'timing-ss.log')
+        self.assertEqual(command.count(slow_report), 1)
+        with self.assertRaises(AssertionError) as missing:
+            assert_summaries(command.replace(slow_report, '', 1))
+        self.assertIn(f'{slow_report}:SUMMARY max', str(missing.exception))
+        self.assertIn(f'{slow_report}:SUMMARY min', str(missing.exception))
 
     def cases_lvs(self):
         args = self.native_args + ['--reference', str(self.reference)]

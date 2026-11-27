@@ -58,7 +58,10 @@ class FillSafetyTests(unittest.TestCase):
             def produce(argv, **kwargs):
                 job=json.loads(Path(argv[-1]).read_text())
                 Path(job['output']).write_bytes(b'new GDS')
-                Path(job['report']).write_text('{"layers": []}')
+                Path(job['report']).write_text(json.dumps({'layers': [
+                    {'layer': 'metal1', 'fill_shapes': 1,
+                     'after': [{'fraction': 0.5, 'below_minimum': False, 'above_maximum': False}]}
+                ]}))
                 return subprocess.CompletedProcess([],0,b'',b'')
             replace=fill.os.replace
             for failing in (output,report):

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Native MOS controls for rounding at intersections of drawn polygons."""
 from checks.lvs.devices.fixtures import fixture
+from generators.klayout import release
 from generators.pcells.tapvia import Inputs
 
 
@@ -39,6 +40,8 @@ def cases():
             ('nfet_core', 'nwell', 'AMBIGUOUS_WELL'),
             ('pfet_core', 'pwell', 'AMBIGUOUS_WELL'),
             ('nfet_core', 'pimplant', 'BOTH_IMPLANTS')):
+        if layer == 'thkox' and not release.includes('devices/thkox'):
+            continue
         for label, polygons, expected in (
                 ('pair', PAIR, None), ('single', PAIR[:1], None),
                 ('outline', (SNAPPED_OUTLINE,), cause)):

@@ -38,10 +38,14 @@ def report(accuracy, accuracy_points, capacitances, *, planned_points, gate_swee
             summary[name] = dict(point=decks.point_id(row['point']),
                                  analysis=row['analysis'], **row[name])
     # Keep all measured biases and orientations as the source for the ranges.
-    measurements = [dict(point=decks.point_id(row['point']),
-                         gate_magnitude_v=row['gate_magnitude_v'],
-                         drain_normalized_v=row['drain_normalized_v'],
-                         capacitances=row['capacitances']) for row in capacitances]
+    measurements = []
+    for index, row in enumerate(capacitances, start=1):
+        point = decks.point_id(row['point'])
+        if row.get('frequency_hz') != capacitance.FREQUENCY:
+            raise ValueError(f'expected frequency_hz={capacitance.FREQUENCY} for capacitance sample {index} ({point})')
+        measurements.append(dict(point=point, gate_magnitude_v=row['gate_magnitude_v'],
+                                 drain_normalized_v=row['drain_normalized_v'],
+                                 capacitances=row['capacitances']))
     return rounded(dict(schema=1, significant_digits=DIGITS, default_accuracy=summary,
                         capacitance=dict(frequency_hz=capacitance.FREQUENCY, observations=measurements),
                         **(dict(gate_sweep=gate_sweep, common_excitation=common_excitation)
@@ -98,7 +102,10 @@ def capacitance_ranges(record):
 
 
 def capacitance_rows(record):
-    rows = record['capacitance']['observations']
+    section = record['capacitance']
+    if section.get('frequency_hz') != capacitance.FREQUENCY:
+        raise ValueError(f'expected frequency_hz={capacitance.FREQUENCY} in capacitance report')
+    rows = section['observations']
     planned = {(decks.point_id(p), gate, drain) for p in capacitance.points()
                for gate, drain in [(0, 0), (1, 0), *[(1, v) for v in capacitance.REPORT_BIASES]]}
     actual = [(r['point'], r['gate_magnitude_v'], r['drain_normalized_v']) for r in rows]

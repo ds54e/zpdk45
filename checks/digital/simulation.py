@@ -14,7 +14,8 @@ def clock_samples(path, clock, signals, *, level):
     codes, values = {}, {}
     trace = []
     depth = 0
-    event = time = None
+    definitions_complete = False
+    event = previous_tick = None
 
     def record():
         if event == level:
@@ -33,10 +34,16 @@ def clock_samples(path, clock, signals, *, level):
                     codes[name] = code
             elif line.startswith('$enddefinitions'):
                 assert codes.keys() == names, 'Incomplete testbench VCD'
-            elif line.startswith('#'):
+                definitions_complete = True
+            elif definitions_complete and line.startswith('#'):
+                if not re.fullmatch(r'#[0-9]+', line):
+                    raise AssertionError(f'Malformed VCD time marker {line!r}')
+                tick = int(line[1:])
+                if previous_tick is not None and tick < previous_tick:
+                    raise AssertionError(f'VCD time decreased from tick {previous_tick} to tick {tick}')
                 record()
-                time, event = line, None
-            elif time is not None and line:
+                previous_tick, event = tick, None
+            elif previous_tick is not None and line:
                 if line[0] == 'b':
                     value, code = line[1:].split()
                 else:

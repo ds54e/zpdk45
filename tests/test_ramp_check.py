@@ -56,7 +56,9 @@ class RampCheckTests(unittest.TestCase):
                                  SOURCE, None, counts, {})
             return counts
 
-        self.assertEqual(controls(HOLD_LOG, synth)['hold_protected_nets'], ['reset_sample', 'cmp_sample'])
+        counts = controls(HOLD_LOG, synth)
+        self.assertEqual(counts['hold_protected_nets'], ['reset_sample', 'cmp_sample'])
+        self.assertTrue(counts['synchronizer_second_driver_refused'])
         for log in (HOLD_LOG.splitlines()[0], HOLD_LOG + 'HOLD_PROTECTED_NET start\n',
                     HOLD_LOG.replace('cmp_sample', 'reset_sample')):
             with self.subTest(log=log), self.assertRaisesRegex(AssertionError, 'hold protection'):
@@ -94,6 +96,31 @@ class RampCheckTests(unittest.TestCase):
         broken['ports']['sample_output'] = dict(bits=[7], direction='output')
         with self.assertRaisesRegex(AssertionError, 'cmp_sample must load only'):
             check.require_synchronizers(HOLD_LOG, broken)
+
+    def test_each_synchronizer_stage_rejects_a_second_q_driver(self):
+        for name in ('reset_sample', 'running', 'cmp_sample', 'cmp_sync'):
+            with self.subTest(net=name):
+                broken = synthesised_ramp()
+                bit, = broken['netnames'][name]['bits']
+                broken['netnames']['alias'] = dict(bits=[bit])
+                broken['cells']['extra_driver'] = flop('0', bit)
+                with self.assertRaisesRegex(AssertionError, rf'{name} .*extra_driver\.Q'):
+                    check.require_synchronizers(HOLD_LOG, broken)
+
+    def test_synchronizer_stage_rejects_another_output_pin_on_the_same_cell(self):
+        broken = synthesised_ramp()
+        cell = broken['cells']['cmp_first']
+        cell['connections']['QN'] = [7]
+        cell['port_directions']['QN'] = 'output'
+        with self.assertRaisesRegex(AssertionError, r'cmp_sample .*cmp_first\.QN'):
+            check.require_synchronizers(HOLD_LOG, broken)
+
+    def test_synchronizer_second_stage_allows_consumers(self):
+        synth = synthesised_ramp()
+        for name, bit, consumer_q in (('running', 6, 9), ('cmp_sync', 8, 10)):
+            synth['ports'][name] = dict(bits=[bit], direction='output')
+            synth['cells'][name + '_consumer'] = flop(bit, consumer_q)
+        self.assertEqual(check.require_synchronizers(HOLD_LOG, synth), ['reset_sample', 'cmp_sample'])
 
     def test_each_named_fault_changes_the_real_rtl(self):
         self.assertEqual(set(functional.FAULTS), set(FAULT_NAMES))

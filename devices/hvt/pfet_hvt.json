@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "pfet_hvt",
+  "interface_from": "pfet_core",
+  "threshold": "hvt",
+  "spice_model": "pfet_hvt",
+  "spice_wrapper": "pfet_hvt_x"
+}

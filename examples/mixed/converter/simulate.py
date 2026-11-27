@@ -5,6 +5,7 @@
 import argparse
 from decimal import Decimal, InvalidOperation
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -29,6 +30,19 @@ DEFAULT_VIN = 0.625
 DEFAULT_OUT = Path('build/converter')
 
 
+def selected_kit():
+    """Return the selected kit, or None when both variables are unset."""
+    parent = os.environ.get('PDK_ROOT')
+    name = os.environ.get('PDK')
+    if parent is None and name is None:
+        return None
+    if parent is None:
+        raise ValueError(f'PDK={name!r} is set. Set PDK_ROOT too.')
+    if name is None:
+        raise ValueError(f'PDK_ROOT={parent!r} is set. Set PDK too.')
+    return (Path(parent)/name).absolute()
+
+
 def input_voltage(text):
     message = f'expected an input voltage from {converter.LO:g} to {converter.HI:g} V'
     try:
@@ -40,13 +54,9 @@ def input_voltage(text):
     return float(voltage)
 
 
-def convert(vin, work):
-    pdk = ROOT/'build/pdk'
-    if not (pdk/LIBERTY_PATH).is_dir():
-        raise ValueError('Build the kit with make pdk before running a conversion.')
+def convert(vin, work, pdk, liberty):
     top = 'ramp_ctrl'
     rtl = ROOT/f'examples/digital/{top}/{top}.v'
-    liberty = read_libraries(pdk/LIBERTY_PATH).path(converter.CORNER)
     flow = Runner(work/'flow', [rtl, liberty], job_budget())
     synthesis = flow.out/'synthesis.ys'
     synthesis.write_text(scripts.synthesis(top, [rtl], liberty), encoding='utf-8')
@@ -71,11 +81,20 @@ def main(argv=None):
                         help=f'parent directory for the run files (default: {DEFAULT_OUT})')
     args = parser.parse_args(argv)
     try:
+        pdk = selected_kit() or ROOT/'build/pdk'
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        liberty_dir = pdk/LIBERTY_PATH
+        if not (liberty_dir/'record.json').is_file():
+            raise ValueError(f'Missing Liberty files in {LIBERTY_PATH}. '
+                             'Check PDK_ROOT and PDK or build the kit with make pdk.')
+        liberty = read_libraries(liberty_dir).path(converter.CORNER)
         args.out.mkdir(parents=True, exist_ok=True)
         work = Path(tempfile.mkdtemp(prefix='run-', dir=args.out))
-        result, waveform = convert(args.vin, work)
+        result, waveform = convert(args.vin, work, pdk, liberty)
     except (AssertionError, OSError, RuntimeError, ValueError) as error:
-        print(f'Conversion failed: {error}', file=sys.stderr)
+        print(f'Conversion failed for kit {pdk}: {error}', file=sys.stderr)
         return 1
     print(f'Code: {result["code"]}')
     print(f'Done edge: {result["done_edge"]}')

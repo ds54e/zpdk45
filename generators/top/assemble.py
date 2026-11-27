@@ -16,11 +16,15 @@ from generators.top.routing import Routing
 from tools.zpdk45_lvs import mixed_reference
 
 
+_REQUIRED_FIELDS = 'name die_dbu pads blocks nets'
+_OPTIONAL_FIELDS = 'open_pins'
+
+
 class Assembly:
     def __init__(self, description, base, pdk):
         import klayout.db as db
         self.db = db
-        fields(description, 'name die_dbu pads blocks nets', 'open_pins')
+        fields(description, _REQUIRED_FIELDS, _OPTIONAL_FIELDS)
         self.frame = Frame()
         self.tech = self.frame.inputs
         self.grid = int(self.tech.grid)
@@ -190,8 +194,25 @@ class Assembly:
             stage.rename(out)
 
 
-def assemble(source, out, pdk):
-    description = json.loads(source.read_text())
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'Duplicate JSON field {key!r}')
+        result[key] = value
+    return result
+
+
+def assemble(source, out, pdk, *, check_top_name=None):
+    description = json.loads(source.read_text(), object_pairs_hook=_unique_object)
+    # Incomplete descriptions keep their existing field and reference diagnostics.
+    if isinstance(description, dict) and set(_REQUIRED_FIELDS.split()) <= description.keys():
+        for field in ('pads', 'blocks', 'nets'):
+            if not isinstance(description[field], list):
+                raise ValueError(f'{field!r} must be a JSON array')
+    if check_top_name is not None:
+        check_top_name(name(description['name']))
+    fields(description, _REQUIRED_FIELDS, _OPTIONAL_FIELDS)
     assembly = Assembly(description, source.parent, pdk)
     assembly.write(out)
     return assembly.top.name

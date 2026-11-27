@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compare tool versions and verify unmodified digital image programs."""
+"""Compare tool versions and verify installed tool files."""
 
 import argparse
 import json
@@ -12,7 +12,8 @@ import subprocess
 import sys
 import tempfile
 
-from lock import DEFAULT_LOCK, load_lock
+from lock import (DEFAULT_LOCK, LIBRELANE_LOCK, LIBRELANE_WHEEL_DIR, librelane_wheel_inputs,
+                  load_lock, verify_input)
 from digital_tools import verify_programs
 
 
@@ -30,6 +31,14 @@ import platform
 print(json.dumps(dict(python=platform.python_version(), **{
     name: importlib.metadata.version(name) for name in ('numpy', 'scipy', 'klayout')
 })))
+"""
+
+TK_VERSION = """
+import tkinter
+result = tkinter.Tcl().eval('expr {2+3}')
+if result != '5':
+    raise SystemExit(f"unexpected Tcl evaluation result {result!r}, expected '5'")
+print(tkinter.TkVersion)
 """
 
 
@@ -112,17 +121,37 @@ def check_digital(prefix, inputs, mode='required'):
 
 def check(prefix, inputs, digital='required'):
     pins = {item["name"]: item for item in inputs}
+    python = prefix / "bin" / "python"
     success = True
+    try:
+        wheels = librelane_wheel_inputs(inputs, load_lock(LIBRELANE_LOCK))
+        wheel_dir = prefix / LIBRELANE_WHEEL_DIR
+        expected = {wheel["filename"] for wheel in wheels}
+        unexpected = {path.name for path in wheel_dir.iterdir()} - expected
+        if unexpected:
+            raise ValueError("unexpected directory entries: " + ", ".join(sorted(unexpected)))
+        for wheel in wheels:
+            verify_input(wheel, wheel_dir / wheel["filename"])
+        print("LibreLane wheels: SHA-256 verified")
+    except (OSError, ValueError, KeyError) as error:
+        print("LibreLane wheels: FAIL: " + str(error))
+        success = False
     if (prefix / "share" / "doc" / "xschem").exists():
         print("xschem documentation/examples: FAIL: unwanted installed files")
         success = False
     try:
-        versions = json.loads(capture([prefix / "bin" / "python", "-I", "-c", PYTHON_VERSIONS]))
+        versions = json.loads(capture([python, "-I", "-c", PYTHON_VERSIONS]))
         for name, distribution in (("python", "python"), ("numpy", "numpy"),
                                    ("scipy", "scipy"), ("klayout-python", "klayout")):
             success = compare(name, versions[distribution], pins[name]) and success
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print("Python/packages: FAIL: " + str(error))
+        success = False
+    try:
+        version = capture([python, "-I", "-c", TK_VERSION]).strip()
+        print(f"Tk: {version} OK")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter. " + str(error))
         success = False
     for name, (arguments, pattern, stdin) in COMMANDS.items():
         try:

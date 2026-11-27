@@ -11,7 +11,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from generators.klayout.generate import gap_reason, load_tech, reached_rules
+from generators.klayout.generate import gap_reason, load_tech, oxide_policy, reached_rules
 
 def tile_size(doc=None):
     doc = doc or load_tech()
@@ -28,8 +28,15 @@ MULTILAYER_RULES = ('WELL.4','VT.1','IMPLANT.3','IMPLANT.4','GRID.1','PRJ.DENSIT
 
 def layer_pairs(rule):
     """Direction-free subject/reference pairs, including same-layer rules."""
-    return {frozenset((left, right)) for left in rule['layers']
-            for right in rule.get('relative_to', rule['layers'])}
+    pairs = {frozenset((left, right)) for left in rule['layers']
+             for right in rule.get('relative_to', rule['layers'])}
+    if rule['kind'] == 'whole_gate_single_marker':
+        pairs.add(frozenset(rule['relative_to']))
+        # Coverage also inspects each raw marker (including an orphan IO
+        # shape). A fault in the same polygon can violate a single-layer rule.
+        for marker in rule['relative_to'] + rule['excluded_layers']:
+            pairs.add(frozenset([marker]))
+    return pairs
 
 
 def untapped_islands(shapes, doc=None):
@@ -118,6 +125,7 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
     width = {name: r['value'] for r in by_id.values() if r['kind'] == 'width' for name in r['layers']}
     cuts = {r['layers'][0]: r['value'] for r in by_id.values() if r['kind'] == 'cut_size'}
     shapes = []
+    polygons = []
     expected = {rule['id']} if bad else set()
     entailed = {}
     child_indices = []
@@ -144,6 +152,9 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
 
     def box(layer, rect):
         add(layer, *rect)
+
+    def add_polygon(layer, vertices):
+        polygons.append((layer, [(x + TILE/2, y + TILE/2) for x, y in vertices]))
 
     def grow(rect, d):
         x1, y1, x2, y2 = rect
@@ -206,7 +217,15 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
 
     backgrounds()
     n = (value - delta if bad else value) if value is not None else None
-    if rule['id'] in ('PRJ.PAD.1', 'PRJ.PAD.2', 'PRJ.PAD.3'):
+    if (rule['id'] in {r['id'] for r in (oxide_policy(doc) or {}).get('rules', [])}
+            or (rule['id'] == 'PRJ.VT.1' and variant and variant.startswith('io-'))):
+        from checks.drc.thkox import draw
+        draw(rule, bad, variant, delta, add, add_polygon, entail, by_id,
+             doc['layers.json']['database_unit_nm']['value'])
+    elif rule['id'] in {r['id'] for r in doc['hvt.json']['rules']}:
+        from checks.drc.hvt import draw
+        draw(rule, bad, variant, delta, by_id, add, entail)
+    elif rule['id'] in ('PRJ.PAD.1', 'PRJ.PAD.2', 'PRJ.PAD.3'):
         size = width['pad']
         margin = n if kind == 'enclosure' else by_id['PRJ.PAD.2']['value']
         if kind == 'space':
@@ -402,6 +421,10 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
             rect = (0, 0, size, size)
             box(name, rect); cut_support(name, rect)
             if name == 'contact': box('poly', grow(rect, 100))
+        elif name == 'thkox':
+            from checks.drc.thkox import device
+            device(add)
+            box(name, (-20, -20, 200, 1020))
         elif name in ('vtg', 'vth'):
             box(name, (0, 0, 300, 300)); box('nwell', (-200,-200,500,500))
         elif name == 'pad':
@@ -564,6 +587,8 @@ def case(rule, bad=False, delta_nm=2.5, doc=None, variant=None, subject=None):
     specification = {'rule': rule['id'], 'case_id': rule['id'] + ('.'+subject if subject else '') + ('.'+variant if variant else ''),
                      'subject': name, 'kind': kind, 'bad': bad, 'child_indices': child_indices,
                      'expected': sorted(expected), 'entailed': entailed, 'shapes': shapes}
+    if polygons:
+        specification['polygons'] = polygons
     if 'PRJ.WELL.TAP.2' in by_id and untapped_islands(shapes, doc):
         specification['expected'] = sorted(expected | {'PRJ.WELL.TAP.2'})
     validate_case(specification, doc)
@@ -581,6 +606,10 @@ def all_cases(bad=False, doc=None):
     cases += [case(by_id['PRJ.WELL.TAP.1'], bad, 2.5, doc, variant=label) for label in tap_variants]
     if bad:
         cases += [case(by_id['PRJ.POLYRES.1'], True, 2.5, doc, variant=label) for label in ('N2', 'N3')]
+        cases.append(case(by_id['PRJ.VT.1'], True, doc=doc, variant='split'))
+        if oxide_policy(doc):
+            for variant in ('io-near-orphan', 'io-mixed-svt', 'io-mixed-hvt', 'io-mixed-io'):
+                cases.append(case(by_id['PRJ.VT.1'], True, doc=doc, variant=variant))
     if 'PRJ.WELL.TAP.2' in by_id:
         labels = ('N2', 'MULTI', 'ISOLATED') if bad else ('P2', 'BARE', 'CHILD')
         cases += [case(by_id['PRJ.WELL.TAP.2'], bad, 2.5, doc, variant=label) for label in labels]
@@ -630,7 +659,17 @@ def write_layout(cases, path, doc=None):
         x, y = (index % 10)*TILE, (index // 10)*TILE
         for shape_index, (name, *coords) in enumerate(specification['shapes']):
             destination = child if shape_index in specification.get('child_indices', []) else cell
-            destination.shapes(layer_ids[name]).insert(db.Box(*(round(v/nm_per_dbu) for v in coords)))
+            rect = db.Box(*(round(v/nm_per_dbu) for v in coords))
+            if specification['kind'] == 'supported_drawing' and specification['bad'] and name == 'vtg':
+                peer = layout.create_cell('SCALED_PEER')
+                peer.shapes(layer_ids[name]).insert(db.Box(0, 0, rect.width()//2, rect.height()//2))
+                transform = db.ICplxTrans(2, 0, False, rect.left, rect.bottom)
+                destination.insert(db.CellInstArray(peer.cell_index(), transform))
+            else:
+                destination.shapes(layer_ids[name]).insert(rect)
+        for name, vertices in specification.get('polygons', []):
+            points = [db.Point(round(px/nm_per_dbu), round(py/nm_per_dbu)) for px, py in vertices]
+            cell.shapes(layer_ids[name]).insert(db.Polygon(points))
         if child is not None:
             cell.insert(db.CellInstArray(child.cell_index(), db.Trans()))
         top.insert(db.CellInstArray(cell.cell_index(), db.Trans(round(x/nm_per_dbu), round(y/nm_per_dbu))))

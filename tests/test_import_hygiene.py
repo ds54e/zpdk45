@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -27,6 +28,10 @@ HISTORY_LABELS = re.compile(
     r'\bissue(?:\s+view)?\s+#?\d+\b|\bdecision\s+\d+\b|recorded decision(?:/\d+)+',
     re.I)
 ANALOG_VOCABULARY = re.compile(r'\b(?:reference|historical)\b', re.I)
+SHELL_WORD = re.compile(r'''(?:[^\s'"`\\;&|<>()]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+''')
+SHELL_ASSIGNMENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*\+?=')
+ASSEMBLER = re.compile(r'(?:.*/)?zpdk45_top\.py')
+PYTHON_COMMAND = re.compile(r'(?:.*/)?python(?:3(?:\.\d+)?)?')
 # These frozen inputs and selected checkpoints retain historical labels to
 # preserve file-content pins. Their meanings are explained in the fit README.
 FROZEN_LABEL_EXCEPTIONS = {
@@ -46,6 +51,51 @@ CONTENT_HASH = re.compile(
 
 def violations(text):
     return [match.group() for pattern in PATTERNS for match in pattern.finditer(text)]
+
+
+def without_assembler_option(line):
+    if '--reference ' not in line:
+        return line
+    words = list(SHELL_WORD.finditer(line))
+    end = 0
+    for command, word in enumerate(words):
+        if line[end:word.start()].strip():
+            return line
+        if not SHELL_ASSIGNMENT.match(word.group()):
+            break
+        end = word.end()
+    else:
+        return line
+
+    script = command
+    if PYTHON_COMMAND.fullmatch(word.group().strip('\'"')):
+        script += 1
+        if script == len(words) or line[word.end():words[script].start()].strip():
+            return line
+    if not ASSEMBLER.fullmatch(words[script].group().strip('\'"')):
+        return line
+
+    # Stop at shell syntax between words, a comment, or the end of options.
+    parts = []
+    start = 0
+    for previous, option, argument in zip(words[script:], words[script + 1:], words[script + 2:]):
+        word = option.group()
+        if line[previous.end():option.start()].strip() or word.startswith('#') or word == '--':
+            break
+        gap = line[option.end():argument.start()]
+        filename = argument.group().strip('\'"')
+        if (word == '--reference' and gap and not gap.strip(' ')
+                and filename and not filename.startswith(('-', '#'))):
+            parts.append(line[start:option.start()])
+            start = option.end()
+    return ''.join(parts) + line[start:]
+
+
+def analog_vocabulary(text):
+    # Join shell continuations between words without creating a separator.
+    text = re.sub(r'(?<=[ \t])\\\n|\\\n(?=[ \t])', '', text)
+    text = re.sub(r'`([^`\n]+)`', lambda match: f'`{without_assembler_option(match[1])}`', text)
+    return ANALOG_VOCABULARY.search('\n'.join(map(without_assembler_option, text.splitlines())))
 
 
 def history_violations(text):
@@ -83,7 +133,8 @@ def product_files(root=ROOT):
     paths = {root/'NOTICE', root/'docs/decisions.md', root/'docs/limits.md'}
     paths.update(path for folder in PRODUCT_FOLDERS for path in (root/folder).rglob('*')
                  if path.is_file() and path.suffix in ('.py', '.json', '.md', '.lib'))
-    paths.update(path for folder in ('docs', 'env') for path in (root/folder).rglob('*.py'))
+    folders = (Path('docs'), Path('env'), EXTRA_TESTS.relative_to(ROOT).with_name('release'))
+    paths.update(path for folder in folders for path in (root/folder).rglob('*.py'))
     paths.update(path for path, _ in text_files(root/EXTRA_JOBS.relative_to(ROOT)))
     return paths
 
@@ -114,21 +165,59 @@ def uncovered_python(tracked):
 
 class ImportHygieneTests(unittest.TestCase):
     def test_examples_and_limits_use_project_values(self):
-        paths = [ROOT/'models/fit/limits.py', ROOT/'docs/limits.md', ROOT/'checks/examples/expected.json']
-        texts = [(path, path.read_text()) for path in paths]
+        # Keep the generated limits' existing inline LVS option names.
+        for path in (ROOT/'models/fit/limits.py', ROOT/'docs/limits.md'):
+            with self.subTest(path=path.relative_to(ROOT)):
+                self.assertIsNone(analog_vocabulary(path.read_text().replace('`--reference`', '')))
         examples = dict(text_files(ROOT/'examples'))
         self.assertIn(ROOT/'examples/first_exercise.py', examples)
-        texts.extend(examples.items())
-        for path, text in texts:
+        expected = ROOT/'checks/examples/expected.json'
+        examples[expected] = expected.read_text()
+        for path, text in examples.items():
             with self.subTest(path=path.relative_to(ROOT)):
-                self.assertIsNone(ANALOG_VOCABULARY.search(text.replace('`--reference`', '')))
+                self.assertIsNone(analog_vocabulary(text))
         from models.fit.limits import render
-        self.assertIsNone(ANALOG_VOCABULARY.search(render().replace('`--reference`', '')))
+        self.assertIsNone(analog_vocabulary(render().replace('`--reference`', '')))
         for bad in ('Reference', 'reference acceptance', 'retained from the reference', 'historical'):
-            self.assertIsNotNone(ANALOG_VOCABULARY.search(bad))
-        self.assertIsNotNone(ANALOG_VOCABULARY.search(
-            'Use `--reference` to recover historical bounds.'.replace('`--reference`', '')))
-        self.assertIsNone(ANALOG_VOCABULARY.search('Project values; typical corner and 27 °C.'))
+            self.assertIsNotNone(analog_vocabulary(bad))
+        self.assertIsNone(analog_vocabulary('Project values; typical corner and 27 °C.'))
+
+    def test_assembler_defines_reference_option(self):
+        tool = ROOT/'tools/zpdk45_top.py'
+        result = subprocess.run([sys.executable, str(tool), '--help'], check=True,
+                                capture_output=True, text=True)
+        self.assertRegex(result.stdout, r'(?m)^  --reference [A-Z_]+\b')
+
+    def test_assembler_option_is_allowed_in_commands(self):
+        for text in ('python tools/zpdk45_top.py chip.json --reference other.cdl --out chip',
+                     'MODE=check LABEL="my die" "$TOOLS_PREFIX/bin/python3.12" '
+                     'tools/zpdk45_top.py chip.json --reference other.cdl',
+                     'MODE=check tools/zpdk45_top.py chip.json --reference other.cdl',
+                     'Run `"my checkout/tools/zpdk45_top.py" chip.json --out chip '
+                     '--reference "my die.cdl"`.'):
+            with self.subTest(text=text):
+                self.assertIsNone(analog_vocabulary(text))
+
+    def test_converter_readme_rejects_reference_outside_assembler_option(self):
+        readme = (ROOT/'examples/mixed/converter/README.md').read_text()
+        self.assertIsNone(analog_vocabulary(readme))
+        for bad in ('Keep a reference for comparison.',
+                    'python tools/zpdk45_lvs.py --reference schematic.cdl',
+                    'Run `python tools/zpdk45_lvs.py --reference schematic.cdl`.',
+                    'Use `--reference` to compare the circuits.',
+                    'python tools/zpdk45_top.py chip.json --reference',
+                    'python tools/zpdk45_top.py chip.json --reference --out chip',
+                    'python tools/zpdk45_top.py chip.json --reference=schematic.cdl',
+                    'python tools/zpdk45_top.py chip.json --reference\\\n./schematic.cdl',
+                    'python tools/zpdk45_top.py chip.json # --reference schematic.cdl',
+                    'echo python tools/zpdk45_top.py --reference schematic.cdl',
+                    'tool=tools/zpdk45_top.py echo --reference schematic.cdl',
+                    'python tools/zpdk45_top.py chip.json; echo --reference schematic.cdl',
+                    'python tools/zpdk45_top.py chip.json "--reference schematic.cdl"'):
+            with self.subTest(text=bad):
+                match = analog_vocabulary(f'{readme}\n{bad}\n')
+                self.assertIsNotNone(match)
+                self.assertEqual(match.group(), 'reference')
 
     def test_examples_vocabulary_in_any_text_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -143,7 +232,7 @@ class ImportHygieneTests(unittest.TestCase):
             self.assertEqual(set(scanned), set(names))
             for name, text in scanned.items():
                 with self.subTest(name=name):
-                    self.assertIsNotNone(ANALOG_VOCABULARY.search(text))
+                    self.assertIsNotNone(analog_vocabulary(text))
 
     def test_imported_product_and_user_pages(self):
         for p in sorted(product_files()):

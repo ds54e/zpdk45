@@ -1,12 +1,16 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Physical invariants and fail-closed inputs of the derived varactor."""
+from copy import deepcopy
 from dataclasses import replace
 import math
+from pathlib import Path
 import random
+from tempfile import TemporaryDirectory
 import unittest
-from copy import deepcopy
+from unittest.mock import patch
 
+from checks.models.varactor import measure
 from models.passive import varactor as v
 from models.passive.moscap import cards
 
@@ -82,6 +86,103 @@ class VaractorPhysicsTests(unittest.TestCase):
         with self.assertRaises(ValueError):v.capacitor(corner='unknown')
 
 
+class VaractorMeasurementTests(unittest.TestCase):
+    library = v.ROOT/'models/lib/zpdk45_varactor.lib'
+    params = dict(W=1000, L=1000, NF=1)
+
+    def test_ac_requires_both_terminal_current_vectors(self):
+        expected = 'frequency imag(i(Vg)) imag(i(Vw))'
+        data = f'\n{v.FREQUENCY} -1e-6 1e-6\n'
+        with TemporaryDirectory() as directory, patch.object(measure, 'invoke'):
+            out = Path(directory)
+            path = out/'sample-0.dat'
+            path.write_text(expected + data)
+            rows = measure.ac(out, self.library, 'tt', 27, self.params, [0])
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['voltage_v'], 0)
+            self.assertAlmostEqual(rows[0]['capacitance_f'] * 2 * math.pi * v.FREQUENCY / 1e-6, 1)
+
+            for observed in ('frequency imag(i(Vg)) substitute', 'frequency imag(i(Vw)) imag(i(Vg))'):
+                with self.subTest(header=observed):
+                    path.write_text(observed + data)
+                    with self.assertRaisesRegex(AssertionError, 'vector mismatch') as error:
+                        measure.ac(out, self.library, 'tt', 27, self.params, [0])
+                    self.assertIn(path.name, str(error.exception))
+                    self.assertIn(expected, str(error.exception))
+                    self.assertIn(observed, str(error.exception))
+
+    transient_vectors = 'time i(Vg) i(Vw) v(g,nw)'
+    transient_data = (
+        '\n1e-6 1e-6 -1e-6 0\n'
+        '1.25e-6 -1e-6 1e-6 0.2\n'
+        '1.5e-6 1e-6 -1e-6 0\n'
+        '1.75e-6 -1e-6 1e-6 -0.2\n'
+        '2e-6 1e-6 -1e-6 0\n'
+        '2.25e-6 -1e-6 1e-6 0.2\n'
+        '2.5e-6 1e-6 -1e-6 0\n'
+        '2.75e-6 -1e-6 1e-6 -0.2\n'
+        '3e-6 1e-6 -1e-6 0\n'
+        '3.25e-6 -1e-6 1e-6 0.2\n'
+        '3.5e-6 1e-6 -1e-6 0\n'
+        '3.75e-6 -1e-6 1e-6 -0.2\n'
+        '4e-6 1e-6 -1e-6 0\n'
+    )
+
+    def test_transient_requires_differential_voltage_vector(self):
+        expected = self.transient_vectors
+        observed = 'time i(Vg) i(Vw) v(nw)'
+        data = self.transient_data
+        with TemporaryDirectory() as directory, patch.object(measure, 'invoke'):
+            out = Path(directory)
+            path = out/'transient.dat'
+            path.write_text(expected + data)
+            cycles = measure.transient(out, self.library, 'tt', 27, self.params)
+            self.assertEqual([cycle['cycle'] for cycle in cycles], [1, 2, 3])
+            for cycle in cycles:
+                self.assertEqual(cycle['relative_error'], 0)
+                self.assertAlmostEqual(cycle['absolute_transferred_charge_c'] / 1e-12, 1)
+
+            path.write_text(observed + data)
+            with self.assertRaisesRegex(AssertionError, 'vector mismatch') as error:
+                measure.transient(out, self.library, 'tt', 27, self.params)
+            self.assertIn(path.name, str(error.exception))
+            self.assertIn(expected, str(error.exception))
+            self.assertIn(observed, str(error.exception))
+
+            for missing, sign in (('positive', 1), ('negative', -1)):
+                with self.subTest(missing=missing):
+                    rows = []
+                    for line in data.strip().splitlines():
+                        time, gate, well, voltage = line.split()
+                        if 2e-6 < float(time) < 3e-6 and sign * float(voltage) > 0:
+                            voltage = '0'
+                        rows.append(f'{time} {gate} {well} {voltage}\n')
+                    path.write_text(expected + '\n' + ''.join(rows))
+                    with self.assertRaisesRegex(AssertionError, f'^cycle 2 missing {missing} swing'):
+                        measure.transient(out, self.library, 'tt', 27, self.params)
+
+    def test_transient_requires_strictly_increasing_time(self):
+        rows = self.transient_data.strip().splitlines()
+        startup = '0 1e-6 -1e-6 0'
+        # The fifth and sixth rows are at 2.00 and 2.25 microseconds.
+        cases = (
+            ('duplicate', rows[:6] + [rows[5]] + rows[6:], 'samples 6 and 7 (2.25e-06 s, 2.25e-06 s)'),
+            ('backward', rows[:6] + rows[4:6] + rows[6:], 'samples 6 and 7 (2.25e-06 s, 2e-06 s)'),
+            ('startup duplicate', [startup, startup] + rows, 'samples 1 and 2 (0.0 s, 0.0 s)'),
+        )
+        with TemporaryDirectory() as directory, patch.object(measure, 'invoke'):
+            out = Path(directory)
+            path = out/'transient.dat'
+            for fault, edited_rows, samples in cases:
+                with self.subTest(fault=fault):
+                    path.write_text('\n'.join([self.transient_vectors, *edited_rows]) + '\n')
+                    with self.assertRaisesRegex(
+                        AssertionError, '^transient time must be strictly increasing'
+                    ) as error:
+                        measure.transient(out, self.library, 'tt', 27, self.params)
+                    self.assertIn(samples, str(error.exception))
+
+
 class VaractorLibraryTests(unittest.TestCase):
     def test_observation_allows_roundoff_and_detects_real_changes(self):
         import json
@@ -131,9 +232,7 @@ class VaractorLibraryTests(unittest.TestCase):
             self.assertLess(abs(ng/4.415358303825694e25-1),1e-15)
 
     def test_reproducible_library_and_input_identity_controls(self):
-        from pathlib import Path
         import json
-        from unittest.mock import patch
         from models.passive.varactor_generate import render
         self.assertEqual(render(),(v.ROOT/'models/lib/zpdk45_varactor.lib').read_text())
         record=v.cf_record()

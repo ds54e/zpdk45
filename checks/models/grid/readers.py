@@ -16,6 +16,7 @@ from .decks import ANALYSES, COLUMNS, STEP, TEMPS
 
 Q = 1.602176634e-19
 K = 1.380649e-23
+BIAS_TOLERANCE = 1e-10
 
 
 def read_table(path, op=False):
@@ -32,7 +33,7 @@ def read_table(path, op=False):
         raise ValueError('nonfinite or malformed table')
     if not op and header[0] != 'v-sweep':
         raise ValueError('unexpected sweep axis')
-    if not op and any(abs(abs(row[0])-i*STEP) > 1e-10 for i, row in enumerate(rows)):
+    if not op and any(abs(abs(row[0])-i*STEP) > BIAS_TOLERANCE for i, row in enumerate(rows)):
         raise ValueError('wrong sweep grid')
     return rows
 
@@ -165,9 +166,12 @@ def assess(point, tables, status=0, log=''):
             continue
         for i, row in enumerate(rows):
             x = i*STEP
+            if label != 'op' and abs(row[0]-sign*x) > BIAS_TOLERANCE:
+                log += '\nError: table sweep scale does not match registered analysis '+label
+                break
             vd = (0.05 if label == 'vg_005' else 1.0) if label.startswith('vg_') else (1 if label == 'op' else x)
             vg = x if label.startswith('vg_') else (1 if label == 'op' else int(label[3:])/100)
-            if abs(row[1]-sign*vd) > 1e-10 or abs(row[2]-sign*vg) > 1e-10:
+            if abs(row[1]-sign*vd) > BIAS_TOLERANCE or abs(row[2]-sign*vg) > BIAS_TOLERANCE:
                 log += '\nError: table bias does not match registered analysis '+label
                 break
     checks = {'convergence': convergence(status, log, tables)}

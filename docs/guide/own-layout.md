@@ -27,15 +27,19 @@ drains around the right, and each source to its tap on the left.
 ```sh
 mkdir -p build/own-layout
 python - <<'PYTHON'
+import os
 from pathlib import Path
+import sys
 
+kit = Path(os.environ.get("PDK_ROOT", Path.cwd() / "build")) / os.environ.get("PDK", "pdk")
+sys.path.insert(0, str(kit))  # Load the PCells installed in this kit.
 from klayout import db
 from generators.pcells import zpdk45_pcells
 from generators.pcells.tapvia import Inputs
 
-kit = Path("build/pdk")
 tech = Inputs(kit)
 zpdk45_pcells.register(db, kit)
+print(f"Loaded PCells from {zpdk45_pcells.__file__}")
 layout = db.Layout()
 layout.dbu = float(tech.dbu_nm / 1000)
 top = layout.create_cell("MY_INV")
@@ -75,11 +79,11 @@ PYTHON
 ```
 
 Open `build/own-layout/inverter.gds` in KLayout to see the result. Load
-`build/pdk/libs.tech/klayout/tech/zpdk45.lyp` as the layer properties to see
+`$PDK_ROOT/$PDK/libs.tech/klayout/tech/zpdk45.lyp` as the layer properties to see
 the kit's layer names.
 
 To draw the same cell in KLayout, start it with
-`klayout -e -j build/pdk/libs.tech/klayout` so it loads the ZPDK45 PCell
+`klayout -e -j "$PDK_ROOT/$PDK/libs.tech/klayout"` so it loads the ZPDK45 PCell
 library in editor mode. Create a layout with top cell `MY_INV` and use the
 database unit in the [layer reference](reference/layers.md). Load the layer
 properties shown above and set the drawing grid using `GRID.1` in the
@@ -159,12 +163,14 @@ test "$fill_status" -le 1
 Open `build/own-layout/inverter-filled.gds` to see the tiles on
 `metal2.fill`. This run meets the density limits on metal2. Read
 `build/own-layout/fill.json` for the result on each selected layer. Run
-DRC and LVS again with the filled GDS.
+DRC and LVS again with the filled GDS. If DRC finds violations or the
+command fails, fix the problem before continuing to LVS. Density warnings
+alone allow LVS to run.
 
 <!-- guide: own-layout-check-fill -->
 ```sh
 python tools/zpdk45_drc.py --layout build/own-layout/inverter-filled.gds \
-  --report build/own-layout/inverter-filled.lyrdb
+  --report build/own-layout/inverter-filled.lyrdb &&
 python tools/zpdk45_lvs.py --layout build/own-layout/inverter-filled.gds --cell MY_INV \
   --netlist build/own-layout/inverter.spice --report build/own-layout/inverter-filled.lvsdb
 ```
@@ -205,15 +211,24 @@ voltages by project values. The simulation results are predictive. See the
 `_x` device subcircuits in the netlist above. Set temperature in degrees Celsius
 with `.temp`. This example sweeps the input at each corner at −40, 27 and 125 °C
 with a 1 V supply.
+The `-n` option skips your ngspice startup file so its commands cannot alter
+the decks.
 
 <!-- guide: own-layout-corners -->
 ```sh
-for corner in ss ff; do
-  for temperature in -40 27 125; do
-    run="build/own-layout/${corner}-${temperature}"
-    cat > "$run.cir" <<SPICE
+(
+  fail() {
+    printf 'Sweep stopped at %s: %s\n' "${run##*/}" "$1" >&2
+    exit 1
+  }
+
+  for corner in ss ff; do
+    for temperature in -40 27 125; do
+      run="build/own-layout/${corner}-${temperature}"
+      rm -f "$run.dat" || fail "could not remove the previous curve"
+      cat > "$run.cir" <<SPICE || fail "could not write the simulation deck"
 Inverter transfer curve
-.lib "$PWD/build/pdk/libs.tech/ngspice/zpdk45_corner.lib" $corner
+.lib "$PDK_ROOT/$PDK/libs.tech/ngspice/zpdk45_corner.lib" $corner
 .include "$PWD/build/own-layout/inverter.spice"
 VDD VDD 0 1
 VIN IN 0 0
@@ -229,10 +244,19 @@ quit
 .endc
 .end
 SPICE
-    ngspice -b "$run.cir"
+      ngspice -n -b "$run.cir" || fail "ngspice exited with status $?"
+      if [ ! -f "$run.dat" ] || [ ! -s "$run.dat" ]; then
+        fail "curve file is missing or empty"
+      fi
+    done
   done
-done
+)
 ```
+
+The sweep removes each case's previous curve before running it. If a case
+fails, the message gives its name and the reason. For example, `ss-27` is
+the slow corner at 27 °C. Fix the reported problem, then paste the entire
+block again to regenerate all six curves.
 
 Each `.dat` file in `build/own-layout` contains the input sweep voltage
 and the output voltage. Compare, for example, `ss-27.dat` with

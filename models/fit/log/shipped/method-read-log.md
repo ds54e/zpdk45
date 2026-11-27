@@ -5,6 +5,14 @@ SPDX-License-Identifier: Apache-2.0
 
 > Imported historical read log. Private discussion URLs, revision identifiers
 > and prototype task identifiers are redacted; read scopes are retained.
+>
+> With `-n` alone, ngspice 44.2 still looks for `spinit` when running a
+> bench and executes it if found. The 1.0 records did not describe this
+> lookup. The pinned tool recipe installs no `spinit`. In replays with
+> the 1.0 launcher, ngspice only warned that it could not find the file.
+> The 1.1 launcher disables the lookup with `-Dno_spinit`. The shipped
+> card and fit values are unaffected.
+> [1.1 verification](read-log.md#11-verification-reads)
 
 # Clean-room read log for the preceding method task
 

@@ -5,7 +5,7 @@
 The oracle reads raw tech JSON and does not use generator helpers.
 """
 import copy
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import importlib.util
 import json
 from pathlib import Path
@@ -26,31 +26,82 @@ def parse_lef(text):
     """Strict small parser, deliberately separate from the emitter."""
     lines = [line.split('#')[0].strip() for line in text.splitlines()]
     lines = [line for line in lines if line]
+    terminator = 'END LIBRARY'
+    assert terminator in lines, 'missing END LIBRARY'
+    end = lines.index(terminator)
+    trailing = lines[end + 1:]
+    assert all(line == terminator for line in trailing), 'early END LIBRARY'
+    assert not trailing, 'repeated END LIBRARY'
+
     parsed = {'layers': {}, 'vias': {}}
+    in_units = False
     mode = block = via_layer = None
     table = None
-    for line in lines:
+    for line in lines[:end]:
         words = line.replace(';', ' ;').split()
         key = words[0]
+        if table is not None:
+            if key == 'PARALLELRUNLENGTH':
+                assert 'lengths' not in table, f'{table_label}: duplicate PARALLELRUNLENGTH axis'
+                assert len(words) > 1 and ';' not in line, f'{table_label}: invalid PARALLELRUNLENGTH axis'
+                table['lengths'] = [Decimal(v) * 1000 for v in words[1:]]
+                continue
+            # A layer WIDTH statement can follow a terminated spacing table.
+            if key == 'WIDTH' and not (
+                    table_terminated and len(words) == 3 and words[-1] == ';'
+                    and line.count(';') == 1):
+                assert 'lengths' in table, f'{table_label}: WIDTH row before PARALLELRUNLENGTH axis'
+                assert not table_terminated, f'{table_label}: semicolon before last WIDTH row'
+                table_terminated = words[-1] == ';'
+                assert line.count(';') == int(table_terminated), (
+                    f'{table_label}: misplaced or repeated semicolon in WIDTH row')
+                values = words[1:-1] if table_terminated else words[1:]
+                assert values, f'{table_label}: missing width in WIDTH row'
+                width, *spacings = [Decimal(v) * 1000 for v in values]
+                assert width not in table['rows'], f'{table_label}: duplicate WIDTH row'
+                table['rows'][width] = spacings
+                continue
+            assert 'lengths' in table, f'{table_label}: missing PARALLELRUNLENGTH axis'
+            assert table['rows'], f'{table_label}: missing WIDTH rows'
+            assert table_terminated, f'{table_label}: missing semicolon at end of last WIDTH row'
+            table = None
+        if key == 'UNITS':
+            assert words == ['UNITS'], 'invalid UNITS block start'
+            assert not in_units and 'dbu' not in parsed, 'repeated UNITS block'
+            in_units = True
+            continue
+        if words == ['END', 'UNITS']:
+            assert in_units, 'END UNITS without an open UNITS block'
+            assert 'dbu' in parsed, 'missing DATABASE MICRONS declaration in UNITS block'
+            in_units = False
+            continue
+        if key == 'DATABASE':
+            assert in_units, 'DATABASE MICRONS declaration outside UNITS block'
+            assert 'dbu' not in parsed, 'duplicate DATABASE MICRONS declaration'
+            assert len(words) == 4 and words[1] == 'MICRONS' and words[3] == ';', (
+                'invalid DATABASE MICRONS declaration')
+            try:
+                dbu = Decimal(words[2])
+            except InvalidOperation as error:
+                raise AssertionError('invalid DATABASE MICRONS value') from error
+            assert dbu.is_finite(), 'invalid DATABASE MICRONS value'
+            parsed['dbu'] = dbu
+            continue
+        assert not in_units, f'unexpected statement in UNITS block ({line})'
         if mode is None:
             if key in ('LAYER', 'VIA'):
+                assert 'dbu' in parsed, 'missing UNITS block before LAYER or VIA'
                 mode, block = key, words[1]
                 target = parsed['layers' if mode == 'LAYER' else 'vias']
                 assert block not in target, 'duplicate block ' + block
                 target[block] = {}
-                table = None
-            elif key == 'DATABASE':
-                assert words[1] == 'MICRONS'
-                parsed['dbu'] = Decimal(words[2])
             elif key == 'MANUFACTURINGGRID':
                 parsed['grid'] = Decimal(words[1])
-            elif line not in ('VERSION 5.8 ;', 'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;',
-                               'UNITS', 'END UNITS', 'END LIBRARY'):
+            elif line not in ('VERSION 5.8 ;', 'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;'):
                 raise AssertionError('unknown header ' + line)
         elif key == 'END':
             assert words == ['END', block], 'unclosed ' + block
             mode = block = via_layer = None
-            table = None
         elif mode == 'VIA':
             via = parsed['vias'][block]
             if key == 'LAYER':
@@ -67,16 +118,14 @@ def parse_lef(text):
         else:
             layer = parsed['layers'][block]
             if key == 'SPACINGTABLE':
-                assert table is None and words == ['SPACINGTABLE']
+                table_label = f'{block} SPACINGTABLE'
+                assert 'table' not in layer, f'{table_label}: duplicate table'
+                assert words == ['SPACINGTABLE'], f'{table_label}: invalid table start'
                 table = {'rows': {}}
+                table_terminated = False
                 layer['table'] = table
             elif key == 'PARALLELRUNLENGTH':
-                assert table is not None
-                table['lengths'] = [Decimal(v) * 1000 for v in words[1:]]
-            elif key == 'WIDTH' and table is not None:
-                row = [Decimal(v) * 1000 for v in words[1:] if v != ';']
-                assert row[0] not in table['rows']
-                table['rows'][row[0]] = row[1:]
+                raise AssertionError(f'{block} SPACINGTABLE: PARALLELRUNLENGTH axis outside table')
             else:
                 assert words[-1] == ';', 'unterminated ' + line
                 label = key
@@ -86,7 +135,8 @@ def parse_lef(text):
                 assert label not in layer and len(values) == 1, 'duplicate or invalid ' + line
                 layer[label] = (values[0] if key in ('TYPE', 'DIRECTION') else Decimal(values[0]))
     assert mode is None, 'unclosed block'
-    assert lines[-1] == 'END LIBRARY'
+    assert not in_units, 'missing END UNITS'
+    assert 'dbu' in parsed, 'missing UNITS block'
     return parsed
 
 

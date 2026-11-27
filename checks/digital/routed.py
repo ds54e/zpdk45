@@ -46,7 +46,7 @@ def reset_paths(log):
         for report in reports:
             endpoint = re.search(rf'^Endpoint: (\S+) \({check} check against rising-edge clock clk\)$',
                                  report, re.M)
-            slack = re.findall(r'^\s*([-+\d.eE]+)\s+slack \((?:MET|VIOLATED)\)$', report, re.M)
+            slack = re.findall(r'^\s*([-+\d.eE]+)\s+slack \((MET|VIOLATED)\)$', report, re.M)
             if (not report.startswith('rst_n (input port clocked by clk)\n')
                     or not endpoint or len(slack) != 1
                     or f'\nPath Group: asynchronous\nPath Type: {mode}\n' not in report):
@@ -55,9 +55,15 @@ def reset_paths(log):
                 raise ValueError(f'Reset {check} endpoint {endpoint[1]} appears more than once '
                                  'because the report lists separate rising and falling paths. '
                                  'Report the worst path to each endpoint.')
-            value = float(slack[0])
+            printed_slack, verdict = slack[0]
+            value = float(printed_slack)
             if not math.isfinite(value):
                 raise ValueError(f'Non-finite reset {check} slack')
+            if verdict == 'VIOLATED' and value >= 0:
+                reason = ('contradictory positive slack' if value > 0
+                          else 'insufficient precision to record the violation')
+                raise ValueError(f'Reset {check} endpoint {endpoint[1]} reports VIOLATED with '
+                                 f'slack {printed_slack} ({reason})')
             slacks[endpoint[1]] = value
     return paths
 

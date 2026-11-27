@@ -8,6 +8,7 @@ import json
 import random
 from types import MappingProxyType
 from generators.pcells import mos, tap, via_stack, MOSGeometry
+from generators.klayout import release
 from generators.pcells.tapvia import Inputs
 from checks.lvs.devices.oracle import inputs as oracle_inputs, expected_parameters
 
@@ -251,6 +252,8 @@ def fault_cases():
     def clone_layer(c,source,target):
         c['shapes'] += [replace(r,layer=names[target]) for r in c['shapes'] if r.layer==names[source]]
     for identity,source,target,cause in [('R-BOTH','nimplant','pimplant','BOTH_IMPLANTS'),('R-VTH','vtg','vth','UNSUPPORTED_VTH'),('R-THKOX','vtg','thkox','UNSUPPORTED_THKOX')]:
+        if target == 'thkox' and not release.includes('devices/thkox'):
+            continue
         add(identity,base,lambda c,s=source,t=target:clone_layer(c,s,t),kind='recognition',cause=cause)
     def varactor(c):
         c['shapes']=[replace(r,layer=names['nwell']) if r.layer==names['pwell'] else r for r in c['shapes']]

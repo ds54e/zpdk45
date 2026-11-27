@@ -174,7 +174,7 @@ class ModelLibraryTests(unittest.TestCase):
         with patch.dict(sys.modules,{'numpy':SimpleNamespace()}):
             with patch('models.fit.spice.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout='ok')) as run:
                 self.assertEqual(simulator.execute('session authored deck'), 'ok')
-                self.assertEqual(run.call_args.args[0][1:3],['-n','-b'])
+                self.assertEqual(run.call_args.args[0][1:], ['-n', '-Dno_spinit', '-b', 'bench.cir'])
             with patch('models.fit.spice.subprocess.run',return_value=SimpleNamespace(returncode=0,stdout='Error: deliberate failure')):
                 with self.assertRaises(MeasurementError):simulator.execute('negative control')
             with patch('models.fit.spice.subprocess.run',side_effect=subprocess.TimeoutExpired('mock',1)):

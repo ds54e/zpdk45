@@ -25,8 +25,11 @@ class TargetCheckTests(unittest.TestCase):
         failures = ('Target reproduction failed', 'Threshold control was not detected',
                     'Source capacitance control was not detected')
         for stage in range(3):
-            for case in ('not-run', 'execution-error', 'no-verdict', 'undetected-pass',
-                         'undetected-fail'):
+            cases = ('not-run', 'execution-error', 'no-verdict', 'undetected-pass',
+                     'undetected-fail')
+            if stage == 2:
+                cases += ('undetected-drain-only',)
+            for case in cases:
                 with self.subTest(stage=stage, case=case), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
                     work = root/'models'
@@ -46,9 +49,14 @@ class TargetCheckTests(unittest.TestCase):
                             if index == 1:
                                 row['value'] += .05
                             else:
-                                row['value']['source'] *= 2
                                 row['verdict'] = 'FAIL'
-                        if index == stage and case.startswith('undetected'):
+                                if index == stage and case == 'undetected-drain-only':
+                                    row['value']['drain'] *= 2
+                                    row['source_verdict'] = 'PASS'
+                                else:
+                                    row['value']['source'] *= 2
+                                    row['source_verdict'] = 'FAIL'
+                        if index == stage and case in ('undetected-pass', 'undetected-fail'):
                             rows = copy.deepcopy(self.rows)
                             if case == 'undetected-fail' or index == 0:
                                 next(r for r in rows if r['id'] == 'N-L-03')['value'] *= 1.01
@@ -185,6 +193,51 @@ class TargetCheckTests(unittest.TestCase):
                         {'execution': 'NOT_RUN'}, {'error': 'simulation failed'}):
             with self.subTest(changes=changes):
                 self.assertEqual(outcome(dict(result, **changes)), 2)
+
+    def source_control_outcome(self, rows):
+        differences = compare(rows, self.expected)
+        return outcome(dict(execution='RUN', verdict='FAIL' if differences else 'PASS',
+                            negative_control=True, control='previous_source_values',
+                            differences=differences, rows=rows))
+
+    def test_source_control_rejects_verdict_only_and_drain_only_faults(self):
+        rows = copy.deepcopy(self.rows)
+        edge = next(row for row in rows if row['id'] == 'N-P-02')
+        edge['verdict'] = 'FAIL'
+        self.assertEqual(self.source_control_outcome(rows), 2)
+
+        edge['source_verdict'] = 'PASS'
+        edge['value']['drain'] *= 2
+        self.assertEqual(self.source_control_outcome(rows), 2)
+
+    def test_source_control_requires_the_changed_source_to_fail(self):
+        rows = copy.deepcopy(self.rows)
+        failed = next(row for row in rows if row['id'] == 'N-P-02')
+        changed = next(row for row in rows if row['id'] == 'N-P-03')
+        failed.update(verdict='FAIL', source_verdict='FAIL')
+        changed['source_verdict'] = 'PASS'
+        changed['value']['source'] *= 1.000002
+        self.assertEqual(self.source_control_outcome(rows), 2)
+
+        changed['value']['drain'] *= 2
+        changed['verdict'] = 'FAIL'
+        self.assertEqual(self.source_control_outcome(rows), 2)
+
+    def test_failed_source_assessment_requires_a_finite_change_outside_tolerance(self):
+        rows = copy.deepcopy(self.rows)
+        edge = next(row for row in rows if row['id'] == 'N-P-02')
+        edge.update(verdict='FAIL', source_verdict='FAIL')
+        source = edge['value'].pop('source')
+        self.assertEqual(self.source_control_outcome(rows), 2)
+
+        for reading in (None, True, '1.5', {}, math.nan, math.inf, -math.inf, source,
+                        source * (1 + tt_targets.RELATIVE_TOLERANCE / 2)):
+            with self.subTest(reading=reading):
+                edge['value']['source'] = reading
+                self.assertEqual(self.source_control_outcome(rows), 2)
+
+        edge['value']['source'] = source * 2
+        self.assertEqual(self.source_control_outcome(rows), 0)
 
     def test_unwritable_build_is_runtime_error_in_either_mode(self):
         with tempfile.TemporaryDirectory() as temp, redirect_stderr(io.StringIO()):

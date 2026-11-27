@@ -21,7 +21,7 @@ def identities():
     return data
 
 
-def invoke(deck, layout, report, route=None):
+def invoke(deck, layout, report, route=None, *, selected_layout=None):
     data = identities()
     app = route or executable('klayout')
     deck, layout, report = (Path(p).resolve() for p in (deck, layout, report))
@@ -34,7 +34,8 @@ def invoke(deck, layout, report, route=None):
         raise ValueError('Unrecognized KLayout version')
     check_version(match[1], data['tools']['klayout']['version'])
     start = time.monotonic()
-    result = subprocess.run([app, '-b', '-r', str(deck), '-rd', f'input={layout}', '-rd', f'report={report}'],
+    selection = ['-rd', f'selected_layout={selected_layout.resolve()}'] if selected_layout is not None else []
+    result = subprocess.run([app, '-b', '-r', str(deck), '-rd', f'input={layout}', '-rd', f'report={report}', *selection],
                             capture_output=True, text=True, env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
     report.with_suffix('.log').write_text(result.stdout+'\n'+result.stderr)
     if result.returncode or not report.is_file():

@@ -17,8 +17,7 @@ from generators.pex.rules import ROOT, EPSILON_0_F_PER_M, positive
 
 WIDTH_FACTORS = (1, 2, 4, 8, 16, 32, 64)
 SETTINGS = dict(resolution=24, extent=32)
-INPUTS = ('tech/stack.json', 'tech/rules.json', 'tech/layers.json',
-          'generators/pex/field_solver.py', 'generators/pex/coefficients.py',
+INPUTS = ('generators/pex/field_solver.py', 'generators/pex/coefficients.py',
           'generators/pex/section_store.py')
 
 
@@ -203,8 +202,109 @@ def section_coefficients(env,widths,solution):
 
 
 
+def _wire_rule_fields(rules, rows, wells):
+    conductors = {row['name'] for row in rows if row['type'] == 'conductor'}
+    conductor_layers = {row['layer'] for row in rows if row['type'] == 'conductor'}
+    field_ids = {name.upper()+'.1' for name in conductors}
+    # Rules looked up by ID by the analog layout, MOS and tap fixtures.
+    analog_ids = {'GRID.1', 'METAL1.1', 'METAL1.2', 'METAL1.3', 'METAL2.1',
+                  'CONTACT.1', 'CONTACT.4', 'CONTACT.5', 'CONTACT.6', 'CONTACT.7',
+                  'ACTIVE.1', 'ACTIVE.3', 'IMPLANT.1', 'IMPLANT.2', 'WELL.4',
+                  'POLY.1', 'POLY.2', 'POLY.3', 'POLY.4', 'POLY.5', 'POLY.6'}
+    # The fixtures place a contact and route from metal1 to metal2. Follow the
+    # stack for the cut layers and their two landing layers, as via_stack does.
+    route = {row['layer']: i for i, row in enumerate(rows) if row['type'] == 'conductor'}
+    cuts = {'contact'}
+    landings = {'metal1': {'contact'}}
+    for index in range(route['metal1']+1, route['metal2'], 2):
+        cut = rows[index]['via_layer']
+        cuts.add(cut)
+        for neighbor in (rows[index-1], rows[index+1]):
+            landings.setdefault(neighbor['layer'], set()).add(cut)
+
+    analog_widths = wells | landings.keys() | {'active'}
+    result = []
+    for rule in rules:
+        fields = set()
+        kind = rule['kind']
+        names = set(rule.get('layers', []))
+        relatives = set(rule.get('relative_to', []))
+        if rule['id'] in field_ids:
+            fields.update(('id', 'value'))
+        if rule['id'] in analog_ids:
+            fields.update(('id', 'unit', 'value'))
+        if ((kind == 'width' and names & conductor_layers)
+                or (kind in ('space', 'wide_space') and names & conductors)):
+            fields.update(('kind', 'layers', 'value'))
+
+        # Inputs.value() and Inputs.landing() resolve these by layer and
+        # relative layer, so include new rules that match the same queries.
+        if ((kind == 'width' and names & analog_widths and not relatives)
+                or (kind in ('cut_size', 'space') and names & cuts and not relatives)
+                or (kind == 'enclosure' and (('active' in names and 'contact' in relatives)
+                                             or ('well' in names and 'active' in relatives)))
+                or (kind in ('enclosure', 'enclosure_two_opposite_sides')
+                    and any(relatives & landings.get(name, set()) for name in names))):
+            fields.update(('id', 'kind', 'layers', 'unit', 'value'))
+        if fields:
+            selected = {key: rule[key] for key in fields if key in rule}
+            selected['relative_to'] = rule.get('relative_to')
+            if kind == 'wide_space' and names & conductors:
+                selected['conditions'] = {'width_gt_nm': rule['conditions']['width_gt_nm']}
+            result.append(selected)
+    return result
+
+
 def identities(root=ROOT):
-    return {name:hashlib.sha256((Path(root)/name).read_bytes()).hexdigest() for name in INPUTS}
+    """Pin the wire sweep's technology fields and the full numerical sources."""
+    root = Path(root)
+    stack_path, layers_path, rules_path = ('tech/stack.json', 'tech/layers.json', 'tech/rules.json')
+    stack, layers, rules = (json.loads((root/path).read_bytes())
+                            for path in (stack_path, layers_path, rules_path))
+    # Rule lookups and the GDS reverse map need unambiguous keys even in
+    # entries outside the selected fields.
+    rule_ids = [rule['id'] for rule in rules['rules']]
+    if len(set(rule_ids)) != len(rule_ids):
+        raise ValueError('Duplicate rule ID')
+    gds_pairs = [(layer['gds_layer'], datatype) for layer in layers['layers']
+                 for datatype in layer['purposes'].values()]
+    if len(set(gds_pairs)) != len(gds_pairs):
+        raise ValueError('Duplicate GDS layer/datatype pair')
+    rows = stack['rows']
+    # Native extraction compares its generated resistance table with the
+    # stack, including the quantity and provenance objects copied into it.
+    stack_fields = {key: stack[key] for key in ('schema_version', 'z_reference',
+                    'via_resistivity_ohm_nm', 'via_resistance_formula',
+                    'via_resistance_exceptions', 'missing')}
+    row_keys = ('name', 'type', 'layer', 'via_layer', 'thickness_nm', 'bottom_nm',
+                'top_nm', 'eps_r', 'sheet_res_ohm_sq', 'via_size_nm', 'via_length_nm', 'via_res_ohm')
+    stack_fields['rows'] = [{key: row[key] for key in row_keys if key in row} for row in rows]
+    oxide = stack['field_oxide_reference']
+    stack_fields['field_oxide_reference'] = {
+        key: dict(value=oxide[key]['value'], provenance={
+            name: oxide[key]['provenance'].get(name) for name in ('class', 'justification', 'decision')})
+        for key in ('depth_nm', 'eps_r')}
+
+    expressions = {row['name']: row['expression'] for row in layers['derived']
+                   if row['name'] in ('well', 'implant', 'ptap', 'ntap')}
+    layer_names = {row.get('layer', row.get('via_layer')) for row in rows} | {'active', 'contact', 'vtg'}
+    layer_names.update(name for expression in expressions.values() for name in expression.split()[::2])
+    drawings = []
+    for layer in layers['layers']:
+        name = layer['name']
+        if name in layer_names:
+            purposes = ('drawing', 'label', 'pin') if name == 'metal2' else ('drawing',)
+            drawings.append(dict(name=name, gds_layer=layer['gds_layer'], purposes={
+                key: layer['purposes'][key] for key in purposes if key in layer['purposes']}))
+    layer_fields = dict(dbu=layers['database_unit_nm']['value'], layers=drawings, derived=expressions)
+    wells = set(expressions['well'].split()[::2])
+    selected = {stack_path: stack_fields, layers_path: layer_fields,
+                rules_path: _wire_rule_fields(rules['rules'], rows, wells)}
+    result = {name: hashlib.sha256((root/name).read_bytes()).hexdigest() for name in INPUTS}
+    result.update({name: hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(',', ':'),
+                                                  allow_nan=False).encode()).hexdigest()
+                   for name, fields in selected.items()})
+    return result
 
 
 def _solve_request(request):

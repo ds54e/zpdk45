@@ -1,0 +1,1073 @@
+{
+  "SPDX-FileCopyrightText": "2026 The ZPDK45 contributors",
+  "SPDX-License-Identifier": "Apache-2.0",
+  "results": [
+    {
+      "start": "S0",
+      "status": "TRUNCATED",
+      "reason": "objective cap",
+      "best_observed_objective": {
+        "call": 386,
+        "parameters": {
+          "toxp": 1.5e-09,
+          "igcmod": 1,
+          "igbmod": 1,
+          "cf": 0,
+          "cgso": 1.0000000000000002e-10,
+          "cgdo": 1.0000000000000002e-10,
+          "cjs": 0.0011,
+          "cjd": 0.0011,
+          "cjsws": 8.000000000000001e-11,
+          "cjswd": 8.000000000000001e-11,
+          "cjswgs": 2.0000000000000003e-10,
+          "cjswgd": 2.0000000000000003e-10,
+          "epsrox": 3.9,
+          "pigcd": 1.0,
+          "vth0": -0.4310804172044493,
+          "u0": 0.018868158769140508,
+          "ua": 2.6352033667289545e-09,
+          "rdsw": 62.98356541720443,
+          "dvt0": 1.8984436754003564,
+          "dvt1": 0.48028963348808745,
+          "eta0": 0.06776741480327429,
+          "nfactor": 4.029491092251447,
+          "cdsc": 0.004527510060653206,
+          "voff": -0.21459201736500585,
+          "aigc": 0.006396053286482679,
+          "lint": 3.9159970479637556e-11,
+          "toxe": 2.1851689112359643e-09,
+          "vsat": 77772.98986800588,
+          "xj": 4.999934816154521e-08,
+          "ngate": 4.70861900931737e+19,
+          "pdiblc2": 0.000259398625510501,
+          "pclm": 0.3978728144535789,
+          "pdiblc1": 0.015283588019846089,
+          "toxm": 2.1851689112359643e-09
+        },
+        "measurements": {
+          "G-01": 1.5,
+          "G-02": 2.1500001215095415,
+          "G-03": 23.020888313280004,
+          "G-04": 16.061083962020955,
+          "P-S-01": 0.40312620840749436,
+          "P-S-02": 0.31687706712870134,
+          "P-S-03": 304.07114636659026,
+          "P-S-04": {
+            "Is_A": -1.9998910972338875e-09,
+            "Id_A": 2.0008912785238884e-09,
+            "Ig_A": -1.8129000009481411e-16,
+            "floor_A": 1e-15
+          },
+          "P-S-05": 90.78856976715055,
+          "P-S-06": 94.99996957989818,
+          "P-L-01": 0.44500030105283667,
+          "P-L-02": 0.43074928790013495,
+          "P-L-03": 13.122986937426353,
+          "P-L-04": {
+            "Is_A": -2.8029628396889776e-12,
+            "Id_A": 3.803144129689072e-12,
+            "Ig_A": -1.8129000009481411e-16,
+            "floor_A": 1e-15
+          },
+          "P-L-05": 15.001066476528127,
+          "P-L-06": 79.99999867674435,
+          "P-S-09": 179.99382408590054,
+          "P-L-07": 80.00002793672276,
+          "P-P-01": 1.0000043384050532,
+          "P-P-02": {
+            "source": 0.10019057525761567,
+            "drain": 0.10000402161713412
+          },
+          "P-P-03": {
+            "source": 1.1,
+            "drain": 1.1
+          },
+          "P-P-04": {
+            "source": 0.07999999999999999,
+            "drain": 0.08000000000000004
+          },
+          "P-P-05": {
+            "source": 0.19981166723252453,
+            "drain": 0.2000071211823239
+          }
+        },
+        "failed_rows": [
+          "P-L-05"
+        ],
+        "row_residuals": [
+          1.2150954153966598e-06,
+          -1.1303212127899729e-06,
+          -0.062459719750188915,
+          0.06256890429004464,
+          -4.7174660531875296e-05,
+          -7.855887914403901e-05,
+          0.039428488357527415,
+          -6.0840203644829675e-06,
+          1.0035094555327372e-05,
+          0.0,
+          1.4406072878260454e-05,
+          0.0,
+          7.109843520836101e-05,
+          -2.646511291004572e-07,
+          -0.00013724253554351485,
+          2.3280602299280417e-06,
+          3.7682825753819026e-06,
+          0.007623010304626534,
+          0.00016086468536458123,
+          0.0,
+          0.0,
+          -5.782411586589357e-16,
+          1.7347234759768075e-15,
+          -0.0031388794579247556,
+          0.00011868637206461734
+        ],
+        "physical": {
+          "GATE-1": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_ceiling_ratio": 0.006819373590478183,
+            "temperature_C": 27,
+            "points": 195364
+          },
+          "monotonic-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.12429748 exceeds 1% by 2.11429748; Ig=1.73001837e-20 A, I=8.14395531e-21 A",
+            "L_m": 5e-08,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 8.14395530597458e-21,
+            "minimum_dIs_dVd_step_A": 5.16956589475219e-12
+          },
+          "gm-over-Is-5e-08": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 24.443469007585698,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000161 exceeds 1% by 1.99000161; Ig=5.22413188e-10 A, I=2.61206384e-10 A",
+            "maximum_relative_refinement_error": 2.4893796490617415e-05,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.12429748 exceeds 1% by 2.11429748; Ig=1.73001837e-20 A, I=8.14395531e-21 A",
+            "maximum_difference_A": 3.101927297073854e-25,
+            "ceiling_A": 3.0408160892269024e-11
+          },
+          "monotonic-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.40926138 exceeds 1% by 2.39926138; Ig=1.1050509e-19 A, I=4.5866792e-20 A",
+            "L_m": 1e-06,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 4.5866791995070753e-20,
+            "minimum_dIs_dVd_step_A": 2.8944016466568094e-16
+          },
+          "gm-over-Is-1e-06": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.880764581920907,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.27500000000000013,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000048 exceeds 1% by 1.99000048; Ig=6.95492175e-09 A, I=3.47746004e-09 A",
+            "maximum_relative_refinement_error": 1.7254845581388792e-06,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.40926138 exceeds 1% by 2.39926138; Ig=1.1050509e-19 A, I=4.5866792e-20 A",
+            "maximum_difference_A": 3.308722450212111e-24,
+            "ceiling_A": 1.3141152439108304e-12
+          },
+          "monotonic-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.44948033 exceeds 1% by 2.43948033; Ig=2.10173163e-19 A, I=8.58031642e-20 A",
+            "L_m": 2e-06,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 8.58031641800646e-20,
+            "minimum_dIs_dVd_step_A": 1.4770244086179738e-16
+          },
+          "gm-over-Is-2e-06": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.849410458970628,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.2650000000000001,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000044 exceeds 1% by 1.99000044; Ig=1.26741083e-08 A, I=6.33705278e-09 A",
+            "maximum_relative_refinement_error": 1.978958956627339e-06,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.44948033 exceeds 1% by 2.43948033; Ig=2.10173163e-19 A, I=8.58031642e-20 A",
+            "maximum_difference_A": 1.3234889800848443e-23,
+            "ceiling_A": 6.918574455869285e-13
+          },
+          "monotonic-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.48640952 exceeds 1% by 2.47640952; Ig=1.00779332e-18 A, I=4.05320727e-19 A",
+            "L_m": 1e-05,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 4.0532072660766246e-19,
+            "minimum_dIs_dVd_step_A": 2.7795180105300564e-17
+          },
+          "gm-over-Is-1e-05": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.820336127852684,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000139 exceeds 1% by 1.99000139; Ig=1.02924462e-07 A, I=5.1462195e-08 A",
+            "maximum_relative_refinement_error": 5.335101290873894e-05,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.48640952 exceeds 1% by 2.47640952; Ig=1.00779332e-18 A, I=4.05320727e-19 A",
+            "maximum_difference_A": 5.293955920339377e-23,
+            "ceiling_A": 1.4918480708201975e-13
+          },
+          "OFF-1-S": {
+            "verdict": "PASS",
+            "cause": "",
+            "excess_nA": 0.001000181290000679,
+            "ceiling_nA": 0.16
+          },
+          "OFF-1-L": {
+            "verdict": "PASS",
+            "cause": "",
+            "excess_nA": 0.0010001812900000944,
+            "ceiling_nA": 0.16
+          },
+          "injection-velocity": {
+            "verdict": "PASS",
+            "cause": "",
+            "value_cm_s": 2887068.6666658013,
+            "ceiling_cm_s": 10000000.0
+          }
+        },
+        "physical_residuals": {
+          "GATE-1": 0.0,
+          "OFF-1-S": 0.0,
+          "OFF-1-L": 0.0,
+          "injection-velocity": 0.0,
+          "monotonic-5e-08": 0.0,
+          "gm-over-Is-5e-08": 0.0,
+          "derivative-continuity-5e-08": 0.0,
+          "source-drain-zero-5e-08": 0.0,
+          "monotonic-1e-06": 0.0,
+          "gm-over-Is-1e-06": 0.0,
+          "derivative-continuity-1e-06": 0.0,
+          "source-drain-zero-1e-06": 0.0,
+          "monotonic-2e-06": 0.0,
+          "gm-over-Is-2e-06": 0.0,
+          "derivative-continuity-2e-06": 0.0,
+          "source-drain-zero-2e-06": 0.0,
+          "monotonic-1e-05": 0.0,
+          "gm-over-Is-1e-05": 0.0,
+          "derivative-continuity-1e-05": 0.0,
+          "source-drain-zero-1e-05": 0.0
+        },
+        "residuals": [
+          1.2150954153966598e-06,
+          -1.1303212127899729e-06,
+          -0.062459719750188915,
+          0.06256890429004464,
+          -4.7174660531875296e-05,
+          -7.855887914403901e-05,
+          0.039428488357527415,
+          -6.0840203644829675e-06,
+          1.0035094555327372e-05,
+          0.0,
+          1.4406072878260454e-05,
+          0.0,
+          7.109843520836101e-05,
+          -2.646511291004572e-07,
+          -0.00013724253554351485,
+          2.3280602299280417e-06,
+          3.7682825753819026e-06,
+          0.007623010304626534,
+          0.00016086468536458123,
+          0.0,
+          0.0,
+          -5.782411586589357e-16,
+          1.7347234759768075e-15,
+          -0.0031388794579247556,
+          0.00011868637206461734,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "loss": 0.00943872553889076
+      },
+      "evaluations": 400,
+      "calls_by_role": {
+        "objective": 25,
+        "derivative": 375
+      },
+      "trace_sha256": "e225e793331416781f3c9c08511aeab3865b686537e83c3eeb6828bfba1220e9",
+      "wall_seconds": 1724.578
+    },
+    {
+      "start": "S1",
+      "status": "TRUNCATED",
+      "reason": "objective cap",
+      "best_observed_objective": {
+        "call": 386,
+        "parameters": {
+          "toxp": 1.5e-09,
+          "igcmod": 1,
+          "igbmod": 1,
+          "cf": 0,
+          "cgso": 1.0000000000000002e-10,
+          "cgdo": 1.0000000000000002e-10,
+          "cjs": 0.0011,
+          "cjd": 0.0011,
+          "cjsws": 8.000000000000001e-11,
+          "cjswd": 8.000000000000001e-11,
+          "cjswgs": 2.0000000000000003e-10,
+          "cjswgd": 2.0000000000000003e-10,
+          "epsrox": 3.9,
+          "pigcd": 1.0,
+          "vth0": -0.31705613205734107,
+          "u0": 0.01801619006665505,
+          "ua": 4.5057455510597324e-09,
+          "rdsw": 89.86389019081126,
+          "dvt0": 1.8376681427825132,
+          "dvt1": 0.45556778206622484,
+          "eta0": 0.05796972157321997,
+          "nfactor": 3.9974198011620063,
+          "cdsc": 0.003922567732685011,
+          "voff": -0.07116586130799529,
+          "aigc": 0.006313936569354221,
+          "lint": 3.627633447950159e-11,
+          "toxe": 2.2473933209481834e-09,
+          "vsat": 60214.76288284304,
+          "xj": 3.933910323313902e-08,
+          "ngate": 4.537987687837778e+19,
+          "pdiblc2": 0.0004593677955976478,
+          "pclm": 0.2601734524449103,
+          "pdiblc1": 0.026186571484510427,
+          "toxm": 2.2473933209481834e-09
+        },
+        "measurements": {
+          "G-01": 1.5,
+          "G-02": 2.1574143601581928,
+          "G-03": 23.020888313280004,
+          "G-04": 16.005887931230784,
+          "P-S-01": 0.4018132130844269,
+          "P-S-02": 0.3154104880567257,
+          "P-S-03": 303.4515988773906,
+          "P-S-04": {
+            "Is_A": -1.874067436497674e-09,
+            "Id_A": 1.875067514794647e-09,
+            "Ig_A": -7.82969724697792e-17,
+            "floor_A": 1e-15
+          },
+          "P-S-05": 90.95023687126441,
+          "P-S-06": 95.25843984292109,
+          "P-L-01": 0.44956102348223115,
+          "P-L-02": 0.43761943193433533,
+          "P-L-03": 13.695710398427954,
+          "P-L-04": {
+            "Is_A": -1.0307825289952905e-12,
+            "Id_A": 2.0308608259677603e-12,
+            "Ig_A": -7.82969724697792e-17,
+            "floor_A": 1e-15
+          },
+          "P-L-05": 12.570096366206121,
+          "P-L-06": 79.9955590474751,
+          "P-S-09": 179.75707260269692,
+          "P-L-07": 76.92810187239301,
+          "P-P-01": 1.0036371314369235,
+          "P-P-02": {
+            "source": 0.10032680166812596,
+            "drain": 0.10013518160740995
+          },
+          "P-P-03": {
+            "source": 1.1,
+            "drain": 1.0999999999999996
+          },
+          "P-P-04": {
+            "source": 0.07999999999999999,
+            "drain": 0.08000000000000004
+          },
+          "P-P-05": {
+            "source": 0.199736193398182,
+            "drain": 0.20023941119698443
+          }
+        },
+        "failed_rows": [],
+        "row_residuals": [
+          0.0741436015819285,
+          -0.06873376107170165,
+          -0.10622623051910372,
+          0.013682935224190743,
+          -0.02042216169591692,
+          -0.09382713208811921,
+          0.047511843563221134,
+          0.051687968584218424,
+          0.15203411607437153,
+          0.0,
+          0.29096681466547397,
+          0.0,
+          0.0,
+          -0.0008881905049804573,
+          -0.005398386606735054,
+          -0.25599151063391545,
+          0.0031534409564328595,
+          0.01307206672503836,
+          0.005407264296397597,
+          0.0,
+          -2.018587317500284e-15,
+          -5.782411586589357e-16,
+          1.7347234759768075e-15,
+          -0.004396776696966957,
+          0.003990186616407062
+        ],
+        "physical": {
+          "GATE-1": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_ceiling_ratio": 0.007001770791631901,
+            "temperature_C": 27,
+            "points": 195364
+          },
+          "monotonic-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00482438 exceeds 1% by 1.99482438; Ig=3.08588977e-19 A, I=1.53923197e-19 A",
+            "L_m": 5e-08,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 1.5392319658837065e-19,
+            "minimum_dIs_dVd_step_A": 4.5255331495077865e-12
+          },
+          "gm-over-Is-5e-08": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 24.312301355655794,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000442 exceeds 1% by 1.99000442; Ig=5.46956672e-10 A, I=2.73477732e-10 A",
+            "maximum_relative_refinement_error": 2.0580247205771593e-05,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00482438 exceeds 1% by 1.99482438; Ig=3.08588977e-19 A, I=1.53923197e-19 A",
+            "maximum_difference_A": 2.0679515313825692e-25,
+            "ceiling_A": 3.0346207033654746e-11
+          },
+          "monotonic-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00435032 exceeds 1% by 1.99435032; Ig=5.97104256e-18 A, I=2.97904138e-18 A",
+            "L_m": 1e-06,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 2.9790413811419567e-18,
+            "minimum_dIs_dVd_step_A": 1.315295479678431e-16
+          },
+          "gm-over-Is-1e-06": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.885828724844437,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000017 exceeds 1% by 1.99000017; Ig=3.37975105e-09 A, I=1.68987538e-09 A",
+            "maximum_relative_refinement_error": 1.501007158916428e-06,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00435032 exceeds 1% by 1.99435032; Ig=5.97104256e-18 A, I=2.97904138e-18 A",
+            "maximum_difference_A": 3.308722450212111e-24,
+            "ceiling_A": 1.3713626567998282e-12
+          },
+          "monotonic-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00445556 exceeds 1% by 1.99445556; Ig=1.19684589e-17 A, I=5.97092753e-18 A",
+            "L_m": 2e-06,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 5.97092753026363e-18,
+            "minimum_dIs_dVd_step_A": 7.727673993097718e-17
+          },
+          "gm-over-Is-2e-06": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.884280267474026,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000016 exceeds 1% by 1.99000016; Ig=6.05666699e-09 A, I=3.02833326e-09 A",
+            "maximum_relative_refinement_error": 9.228565617190663e-06,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00445556 exceeds 1% by 1.99445556; Ig=1.19684589e-17 A, I=5.97092753e-18 A",
+            "maximum_difference_A": 1.3234889800848443e-23,
+            "ceiling_A": 7.209730476320395e-13
+          },
+          "monotonic-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.0045441 exceeds 1% by 1.9945441; Ig=5.99520554e-17 A, I=2.99080751e-17 A",
+            "L_m": 1e-05,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 2.990807509717421e-17,
+            "minimum_dIs_dVd_step_A": 1.725296965479791e-17
+          },
+          "gm-over-Is-1e-05": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 30.614157056237932,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.255,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000278 exceeds 1% by 1.99000278; Ig=1.03544968e-07 A, I=5.17724121e-08 A",
+            "maximum_relative_refinement_error": 6.043272686081919e-05,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.0045441 exceeds 1% by 1.9945441; Ig=5.99520554e-17 A, I=2.99080751e-17 A",
+            "maximum_difference_A": 3.970466940254533e-23,
+            "ceiling_A": 1.550357479769925e-13
+          },
+          "OFF-1-S": {
+            "verdict": "PASS",
+            "cause": "",
+            "excess_nA": 0.001000078296973017,
+            "ceiling_nA": 0.16
+          },
+          "OFF-1-L": {
+            "verdict": "PASS",
+            "cause": "",
+            "excess_nA": 0.0010000782969724696,
+            "ceiling_nA": 0.16
+          },
+          "injection-velocity": {
+            "verdict": "PASS",
+            "cause": "",
+            "value_cm_s": 2884268.1576908985,
+            "ceiling_cm_s": 10000000.0
+          }
+        },
+        "physical_residuals": {
+          "GATE-1": 0.0,
+          "OFF-1-S": 0.0,
+          "OFF-1-L": 0.0,
+          "injection-velocity": 0.0,
+          "monotonic-5e-08": 0.0,
+          "gm-over-Is-5e-08": 0.0,
+          "derivative-continuity-5e-08": 0.0,
+          "source-drain-zero-5e-08": 0.0,
+          "monotonic-1e-06": 0.0,
+          "gm-over-Is-1e-06": 0.0,
+          "derivative-continuity-1e-06": 0.0,
+          "source-drain-zero-1e-06": 0.0,
+          "monotonic-2e-06": 0.0,
+          "gm-over-Is-2e-06": 0.0,
+          "derivative-continuity-2e-06": 0.0,
+          "source-drain-zero-2e-06": 0.0,
+          "monotonic-1e-05": 0.0,
+          "gm-over-Is-1e-05": 0.0,
+          "derivative-continuity-1e-05": 0.0,
+          "source-drain-zero-1e-05": 0.0
+        },
+        "residuals": [
+          0.0741436015819285,
+          -0.06873376107170165,
+          -0.10622623051910372,
+          0.013682935224190743,
+          -0.02042216169591692,
+          -0.09382713208811921,
+          0.047511843563221134,
+          0.051687968584218424,
+          0.15203411607437153,
+          0.0,
+          0.29096681466547397,
+          0.0,
+          0.0,
+          -0.0008881905049804573,
+          -0.005398386606735054,
+          -0.25599151063391545,
+          0.0031534409564328595,
+          0.01307206672503836,
+          0.005407264296397597,
+          0.0,
+          -2.018587317500284e-15,
+          -5.782411586589357e-16,
+          1.7347234759768075e-15,
+          -0.004396776696966957,
+          0.003990186616407062,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "loss": 0.2094254146367115
+      },
+      "evaluations": 400,
+      "calls_by_role": {
+        "objective": 25,
+        "derivative": 375
+      },
+      "trace_sha256": "2d51e0a2bae900ba05c2a1ae4abf9403bc52de539c1f2a699ef40df69620a1be",
+      "wall_seconds": 1014.317
+    },
+    {
+      "start": "S2",
+      "status": "TRUNCATED",
+      "reason": "objective cap",
+      "best_observed_objective": {
+        "call": 386,
+        "parameters": {
+          "toxp": 1.5e-09,
+          "igcmod": 1,
+          "igbmod": 1,
+          "cf": 0,
+          "cgso": 1.0000000000000002e-10,
+          "cgdo": 1.0000000000000002e-10,
+          "cjs": 0.0011,
+          "cjd": 0.0011,
+          "cjsws": 8.000000000000001e-11,
+          "cjswd": 8.000000000000001e-11,
+          "cjswgs": 2.0000000000000003e-10,
+          "cjswgd": 2.0000000000000003e-10,
+          "epsrox": 3.9,
+          "pigcd": 1.0,
+          "vth0": -0.3020229589355492,
+          "u0": 0.019280135848738864,
+          "ua": 5.327771980065819e-09,
+          "rdsw": 128.96738813429948,
+          "dvt0": 1.6322962828278498,
+          "dvt1": 0.4372440035301489,
+          "eta0": 0.07509849547604923,
+          "nfactor": 4.004558158562628,
+          "cdsc": 0.0034088594515628598,
+          "voff": -0.05928059317292805,
+          "aigc": 0.006341378969349516,
+          "lint": 4.3413572352719716e-10,
+          "toxe": 2.2429832394551944e-09,
+          "vsat": 71046.82087182194,
+          "xj": 3.062304112233012e-08,
+          "ngate": 4.5840924718124384e+19,
+          "pdiblc2": 0.00011858464338143022,
+          "pclm": 0.0741296175254697,
+          "pdiblc1": 0.0048532334738708,
+          "toxm": 2.2429832394551944e-09
+        },
+        "measurements": {
+          "G-01": 1.5,
+          "G-02": 2.1570357512078275,
+          "G-03": 23.020888313280004,
+          "G-04": 16.008697329464407,
+          "P-S-01": 0.4022652771022151,
+          "P-S-02": 0.3158203656580745,
+          "P-S-03": 303.16606314581037,
+          "P-S-04": {
+            "Is_A": -1.9092107768507113e-09,
+            "Id_A": 1.9102117663168935e-09,
+            "Ig_A": -9.894661819001492e-16,
+            "floor_A": 1e-15
+          },
+          "P-S-05": 90.9946436254112,
+          "P-S-06": 95.17533956815701,
+          "P-L-01": 0.44914322627018993,
+          "P-L-02": 0.4374622965794045,
+          "P-L-03": 13.68021652483639,
+          "P-L-04": {
+            "Is_A": -1.1048887357958117e-12,
+            "Id_A": 2.1058782019777118e-12,
+            "Ig_A": -9.894661819001492e-16,
+            "floor_A": 1e-15
+          },
+          "P-L-05": 12.295715463984669,
+          "P-L-06": 80.00721045648457,
+          "P-S-09": 179.9315557072024,
+          "P-L-07": 77.08618520508597,
+          "P-P-01": 1.0035292211150126,
+          "P-P-02": {
+            "source": 0.10037931268891598,
+            "drain": 0.10017026659994728
+          },
+          "P-P-03": {
+            "source": 1.1000000000000005,
+            "drain": 1.1
+          },
+          "P-P-04": {
+            "source": 0.08000000000000004,
+            "drain": 0.07999999999999999
+          },
+          "P-P-05": {
+            "source": 0.1997084210984298,
+            "drain": 0.20031580803345111
+          }
+        },
+        "failed_rows": [],
+        "row_residuals": [
+          0.07035751207827616,
+          -0.06523536945443568,
+          -0.09115742992616407,
+          0.027345521935815804,
+          -0.029812542466569676,
+          -0.06702361494748825,
+          0.049732181270560005,
+          0.035067913631402804,
+          0.13810754233966432,
+          0.0,
+          0.283095686369086,
+          0.0,
+          0.0,
+          0.0014420912969143273,
+          -0.0015209842843912863,
+          -0.2428178995761693,
+          0.0030600458926269302,
+          0.015172507556638907,
+          0.006810663997890988,
+          2.0185873175002848e-15,
+          0.0,
+          1.7347234759768075e-15,
+          -5.782411586589357e-16,
+          -0.004859648359503699,
+          0.005263467224185063
+        ],
+        "physical": {
+          "GATE-1": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_ceiling_ratio": 0.0068486150414089775,
+            "temperature_C": 27,
+            "points": 195364
+          },
+          "monotonic-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00265517 exceeds 1% by 1.99265517; Ig=5.95466647e-19 A, I=2.97338581e-19 A",
+            "L_m": 5e-08,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 2.9733858132263816e-19,
+            "minimum_dIs_dVd_step_A": 3.554544406131195e-12
+          },
+          "gm-over-Is-5e-08": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 24.379128453725308,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000332 exceeds 1% by 1.99000332; Ig=4.46601207e-10 A, I=2.23300233e-10 A",
+            "maximum_relative_refinement_error": 1.4141401758273545e-05,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-5e-08": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00265517 exceeds 1% by 1.99265517; Ig=5.95466647e-19 A, I=2.97338581e-19 A",
+            "maximum_difference_A": 4.1359030627651384e-25,
+            "ceiling_A": 3.0317652544571985e-11
+          },
+          "monotonic-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00271176 exceeds 1% by 1.99271176; Ig=1.04015342e-17 A, I=5.19372504e-18 A",
+            "L_m": 1e-06,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 5.193725042390789e-18,
+            "minimum_dIs_dVd_step_A": 4.802612703162135e-17
+          },
+          "gm-over-Is-1e-06": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.883264217813327,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000015 exceeds 1% by 1.99000015; Ig=2.9294018e-09 A, I=1.46470079e-09 A",
+            "maximum_relative_refinement_error": 5.496414827740436e-06,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-1e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00271176 exceeds 1% by 1.99271176; Ig=1.04015342e-17 A, I=5.19372504e-18 A",
+            "maximum_difference_A": 3.308722450212111e-24,
+            "ceiling_A": 1.3698087937522644e-12
+          },
+          "monotonic-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00278595 exceeds 1% by 1.99278595; Ig=2.07858135e-17 A, I=1.03784498e-17 A",
+            "L_m": 2e-06,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 1.0378449805301661e-17,
+            "minimum_dIs_dVd_step_A": 2.77575754263398e-17
+          },
+          "gm-over-Is-2e-06": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 28.884593594329598,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.005,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000014 exceeds 1% by 1.99000014; Ig=5.37046461e-09 A, I=2.68523211e-09 A",
+            "maximum_relative_refinement_error": 4.489601546024322e-06,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-2e-06": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00278595 exceeds 1% by 1.99278595; Ig=2.07858135e-17 A, I=1.03784498e-17 A",
+            "maximum_difference_A": 6.617444900424222e-24,
+            "ceiling_A": 7.204296050938614e-13
+          },
+          "monotonic-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00284828 exceeds 1% by 1.99284828; Ig=1.03867252e-16 A, I=5.18597706e-17 A",
+            "L_m": 1e-05,
+            "current_floor_A": 1e-15,
+            "minimum_dIs_dVg_step_A": 5.185977063670999e-17,
+            "minimum_dIs_dVd_step_A": 5.863168755130043e-18
+          },
+          "gm-over-Is-1e-05": {
+            "verdict": "PASS",
+            "cause": "",
+            "maximum_per_V": 31.621068050583254,
+            "current_floor_A": 1e-15,
+            "maximum_at_abs_Vds_V": 0.005,
+            "maximum_at_abs_Vgs_V": 0.24,
+            "excluded_abs_Vds_V": 0,
+            "included_abs_Vds_V": [
+              0.005,
+              1.0
+            ]
+          },
+          "derivative-continuity-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00000348 exceeds 1% by 1.99000348; Ig=1.03604548e-07 A, I=5.18021837e-08 A",
+            "maximum_relative_refinement_error": 6.17349462085481e-05,
+            "coverage": "h=5/2.5mV at maximum-curvature points for gm and gds; full grid finite"
+          },
+          "source-drain-zero-1e-05": {
+            "verdict": "PASS",
+            "cause": "FLAGGED: Ig/I=2.00284828 exceeds 1% by 1.99284828; Ig=1.03867252e-16 A, I=5.18597706e-17 A",
+            "maximum_difference_A": 5.293955920339377e-23,
+            "ceiling_A": 1.5495652904461678e-13
+          },
+          "OFF-1-S": {
+            "verdict": "PASS",
+            "cause": "",
+            "excess_nA": 0.0010009894661824337,
+            "ceiling_nA": 0.16
+          },
+          "OFF-1-L": {
+            "verdict": "PASS",
+            "cause": "",
+            "excess_nA": 0.0010009894661819,
+            "ceiling_nA": 0.16
+          },
+          "injection-velocity": {
+            "verdict": "PASS",
+            "cause": "",
+            "value_cm_s": 2882849.5689219483,
+            "ceiling_cm_s": 10000000.0
+          }
+        },
+        "physical_residuals": {
+          "GATE-1": 0.0,
+          "OFF-1-S": 0.0,
+          "OFF-1-L": 0.0,
+          "injection-velocity": 0.0,
+          "monotonic-5e-08": 0.0,
+          "gm-over-Is-5e-08": 0.0,
+          "derivative-continuity-5e-08": 0.0,
+          "source-drain-zero-5e-08": 0.0,
+          "monotonic-1e-06": 0.0,
+          "gm-over-Is-1e-06": 0.0,
+          "derivative-continuity-1e-06": 0.0,
+          "source-drain-zero-1e-06": 0.0,
+          "monotonic-2e-06": 0.0,
+          "gm-over-Is-2e-06": 0.0,
+          "derivative-continuity-2e-06": 0.0,
+          "source-drain-zero-2e-06": 0.0,
+          "monotonic-1e-05": 0.0,
+          "gm-over-Is-1e-05": 0.0,
+          "derivative-continuity-1e-05": 0.0,
+          "source-drain-zero-1e-05": 0.0
+        },
+        "residuals": [
+          0.07035751207827616,
+          -0.06523536945443568,
+          -0.09115742992616407,
+          0.027345521935815804,
+          -0.029812542466569676,
+          -0.06702361494748825,
+          0.049732181270560005,
+          0.035067913631402804,
+          0.13810754233966432,
+          0.0,
+          0.283095686369086,
+          0.0,
+          0.0,
+          0.0014420912969143273,
+          -0.0015209842843912863,
+          -0.2428178995761693,
+          0.0030600458926269302,
+          0.015172507556638907,
+          0.006810663997890988,
+          2.0185873175002848e-15,
+          0.0,
+          1.7347234759768075e-15,
+          -5.782411586589357e-16,
+          -0.004859648359503699,
+          0.005263467224185063,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "loss": 0.18586634915060699
+      },
+      "evaluations": 400,
+      "calls_by_role": {
+        "objective": 25,
+        "derivative": 375
+      },
+      "trace_sha256": "0287fa3cc1b282bdf9ba049bc7480f099ed80296b3dcdc5163a5b59505518d7e",
+      "wall_seconds": 1941.012
+    }
+  ]
+}

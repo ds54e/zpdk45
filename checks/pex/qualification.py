@@ -162,7 +162,8 @@ def generate(work,jobs):
             and wide['passed'])
     analog=analog_observations(work,jobs)
     from checks.pex.field import verify as verify_solver
-    solver_verification=verify_solver()
+    solver_verification=verify_solver(technology_sha256={
+        path: before[path] for path in ('tech/stack.json', 'tech/rules.json')})
     # The registered check driver can change independently of this saved sweep.
     solver_verification['input_sha256'].pop('checks/pex/field.py', None)
     passed=passed and solver_verification['status']=='pass'

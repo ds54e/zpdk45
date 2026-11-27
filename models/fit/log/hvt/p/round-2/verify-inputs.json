@@ -1,0 +1,8 @@
+{
+  "SPDX-FileCopyrightText": "2026 The ZPDK45 contributors",
+  "SPDX-License-Identifier": "Apache-2.0",
+  "sha256": {
+    "models/fit/log/hvt/p/starts.json": "a1bd0b2f16cf9f6633f37a286ef7c90507b409e2d2091cd7e3f6489c746e01e4",
+    "models/fit/log/hvt/p/results.json": "fc51ca842b88fb24dde75eac340dbab658647e50afb8c053af3b6681dcec811d"
+  }
+}

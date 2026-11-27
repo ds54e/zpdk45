@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+{
+  "models/fit/hvt/inputs.py": {
+    "published": "905338e9a56677b2518aaf3fefd362d6aa57046652797278d2bfeeb26187fff9",
+    "current": "7016d3cf7c5bc0c413c72da31815bd3070ea06f9ed500f836bc5e7f06a6a12c5"
+  },
+  "models/fit/thkox/__main__.py": {
+    "published": "77753acada63579b25d60929e57ea9c10ec78392776fe2370cbfd23763499a74",
+    "current": "2f34e1e8ccb8740552a4fb24310f9e1b290363ac46f406a3c9c6bd35fb73ed37"
+  },
+  "models/fit/thkox/inputs.py": {
+    "published": "5ee2ed4d17deacf33e6a9961228f82bc50496be3056dcd8e8174754a0de3d327",
+    "current": "80a51d46433822269eff7f28fe3b65f8c5477556caff2ed36c6dcfe769dd0a04"
+  },
+  "models/fit/thkox/records.py": {
+    "published": "b1fda5999b2c228b0510a65af5248216e11021b2b727ef66e4dffb98aba0dcf5",
+    "current": "677ff53856bc2d38e0cb86384edef5468d3dc484ad4d873ecb8ddcc4f82004b0"
+  }
+}

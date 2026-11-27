@@ -12,6 +12,9 @@ import sys
 import tarfile
 
 DEFAULT_LOCK = Path(__file__).with_name("tools.lock.json")
+LIBRELANE_LOCK = Path(__file__).with_name("librelane.lock.json")
+LIBRELANE_SOURCE = "sources/librelane-3.0.17.json"
+LIBRELANE_WHEEL_DIR = Path("share/zpdk45/librelane-wheels")
 
 
 def load_lock(path=DEFAULT_LOCK):
@@ -50,6 +53,31 @@ def load_lock(path=DEFAULT_LOCK):
             if item["commit"] not in item["url"]:
                 raise ValueError("source URL must identify the pinned commit")
     return inputs
+
+
+def librelane_wheel_inputs(tool_inputs, wheel_inputs):
+    """Match the LibreLane lock and the tool lock's KLayout wheel to the source record."""
+    record = json.loads((DEFAULT_LOCK.parent.parent / LIBRELANE_SOURCE).read_text())
+    expected = {
+        "klayout-python" if package["name"] == "klayout" else "librelane-wheel-" + package["name"]: package
+        for package in record["packages"]
+    }
+    wheels = {item["name"]: item for item in wheel_inputs}
+    klayout = next((item for item in tool_inputs if item["name"] == "klayout-python"), None)
+    if (klayout is None or "klayout-python" in wheels
+            or wheels.keys() | {"klayout-python"} != expected.keys()):
+        raise ValueError("LibreLane wheel lock and source record list different packages")
+    wheels["klayout-python"] = klayout
+    for name, package in expected.items():
+        item = wheels[name]
+        shared = name == "klayout-python"
+        source = record["klayout_record"] if shared else LIBRELANE_SOURCE
+        if (item["kind"] != "file" or item["source"] != source
+                or (not shared and "distribution" in item)
+                or any(item[field] != package[field]
+                       for field in ("version", "filename", "url", "sha256", "license"))):
+            raise ValueError("LibreLane wheel lock and source record disagree: " + name)
+    return list(wheels.values())
 
 
 def digest(stream):

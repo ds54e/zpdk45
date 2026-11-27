@@ -83,3 +83,38 @@ class OwnDesignConnectivityTests(unittest.TestCase):
         self.ports.append(('copy', 'metal2', (10, 0, 20, 10)))
         with self.assertRaisesRegex(ValueError, '^Synthesized connectivity changed$'):
             self.check_connectivity()
+
+    def test_duplicate_layout_port_name_is_refused(self):
+        self.ports.extend((name, 'metal2', (10, 0, 20, 10)) for name in ('VDD', 'VSS'))
+        self.assertEqual(self.check_connectivity(), {'clock_buffers': 1, 'taps': 3})
+        self.ports.append(('q[1]', 'metal2', (10, 0, 20, 10)))
+        with self.assertRaisesRegex(ValueError, r'^Duplicate layout port name: q\[1\]$'):
+            self.check_connectivity()
+
+    def test_one_bit_bus_accepts_its_routed_name(self):
+        self.pins['first']['Q'] = self.pins['second']['D'] = 'link'
+        other_ports = [port for port in self.ports if port[0] not in ('q[0]', 'q[1]')]
+        for index, metadata in ((0, {}), (3, {'offset': 3})):
+            with self.subTest(index=index):
+                name = f'q[{index}]'
+                self.module['ports']['q'] = {'direction': 'output', 'bits': [4], **metadata}
+                self.pins['second']['Q'] = name
+                self.ports = [*other_ports, (name, 'metal2', (0, 0, 10, 10))]
+                self.assertEqual(self.check_connectivity(), {'clock_buffers': 1, 'taps': 3})
+                wrong_name = 'q' if index else 'q[1]'
+                self.pins['second']['Q'] = wrong_name
+                self.ports[-1] = (wrong_name, 'metal2', (0, 0, 10, 10))
+                with self.assertRaisesRegex(ValueError, '^Public ports changed$'):
+                    self.check_connectivity()
+
+    def test_one_bit_bus_and_scalar_cannot_share_a_routed_name(self):
+        self.module['ports']['q']['bits'] = [4]
+        self.pins['first']['Q'] = self.pins['second']['D'] = 'link'
+        self.pins['second']['Q'] = 'q[0]'
+        self.ports = [port for port in self.ports if port[0] != 'q[1]']
+        self.assertEqual(self.check_connectivity(), {'clock_buffers': 1, 'taps': 3})
+
+        # A scalar named q[0] and the [0:0] bus q alias the same synthesis bit.
+        self.module['ports']['q[0]'] = {'direction': 'output', 'bits': [4]}
+        with self.assertRaisesRegex(ValueError, '^Public ports changed$'):
+            self.check_connectivity()

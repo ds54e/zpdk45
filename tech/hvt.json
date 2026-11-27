@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "release": "1.1",
+  "markers": {"svt": "vtg", "hvt": "vth"},
+  "rules": [
+    {
+      "id": "PRJ.VTH.1",
+      "layers": ["vth"],
+      "kind": "width",
+      "value": 70,
+      "unit": "nm",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "A marker as wide as the shortest gate plus its two enclosure margins fits the minimum transistor and excludes narrower marker slivers."
+      }
+    },
+    {
+      "id": "PRJ.VTH.2",
+      "layers": ["vth"],
+      "relative_to": ["vth", "vtg"],
+      "kind": "space",
+      "value": 20,
+      "unit": "nm",
+      "note": "Minimum edge gap between distinct merged vth regions and between vth and vtg. Unlike markers may neither touch nor overlap. There is no vtg-to-vtg minimum.",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "A gap of two enclosure margins keeps separate implant regions distinguishable on the drawing grid and fits between adjacent gates at minimum gate spacing."
+      }
+    },
+    {
+      "id": "PRJ.VTH.3",
+      "layers": ["vth"],
+      "relative_to": ["gate"],
+      "kind": "enclosure",
+      "value": 10,
+      "unit": "nm",
+      "note": "Applies on every edge of each HVT gate.",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Four manufacturing-grid steps give a visible border on all sides of a selected gate while fitting inside the well of a minimum transistor."
+      }
+    },
+    {
+      "id": "PRJ.VT.1",
+      "supersedes": "PRJ.VTG.1",
+      "layers": ["gate"],
+      "relative_to": ["vtg", "vth"],
+      "kind": "whole_gate_single_marker",
+      "other_marker_overlap_allowed": false,
+      "value": null,
+      "unit": null,
+      "device_markers": {"var_nmos": "vtg"},
+      "excluded_layers": ["thkox"],
+      "note": "For each connected poly-intersect-active gate, one marker layer must contain the whole gate and the other must have zero intersection area with it. This rejects missing, partial, split and double coverage. The two-terminal varactor requires vtg. Any thick-oxide intersection with a gate is refused.",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Whole-gate selection assigns a unique threshold class before extraction, including where the union of two partial markers would cover a gate."
+      }
+    }
+  ]
+}

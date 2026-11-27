@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "itrs-2005-wireless",
+  "status": "ADMITTED",
+  "admitted": "2026-11-23",
+  "decision": "docs/decisions.md",
+  "url": "https://www.semiconductors.org/wp-content/uploads/2018/08/2005Wireless.pdf",
+  "retrieved_utc": "2026-11-23",
+  "bytes": 628852,
+  "sha256": "2bad3fe8bff413b38a2fe086009ca015029cdda2a2470d30ec59ae90645b775a",
+  "license": "Copyrighted roadmap document (Semiconductor Industry Association); cited facts only, no text or tables reproduced",
+  "attribution": "International Technology Roadmap for Semiconductors, 2005 Edition: Radio Frequency and Analog/Mixed-signal Technologies for Wireless Communications. Semiconductor Industry Association, 2005.",
+  "provides": [
+    "Table 46a, Precision Analog/RF Driver, 2009 and 2010 columns, with notes 1, 4, 5, 7, 8, 10 and 11 (printed pp. 10–12, PDF pp. 14–16): nominal supply, reported Tox and gate length, comparison gain, noise, nMOS matching and peak frequencies. Roadmap requirements.",
+    "RF and AMS CMOS change summary (printed p. 8, PDF p. 12): use of multiple gate oxides for IO and higher-voltage operation."
+  ],
+  "redistributed": false
+}

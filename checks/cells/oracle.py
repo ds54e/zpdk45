@@ -80,6 +80,10 @@ def check_lef(text, cells):
     assert got['DATABASE'] == ['MICRONS', str(int(1000 / i.dbu_nm))]
     site = got['site']
     assert site['name'] == 'zpdk45_core' and site['CLASS'] == ['CORE']
+    symmetry = site.get('SYMMETRY')
+    assert symmetry == ['Y'], (
+        f"SITE {site['name']} SYMMETRY mismatch "
+        f"(expected ['Y'], observed {symmetry if symmetry is not None else 'missing'})")
     assert tuple(Decimal(x) for x in (site['SIZE'][0], site['SIZE'][2])) == (
         Decimal(str(arch['site_pitch_nm'])) / 1000, Decimal(str(arch['row_height_nm'])) / 1000)
     assert set(got['macros']) == {c.name for c in cells}
