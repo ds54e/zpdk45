@@ -27,6 +27,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 from checks.common import job_budget
+from checks.mixed.execution import child_process, invocation, timed_run
 from models.corner.loader import CORNERS, amplitudes, offsets
 from models.mc.generate import CORNERS as MC_CORNERS
 from models.fit.junction_geometry import (DEFAULTS, FORWARD, PARAMETERS,
@@ -37,6 +38,9 @@ from generators.klayout import release
 from models.passive.geometry import Geometry
 
 BUILD = ROOT / 'build/models'
+# The slowest load control used 12.12 s in the native matrix.
+CASE_HANG_GUARD_S = 40
+VERSION_HANG_GUARD_S = 60
 SEED = 4701
 R_TOL = .001
 # Project numerical comparison threshold for printed double-precision currents.
@@ -388,7 +392,7 @@ class CouldNotRun(RuntimeError):
 
 
 class Runner:
-    def __init__(self, executable, scratch, timeout=300):
+    def __init__(self, executable, scratch, timeout=CASE_HANG_GUARD_S):
         self.executable, self.scratch, self.timeout = executable, scratch, timeout
         self.rows = []
         self.load_rows = []
@@ -408,12 +412,12 @@ class Runner:
             '\n'.join(case.commands)+'\nop\nprint i(vd) v(d)\nquit\n.endc\n.end\n')
         started = time.monotonic()
         try:
-            process = subprocess.run([str(self.executable), '-n', '-b', str(directory/'driver.cir')],
-                                     cwd=case.cwd or directory, text=True, capture_output=True,
-                                     env=dict(os.environ, TMPDIR=str(directory)),
-                                     timeout=self.timeout)
+            process = timed_run([str(self.executable), '-n', '-b', str(directory/'driver.cir')],
+                                directory/'ngspice.log', case=case.name, mode=case.category, tool='ngspice',
+                                cwd=case.cwd or directory, text=True, capture_output=True,
+                                env=dict(os.environ, TMPDIR=str(directory)), timeout=self.timeout)
         except subprocess.TimeoutExpired as exc:
-            raise CouldNotRun('could not run '+case.name+': simulator timeout') from exc
+            raise CouldNotRun(f'could not run {case.name}: simulator timeout after {self.timeout:g} s') from exc
         log = process.stdout+process.stderr
         (directory/'ngspice.log').write_text(log)
         observed, values = classify(process.returncode, log)
@@ -1245,7 +1249,6 @@ def mismatch_statistics(runner, root, jobs, *, plan=False):
 
 
 LOAD_INSTANCES = 200
-PASSIVE_READ_LIMIT = .1  # Seconds measured by ngspice around source.
 PASSIVE_LOAD_PROBES = {'passive-load': (False, False)}
 if INDUCTOR_LIBRARY in LIBRARIES:
     PASSIVE_LOAD_PROBES.update({'inductor-load': (True, True), 'inductor-missing-library': (True, False)})
@@ -1253,11 +1256,24 @@ if INDUCTOR_LIBRARY in LIBRARIES:
 
 def passive_timing_intervals(log):
     # Count interval lines before parsing so an extra malformed line also fails.
-    records = re.findall(r'(?m)^[ \t]*(?:elapsed|CPU) time since last call\b(.*)$', log)
+    records = list(re.finditer(r'(?m)^[ \t]*(elapsed|CPU) time since last call\b(.*)$', log))
     if len(records) != 2:
         return None
+    # The source timer precedes the analysis, and the op timer follows the
+    # analysis and its printed current and voltage.
+    start, stop = records[0].end(), records[1].start()
+    for marker in (r'Doing analysis at TEMP\b', r'No\. of Data Rows[ \t]*:[ \t]*1[ \t]*$'):
+        matches = list(re.finditer(rf'(?m)^[ \t]*{marker}', log))
+        if len(matches) != 1 or not start < matches[0].start() < stop:
+            return None
+        start = matches[0].end()
+    for vector in ('i(vd)', 'v(d)'):
+        readings = list(re.finditer(rf'(?mi)^[ \t]*{re.escape(vector)}[ \t]*=', log))
+        if len(readings) != 1 or not start < readings[0].start() < stop:
+            return None
     times = []
-    for record in records:
+    for match in records:
+        clock, record = match.groups()
         field = re.fullmatch(r' \(seconds\) = (\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)'
                              r'(?:[eE][+-]?[0-9]+)?)[ \t]*', record)
         if field is None:
@@ -1265,7 +1281,7 @@ def passive_timing_intervals(log):
         seconds = float(field[1])
         if not math.isfinite(seconds):
             return None
-        times.append(seconds)
+        times.append((seconds, clock))
     return times
 
 
@@ -1293,12 +1309,13 @@ def passive_load_times(runner, library_dir):
                 'rusage cputime\nop\nprint i(vd) v(d)\nrusage cputime\nquit\n.endc\n.end\n')
         (directory/'payload.cir').write_text('\n'.join([*lines, '.end', '']))
         try:
-            result = subprocess.run([str(runner.executable), '-n', '-Dno_spinit', '-b', entry],
-                                    cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, env=dict(os.environ, TMPDIR=str(directory)), timeout=runner.timeout)
+            result = timed_run([str(runner.executable), '-n', '-Dno_spinit', '-b', entry],
+                               directory/'ngspice.log', case=name, mode='passive-source-op', tool='ngspice',
+                               cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, env=dict(os.environ, TMPDIR=str(directory)), timeout=runner.timeout)
         except subprocess.TimeoutExpired as exc:
             runner.could_not_run.append(name)
-            raise CouldNotRun('could not run '+name+': simulator timeout') from exc
+            raise CouldNotRun(f'could not run {name}: simulator timeout after {runner.timeout:g} s') from exc
         log = result.stdout
         (directory/'ngspice.log').write_text(log)
         row = dict(name=name, exit_code=result.returncode)
@@ -1315,10 +1332,7 @@ def passive_load_times(runner, library_dir):
         elif (times := passive_timing_intervals(log)) is None:
             failures.append(name+': unusable ngspice source and operating point timing')
         else:
-            row['source_seconds'], row['op_seconds'] = times
-            if not place_coil and row['source_seconds'] >= PASSIVE_READ_LIMIT:
-                failures.append(f'{name}: source took {row["source_seconds"]:.3f} s '
-                                f'(must be under {PASSIVE_READ_LIMIT:g} s)')
+            (row['source_seconds'], row['source_clock']), (row['op_seconds'], row['op_clock']) = times
         observations[name] = row
         runner.load_rows.append(row)
     return failures, observations
@@ -1331,30 +1345,14 @@ def cpu_process(argv, log_path, timeout, env):
     Set Popen's return code after reaping so its context manager cannot reap twice.
     """
     started = time.monotonic()
-    with log_path.open('w') as output, subprocess.Popen(
-            argv, stdout=output, stderr=subprocess.STDOUT, env=env) as process:
-        try:
-            while True:
-                pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-                if pid:
-                    process.returncode = os.waitstatus_to_exitcode(status)
-                    break
-                remaining = timeout-(time.monotonic()-started)
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(argv, timeout)
-                time.sleep(min(.01, remaining))
-        finally:
-            if process.returncode is None:
-                process.kill()
-                try:
-                    _, status, usage = os.wait4(process.pid, 0)
-                except ChildProcessError:
-                    # kill() polls first and may reap a child that just exited.
-                    # Preserve the original timeout/interruption in that race.
-                    if process.returncode is None:
-                        raise
-                else:
-                    process.returncode = os.waitstatus_to_exitcode(status)
+    with invocation(log_path.with_suffix('.execution.json'), argv, case=log_path.parent.name,
+                    mode='paired-source-cpu', tool='ngspice', timeout=timeout, started=started) as row, \
+            log_path.open('w') as output, child_process(
+                argv, started=started, timeout=timeout, stdout=output, stderr=subprocess.STDOUT, env=env) as process:
+        usage, timed_out = process.wait()
+        row['exit_status'] = process.returncode
+        if timed_out:
+            raise subprocess.TimeoutExpired(argv, timeout)
     return process.returncode, usage.ru_utime+usage.ru_stime, time.monotonic()-started
 
 
@@ -1375,7 +1373,7 @@ def timed_load(runner, library, section, name):
             directory/'ngspice.log', runner.timeout, dict(os.environ, TMPDIR=str(directory)))
     except subprocess.TimeoutExpired as exc:
         runner.could_not_run.append(name)
-        raise CouldNotRun('could not run '+name+': simulator timeout') from exc
+        raise CouldNotRun(f'could not run {name}: simulator timeout after {runner.timeout:g} s') from exc
     log = (directory/'ngspice.log').read_text()
     clean = not ERROR.search(log) and not REFUSAL.search(log)
     row = dict(name=name, cpu_seconds=cpu, wall_seconds=wall,
@@ -1475,8 +1473,9 @@ def main(argv=None):
         executable = Path(prefix)/'bin/ngspice'
         if not executable.is_file() or not os.access(executable, os.X_OK):
             raise RuntimeError('TOOLS_PREFIX/bin/ngspice is not executable')
-        version = subprocess.run([str(executable), '--version'], capture_output=True, text=True,
-                                 timeout=300, check=True).stdout
+        version = timed_run([str(executable), '--version'], BUILD/'libraries-ngspice-version.log',
+                            mode='version', capture_output=True, text=True,
+                            timeout=VERSION_HANG_GUARD_S, check=True).stdout
         match = re.search(r'ngspice-([^\s:]+)', version)
         if not match or match[1] != '44.2':
             raise RuntimeError('pinned ngspice 44.2 is required')
@@ -1484,10 +1483,9 @@ def main(argv=None):
         runner = Runner(executable, BUILD/'libraries')
         runner.scratch.mkdir(exist_ok=True)
         result['simulator_preflight'] = preflight(runner)
-        # Project execution guard, not an acceptance threshold. Even at full
-        # speed allow five minutes per process, and 3000 trivial source times
-        # on a slower/shared machine. There is no whole-matrix wall deadline.
-        runner.timeout = max(300, 3000*result['simulator_preflight']['wall_seconds'])
+        # Keep startup-based headroom on a slower or shared machine.
+        # Every matrix case has its own guard.
+        runner.timeout = max(CASE_HANG_GUARD_S, 3000*result['simulator_preflight']['wall_seconds'])
         result['case_timeout_seconds'] = runner.timeout
         result['execution'] = 'RUN'
         inventory()

@@ -55,6 +55,72 @@ This is simulator behaviour, not a kit parameter or model rule.
 Use separate devices or an explicit value expression for an internal
 element multiplier when also using a subcircuit instance multiplier.
 
+## Thick-oxide transistors
+
+The kit provides guarded nMOS and pMOS models and their Xschem symbols
+for unloaded, settled 1.8 V DC at 27 °C. KLayout checks the design rules
+for the thick-oxide marker around IO transistors.
+Each unit has 1 well, 1 transistor island and 1 contacted body tap.
+Connect parallel units in metal. B lands on the tap’s `metal1`.
+In the default `body=tied` layout, the tap-side source is strapped to B.
+With `body=separate`, the strap is absent. Route S and B independently.
+Keep the tap wholly on S side of the gate so mixed LVS can identify S.
+
+The models are predictions fitted at 27 °C.
+The project chose the absolute threshold voltages and drive currents.
+There are no measurements of this pair at 1.8 V. Core corner and
+Monte Carlo runs leave both devices on their 27 °C nominal models.
+Small-signal (AC) behavior, capacitances, noise, mismatch, process corners
+and temperatures other than 27 °C are unverified for this pair, and
+the model wrappers reject only invalid geometry, so simulations outside
+the verified electrical scope run without a message from the wrappers.
+
+For the unloaded slices, tie source and body to ground for nMOS and to
+the 1.8 V supply for pMOS. The unloaded slices exclude external drive.
+The nominal checks verify the supply, temperature, body connection and
+voltages at all four terminals.
+
+In voltage magnitudes relative to source, sweep gate from 0 to 1.8 V
+with drain at 0.10 V, or sweep drain from 0 to 1.8 V with gate at 1.8 V.
+Two further points use 1.8 V drain with gate at 0 or 1.0 V.
+The pMOS gate and drain voltages are negative relative to its source.
+
+Curve shapes are compared with measurements in a different process.
+For nMOS the output comparison uses fractions of each supply voltage.
+The published curves lack the gate labels needed to match absolute
+gate overdrive. The checks give no switching or reliability rating.
+
+### Loaded DC and reverse body bias
+
+The predictive models cover loaded settled DC at 1.8 V
+and 27 °C in the `tt` section. The checks solve both
+polarities of a resistive load with a 0 V or 1 V latch input.
+Each of the two settled states uses both 500 Ω arms and the
+100 Ω differential termination.
+The 500 Ω arms alone, disabled output and start-up remain unverified.
+Tie the body to ground for nMOS and to the 1.8 V supply for pMOS.
+The intervals are inclusive. `V_SB`, `V_GB` and `V_DB` are the
+source, gate and drain voltages measured from the body.
+
+| Device | Source to body | Gate to body | Drain to body |
+| --- | --- | --- | --- |
+| nMOS | `V_SB` [0, +0.65] V | `V_GB` [0, +1.8] V | `V_DB` [0, +1.8] V |
+| pMOS | `V_SB` [−0.75, 0] V | `V_GB` [−1.8, 0] V | `V_DB` [−1.8, 0] V |
+
+Preserve the source and drain orientation and the sign of `V_DS`.
+With the gate on the body rail, `V_GS` can reach `−V_SB`. The other
+`V_GS`, `V_GD` and `V_DS` limits follow the unloaded ranges.
+Forward body junctions, floating wells, independent well drive
+and transients are outside these checks.
+
+The loaded circuit reaches only `V_SB` = +0.509 V for nMOS and −0.501 V
+for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
+Under reverse bias, the sweep checked only the direction and monotonicity of
+the threshold shift, the sign of the body current and an upper bound on
+its magnitude. Body-effect values are unfitted BSIM4 defaults.
+The simulator’s minimum conductance sets the body current seen in the sweep,
+so these results give no leakage value.
+
 ## Checked transistor instances
 
 Use `nfet_core_x` and `pfet_core_x` for checks against the declared
@@ -257,8 +323,12 @@ appear only in the report file.
 
 Mixed LVS counts identical transistors in parallel on the same four
 nets across the whole top. More than 100 in the CDL gives
-`OUT_OF_RANGE: M` (exit 2). KLayout has a 300 s time limit. A timeout
-gives `KLayout application could not run` (exit 2).
+`OUT_OF_RANGE: M` (exit 2).
+
+With two jobs and the pinned tools, DRC and LVS each took about four
+seconds on the inverter. Use `--timeout SECONDS` with either
+command to limit each tool invocation. A KLayout timeout gives
+`KLayout application could not run` (exit 2).
 
 All LVS modes treat separately drawn p-wells in two ground domains
 as separate nets unless a conductor joins them. The p-substrate
@@ -284,9 +354,9 @@ One slanted shape on a tested layer, such as a well, implant, marker, poly,
 contact or capacitor metal layer, makes each device that uses it test the
 whole drawn layer. On an earlier v0.5 preview route of the fractional-N
 controller using area-only wire capacitance, adding a single 45° triangle
-on the n-well layer caused the public LVS command to hit its KLayout
-time limit. The largest process used 0.590 GB of resident memory with
-two jobs. A timeout ends the command with exit status 2.
+on the n-well layer made the run slow enough that it was stopped while
+KLayout was still working. The largest process used 0.590 GB of resident
+memory with two jobs.
 
 ## Passive and multiplier checks
 
@@ -294,6 +364,37 @@ The poly resistor loads in all three sections. Its resistance follows
 the formula and project temperature coefficients in the passive library
 header, checked within 0.1 % at -40, 27 and 125 °C. The low, typical
 and high multipliers are project values, not measured process spread.
+
+The square spiral is a nominal series R–L model for DC and low frequency.
+The `typ`, `high` and `low` sections of `zpdk45_inductor.lib`
+use the same nominal resistance and inductance. The spiral has no
+characterized process corners. The passive library `zpdk45_passive.lib`
+does not define `ind_spiral`.
+Resistance includes both metals from pin centre to pin centre and the
+nominal via9 cut resistance. The addition of 0.386 squares per metal10
+elbow is a project value chosen to match the kit's layout resistance extraction.
+The extractor's formula for a right-angle metal10 bend adds
+2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the
+1.2 µm bend coupon. The correction comes from that formula and has no
+physical measurement basis.
+A field solution for a uniform-sheet right-angle bend gives about −0.44
+squares relative to the same centreline count. The elbow term accounts
+for up to about 6% of the model's DC resistance. Using the field correction
+would lower the modeled DC resistance by up to about 13% of the model
+value, as for a two-turn coil with 120 µm span, 23 µm width and 1.5 µm
+spacing.
+
+The rectangular-bar sum gives the partial inductance of the open path
+from A to B. It omits winding and substrate capacitance, bend and via
+fields, external leads and the return path, and skin and proximity effects.
+There is no RF quality factor, self-resonance or silicon validation.
+
+In the [LC tank](guide/spiral-inductor.md), the circuit model of a 1.402 pF
+MOM capacitor across a grounded four-turn coil gives a 2.88 GHz impedance
+peak near 79.7 Ω and a 355 ps ring-down period with a 195 ps amplitude decay
+time at 27 °C (numerical band 1%). This frequency is far above the DC and
+low-frequency range of the coil model and the winding capacitance has no
+established upper bound, so the resonance is a circuit-model demonstration only.
 
 Monte Carlo multipliers instantiate independent random copies. Their
 individual currents need not be identical. The library check measures
@@ -680,9 +781,11 @@ Both are project values. Designs can protect named synthesized nets from
 hold repair. The fractional-N controller protects the net between its reset
 flip-flops. Routing and later timing can give different slack.
 Global routing uses 0% critical nets, a project value.
-The project time limits are 240 s per stage and 600 s for detailed
-routing to allow for route search and rerouting in larger cores. The example
-checks give the whole flow another 120 s for its other stages, a project value.
+With two jobs and the pinned tools, the whole flow took about 8.1–9.1 seconds
+for the counter, 19–20 seconds for the ramp controller, 45.4–48.0 seconds for the
+programmable divider and 4–5 minutes for the fractional-N controller.
+The flow lets each stage finish by default. Add `--timeout SECONDS`
+to set a time limit for each stage.
 
 The counter, programmable divider, fractional-N controller and ramp
 controller checks require zero routing and antenna violations, zero
@@ -751,7 +854,10 @@ signal target.
 The fractional-N check also requires typical setup slack of at
 least 10% of the period and limits peak resident memory to 3 GB per process.
 It caps each process at 4 GiB of address space. These are project values.
-The public DRC and LVS commands give KLayout 300 s per run.
+With two jobs and the pinned tools, DRC and LVS each took about four
+seconds on the inverter. Use `--timeout SECONDS` with either
+command to limit each tool invocation. A KLayout timeout gives
+`KLayout application could not run` (exit 2).
 The registered fractional-N check used up to 1.01 GB of resident memory
 per process with eight jobs. Routed LVS on the v0.5 preview controller
 used up to 0.609 GB per process with two jobs.
@@ -1440,10 +1546,11 @@ is the drawing bounding box; undrawn die margins are not included.
 Project resource limits are 100 µm per axis
 (10000 µm²), 10,000 selected input rectangles
 plus keepouts, 100,000 total input shapes and 16 MiB of input.
-A 60-second timeout bounds the command; difficult inputs may be refused
-within these limits. A refusal prints one sentence and publishes no
-partial GDS. The size boundary is measured with all ten layers and
-a six-process budget; the command itself uses one process.
+With the pinned tools, filling all ten layers took about 0.7 seconds on
+a 10 µm by 10 µm test layout with 100 rectangles and about 21 seconds
+on a 100 µm by 100 µm layout with 10,000 rectangles. Fill uses one process.
+Use `--timeout SECONDS` to set a time limit for fill.
+A refusal prints one sentence and publishes no partial GDS.
 
 Fill inside place-and-route is not part of this command. Technology
 LEF and the OpenROAD platform need no separate fill purpose.
@@ -1500,7 +1607,7 @@ Tiles measure at most 0.5 µm on each side, or 0.15 µm on metal1.
 Halving both sizes changes each estimate by less than 0.01 Ω.
 The rail estimate ends at the rail inside the pad. The pads have no
 current rating or electromigration qualification.
-See “Supply path resistance” in the installed IO notes at `libs.ref/zpdk45_io/README.md`.
+See the [supply pad resistance table](../generators/io/README.md#supply-path-resistance).
 
 ## IO signal pads
 
@@ -1739,5 +1846,6 @@ accumulation while the shifted varactor is still depleted. Most of that
 difference is a flat-band offset between the card and the work-function
 estimate, rather than a difference in the depletion level.
 
-<a name="thick-oxide-transistors"></a>
-The source tree includes the spiral inductor (release 1.2) and the thick-oxide transistors (release 1.2), which release 1.1 omits and which cannot be used with it.
+## Thick-oxide layout
+
+Save thick-oxide layouts as one complete, well-formed GDS library with the kit’s 0.5 nm database unit. Close every shape and cell, define every cell you use, and use only zeros for any padding after the library ends. If you draw a thick-oxide polygon, box or path anywhere in the layout, the stricter gate check applies to every gate in the layout. Around IO devices, keep cells at their original size. You can mirror them or rotate them in quarter turns. Leave the absolute scale and angle flags off. Put array origins and pitches on the database grid. Do not use absolute path widths. Use zero or positive end extensions. Visit each path point only once and never turn back toward the previous point. Make each segment at least as long as the path is wide. Draw path sides, bends and ends exactly on that grid. The check refuses 45-degree paths. Keep text and labels on the text layer or a metal label purpose. If a drawing breaks these limits, the check reports that the drawing form cannot be used around IO devices.

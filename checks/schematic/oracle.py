@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Independent contract oracle for generated views and native netlists."""
+from collections import Counter
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -10,6 +11,21 @@ from generators.pcells.passive import DiodeInputs, PassiveInputs
 from generators.pcells.tapvia import Inputs
 
 ROOT = Path(__file__).resolve().parents[2]
+
+# Generated records have braced fields that can span lines. An escaped closing
+# brace is field data, and quotes belong to the property syntax inside K.
+_BRACED_FIELD = r'\{(?:[^}\\]|\\[\s\S])*\}'
+_RECORD_HEAD = r'(?P<tag>[A-Za-z])(?=[^\S\n]|\{)[^{}\n]*'
+_SYMBOL_RECORD = re.compile(
+    rf'[^\S\n]*(?:\#[^\n]*|{_RECORD_HEAD}'
+    rf'(?P<field>{_BRACED_FIELD})(?:[^{{}}\n]*{_BRACED_FIELD})*[^{{}}\n]*)?(?:\n|\Z)'
+)
+_EMBEDDED_RECORD = re.compile(rf'\n[^\S\n]*{_RECORD_HEAD}\{{')
+_PROPERTY = re.compile(
+    r'\s*(?P<name>[^=\s"\\]+)'
+    r'(?:\s*=\s*(?P<value>(?:[^\s"\\]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*")*))?(?=\s|\Z)'
+)
+_RANGE_ERROR = 'symbol parameter range differs from contract'
 
 
 def number(value):
@@ -42,12 +58,51 @@ def specifications(contract, values=None, root=ROOT):
     return result
 
 
+def _symbol_properties(text):
+    text = text.replace('\r', '')
+    fields = []
+    offset = 0
+    while offset < len(text):
+        record = _SYMBOL_RECORD.match(text, offset)
+        # A record start on a continuation line means the previous field
+        # is missing its closing delimiter.
+        if record is None or _EMBEDDED_RECORD.search(record[0]):
+            raise ValueError(f'{_RANGE_ERROR}: malformed symbol record')
+        if record['tag'] == 'K':
+            fields.append(record['field'][1:-1])
+        offset = record.end()
+    if len(fields) != 1:
+        raise ValueError(f'{_RANGE_ERROR}: expected one K record, found {len(fields)}')
+
+    # Decode the enclosing field before reading its quoted property values.
+    properties = re.sub(r'\\([\s\S])', r'\1', fields[0]).strip()
+    offset = 0
+    while offset < len(properties):
+        assignment = _PROPERTY.match(properties, offset)
+        if assignment is None:
+            raise ValueError(f'{_RANGE_ERROR}: malformed K property')
+        name = assignment['name']
+        if name.startswith('zpdk45_'):
+            value = re.sub(r'\\([\s\S])|"', r'\1', assignment['value'] or '')
+            yield name.removeprefix('zpdk45_'), value
+        offset = assignment.end()
+
+
 def check_ranges(text, contract, root=ROOT):
-    actual = re.findall(r'^zpdk45_(\w+)=(\S+)$', text, re.M)
+    actual = list(_symbol_properties(text))
     expected = {name+'_'+key: value for name, spec in specifications(contract, root=root).items()
                 for key, value in spec.items()}
-    if len(actual) != len(expected) or dict(actual) != expected:
-        raise ValueError('symbol parameter range differs from contract')
+    for key, count in Counter(key for key, _ in actual).items():
+        if count > 1:
+            raise ValueError(f'{_RANGE_ERROR}: duplicate zpdk45_{key} ({count} occurrences)')
+    actual = dict(actual)
+    for key, value in expected.items():
+        if key not in actual:
+            raise ValueError(f'{_RANGE_ERROR}: missing zpdk45_{key} (expected {value!r})')
+        if actual[key] != value:
+            raise ValueError(f'{_RANGE_ERROR}: zpdk45_{key}={actual[key]!r} (expected {value!r})')
+    for key in actual.keys() - expected.keys():
+        raise ValueError(f'{_RANGE_ERROR}: unexpected zpdk45_{key}={actual[key]!r}')
 
 
 def device_expected(record, root=ROOT):

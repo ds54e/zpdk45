@@ -38,8 +38,8 @@ check-full-tests: python-check
 pdk: python-check
 	"$(PYTHON)" -m generators.klayout.pdk --out build/pdk
 
-check: pdk
-	TOOLS_PREFIX="$(TOOLS_PREFIX)" "$(PYTHON)" checks/run_all.py
+check: python-check
+	TOOLS_PREFIX="$(TOOLS_PREFIX)" TOOLS_CACHE="$(TOOLS_CACHE)" "$(PYTHON)" -m generators.klayout.set_version --check-and-publish
 
 .PHONY: liberty
 liberty: python-check
@@ -47,4 +47,4 @@ liberty: python-check
 
 .PHONY: kit-version
 kit-version: python-check
-	"$(PYTHON)" -m generators.klayout.set_version "$(VERSION)"
+	"$(PYTHON)" -m generators.klayout.set_version -- "$(VERSION)"

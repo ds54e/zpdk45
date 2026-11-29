@@ -22,10 +22,11 @@ from checks.common import main
 from checks.models import libraries
 from checks.models.grid.readers import convergence, symmetry
 from checks.models.junction.layout import measure as measure_layout
+from checks.models.live_spice import LiveSimulator
 from checks.schematic.installed import LIBRARIES, validate_kit
 from generators.pcells.contracts import load_contracts
 from models.fit.hvt import library
-from models.fit.spice import MeasurementError, Simulator
+from models.fit.spice import MeasurementError
 
 
 # Required probe identities are independent of the deck's wrdata requests.
@@ -46,7 +47,7 @@ class HeaderOnlyPointTable(MeasurementError):
         self.shape = (0, columns)
 
 
-class LibrarySimulator(Simulator):
+class LibrarySimulator(LiveSimulator):
     """Use the fit's terminal probes and extraction methods on installed SPICE models."""
 
     def __init__(self, work, includes, *, wrappers=None):

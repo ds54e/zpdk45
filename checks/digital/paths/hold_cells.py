@@ -146,13 +146,22 @@ def characterize(out, pdk, native, corners, selected_cells, *, jobs):
         classification[cell] = dict(included=bool(groups), reason=reason)
     run_machine = machine()
     all_rows = []
+
+    def write_reports():
+        write_json(out/'cells.json', dict(machine=run_machine, classification=classification,
+                                         measure=all_rows))
+        (out/'cells.md').write_text(render(all_rows, run_machine, classification))
+
+    included = [cell for cell in cells if classification[cell]['included']]
+    if not included:
+        write_reports()
+        return
+
     for corner in dict.fromkeys(corners):
         sim = Simulator(out/corner, model_for(pdk, corner), cdl, native, corner=corner)
-        grid = product((cell for cell in cells if classification[cell]['included']), (10, 40), (1, 4))
+        grid = product(included, (10, 40), (1, 4))
         with ThreadPoolExecutor(max_workers=jobs) as executor:
             results = executor.map(lambda item: cell_grid(sim, item[0], orders[item[0]], *item[1:]), grid)
             for rows in results:
                 all_rows.extend(rows)
-                write_json(out/'cells.json', dict(machine=run_machine, classification=classification,
-                                                 measure=all_rows))
-                (out/'cells.md').write_text(render(all_rows, run_machine, classification))
+                write_reports()

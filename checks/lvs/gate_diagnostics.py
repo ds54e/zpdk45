@@ -119,6 +119,7 @@ def run(out, deck, tools):
   puts "GATE_DIAGNOSTIC #{identity} #{cause}"
 end
 ''' + 'load '+lvs.ruby_literal(str(Path(__file__).with_name('local_lookup.rb')))+'\n')
+    # The native gate diagnostic fixture batch took 2.895 s.
     result = subprocess.run([executable('klayout'), '-b', '-r', str(runner)], capture_output=True,
                             text=True, env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, timeout=60)
     (out/'native.log').write_text(result.stdout+'\n'+result.stderr)

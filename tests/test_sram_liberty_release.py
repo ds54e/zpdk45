@@ -26,6 +26,13 @@ from generators.sram.liberty_release import (
 )
 from generators.sram.timing import liberty
 from generators.sram.timing.liberty import library_name
+from tests.hvt_fit_fixture import FixtureHang, run_thread_fixture, wait_for_event, wait_for_future
+
+# Keep the reader and rebuild guards. Their enclosing test took 7.734 s.
+REBUILD_EVENT_SECONDS = 30
+REBUILD_FUTURE_SECONDS = 40
+# Five loaded installed-reader and rebuild runs took up to 4.827 s through teardown.
+REBUILD_FIXTURE_SECONDS = 14.5
 
 
 class SramLibertyRelease(unittest.TestCase):
@@ -576,11 +583,17 @@ class SramMeasuredEvidence(unittest.TestCase):
         cls.library = cls.kit / cls.contract.data['library'] / 'liberty'
         cls.loader = cls.kit / 'libs.tech/openroad/zpdk45_sram.tcl'
 
-    def payload(self):
-        return {path.name: path.read_bytes() for path in self.library.iterdir()} | {
-            self.loader.name: self.loader.read_bytes()}
+    def payload(self, kit):
+        library = kit / self.library.relative_to(self.kit)
+        loader = kit / self.loader.relative_to(self.kit)
+        return {path.name: path.read_bytes() for path in library.iterdir()} | {
+            loader.name: loader.read_bytes()}
 
     def test_release_verification_and_installed_replay_read_concurrently(self):
+        run_thread_fixture(self.assert_concurrent_rebuild, 'SRAM installed reader and rebuild',
+                           REBUILD_FIXTURE_SECONDS, preserve_failure=True)
+
+    def assert_concurrent_rebuild(self):
         from checks.common import CheckFailure
         from checks.sram.timing import replay, samples
 
@@ -609,15 +622,21 @@ class SramMeasuredEvidence(unittest.TestCase):
             self.assertEqual(reference, json.loads(freeze.read_bytes()))
             self.assertEqual(json.loads((root/'collection.json').read_bytes())['state'], 'checking')
             checking.set()
-            self.assertTrue(reader_finished.wait(30), 'installed reader did not finish')
+            wait_for_event(reader_finished, 'SRAM collector waiting for installed reader', REBUILD_EVENT_SECONDS)
             return rebuilt
 
         def read_installed():
             try:
-                self.assertTrue(checking.wait(30), 'samples check did not start its rebuild')
+                wait_for_event(checking, 'SRAM installed reader waiting for rebuild', REBUILD_EVENT_SECONDS)
+                if samples_result.done():
+                    samples_result.result()
                 return replay._read_installed(kit, self.contract, freeze, collection)[-1]
             finally:
                 reader_finished.set()
+
+        def release_reader_if_rebuild_failed(future):
+            if future.exception() is not None:
+                checking.set()
 
         with (patch('checks.mixed.check.ngspice_version', return_value='fixture'),
               patch.object(samples, '_collect', side_effect=collect),
@@ -626,9 +645,12 @@ class SramMeasuredEvidence(unittest.TestCase):
                                directory, contract, provenance=SYNTHETIC)),
               ThreadPoolExecutor(max_workers=2) as pool):
             samples_result = pool.submit(samples.verify_raw, output, freeze, collection, record)
+            samples_result.add_done_callback(release_reader_if_rebuild_failed)
             replay_result = pool.submit(read_installed)
-            self.assertEqual(replay_result.result(timeout=40), rebuilt)
-            self.assertEqual(samples_result.result(timeout=40)['counts']['verified_cases'], 4680)
+            self.assertEqual(wait_for_future(replay_result, 'SRAM installed replay future',
+                                             REBUILD_FUTURE_SECONDS, peer=samples_result), rebuilt)
+            verified = wait_for_future(samples_result, 'SRAM samples rebuild future', REBUILD_FUTURE_SECONDS)
+            self.assertEqual(verified['counts']['verified_cases'], 4680)
             self.assertEqual(collection.read_bytes(), accepted)
             report, = output.glob('*/collection.json')
             self.assertEqual(report.read_bytes(), accepted)
@@ -646,17 +668,75 @@ class SramMeasuredEvidence(unittest.TestCase):
         from checks.sram.timing import samples
 
         record = json.loads((self.library/'record.json').read_bytes())
+        isolated = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
         for name in ('freeze', 'collection'):
             with self.subTest(name=name):
                 freeze = (self.work if name == 'freeze' else self.jobs)/'freeze.json'
                 collection = (self.work if name == 'collection' else self.collected)/'collection.json'
                 with self.assertRaisesRegex(CheckFailure, rf'{name}\.json.*--{name}'):
-                    samples.verify_raw(self.work/'private', freeze, collection, record)
-        isolated = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
+                    samples.verify_raw(isolated/'private', freeze, collection, record)
         collection = isolated/'collection.json'
         collection.write_bytes((self.collected/'collection.json').read_bytes())
         with self.assertRaisesRegex(CheckFailure, r'collection\.json.*qualifications.*--collection'):
-            samples.verify_raw(self.work/'private', self.jobs/'freeze.json', collection, record)
+            samples.verify_raw(isolated/'private', self.jobs/'freeze.json', collection, record)
+
+    def test_missing_rebuild_or_reader_signal_reports_a_fixture_hang(self):
+        self.assertEqual(REBUILD_EVENT_SECONDS, 30)
+        self.assertEqual(REBUILD_FIXTURE_SECONDS, 14.5)
+        actual_wait = wait_for_event
+        for operation in ('SRAM collector waiting for installed reader',
+                          'SRAM installed reader waiting for rebuild'):
+            with self.subTest(operation=operation):
+                def withhold(event, label, timeout):
+                    if label == operation:
+                        return actual_wait(Event(), label, .05)
+                    return actual_wait(event, label, timeout)
+
+                with (patch(__name__ + '.wait_for_event', new=withhold),
+                      self.assertRaisesRegex(FixtureHang, operation + ' hung')):
+                    self.test_release_verification_and_installed_replay_read_concurrently()
+
+    def test_delayed_replay_and_rebuild_futures_report_fixture_hangs(self):
+        from checks.sram.timing import replay, samples
+
+        self.assertEqual(REBUILD_FUTURE_SECONDS, 40)
+        actual_wait = wait_for_future
+        for module, target, operation in (
+            (replay, '_read_installed', 'SRAM installed replay future'),
+            (samples, 'verify_raw', 'SRAM samples rebuild future'),
+        ):
+            original = getattr(module, target)
+            release = Event()
+
+            def delay(*args, **kwargs):
+                result = original(*args, **kwargs)
+                wait_for_event(release, 'SRAM delayed future waiting for test release', REBUILD_EVENT_SECONDS)
+                return result
+
+            def short_wait(future, label, timeout, **options):
+                if label != operation:
+                    return actual_wait(future, label, timeout, **options)
+                try:
+                    return actual_wait(future, label, .05, **options)
+                finally:
+                    release.set()
+
+            with (self.subTest(operation=operation), patch.object(module, target, new=delay),
+                  patch(__name__ + '.wait_for_future', new=short_wait),
+                  self.assertRaisesRegex(FixtureHang, operation + ' hung')):
+                self.test_release_verification_and_installed_replay_read_concurrently()
+
+    def test_immediate_rebuild_failure_is_reported_to_the_reader(self):
+        from checks.sram.timing import replay, samples
+
+        reader_started = Path(self.enterContext(TemporaryDirectory(dir=self.work))) / 'reader-started'
+        with (patch(__name__ + '.REBUILD_EVENT_SECONDS', .4),
+              patch.object(samples, 'verify_raw', side_effect=ValueError('invalid rebuild input')),
+              patch.object(replay, '_read_installed', side_effect=lambda *_: reader_started.touch()),
+              self.assertRaisesRegex(ValueError, '^invalid rebuild input$') as seen):
+            self.test_release_verification_and_installed_replay_read_concurrently()
+        self.assertNotIn('hung', str(seen.exception))
+        self.assertFalse(reader_started.exists())
 
     def test_raw_verification_rejects_changed_delay_and_shipped_view(self):
         from contextlib import redirect_stderr
@@ -670,27 +750,35 @@ class SramMeasuredEvidence(unittest.TestCase):
 
         work = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
         freeze = self.jobs/'freeze.json'
-        collection = self.collected/'collection.json'
-        assembly = sweep.read_json(collection)
         shards = sweep.inventory(self.contract)
+        collected = work/'receipts'
+        replay = copytree(self.collected/'replay-tt', collected/'replay-tt')
+        collection = collected/'collection.json'
+        shutil.copyfile(self.collected/collection.name, collection)
+        for name in shards:
+            if name != replay.name:
+                (collected/name).symlink_to(self.collected/name, target_is_directory=True)
+        assembly = sweep.read_json(collection)
         lock = work/'tool-lock'
         lock.write_bytes(b'synthetic tool lock')
         tool = dict(ngspice_version='44.2', lock_sha256=digest(lock.read_bytes()))
-        qualification = sweep.qualification_paths(self.collected/'replay-tt')[0]
+        qualification = sweep.qualification_paths(replay)[0]
         (qualification.parent/'loaded.spice').write_bytes(b'fixture')
-        evidence = publish.compact_evidence(sweep.read_json(freeze), assembly, self.collected,
+        evidence = publish.compact_evidence(sweep.read_json(freeze), assembly, collected,
                                            list(shards), tool, self.contract)
         hashes = dict(freeze_sha256=digest(freeze.read_bytes()),
                       collection_sha256=digest(collection.read_bytes()))
         shipped = work/SOURCE
-        candidate = work/'release-record.json'
-        argv = ['verify', '--record', str(candidate), '--freeze', str(freeze),
-                '--collection', str(collection), '--out', str(work/'private')]
+        accepted = work/'release-record.json'
 
-        def refuse(message):
+        def verify(record):
+            return publish.main(['verify', '--record', str(record), '--freeze', str(freeze),
+                                 '--collection', str(collection), '--out', str(work/'private')])
+
+        def refuse(record, message):
             errors = StringIO()
             with redirect_stderr(errors), self.assertRaises(SystemExit) as refusal:
-                publish.main(argv)
+                verify(record)
             self.assertEqual(refusal.exception.code, 1)
             self.assertIn(message, errors.getvalue())
 
@@ -698,12 +786,12 @@ class SramMeasuredEvidence(unittest.TestCase):
               patch.object(sweep, 'qualified_numbering', return_value=[]),
               patch('checks.mixed.check.ngspice_version', return_value=tool['ngspice_version']),
               patch.object(samples, '_collect', return_value=assembly)):
-            references = publish.capture_references(self.collected, assembly, self.contract, shards)
+            references = publish.capture_references(collected, assembly, self.contract, shards)
             record, views = evidence_record(evidence, contract=self.contract, provenance=MEASURED, **hashes)
             record['replay_reference'] = references
             publish._write_release(shipped, record, views, self.contract)
-            candidate.write_bytes(json_bytes(record))
-            self.assertEqual(publish.main(argv), 0)
+            accepted.write_bytes(json_bytes(record))
+            self.assertEqual(verify(accepted), 0)
 
             view = shipped/f'{library_name(self.contract, "ff", "max")}.lib'
             tampered = deepcopy(evidence)
@@ -714,14 +802,16 @@ class SramMeasuredEvidence(unittest.TestCase):
                                                       **hashes)
             changed['replay_reference'] = references
             self.assertNotEqual(changed_views[view.name], views[view.name])
+            candidate = work/'changed-delay.json'
             candidate.write_bytes(json_bytes(changed))
             with self.subTest(input='raised FF falling delay and updated view digest'):
-                refuse(f'{candidate.name}: rebuilt SRAM release record differs')
+                refuse(candidate, f'{candidate.name}: rebuilt SRAM release record differs')
 
-            candidate.write_bytes((shipped/'record.json').read_bytes())
-            view.write_bytes(changed_views[view.name])
-            with self.subTest(input='changed shipped view'):
-                refuse(f'{SOURCE}/{view.name}: rebuilt SRAM Liberty view differs')
+            changed_root = work/'changed-view'
+            changed_shipped = copytree(shipped, changed_root/SOURCE)
+            (changed_shipped/view.name).write_bytes(changed_views[view.name])
+            with self.subTest(input='changed shipped view'), patch.object(publish, 'ROOT', changed_root):
+                refuse(accepted, f'{SOURCE}/{view.name}: rebuilt SRAM Liberty view differs')
 
     def test_regenerates_and_installs_evidence_without_receipts(self):
         record = json.loads((self.library / 'record.json').read_bytes())
@@ -772,7 +862,8 @@ class SramMeasuredEvidence(unittest.TestCase):
 
         frozen = self.jobs / 'freeze.json'
         collected = self.collected / 'collection.json'
-        output = self.work / 'unauthorized'
+        work = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
+        output = work / 'unauthorized'
         for field, reference in (('freeze_sha256', frozen), ('collection_sha256', collected)):
             with self.subTest(file=reference.name), patch.object(publish, '_verify_receipts') as verifier:
                 hashes = dict(freeze_sha256=digest(frozen.read_bytes()),
@@ -842,11 +933,13 @@ class SramMeasuredEvidence(unittest.TestCase):
         self.assertFalse((temp / 'rejected').exists())
 
     def test_refuses_fixture_provenance_even_with_bound_evidence(self):
-        before = self.payload()
+        work = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
+        kit = copytree(self.kit, work / 'kit')
+        before = self.payload(kit)
         with patch.object(install, '_RELEASE_SOURCE', self.source):
             with self.assertRaisesRegex(ValueError, 'expected measured provenance'):
-                install.install_views(self.kit)
-        self.assertEqual(self.payload(), before)
+                install.install_views(kit)
+        self.assertEqual(self.payload(kit), before)
 
     def test_refuses_changed_qualified_binary_and_clock_rail_bounds(self):
         for control in ('binary', 'clock'):
@@ -869,13 +962,14 @@ class SramMeasuredEvidence(unittest.TestCase):
             self.assertEqual(count, 1)
             return changed
 
-        before = self.payload()
+        work = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
+        kit = copytree(self.kit, work / 'kit')
+        before = self.payload(kit)
         for table, reason in ((b'cell_rise', 'min delay exceeds max delay'),
                               (b'rise_transition', 'min exceeds max'),
                               (b'fall_constraint', 'fall_constraint differs from regenerated record.json evidence')):
             with self.subTest(table=table):
-                work = Path(self.enterContext(TemporaryDirectory(dir=self.work)))
-                candidate = copytree(self.source, work / 'candidate')
+                candidate = copytree(self.source, work / table.decode('ascii'))
                 receipt = candidate / 'record.json'
                 record = json.loads(receipt.read_bytes())
                 for binding in record['files']:
@@ -887,5 +981,5 @@ class SramMeasuredEvidence(unittest.TestCase):
                     binding['sha256'] = digest(raw)
                 receipt.write_text(json.dumps(record), encoding='utf-8')
                 with self.assertRaisesRegex(ValueError, re.escape(reason)):
-                    install._install_views(self.kit, candidate, provenance=SYNTHETIC)
-                self.assertEqual(self.payload(), before)
+                    install._install_views(kit, candidate, provenance=SYNTHETIC)
+                self.assertEqual(self.payload(kit), before)

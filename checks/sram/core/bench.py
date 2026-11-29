@@ -4,7 +4,8 @@
 from bisect import bisect_left
 from dataclasses import asdict
 
-from checks.common import ROOT, command, write_json
+from checks.common import ROOT, write_json
+from checks.mixed.execution import timed_command
 from checks.sram.functional.scoreboard import Access
 from examples.sram.bit.bench import LIMITS_V, SENSE_DELAY_PS, pulse
 from examples.sram.bit.measure import interpolate, load_samples, stored_bit, window
@@ -23,6 +24,7 @@ TRANSIENT_STEP_PS = 2  # project value: resolve the inherited 10 ps input edges 
 EDGE_HALF_PS = 5  # Half of the 10 ps transition in pulse().
 CLK_MIDPOINT_TOLERANCE = .01  # project value: allow numerical error at the source crossing.
 CORNERS_VT = {k: v[:2] for k, v in CORNERS.items()} | {'fs': (1., 27), 'sf': (1., 27)}
+DECK_HANG_GUARD_S = 900
 
 
 def operations():
@@ -104,7 +106,8 @@ def simulate(work, contract, aliases, corner, rows, ignore_cs=False, tag=None):
         '.control', 'set wr_vecnames', 'set wr_singlescale', 'set numdgt=15',
         'save '+' '.join(vectors), f'tran {TRANSIENT_STEP_PS}p {stop}p 0 {TRANSIENT_STEP_PS}p',
         f'wrdata {data.name} '+' '.join(vectors), 'quit', '.endc', '.end', '']))
-    command([executable('ngspice'), '-n', '-b', deck.name], work/(name+'.log'), cwd=work, timeout=900)
+    timed_command([executable('ngspice'), '-n', '-b', deck.name], work/(name+'.log'),
+                  mode='core', cwd=work, timeout=DECK_HANG_GUARD_S)
     times, values = load_samples(data, 'time', vectors, 0, stop*1e-12)
     axis = [t*1e12 for t in times]
     axis[-1] = float(stop)  # load_samples already verified the final time.

@@ -1,23 +1,38 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check that user links lead to instructions for the selected kit."""
+"""Check that user links and instructions match the selected kit."""
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
 from docs.guide import generate_reference
-from generators.klayout.release import Projection, installed_text
-from tests.test_user_guide import FENCE, LINK, anchors
+from generators.klayout import release
+from generators.klayout.set_version import copy_checkout
+from tests.test_user_guide import FENCE, LINK, anchors, broken_links
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDE = ROOT/'docs/guide'
+GUIDE = Path('docs/guide')
+IO_SOURCE = 'generators/io/README.md'
+IO_NOTES = '`libs.ref/zpdk45_io/README.md`'
+MODEL_TABLE = '`docs/guide/reference/models.md`'
+EXCLUSION_LINK = '](../limits.md#thick-oxide-transistors)'
+THICK_OXIDE_TARGETS = 'The thick-oxide pair has 13 rows per polarity'
 
 
-def unavailable_links(page, text, selection):
-    """Check component ownership as well as aggregate pages with unfiltered examples."""
+def guide_pages(root):
+    return [root/'README.md', root/'docs/roadmap.md', root/'docs/release-notes.md', root/'docs/limits.md',
+            *sorted((root/GUIDE).rglob('*.md'))]
+
+
+def unavailable_links(root, page, text, selection):
     excluded = {fragment['path'] for group in selection.omitted for fragment in group.get('fragments', [])}
     if selection.omitted:
+        # These source files include material for later components.
         excluded.update({'devices/README.md', 'generators/symbols/README.md', 'models/passive/README.md',
                          'tech/layers.json', 'tech/rules.json', 'tech/hvt.json', 'tech/README.md'})
     if not selection.oxide:
@@ -32,113 +47,223 @@ def unavailable_links(page, text, selection):
         target = (page.parent/unquote(parts.path)).resolve() if parts.path else page
         if target.is_dir():
             target /= 'README.md'
-        relative = target.relative_to(ROOT).as_posix()
+        if not target.is_relative_to(root):
+            errors.append(url)
+            continue
+        relative = target.relative_to(root).as_posix()
         if relative in excluded or not selection.includes(relative):
             errors.append(url)
     return errors
 
 
+def stale_pages(root, rendered):
+    return [str(path) for path, text in rendered.items()
+            if not (root/path).is_file() or (root/path).read_bytes() != text.encode('utf-8')]
+
+
+def select_version(root, version):
+    return subprocess.run(
+        [sys.executable, '-m', 'generators.klayout.set_version', '--', version],
+        cwd=root, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'},
+        capture_output=True, text=True,
+    )
+
+
 class ReleaseGuideLinks(unittest.TestCase):
+    def assert_routes(self, root):
+        selection = release.Projection(root/'tech')
+        for page in guide_pages(root):
+            with self.subTest(page=page.relative_to(root)):
+                self.assertEqual(broken_links(page), [])
+                self.assertEqual(unavailable_links(root, page, page.read_text(encoding='utf-8'), selection), [])
+
     def test_user_routes_match_selection(self):
-        selection = Projection(ROOT/'tech')
-        pages = [ROOT/'README.md', ROOT/'docs/roadmap.md', ROOT/'docs/release-notes.md', ROOT/'docs/limits.md',
-                 ROOT/'generators/io/README.md', *GUIDE.glob('*.md'), *(GUIDE/'reference').glob('*.md')]
-        for page in pages:
-            with self.subTest(page=page.relative_to(ROOT)):
-                self.assertEqual(unavailable_links(page, page.read_text(encoding='utf-8'), selection), [])
+        self.assert_routes(ROOT)
 
     def test_unavailable_link_controls(self):
-        selection = Projection(ROOT/'tech', selected=(1, 1))
-        page = GUIDE/'README.md'
-        tank = '../../examples/inductor/tank/README.md'
-        self.assertTrue((page.parent/tank).is_file())
-        self.assertIn('thick-oxide-transistors', anchors(ROOT/'docs/limits.md'))
+        older = release.Projection(ROOT/'tech', selected=(1, 1))
+        newer = release.Projection(ROOT/'tech', selected=(1, 2))
+        page = ROOT/GUIDE/'README.md'
         good = '[Limits](../limits.md#thick-oxide-transistors) · [Compare the inverters](hvt-inverter.md)'
-        self.assertTrue((GUIDE/'hvt-inverter.md').is_file())
-        self.assertEqual(unavailable_links(page, good, selection), [])
-        self.assertEqual(unavailable_links(page, good + f' · [Run the tank]({tank})', selection), [tank])
-        devices = '../../devices/README.md'
-        self.assertTrue((page.parent/devices).is_file())
-        self.assertEqual(unavailable_links(page, good + f' · [Devices]({devices})', selection), [devices])
+        self.assertIn('thick-oxide-transistors', anchors(ROOT/'docs/limits.md'))
+        self.assertEqual(unavailable_links(ROOT, page, good, older), [])
+        for url in ('../../examples/inductor/tank/README.md', 'thick-oxide.md', '../../devices/',
+                    '../../generators/io/README.md#supply-path-resistance'):
+            with self.subTest(url=url):
+                self.assertTrue((page.parent/url.split('#')[0]).exists())
+                planted = good + f' · [Exercise or notes]({url})'
+                self.assertEqual(unavailable_links(ROOT, page, planted, older), [url])
+                self.assertEqual(unavailable_links(ROOT, page, planted, newer), [])
 
-        io_notes = '../../generators/io/README.md#supply-path-resistance'
-        planted = good + f' · [Supply pad resistance]({io_notes})'
-        self.assertIn('supply-path-resistance', anchors(ROOT/'generators/io/README.md'))
-        self.assertTrue(selection.includes('generators/io/README.md'))
-        self.assertEqual(unavailable_links(page, planted, selection), [io_notes])
-        self.assertEqual(unavailable_links(page, planted, Projection(ROOT/'tech', selected=(1, 2))), [])
+    def test_installed_io_notes_follow_spiral_selection(self):
+        source = (ROOT/IO_SOURCE).read_text(encoding='utf-8')
+        newer = release.Projection(ROOT/'tech', selected=(1, 2))
+        older = release.Projection(ROOT/'tech', selected=(1, 1))
+        self.assertEqual(release.installed_text(IO_SOURCE, omitted=newer.omitted), source)
+        projected = release.installed_text(IO_SOURCE, omitted=older.omitted)
+        self.assertIn(MODEL_TABLE, projected)
+        self.assertNotIn('zpdk45_inductor.lib', projected)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            notes = root/IO_SOURCE
+            notes.parent.mkdir(parents=True)
+            notes.write_text(source.replace('If the attached circuit includes', 'If you use'), encoding='utf-8')
+            with patch.object(release, 'ROOT', root), self.assertRaises(ValueError):
+                release.installed_text(IO_SOURCE, omitted=older.omitted)
 
-    def test_narrative_pages_match_the_renderer(self):
+    def test_generated_pages_are_current(self):
         rendered = generate_reference.render(include_user_pages=True)
-
-        def check_page(directory, name):
-            self.assertTrue((directory/name).read_bytes() == rendered[Path(name)].encode('utf-8'),
-                            f'Stale page: {name}')
-
-        for name in generate_reference.USER_PAGES:
-            with self.subTest(page=name):
-                check_page(ROOT, name)
-        with TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            name = 'docs/guide/io-ring.md'
-            copy = directory/name
+        self.assertEqual(stale_pages(ROOT, rendered), [])
+        path = GUIDE/'io-ring.md'
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            copy = root/path
             copy.parent.mkdir(parents=True)
-            copy.write_bytes((ROOT/name).read_bytes() + b'Hand-edited paragraph.\n')
-            with self.assertRaisesRegex(AssertionError, r'Stale page: docs/guide/io-ring\.md'):
-                check_page(directory, name)
+            copy.write_bytes((ROOT/path).read_bytes() + b'Hand-edited paragraph.\n')
+            self.assertEqual(stale_pages(root, {path: rendered[path]}), [str(path)])
 
-    def test_selected_reference_paths(self):
-        selection = Projection(ROOT/'tech')
-        if selection.version == (1, 1):
-            layers = (GUIDE/'reference/layers.md').read_text()
-            policy = selection.data['hvt.json']
-            marker = policy['markers']['hvt']
-            row, = [line for line in layers.splitlines() if line.startswith(f'| `{marker}` |')]
-            self.assertEqual(row.split('|')[-3].strip(), policy['release'])
-            self.assertNotIn('v1.x', row)
-            for table, paths in {
-                'layers': ['tech/layers.json'],
-                'rules': ['tech/rules.json', 'tech/hvt.json'],
-                'devices': ['devices/'],
-                'models': ['libs.tech/ngspice/zpdk45_hvt_x.lib',
-                           'libs.tech/xschem/zpdk45/model_selector_mixed_tt.sym'],
-            }.items():
-                text = (GUIDE/f'reference/{table}.md').read_text()
-                for path in paths:
-                    with self.subTest(table=table, path=path):
-                        self.assertIn(f'`{path}`', text)
+    def test_release_12_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(1, 2))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = pages[Path('README.md')]
+        self.assertIn('Release 1.2, predictive only', readme)
+        self.assertNotIn('Release 1.0', readme)
 
-    def test_direct_exercises_and_models(self):
-        selection = Projection(ROOT/'tech')
-        spiral = selection.includes('devices/ind_spiral.json')
-        index = (GUIDE/'README.md').read_text()
-        models = (GUIDE/'reference/models.md').read_text()
-        notes = installed_text('generators/io/README.md', omitted=selection.omitted)
-        self.assertEqual('zpdk45_inductor.lib' in models, spiral)
-        self.assertEqual('zpdk45_inductor.lib' in notes, spiral)
-        self.assertIn('](reference/models.md)', (GUIDE/'corners-and-monte-carlo.md').read_text())
-        self.assertIn('](hvt-inverter.md)', index)
-        for exercise, active in [('spiral-inductor.md', spiral), ('thick-oxide.md', selection.oxide)]:
-            with self.subTest(exercise=exercise):
-                self.assertEqual(f']({exercise})' in index, active)
-                text = (GUIDE/exercise).read_text()
-                if active:
-                    self.assertIn('```spice', text)
-                else:
-                    self.assertIn('](../limits.md#thick-oxide-transistors)', text)
-                    self.assertNotIn('```', text)
-        if selection.version == (1, 1):
-            versions = (GUIDE/'versions.md').read_text()
-            self.assertIn('docs/guide/versions.md#which-release-am-i-using', (ROOT/'README.md').read_text())
-            self.assertIn('cat "$PDK_ROOT/$PDK/tech/kit.json"', versions)
-            self.assertIn('`docs/guide/reference/models.md`', notes)
-            for page in ('README.md', 'docs/guide/io-ring.md', 'docs/guide/reference/io-cells.md',
-                         'docs/release-notes.md', 'docs/limits.md'):
-                with self.subTest(page=page):
-                    self.assertIn('`libs.ref/zpdk45_io/README.md`', (ROOT/page).read_text())
-            release_notes = (ROOT/'docs/release-notes.md').read_text()
-            self.assertIn('\n## 1.1\n\nThis is release 1.1.', release_notes)
-            self.assertIn('The [check results page](status.md) shows which measurements are available. '
-                          'A row marked “not run” has no result for this kit.', ' '.join(release_notes.split()))
-            for manifest in ('macro.json', 'views.json', 'liberty/record.json'):
-                self.assertIn(f'`libs.ref/zpdk45_sram/{manifest}`', release_notes)
+        notes = pages[Path('docs/release-notes.md')]
+        self.assertIn('## 1.1\n', notes)
+        self.assertIn('## 1.2\n', notes)
+        self.assertNotIn('(in preparation)', notes)
+        self.assertNotRegex(' '.join(notes.split()), r'\]\(status\.md\) lists 49 checks')
+        self.assertIn('The published 1.0 check inventory lists 49 checks', notes)
+        closing = notes.split('### Roadmap\n', 1)[1]
+        self.assertNotRegex(closing, r'planned for (?:a )?later')
+
+        roadmap = pages[Path('docs/roadmap.md')]
+        self.assertIn('| 1.1 |', roadmap)
+        self.assertIn('| 1.2 |', roadmap)
+        later, = (line for line in roadmap.splitlines() if line.startswith('| Later |'))
+        self.assertNotRegex(later.lower(), r'high-threshold|librelane|four-word|spiral inductor|'
+                                         r'thick-oxide (?:io )?transistors|unlimited|no time limit')
+
+        versions = pages[GUIDE/'versions.md']
+        self.assertIn('## Which release am I using?\n', versions)
+        self.assertIn('cat "$PDK_ROOT/$PDK/tech/kit.json"', versions)
+        self.assertIn('Release 1.2', versions)
+
+    def test_invalid_template_blocks_refuse_the_switch_and_restore_the_pages(self):
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            marker = root/'tech/kit.json'
+            config = release.read(marker)
+            other, = (version for version in release.selectable_versions(config) if version != config['version'])
+            paths = [marker, root/'docs/status.md', root/'docs/status.inputs.toml', *guide_pages(root)]
+            originals = {path: path.read_bytes() for path in paths}
+            template = generate_reference.TEMPLATE_DIRECTORY/'README.toml'
+            archive = root/'build/release-status'
+            # On 1.2 the invalid otherwise and the non-string text are inactive.
+            selection = release.Projection(root/'tech', selected=(1, 2))
+            cases = (
+                ('blocks = "abc"', 'blocks must be a list'),
+                ('', 'blocks must be a list'),
+                ('blocks = [{text = "x"}, 5]', 'block 2: expected a table'),
+                ('[[blocks]]\ntext = "x"\nwhn = "spiral"', "block 1: unknown key(s) 'whn'"),
+                ('[[blocks]]\ntext = "x"\nwhen = "missing"', "block 1: unknown when condition 'missing'"),
+                ('[[blocks]]\ntext = "x"\nwhen = ["spiral"]', "block 1: unknown when condition ['spiral']"),
+                ('[[blocks]]\ntext = "x"\notherwise = "y"', 'block 1: otherwise requires when'),
+                ('[[blocks]]\ntext = "x"\nwhen = "release_12"\notherwise = 5',
+                 'block 1: otherwise must be a string'),
+                ('[[blocks]]\nwhen = "release_12"', 'block 1: text must be a string'),
+                ('[[blocks]]\nwhen = "release_11"\ntext = 5', 'block 1: text must be a string'),
+            )
+            for source, error in cases:
+                with self.subTest(source=source):
+                    (root/template).write_text(source + '\n', encoding='utf-8')
+                    message = f'{template}: {error}'
+                    with self.assertRaises(ValueError) as failure:
+                        generate_reference.user_pages(root, selection)
+                    self.assertEqual(str(failure.exception), message)
+                    result = select_version(root, other)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(f'error: {message}\n', result.stderr)
+                    self.assertNotIn('Traceback', result.stderr)
+                    for path, original in originals.items():
+                        self.assertEqual(path.read_bytes(), original, str(path.relative_to(root)))
+                    self.assertEqual(set(archive.glob('*')) - {archive/'lock'}, set())
+
+    def test_switching_releases_projects_and_restores_the_pages(self):
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            originals = {page: page.read_bytes() for page in guide_pages(root)}
+            config = release.read(root/'tech/kit.json')
+
+            first = config['version']
+            other, = (version for version in release.selectable_versions(config) if version != first)
+            for version in (other, first):
+                result = select_version(root, version)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                selection = release.Projection(root/'tech')
+                self.assertEqual(selection.version, release.version(version))
+                self.assert_routes(root)
+                guide = root/GUIDE
+                index = (guide/'README.md').read_text(encoding='utf-8')
+                notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
+                models = (guide/'reference/models.md').read_text(encoding='utf-8')
+                spiral = selection.includes('devices/ind_spiral.json')
+                release_12 = selection.version >= (1, 2)
+                self.assertEqual('## 1.2\n' in notes, release_12)
+                for text in (index, (root/'README.md').read_text(encoding='utf-8')):
+                    self.assertEqual(THICK_OXIDE_TARGETS in text, release_12)
+                self.assertEqual('zpdk45_inductor.lib' in models, spiral)
+                self.assertEqual('zpdk45_thkox.lib' in models, selection.oxide)
+                for exercise, included in (('spiral-inductor.md', spiral), ('thick-oxide.md', selection.oxide)):
+                    self.assertEqual(f']({exercise})' in index, included)
+                    text = (guide/exercise).read_text(encoding='utf-8')
+                    if included:
+                        self.assertIn('```spice', text)
+                    else:
+                        self.assertIn(EXCLUSION_LINK, text)
+                        self.assertNotIn('```', text)
+                for available in ('hvt-inverter.md', 'librelane.md', 'sram-views.md'):
+                    self.assertIn(f']({available})', index)
+                if selection.version == (1, 1):
+                    self.assert_11_paths(root)
+                if release_12:
+                    layers = (guide/'reference/layers.md').read_text(encoding='utf-8')
+                    for marker, tag in (('vth', 'v1.1'), ('thkox', 'v1.2')):
+                        row, = (line for line in layers.splitlines() if line.startswith(f'| `{marker}` |'))
+                        self.assertEqual(row.split('|')[-3].strip(), tag)
+                        self.assertNotIn('v1.x', row)
+
+            for page, original in originals.items():
+                with self.subTest(page=page.relative_to(root)):
+                    self.assertTrue(page.read_bytes() == original)
+
+    def assert_11_paths(self, root):
+        guide = root/GUIDE
+        for page in (root/'README.md', guide/'io-ring.md', guide/'reference/io-cells.md',
+                     root/'docs/release-notes.md', root/'docs/limits.md'):
+            with self.subTest(page=page.relative_to(root)):
+                self.assertIn(IO_NOTES, page.read_text(encoding='utf-8'))
+        self.assertIn('cat "$PDK_ROOT/$PDK/tech/kit.json"', (guide/'versions.md').read_text(encoding='utf-8'))
+        notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
+        for manifest in ('macro.json', 'views.json', 'liberty/record.json'):
+            self.assertIn(f'`libs.ref/zpdk45_sram/{manifest}`', notes)
+
+        reference = guide/'reference'
+        policy = release.read(root/'tech/hvt.json')
+        marker = policy['markers']['hvt']
+        row, = (line for line in (reference/'layers.md').read_text(encoding='utf-8').splitlines()
+                if line.startswith(f'| `{marker}` |'))
+        self.assertEqual(row.split('|')[-3].strip(), policy['release'])
+        self.assertNotIn('v1.x', row)
+        for table, paths in {
+            'layers': ['tech/layers.json'],
+            'rules': ['tech/rules.json', 'tech/hvt.json'],
+            'devices': ['devices/'],
+            'models': ['libs.tech/ngspice/zpdk45_hvt_x.lib',
+                       'libs.tech/xschem/zpdk45/model_selector_mixed_tt.sym'],
+        }.items():
+            text = (reference/f'{table}.md').read_text(encoding='utf-8')
+            for path in paths:
+                with self.subTest(table=table, path=path):
+                    self.assertIn(f'`{path}`', text)

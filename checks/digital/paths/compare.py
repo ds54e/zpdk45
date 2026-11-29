@@ -10,10 +10,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from tempfile import mkdtemp
+from shutil import copyfileobj
+from tempfile import mkdtemp, TemporaryFile
 import time
 
 from checks.common import ROOT, job_budget, write_json
+from env.check_tools import guarded_run
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.flow.run import sha
 from generators.digital.flow.scripts import quote, setup
@@ -35,6 +37,16 @@ DESIGNS = (*SMALL_DESIGNS, 'fracn')
 ADDED_LOAD_FF = 4.
 
 
+# The fractional-N distributed-RC transient took 60.96 s in an earlier run.
+# Keep the wider guard for the setup and hold sweeps.
+PATH_COMMAND_HANG_SECONDS = 900
+# The pinned ngspice version probe took 0.004 s.
+PATH_VERSION_HANG_SECONDS = 60
+# The fresh fractional-N flow for the path comparison took 176.561 s.
+# An earlier whole-flow run took 285.968 s, including startup and handoff.
+PATH_FLOW_HANG_SECONDS = 900
+
+
 class NativeCommands:
     def __init__(self, out):
         self.ledger = out/'commands.jsonl'
@@ -42,14 +54,18 @@ class NativeCommands:
                     'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
                     'PYTHONDONTWRITEBYTECODE': '1'}
 
-    def __call__(self, command, cwd, log, timeout=900):
+    def __call__(self, command, cwd, log, timeout=PATH_COMMAND_HANG_SECONDS):
         start = time.monotonic()
         row = dict(command=list(map(str, command)), cwd=str(cwd), log=str(log),
                    start_load=os.getloadavg(), exit_status=None)
         try:
-            with log.open('w') as stream:
-                result = subprocess.run(command, cwd=cwd, env=self.env, stdout=stream,
-                                        stderr=subprocess.STDOUT, timeout=timeout, check=False)
+            with TemporaryFile(dir=log.parent) as stream:
+                result = guarded_run(command, operation=f'Path comparison {log.stem}',
+                                     cwd=cwd, env=self.env, stdout=stream,
+                                     stderr=subprocess.STDOUT, timeout=timeout)
+                stream.seek(0)
+                with log.open('wb') as finished:
+                    copyfileobj(stream, finished)
             row['exit_status'] = result.returncode
             if result.returncode:
                 raise ValueError(f'Command exited {result.returncode}. See {log}')
@@ -84,19 +100,51 @@ def paired_view_order(libraries, paths, digests):
                for role, path in zip(('min', 'max'), paths, strict=True))
 
 
+def split_arc_reports(log, prefix, count):
+    """Validate the complete marker sequence before returning any report bodies."""
+    sections = re.split(rf'^({re.escape(prefix)}[0-9]+)$', log, flags=re.M)
+    markers = sections[1::2]
+    for index, marker in enumerate(markers):
+        if index >= count:
+            raise ValueError(f'Unexpected arc report marker {marker} after {count} requested reports')
+        expected = f'{prefix}{index}'
+        if marker != expected:
+            raise ValueError(f'Expected arc report marker {expected}, found {marker}')
+    if len(markers) < count:
+        raise ValueError(f'Missing arc report marker {prefix}{len(markers)}')
+    return sections[2::2]
+
+
+def checked_arc_report_blocks(log, prefix, count):
+    """Require rejection of a renumbered marker in the completed native log."""
+    blocks = split_arc_reports(log, prefix, count)
+    if count == 0:
+        return blocks
+    expected = f'{prefix}{count-1}'
+    renumbered = f'{prefix}{count}'
+    damaged = re.sub(rf'^{re.escape(expected)}$', renumbered, log, count=1, flags=re.M)
+    try:
+        split_arc_reports(damaged, prefix, count)
+    except ValueError as error:
+        if str(error) != f'Expected arc report marker {expected}, found {renumbered}':
+            raise
+    else:
+        raise ValueError(f'Renumbered arc report marker {renumbered} was accepted')
+    return blocks
+
+
 def lookup_arcs(native, out, base, path, lib, *, clock_branch=True):
     data = path.data_arcs
     clocks = (*path.clock_arcs[0], *path.clock_arcs[1]) if clock_branch else ()
     unique = {arc.key: arc for arc in (*data, *clocks)}
     setup_arc = Arc(path.capture_clock[-1], path.data[-1])
+    prefix = 'PATH_ARC_'
     commands = [report_command(path.group, path)]
     for index, arc in enumerate([*unique.values(), setup_arc]):
-        commands += [f'puts PATH_ARC_{index}',
+        commands += [f'puts {prefix}{index}',
                      f'report_dcalc -from {quote(arc.source.pin)} -to {quote(arc.sink.pin)} -max -digits 9']
     log = openroad(native, out, 'sta-lookup', base, commands)
-    sections = re.split(r'^PATH_ARC_\d+$', log, flags=re.M)[1:]
-    if len(sections) != len(unique)+1:
-        raise ValueError('Incomplete native arc lookup reports')
+    sections = checked_arc_report_blocks(log, prefix, len(unique)+1)
     result = {arc.key: read_lookup(block, lib, arc, arc.sink.delay_ps)
               for arc, block in zip(unique.values(), sections[:-1], strict=True)}
     result[setup_arc.key] = read_lookup(sections[-1], lib, setup_arc, path.setup_ps, setup=True)
@@ -372,7 +420,7 @@ def main(argv=None):
         out.mkdir(parents=True)
         native = NativeCommands(out)
         version = out/'ngspice-version.log'
-        native([executable('ngspice'), '--version'], out, version, timeout=30)
+        native([executable('ngspice'), '--version'], out, version, timeout=PATH_VERSION_HANG_SECONDS)
         if not re.search(r'\bngspice-44\.2(?![\w.])', version.read_text()):
             raise ValueError('The comparison requires pinned ngspice 44.2')
         # Each ngspice run can use about two processors on the shared machine.
@@ -387,7 +435,7 @@ def main(argv=None):
                 source = ROOT/'examples/digital'/top
                 native([executable('python'), '-B', ROOT/'tools/zpdk45_flow.py', '--top', top,
                         '--verilog', source/(top+'.v'), '--sdc', source/(top+'.sdc'),
-                        '--out', flow, '--pdk', pdk], ROOT, out/(top+'-flow.log'), timeout=3600)
+                        '--out', flow, '--pdk', pdk], ROOT, out/(top+'-flow.log'), timeout=PATH_FLOW_HANG_SECONDS)
             if args.clock_wires:
                 compare_clock_wires(top, flow, out/top, pdk, native,
                                     tuple(dict.fromkeys(args.corner or CLOCK_CORNERS)))

@@ -18,9 +18,17 @@ from checks.common import main, ROOT, write_json
 from checks.drc.runtime import invoke, items, identities
 from checks.drc.density_oracle import expected_density, compare_density
 from checks.fill import fixtures
+from env.check_tools import NativeHang, guarded_run
 from generators.klayout import generate, lvs
 from generators.klayout.manifest import executable
 from tools.zpdk45_lvs import prepare_reference
+
+
+# The fill LVS CLI took up to 3.1615 s on a deliberate refusal, including
+# the spawned KLayout work.
+FILL_LVS_HANG_SECONDS = 60
+# The direct KLayout touch and overlap controls took up to 2.3933 s.
+FILL_MUTATION_HANG_SECONDS = 60
 
 
 def command(source, destination, report, layers, keepouts=None):
@@ -29,7 +37,7 @@ def command(source, destination, report, layers, keepouts=None):
     if keepouts:
         argv += ['--keepouts', str(keepouts)]
     start = time.monotonic()
-    result = subprocess.run(argv, capture_output=True, text=True, timeout=70)
+    result = subprocess.run(argv, capture_output=True, text=True)
     report.with_suffix('.log').write_text(result.stdout+'\n'+result.stderr)
     return result, time.monotonic()-start
 
@@ -88,11 +96,43 @@ def nondensity(markers):
     return Counter((m['rule'],tuple(m['values'])) for m in markers if not m['rule'].startswith('PRJ.DENSITY.'))
 
 
+def require_lvs_match(result, report, label):
+    import klayout.db as db
+
+    assert result.returncode == 0 and 'LVS: match' in result.stdout, label
+    comparison = db.LayoutVsSchematic()
+    try:
+        comparison.read(str(report))
+    except (OSError, RuntimeError):
+        raise AssertionError(f'{label}: missing or unreadable LVS report') from None
+    xref = comparison.xref()
+    assert xref is not None and xref.circuit_count(), f'{label}: missing LVS comparison in the report'
+    assert all(pair.status() == xref.Match for pair in xref.each_circuit_pair()), (
+        f'{label}: LVS report contains a circuit that did not match')
+
+
+def logged_lvs(command, log, *, validate, **options):
+    def write_log(stdout, stderr):
+        parts = [part.decode(errors='replace') if isinstance(part, bytes) else part or ''
+                 for part in (stdout, stderr)]
+        log.write_text('\n'.join(parts))
+
+    def validate_logged(result):
+        write_log(result.stdout, result.stderr)
+        validate(result)
+
+    try:
+        guarded_run(command, capture_output=True, text=True, validate=validate_logged, **options)
+    except NativeHang as error:
+        write_log(error.stdout, error.stderr)
+        raise
+
+
 def lvs_match(path, report, netlist, cell):
-    result=subprocess.run([sys.executable,str(ROOT/'tools/zpdk45_lvs.py'),'--layout',str(path),
-        '--report',str(report),'--netlist',str(netlist),'--cell',cell],capture_output=True,text=True,timeout=60)
-    report.with_suffix('.log').write_text(result.stdout+'\n'+result.stderr)
-    assert result.returncode==0 and 'LVS: match' in result.stdout, cell+': filled LVS failed'
+    logged_lvs([sys.executable, ROOT/'tools/zpdk45_lvs.py', '--layout', path,
+        '--report', report, '--netlist', netlist, '--cell', cell], report.with_suffix('.log'),
+        operation=f'{path.stem} fill LVS', timeout=FILL_LVS_HANG_SECONDS, fresh=(report,),
+        validate=lambda result: require_lvs_match(result, report, f'{cell}: filled LVS failed'))
 
 
 def require_density_before(name, markers):
@@ -140,6 +180,31 @@ def wide_control(out, doc, deck):
     return dict(observed)
 
 
+def require_fill_refusal(result, report):
+    assert result.returncode == 2 and result.stderr.strip() == 'Error: Fill touches drawn metal'
+    assert not report.exists()
+
+
+def verify_mutation(path, api, native, source, kind):
+    out = path.parent
+    native_report = out/(kind+'-native.lvsdb')
+    report = out/(kind+'.lvsdb')
+
+    def require_native_refusal(result):
+        assert result.returncode > 0 and 'FILL_TOUCH_metal1' in result.stderr and not native_report.exists()
+
+    logged_lvs([executable('klayout'), '-b', '-r', api, '-rd', 'input='+str(path),
+        '-rd', 'reference_native='+str(native), '-rd', 'report='+str(native_report)],
+        out/(kind+'-lvs.log'), operation=f'{kind} fill mutation KLayout LVS',
+        env={**os.environ,'QT_QPA_PLATFORM':'offscreen'},
+        timeout=FILL_MUTATION_HANG_SECONDS, fresh=(native_report,), expected_exit=None,
+        require_outputs=False, validate=require_native_refusal)
+    logged_lvs([sys.executable, ROOT/'tools/zpdk45_lvs.py', '--layout', path,
+        '--reference', source, '--report', report], out/(kind+'-cli-lvs.log'),
+        operation=f'{kind} fill mutation CLI LVS', timeout=FILL_LVS_HANG_SECONDS, fresh=(report,), expected_exit=2,
+        require_outputs=False, validate=lambda result: require_fill_refusal(result, report))
+
+
 def controls(out, doc, deck):
     import klayout.db as db
     rules={r['id']:r for r in doc['rules.json']['rules']}
@@ -184,18 +249,26 @@ def controls(out, doc, deck):
             path=out/'overlap.gds';layout.write(str(path))
             invoke(deck,path,out/'overlap.lyrdb')
             assert sum(m['rule']=='FILL.TOUCH' for m in items(out/'overlap.lyrdb'))==len(metals)
-        report=out/(kind+'.lvsdb');report.unlink(missing_ok=True)
-        result=subprocess.run([executable('klayout'),'-b','-r',str(api),'-rd','input='+str(path),
-            '-rd','reference_native='+str(native),'-rd','report='+str(report)],capture_output=True,text=True,
-            env={**os.environ,'QT_QPA_PLATFORM':'offscreen'},timeout=60)
-        (out/(kind+'-lvs.log')).write_text(result.stdout+'\n'+result.stderr)
-        assert result.returncode and 'FILL_TOUCH_metal1' in result.stderr and not report.exists()
-        public=subprocess.run([sys.executable,str(ROOT/'tools/zpdk45_lvs.py'),'--layout',str(path),
-            '--reference',str(source),'--report',str(report)],capture_output=True,text=True,timeout=60)
-        assert public.returncode==2 and public.stderr.strip()=='Error: Fill touches drawn metal'
-        assert not report.exists()
+        verify_mutation(path, api, native, source, kind)
 
     return results
+
+
+def verify_cut_lvs(path, reference, cut, phase):
+    out = path.parent
+    report = out/(cut+'-'+phase+'.lvsdb')
+    baseline = phase == 'baseline'
+
+    def validate(result):
+        if baseline:
+            require_lvs_match(result, report, f'{cut}: baseline LVS failed')
+        else:
+            require_fill_refusal(result, report)
+
+    logged_lvs([sys.executable, ROOT/'tools/zpdk45_lvs.py', '--layout', path,
+        '--reference', reference, '--report', report], out/(cut+'-'+phase+'-lvs.log'),
+        operation=f'{cut} {phase} fill LVS', timeout=FILL_LVS_HANG_SECONDS, fresh=(report,),
+        expected_exit=0 if baseline else 2, require_outputs=baseline, validate=validate)
 
 
 def cut_controls(out, doc, deck):
@@ -230,15 +303,8 @@ def cut_controls(out, doc, deck):
                 enclosure=next(r['id'] for r in doc['rules.json']['rules']
                                if r['kind'].startswith('enclosure') and cut in r.get('relative_to',[]) and upper in r['layers'])
                 assert observed[enclosure]>0, (cut,'missing landing control',observed)
-            report=out/(cut+'-'+phase+'.lvsdb');report.unlink(missing_ok=True)
-            result=subprocess.run([sys.executable,str(ROOT/'tools/zpdk45_lvs.py'),'--layout',str(path),
-                '--reference',str(reference),'--report',str(report)],capture_output=True,text=True,timeout=60)
-            (out/(cut+'-'+phase+'-lvs.log')).write_text(result.stdout+'\n'+result.stderr)
-            if phase=='baseline':
-                assert result.returncode==0 and 'LVS: match' in result.stdout, (cut,'baseline',result.stderr)
-            else:
-                assert result.returncode==2 and result.stderr.strip()=='Error: Fill touches drawn metal', (cut,result.stderr)
-                assert not report.exists()
+            verify_cut_lvs(path, reference, cut, phase)
+            if phase=='fill':
                 results[cut]=dict(enclosure_rule=enclosure,markers=observed[enclosure],lvs_refused=True)
     return results
 

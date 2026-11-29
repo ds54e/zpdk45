@@ -220,17 +220,18 @@ def isolated_hold(sim, label, design, pin, lookup):
 
 
 def lookup_min(native, out, base, name, path, liberty):
-    from .compare import openroad
+    from .compare import checked_arc_report_blocks, openroad
     arcs = list(path.data_arcs)
     constraint = bool(path.data[-1].instance)
     if constraint:
         arcs.append(Arc(path.capture_clock[-1], path.data[-1]))
+    prefix = 'HOLD_ARC_'
     commands = []
     for i, arc in enumerate(arcs):
-        commands += [f'puts HOLD_ARC_{i}',
+        commands += [f'puts {prefix}{i}',
                      f'report_dcalc -from {quote(arc.source.pin)} -to {quote(arc.sink.pin)} -min -digits 9']
     log = openroad(native, out, name+'-lookups', base, commands)
-    blocks = re.split(r'^HOLD_ARC_\d+$', log, flags=re.M)[1:]
+    blocks = checked_arc_report_blocks(log, prefix, len(arcs))
     result = {}
     for i, (arc, block) in enumerate(zip(arcs, blocks, strict=True)):
         check = constraint and i == len(arcs)-1

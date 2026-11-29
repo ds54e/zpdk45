@@ -7,7 +7,6 @@ import json
 import math
 import re
 from stat import S_ISREG
-import subprocess
 
 from checks.common import ROOT
 from checks.models.thkox import bench, criteria
@@ -246,11 +245,7 @@ def score_receipt(circuit, analyses, work, code, log, audit, state):
 
 
 def solve(circuit, analyses, executable, work, audit, state):
-    try:
-        code, log = bench.execute(executable, work, circuit.deck(analyses))
-    except subprocess.TimeoutExpired as exc:
-        audit.require('convergence', False, state, 'fixture', {'timeout_s': exc.timeout}, None)
-        return
+    code, log = bench.execute(executable, work, circuit.deck(analyses))
     yield from score_receipt(circuit, analyses, work, code, log, audit, state)
 
 

@@ -13,11 +13,11 @@ require_python()
 
 from dataclasses import asdict
 import re
-import subprocess
 
 from checks.common import CheckFailure, main
+from checks.mixed.execution import timed_run
 from checks.sram.column.measure import control_detected, measure
-from examples.sram.bit.bench import spice_command
+from examples.sram.bit.bench import VERSION_HANG_GUARD_S, spice_command
 from examples.sram.column.bench import FAULTS, waveforms
 from examples.sram.column.circuit import line_load
 from generators.digital.liberty.config import CORNERS
@@ -34,7 +34,8 @@ EXPECTED_HISTORY = tuple((operation, row, bit)
 
 def run(work):
     spice = spice_command()
-    version = subprocess.check_output([spice, '--version'], text=True, timeout=15)
+    version = timed_run([spice, '--version'], work/'ngspice-version.log', mode='version', tool='ngspice',
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     versions = {'ngspice': re.search(r'\bngspice-([\d.]+)', version)[1]}
     load = line_load()
     length = sum(load.segments_um)

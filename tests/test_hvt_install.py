@@ -11,12 +11,13 @@ import re
 import shlex
 import shutil
 import struct
-import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
 from unittest.mock import patch
+
+from tests.hvt_fit_fixture import guarded_run
 
 from checks.guide.pages import HVT_INVERTER, NUMBER as DECIMAL_NUMBER
 from checks.pex import complete_record, qualification
@@ -26,6 +27,9 @@ from generators.pcells.contracts import load_contracts
 from generators.klayout import release
 from tests.test_stdcell_gds import geometry
 from tools import zpdk45_drc, zpdk45_lvs
+
+# The selector subprocess took 0.852 s under load. Allow about three times that.
+SELECTOR_SECONDS = 2.6
 
 EXAMPLE = Path('examples/analog/hvt_inverter')
 LIBRARIES = Path('libs.tech/ngspice')
@@ -134,6 +138,14 @@ def inverter_pins(filename, top, headers, errors):
             else:
                 dut_pins[family] = dict(zip(pins, nets))
     return dut_pins
+
+
+def selector_inventory(netlist, source):
+    script = ('import sys; from generators.klayout.netlist_ref import load_hierarchical; '
+              '_, ignored = load_hierarchical(sys.argv[1], "INV_HVT"); print(*ignored)')
+    return guarded_run([sys.executable, '-B', '-c', script, netlist], cwd=source,
+                       capture_output=True, text=True, timeout=SELECTOR_SECONDS,
+                       operation='HVT selector inventory')
 
 
 class HVTInstallTests(unittest.TestCase):
@@ -660,10 +672,7 @@ class HVTInstallTests(unittest.TestCase):
             '.SUBCKT INV_HVT VDD VSS IN OUT\n', '.SUBCKT INV_HVT VDD VSS IN OUT\n'
             '.lib build/pdk/libs.tech/ngspice/zpdk45_hvt_x.lib tt\n')
         netlist.write_text(cdl)
-        script = ('import sys; from generators.klayout.netlist_ref import load_hierarchical; '
-                  '_, ignored = load_hierarchical(sys.argv[1], "INV_HVT"); print(*ignored)')
-        result = subprocess.run([sys.executable, '-B', '-c', script, netlist], cwd=source,
-                                capture_output=True, text=True, timeout=30)
+        result = selector_inventory(netlist, source)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '.lib build/pdk/libs.tech/ngspice/zpdk45_hvt_x.lib tt\n')
 

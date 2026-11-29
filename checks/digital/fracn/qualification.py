@@ -179,8 +179,8 @@ def valid_defaultcap_count(value):
     return Decimal(exponent or '0') >= required_exponent
 
 
-def placement_rows(definition):
-    """Read top-level rows and retain their orientation spans in the original DEF."""
+def def_statements(definition, selected):
+    """Yield token matches for the selected statement keyword in each section."""
     tokens = def_tokens(definition)
     section = None
     for first in tokens:
@@ -210,35 +210,50 @@ def placement_rows(definition):
                 assert valid_defaultcap_count(count[0]), 'Invalid DEFAULTCAP count in DEF'
                 continue
 
-        fields = [first] if section is None and keyword == 'ROW' else None
+        fields = [first] if keyword == selected.get(section) else None
         for token in tokens:
             if fields is not None:
                 fields.append(token)
             if token[0] == ';':
                 break
         if fields is not None:
-            name = fields[1][0] if len(fields) > 1 and fields[1][0] != ';' else first[0]
-            row = ROW_FORM.fullmatch(' '.join(token[0] for token in fields))
-            assert row, f'Unsupported placement row {name}'
-            yield name, tuple(map(int, row.groups())), fields[5].span()
+            yield section, fields
     assert section is None, f'Missing END {section} in DEF'
 
 
+def placement_row(fields):
+    name = fields[1][0] if len(fields) > 1 and fields[1][0] != ';' else fields[0][0]
+    row = ROW_FORM.fullmatch(' '.join(token[0] for token in fields))
+    assert row, f'Unsupported placement row {name}'
+    return name, tuple(map(int, row.groups())), fields[5].span()
+
+
+def placement_rows(definition):
+    """Read top-level rows and retain their orientation spans in the original DEF."""
+    for _, fields in def_statements(definition, {None: 'ROW'}):
+        yield placement_row(fields)
+
+
 def powered_rows(definition, row_height, rail_layer):
-    names, rows = set(), set()
-    for name, geometry, _ in placement_rows(definition):
+    names, rows, nets = set(), set(), {}
+    for section, fields in def_statements(definition, {None: 'ROW', 'SPECIALNETS': '-'}):
+        if section == 'SPECIALNETS':
+            if len(fields) > 1:
+                nets.setdefault(fields[1][0], fields[2:])
+            continue
+        name, geometry, _ = placement_row(fields)
         assert name not in names, f'Duplicate placement row {name}'
         assert geometry not in rows, f'Duplicate placement row geometry for {name}'
         names.add(name)
         rows.add(geometry)
     assert rows, 'Missing unmirrored placement rows'
-    special = definition.split('SPECIALNETS ', 1)[1].split('END SPECIALNETS', 1)[0]
     for net, offset in (('VDD', row_height), ('VSS', 0)):
-        body = re.search(r'\n\s*- '+net+r'\s(.*?);', special, re.S)
-        assert body, f'Missing {net} special net'
+        assert net in nets, f'Missing {net} special net'
+        # Quoted property values are single tokens and cannot describe rails.
+        body = ' '.join('""' if token[0].startswith('"') else token[0] for token in nets[net])
         rails = {(int(x1), int(x2), int(y1)) for x1, y1, x2, y2 in re.findall(
-            rf'\b{rail_layer} \d+ \+ SHAPE FOLLOWPIN '
-            r'\( (\d+) (\d+) \) \( (\d+) (\d+) \)', body[1]) if y1 == y2}
+            rf'(?:^| ){re.escape(rail_layer)} \d+ \+ SHAPE FOLLOWPIN '
+            r'\( (\d+) (\d+) \) \( (\d+) (\d+) \)(?= |$)', body) if y1 == y2}
         expected = {(x, x + sites * pitch, y + offset) for x, y, sites, pitch in rows}
         assert rails == expected, f'Incomplete {net} followpins across the placement rows'
     return len(rows)

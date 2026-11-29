@@ -33,6 +33,28 @@ MODULE = 'generators/pcells/thkox.py'
 REGISTRAR = 'generators/pcells/zpdk45_pcells.py'
 
 
+@unittest.skipUnless(release.kit_version() >= (1, 2), 'thick-oxide channels require kit 1.2')
+class ThickOxideChannelShapeTests(unittest.TestCase):
+    @staticmethod
+    def _polygon(points):
+        xs, ys = zip(*points)
+        left, bottom, right, top = min(xs), min(ys), max(xs), max(ys)
+        bounds = SimpleNamespace(left=left, bottom=bottom, right=right, top=top)
+        corners = {(left, bottom), (right, bottom), (right, top), (left, top)}
+        return SimpleNamespace(bbox=lambda: bounds, is_box=lambda: set(points) == corners)
+
+    def test_refuses_notched_channel_with_rectangular_bounds(self):
+        rectangle = self._polygon(((0, 0), (360, 0), (360, 2000), (0, 2000)))
+        notched = self._polygon(((0, 0), (360, 0), (360, 2000), (355, 2000),
+                                 (355, 1995), (5, 1995), (5, 2000), (0, 2000)))
+        self.assertEqual(rectangle.bbox(), notched.bbox())
+        gate = SimpleNamespace(each_merged=lambda: iter((rectangle,)), bbox=rectangle.bbox)
+        self.assertEqual(installed_check._channel_box(gate), rectangle.bbox())
+        gate = SimpleNamespace(each_merged=lambda: iter((notched,)), bbox=notched.bbox)
+        with self.assertRaisesRegex(AssertionError, '^Channel shape must be a single rectangle$'):
+            installed_check._channel_box(gate)
+
+
 class ThickOxidePCellTests(unittest.TestCase):
     def test_default_tied_geometry_on_the_full_grid(self):
         inputs = Inputs()

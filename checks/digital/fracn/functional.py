@@ -177,14 +177,16 @@ endmodule
 '''
 
 
-def samples(path):
+def samples(path, cycles):
     """Read the public testbench pins at each positive system clock edge."""
+    observations = rising_samples(path, 'clk', ('cycle', 'serial_out', 'tick', 'modulus_used'))
     trace = {}
-    for index, *outputs in rising_samples(path, 'clk', ('cycle', 'serial_out', 'tick', 'modulus_used')):
+    for expected, (index, *outputs) in zip(range(cycles), observations):
         cycle = int(index, 2)
-        assert cycle not in trace, f'Duplicate simulation cycle {cycle}'
+        assert cycle == expected, f'Expected simulation cycle {expected}, got {cycle}'
         trace[cycle] = tuple(int(bits, 2) if set(bits) <= {'0', '1'} else None
                              for bits in outputs)
+    assert len(observations) == cycles, f'Expected {cycles} simulation cycles, got {len(observations)}'
     return trace
 
 
@@ -202,7 +204,7 @@ def mash_period(fraction, order):
 
 
 def compare(wave, trace):
-    assert set(range(len(wave.pins))) <= trace.keys(), 'Incomplete simulation trace'
+    assert trace.keys() == set(range(len(wave.pins))), 'Simulation cycle inventory differs from stimulus'
     reads = {}
     ticks = {}
     for cycle in range(2, len(wave.pins)):
@@ -288,6 +290,7 @@ def verify(work, source, netlist, liberty, models, jobs):
     runner = Runner(folder, [source, netlist, liberty, models, Path(__file__)], jobs)
 
     def simulate(name, verilog, wave, library=None):
+        cycles = len(wave.pins)
         pins = folder/(name+'.hex')
         # Each entry packs the last cycle of a run and its four pin values.
         entries = []
@@ -297,7 +300,7 @@ def verify(work, source, netlist, liberty, models, jobs):
             entries.append(f'{(end - 1) << 4 | value:x}\n')
         pins.write_text(''.join(entries))
         testbench = folder/(name+'-bench.v')
-        testbench.write_text(bench(pins.name, len(wave.pins), len(entries)))
+        testbench.write_text(bench(pins.name, cycles, len(entries)))
         script = folder/(name+'.ys')
         read_models = f'read_verilog "{library}"\n' if library else ''
         script.write_text(f'''{read_models}read_verilog "{verilog}"
@@ -307,11 +310,11 @@ proc
 memory_collect
 memory_map bench
 opt -fast bench
-sim -q -clock clk -n {len(wave.pins)} -vcd {name}.vcd bench
+sim -q -clock clk -n {cycles} -vcd {name}.vcd bench
 ''')
         runner.stage(name, [executable('yosys'), '-s', str(script)],
                      [script, testbench, pins, verilog] + ([library] if library else []), [name+'.vcd'])
-        return samples(folder/(name+'.vcd'))
+        return samples(folder/(name+'.vcd'), cycles)
 
     gate = f'read_liberty -ignore_miss_func "{liberty}"\nread_verilog "{netlist}"'
     trace = simulate('rtl', source, wave)
@@ -319,7 +322,6 @@ sim -q -clock clk -n {len(wave.pins)} -vcd {name}.vcd bench
     short = mapped_stimulus()
 
     def samples_after_reset(trace):
-        assert trace.keys() == set(range(len(short.pins))), 'Incomplete mapped stimulus'
         # The synchronous reset takes two cycles to reach the controller.
         return [trace[cycle] for cycle in range(2, len(short.pins))]
 

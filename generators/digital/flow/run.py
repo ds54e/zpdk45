@@ -12,7 +12,8 @@ import sys
 import time
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.liberty.config import CORNERS
-from . import choices, scripts
+from tools.zpdk45_drc import run_tool
+from . import scripts
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -33,10 +34,11 @@ class StageFailure(RuntimeError):
 
 
 class Runner:
-    def __init__(self, out, inputs, jobs):
+    def __init__(self, out, inputs, jobs, *, timeout=None):
         self.out = Path(out).resolve()
         self.inputs = inputs
         self.jobs = jobs
+        self.timeout = timeout
         self.receipt = dict(schema_version=1, stages=[])
         home = self.out/'home'
         locations = {'HOME': home,
@@ -65,45 +67,59 @@ class Runner:
             (self.out/'flow.json').write_text(json.dumps(self.receipt,indent=2)+'\n')
         save()
         started = time.monotonic()
-        timeout = (choices.ROUTING_TIMEOUT_SECONDS if name == 'detailed-route'
-                   else choices.STAGE_TIMEOUT_SECONDS)
+        timeout_note = ''
+        options = dict(cwd=self.out, env=self.env, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, start_new_session=True)
         try:
-            # A timed-out Yosys can leave ABC running unless its process group
-            # is stopped too. Keep partial diagnostics and reap the parent.
-            with subprocess.Popen(row['command'], cwd=self.out, env=self.env,
-                    stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
-                    start_new_session=True) as process:
-                try:
-                    log, _ = process.communicate(timeout=timeout)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGKILL)
+            if self.timeout is None:
+                with subprocess.Popen(row['command'], **options) as process:
                     log, _ = process.communicate()
-                    log += '\nStage timed out; process group stopped.\n'
-                    row['error'] = 'TimeoutExpired'
-                row['exit_status'] = process.returncode
+                    row['exit_status'] = process.returncode
+            else:
+                result = run_tool(row['command'], timeout=self.timeout, **options)
+                log = result.stdout
+                row['exit_status'] = result.returncode
+        except subprocess.TimeoutExpired as error:
+            log = error.output or b''
+            timeout_note = '\nStage timed out; process group stopped.\n'
+            row['error'] = 'TimeoutExpired'
+            row['exit_status'] = -signal.SIGKILL
         except OSError as error:
             log = str(error)
             row['error'] = type(error).__name__
+        unreadable_log = None
+        if isinstance(log, bytes):
+            try:
+                log = log.decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
+            except UnicodeDecodeError as error:
+                unreadable_log = log
+                log = f'Unreadable stage log (invalid UTF-8 at byte {error.start}): {error.reason}'
+                row['error'] = f'{row["error"]}. {log}' if 'error' in row else log
+        log += timeout_note
         row['outputs'] = {str(p):sha(self.out/p) for p in outputs if (self.out/p).is_file()}
-        missing = set(map(str,outputs))-row['outputs'].keys()
-        if row['exit_status']==0 and missing:
-            row['error'] = 'Missing stage outputs: '+', '.join(sorted(missing))
-        elif row['exit_status'] == 0 and name == 'synthesis' and re.search(
-                r'^Warning: Resizing cell port ', log, re.M):
-            row['error'] = 'Cell port width mismatch'
-        elif row['exit_status'] == 0 and name == 'detailed-route':
-            counts = re.findall(r'^ROUTED_ANTENNA_VIOLATIONS (0|[1-9][0-9]*)$', log, re.M)
-            if len(counts) != 1:
-                row['error'] = 'Missing or invalid routed antenna count'
-            elif counts[0] != '0':
-                row['error'] = f'Routed antenna violations: {counts[0]} (antennas.rpt)'
-        if row['exit_status'] == 0 and 'error' in row:
-            log += '\n'+row['error']+'\n'
+        if row['exit_status'] == 0 and 'error' not in row:
+            missing = set(map(str,outputs))-row['outputs'].keys()
+            if missing:
+                row['error'] = 'Missing stage outputs: '+', '.join(sorted(missing))
+            elif name == 'synthesis' and re.search(r'^Warning: Resizing cell port ', log, re.M):
+                row['error'] = 'Cell port width mismatch'
+            elif name == 'detailed-route':
+                counts = re.findall(r'^ROUTED_ANTENNA_VIOLATIONS (0|[1-9][0-9]*)$', log, re.M)
+                if len(counts) != 1:
+                    row['error'] = 'Missing or invalid routed antenna count'
+                elif counts[0] != '0':
+                    row['error'] = f'Routed antenna violations: {counts[0]} (antennas.rpt)'
+            if 'error' in row:
+                log += '\n'+row['error']+'\n'
         row['wall_seconds'] = round(time.monotonic()-started,3)
-        (self.out/(name+'.log')).write_text(log)
+        log_path = self.out/(name+'.log')
+        if unreadable_log is None:
+            log_path.write_text(log, encoding='utf-8')
+        else:
+            log_path.write_bytes(unreadable_log + timeout_note.encode('utf-8'))
         save()
         if row['exit_status'] != 0 or 'error' in row:
-            raise StageFailure(name+' failed:\n'+log)
+            raise StageFailure(name+' failed:\n'+(timeout_note.lstrip('\n') if timeout_note else log))
         print(name+': complete',flush=True)
         return log
 
@@ -117,7 +133,7 @@ class Runner:
         return self.stage(name,[binary,'-exit',str(path)],[path,*dependencies,*inputs],outputs)
 
 
-def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=()):
+def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=(), timeout=None):
     from generators.klayout.manifest import executable
     hold_dont_touch = tuple(hold_dont_touch)
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',top):
@@ -146,7 +162,7 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
         if not p.is_file():
             raise ValueError('Missing flow input')
     out.mkdir(parents=True,exist_ok=True)
-    runner = Runner(out,inputs,jobs)
+    runner = Runner(out,inputs,jobs,timeout=timeout)
     identity = Path(__file__).with_name('identity.py')
     runner.stage('tool-identity',[executable('python'),'-B',str(identity)],
                  [ROOT/'env/tools.lock.json',*sorted((ROOT/'env').glob('*.py')),

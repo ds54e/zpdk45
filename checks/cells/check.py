@@ -14,6 +14,7 @@ import importlib.metadata
 import os
 import re
 import subprocess
+from env.check_tools import guarded_run, rejected_output_notes
 from env.lock import load_lock
 from checks.common import ROOT, main, CheckFailure, write_json, job_budget
 from generators.digital.stdcells.generate import ALL_NAMES, abut, build, negative, topology
@@ -26,6 +27,12 @@ from checks.cells.fixtures import row, swapped_input, three_fingers, moved_pin
 from checks.cells.oracle import check_lef
 from checks.cells.views import check_views
 from checks.cells.verilog import run as check_verilog
+
+
+# OpenROAD version startup took 0.039 s.
+OPENROAD_VERSION_HANG_SECONDS = 60
+# The slowest per-cell DRC or LVS command took 2.699 s with two processes.
+CELL_LAYOUT_HANG_SECONDS = 60
 
 
 def lvs_count_key(cell):
@@ -48,13 +55,42 @@ def count_completed(counts, record, cells):
         counts['density_warnings'] += record['density_warnings']
 
 
+def execute_layout(job, out, deck, doc):
+    kind, identity, master, layout, netlist, control = job
+    report = out/(identity+('.lyrdb' if kind=='drc' else '.lvsdb'))
+    argv = [executable('python'),ROOT/'tools'/('zpdk45_'+kind+'.py'),
+            '--layout',layout,'--report',report]
+    if kind == 'lvs':
+        argv += ['--netlist',netlist,'--cell',master]
+    result = guarded_run(argv, operation=f'{identity} cell {kind.upper()}', capture_output=True, text=True,
+                         timeout=CELL_LAYOUT_HANG_SECONDS, fresh=(report,), expected_exit=int(control),
+                         env={**os.environ,'QT_QPA_PLATFORM':'offscreen'})
+    (out/(identity+'-'+kind+'.log')).write_text(result.stdout+'\n'+result.stderr)
+    assert result.returncode == int(control), '. '.join((
+        f'{identity}: unexpected {kind} exit', *rejected_output_notes(report, relative_to=ROOT)))
+    assert report.is_file() and report.stat().st_size, identity+': missing report'
+    warnings = 0
+    if kind == 'drc':
+        report_complete(report,deck,doc)
+        markers, density = report_counts(report,doc)
+        violations = {k:v for k,v in markers.items() if v and k not in density}
+        assert (set(violations)=={'POLY.2'} if control else not violations), (identity,violations)
+        warnings = sum(v for k,v in markers.items() if k in density)
+    else:
+        expected = 'LVS: mismatch' if control else 'LVS: match'
+        assert expected in result.stdout, identity+': missing LVS result'
+    return dict(kind=kind, identity=identity, control=control, density_warnings=warnings)
+
+
 def run(out):
     manifest = validate_manifest()
     check_python(manifest)
     version = importlib.metadata.version('klayout')
     check_version(version, manifest['tools']['klayout']['version'])
     pins = next(pin for pin in load_lock() if pin['name'] == 'openroad')
-    road = subprocess.check_output([executable('openroad'), '-version'], text=True, timeout=30).strip()
+    road = guarded_run([executable('openroad'), '-version'], operation='OpenROAD version probe',
+                       text=True, capture_output=True, check=True,
+                       timeout=OPENROAD_VERSION_HANG_SECONDS).stdout.strip()
     check_version(road, pins['components']['openroad']['version'])
     versions = {'klayout': version, 'openroad': road}
     counts = dict(cells=len(ALL_NAMES), DRC_clean=0, rows_DRC_clean=0,
@@ -143,37 +179,12 @@ def run(out):
     doc = generate.load_tech()
     deck = ROOT/'build/pdk/libs.tech/klayout/drc/zpdk45.drc'
 
-    def execute(job):
-        kind, identity, master, layout, netlist, control = job
-        report = out/(identity+('.lyrdb' if kind=='drc' else '.lvsdb'))
-        report.unlink(missing_ok=True)
-        argv = [executable('python'),ROOT/'tools'/('zpdk45_'+kind+'.py'),
-                '--layout',layout,'--report',report]
-        if kind == 'lvs':
-            argv += ['--netlist',netlist,'--cell',master]
-        result = subprocess.run(list(map(str,argv)), capture_output=True, text=True,
-                                timeout=300, env={**os.environ,'QT_QPA_PLATFORM':'offscreen'})
-        (out/(identity+'-'+kind+'.log')).write_text(result.stdout+'\n'+result.stderr)
-        assert result.returncode == int(control), identity+': unexpected '+kind+' exit'
-        assert report.is_file() and report.stat().st_size, identity+': missing report'
-        warnings = 0
-        if kind == 'drc':
-            report_complete(report,deck,doc)
-            markers, density = report_counts(report,doc)
-            violations = {k:v for k,v in markers.items() if v and k not in density}
-            assert (set(violations)=={'POLY.2'} if control else not violations), (identity,violations)
-            warnings = sum(v for k,v in markers.items() if k in density)
-        else:
-            expected = 'LVS: mismatch' if control else 'LVS: match'
-            assert expected in result.stdout, identity+': missing LVS result'
-        return dict(kind=kind, identity=identity, control=control, density_warnings=warnings)
-
     records = []
     # Each command owns its temporary deck and report. Errors do not suppress
     # the rest of the library, and only completed checks enter the counts.
     def attempt(job):
         try:
-            return execute(job)
+            return execute_layout(job, out, deck, doc)
         except Exception as exc:
             return dict(kind=job[0],identity=job[1],error=str(exc))
     with ThreadPoolExecutor(max_workers=job_budget()) as pool:

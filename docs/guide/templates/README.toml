@@ -20,6 +20,18 @@ CMOS process at 1.0 V.
 > peer-reviewed paper classification. The other 41 are project values, with
 > their reasons recorded where known. The high-threshold pair has 46 nominal
 > project target rows, 16 paired comparison rows and 26 deferred rows.
+'''
+
+[[blocks]]
+when = "release_12"
+text = '''
+> The thick-oxide pair has 13 rows per polarity with four fitted and one
+> fixed project value, three roadmap entries, three project checks and two
+> shape comparisons with a preprint.
+'''
+
+[[blocks]]
+text = '''
 > See the [model targets](models/targets/README.md) for source counts and
 > the reasons for project values.
 > <a name="model-training-data"></a>
@@ -37,9 +49,9 @@ CMOS process at 1.0 V.
 '''
 
 [[blocks]]
-when = "candidate"
+when = "release_11"
 text = '''
-**Release 1.1.** This release
+**Release 1.1 candidate.** Release 1.0 is the published kit. This candidate
 adds [high-threshold transistors](docs/guide/hvt-inverter.md),
 [SRAM views](docs/guide/sram-views.md) and the LibreLane flow.
 [Identify your installed release](docs/guide/versions.md#which-release-am-i-using)
@@ -47,8 +59,18 @@ and see the [check results for this kit](docs/status.md).
 
 The published digital library has
 '''
-otherwise = '''
-**Status:** Release 1.0, predictive only. The published digital library has
+
+[[blocks]]
+when = "release_12"
+text = '''
+**Release 1.2, predictive only.** It includes everything in 1.1, including
+high-threshold transistors, the LibreLane flow and four-word SRAM views.
+It adds thick-oxide transistors, the spiral inductor and tool commands
+that run without time limits by default.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#12) · [Check results](docs/status.md)
+
+The published digital library has
 '''
 
 [[blocks]]

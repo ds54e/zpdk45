@@ -5,6 +5,7 @@ from decimal import Decimal
 import math
 import subprocess
 
+from checks.mixed.execution import timed_run
 from checks.models.grid.readers import convergence
 from checks.models.thkox import criteria
 from checks.models.junction.layout import measure as measure_junctions
@@ -17,6 +18,7 @@ DYNAMIC = [f'@m.xdut.m1[{key}]' for key in CHARGES + CAPACITANCES]
 VOLTAGES = [f'v({pin})' for pin in TERMINALS] + ['v(vddio)', 'v(celsius)']
 BRANCHES = [f'i(v{pin})' for pin in TERMINALS]
 GEOMETRY = ['w', 'l', 'nf', 'm', 'as', 'ad', 'ps', 'pd']
+DECK_HANG_GUARD_S = 60
 
 
 def sweeps(contract):
@@ -124,10 +126,13 @@ def terminal_nets(text, contract):
 def execute(executable, directory, text):
     directory.mkdir()
     (directory / 'bench.cir').write_text(text)
-    proc = subprocess.run([str(executable), '-n', '-Dno_spinit', '-b', 'bench.cir'],
-                          cwd=directory, capture_output=True, text=True, timeout=60)
+    proc = timed_run([str(executable), '-n', '-Dno_spinit', '-b', 'bench.cir'],
+                     directory/'ngspice.log', case=directory.name, mode='thick-oxide', tool='ngspice',
+                     cwd=directory, capture_output=True, text=True, timeout=DECK_HANG_GUARD_S)
     log = proc.stdout + proc.stderr
     (directory / 'ngspice.log').write_text(log)
+    if proc.returncode < 0:
+        raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
     return proc.returncode, log
 
 
@@ -164,9 +169,10 @@ def measure(executable, directory, contract, text, width, length, oxide):
     check = convergence(code, log, present, required=analyses)
     if check['verdict'] != 'PASS':
         raise ValueError(f'{directory.name}: ngspice failed or missing output, see ngspice.log')
-    currents, probes = {}, {}
+    by_analysis, probes = {}, {}
     vectors = VOLTAGES + BRANCHES + DYNAMIC
     for label, _, points in sweeps(contract):
+        observed = by_analysis[label] = {}
         for (gate, drain), values in zip(points, data(directory, label, vectors, len(points)), strict=True):
             try:
                 actual = operating_point(contract, nets, values)
@@ -176,7 +182,7 @@ def measure(executable, directory, contract, text, width, length, oxide):
             if actual != (gate, drain):
                 raise ValueError(f'{label}: expected {(gate, drain)}, measured {actual}')
             signed = {f'I{pin.upper()}_A': -amps for pin, amps in zip(TERMINALS, values[6:10], strict=True)}
-            currents[float(gate), float(drain)] = signed['ID_A']
+            observed[float(gate), float(drain)] = signed['ID_A']
             if label in ('off', 'core'):
                 probes[label] = dict(VGS_V=float(gate), VDS_V=float(drain), **signed)
 
@@ -194,7 +200,15 @@ def measure(executable, directory, contract, text, width, length, oxide):
             raise ValueError(f'{k}: measured {geometry[k]}, expected {wanted}')
     settings = dict(supply_V=supply, TOXE_nm=Decimal(str(oxide['value'])) + Decimal(str(values[-2]))*10**9,
                     EPSROX=Decimal(str(oxide['condition']['EPSROX'])) + Decimal(str(values[-1])))
-    return currents, settings, dict(geometry=geometry, probes=probes)
+    transfer, output = by_analysis['transfer'], by_analysis['output']
+    slices = contract['bench']['slices']
+    shared = (float(slices['output_VGS_V']), float(slices['transfer_VDS_V']))
+    endpoint = dict(VGS_V=shared[0], VDS_V=shared[1],
+                    transfer_ID_A=transfer[shared], output_ID_A=output[shared])
+    # The frozen coordinate-based criteria use the shared point only for the
+    # transfer sweep. The output rows read other points from the output sweep.
+    currents = output | transfer | by_analysis['core'] | by_analysis['off']
+    return currents, settings, dict(geometry=geometry, probes=probes, sweep_endpoint=endpoint)
 
 
 def libraries(libdir):

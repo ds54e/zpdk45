@@ -234,6 +234,11 @@ checks connectivity. Read `parasitics.log`, the corner logs or `merge.log`
 for those failures. Keep the failed directory for its logs and choose a
 fresh output directory after fixing the input.
 
+In `flow.json`, `exit_status` records the tool's exit code. A missing required
+output stops the flow even when `exit_status` is `0`. If synthesis fails to
+write the mapped netlist, `error` reads `Missing stage outputs: synth.v`.
+Read `synthesis.log` before retrying in a fresh output directory.
+
 For example, this design refers to a module missing from the input files.
 The flow stops at synthesis with this message.
 

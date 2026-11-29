@@ -30,6 +30,7 @@ MODELS = {
     'substrate': 'All routed over substrate',
 }
 GEOMETRY = Path(__file__).with_name('route_geometry.tcl')
+WIRE_PATH = re.compile(r'^WIRE_PATH (\S+)$', re.M)
 SAMPLE_PATHS = {
     'counter4': {'loop': ('_12_/Q', '_12_/D'), 'output': ('_12_/Q', 'q[3]')},
     'divider': {'loop': ('_35_/Q', '_35_/D'), 'input': ('n[2]', '_37_/D')},
@@ -89,7 +90,7 @@ def path_probes(design, nets, top):
 
 
 def read_probes(log):
-    sections = re.split(r'^WIRE_PATH (\S+)$', log, flags=re.M)[1:]
+    sections = WIRE_PATH.split(log)[1:]
     return {name: read_path(block, detailed=True, mode='min')
             for name, block in zip(sections[::2], sections[1::2], strict=True)
             if 'Startpoint:' in block}
@@ -170,7 +171,13 @@ def run_timing(native, out, pdk, lib, sdc, flow, spef, name, probes):
 
 
 def synchronous_setup(log):
-    block = log.split('SYNCHRONOUS_SETUP\n', 1)[1].split('END_SYNCHRONOUS_SETUP', 1)[0]
+    markers = list(re.finditer(r'^(?:SYNCHRONOUS_SETUP|END_SYNCHRONOUS_SETUP)$', log, re.M))
+    first_probe = WIRE_PATH.search(log)
+    if ([marker.group() for marker in markers] != ['SYNCHRONOUS_SETUP', 'END_SYNCHRONOUS_SETUP']
+            or (first_probe and markers[1].start() >= first_probe.start())):
+        raise ValueError('Invalid synchronous setup report framing')
+    start, end = markers
+    block = log[start.end():end.start()]
     return scalar(block, rf'^\s*({NUMBER})\s+slack \((?:MET|VIOLATED)\)\s*$',
                   'synchronous setup slack')
 

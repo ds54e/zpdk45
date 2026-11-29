@@ -427,8 +427,13 @@ def flatten(text, cell, root=ROOT, *, kit=None):
         if key in stack or len(stack) >= 100:
             raise ValueError('RECURSIVE_HIERARCHY')
         _, ports, body = definitions[key]
+        # SPICE ground is global and cannot be bound or scoped per instance.
+        if '0' in ports:
+            raise ValueError('UNSUPPORTED_SPICE_GROUND')
         bindings = dict(zip((p.lower() for p in ports), connections))
         def node(value):
+            if value == '0':
+                raise ValueError('UNSUPPORTED_SPICE_GROUND')
             if value.lower() in bindings:
                 return bindings[value.lower()]
             return scoped(path, value)
@@ -445,6 +450,8 @@ def flatten(text, cell, root=ROOT, *, kit=None):
                     raise ValueError('MALFORMED_INSTANCE')
                 target = words[split-1].lower()
                 if target in definitions:
+                    if target in passive_names:
+                        raise ValueError('LIBRARY_DEFINITION_NOT_SUPPORTED')
                     if split != len(words):
                         raise ValueError('UNSUPPORTED_PARAMETER')
                     pins = words[1:split-1]

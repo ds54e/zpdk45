@@ -26,17 +26,18 @@ PATHS = {
 PATHS['rline_shunt'] = ('line shunt', 'line_plus', 'line_minus')
 
 
-def load_tests(loader, tests, pattern):
+def board_path_selected():
     selected = release.kit_version()
-    if release.uses_oxide(release.ROOT / 'tech', selected) and all(
+    return release.uses_oxide(release.ROOT / 'tech', selected) and all(
         release.includes(path, selected) for path in (
             'devices/thkox/nfet_thkox.json',
             'devices/thkox/pfet_thkox.json',
             'checks/models/thkox/loaded_bench.py',
         )
-    ):
-        return tests
-    return loader.suiteClass()
+    )
+
+
+BOARD_PATH_SELECTED = board_path_selected()
 
 
 def circuit_cards(deck):
@@ -73,8 +74,9 @@ def replace_field(deck, name, field, value):
     return ''.join(lines)
 
 
+@unittest.skipUnless(BOARD_PATH_SELECTED, 'IO board path is absent in this release')
 class BoardPathDiscoveryTests(unittest.TestCase):
-    def test_older_release_discovers_no_tests_without_reading_io_contracts(self):
+    def test_older_release_skips_all_tests_without_reading_io_contracts(self):
         # Discovery in a fresh interpreter exercises imports even if other tests loaded the fixture.
         probe = """
 import os
@@ -101,14 +103,21 @@ with patch.object(release, 'kit_version', return_value=(1, 1)):
     suite = loader.discover('tests', pattern='test_thkox_board_path.py')
 check = unittest.TestCase()
 check.assertEqual(loader.errors, [], '\\n'.join(loader.errors))
+count = suite.countTestCases()
+check.assertGreater(count, 0)
+with patch('subprocess.run', side_effect=AssertionError('Discovery test ran at release 1.1')):
+    result = suite.run(unittest.TestResult())
 check.assertEqual(attempts, [])
-check.assertEqual(suite.countTestCases(), 0)
+check.assertTrue(result.wasSuccessful(), (result.errors, result.failures))
+check.assertEqual(result.testsRun, count)
+check.assertEqual(len(result.skipped), count)
 """
         result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=release.ROOT,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless(BOARD_PATH_SELECTED, 'IO board path is absent in this release')
 class BoardPathTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

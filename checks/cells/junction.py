@@ -10,9 +10,14 @@ import time
 from checks.common import ROOT, job_budget, write_json
 from checks.models.junction.check import ALLOWANCE, variant
 from checks.cells.junction_geometry import compare, drawn_totals
+from env.check_tools import guarded_run
 from generators.klayout.manifest import executable
 from generators.pcells.tapvia import Inputs
 from models.fit.run import parse_library
+
+
+# The slowest ngspice junction AC probe took 0.029 s with two processes.
+JUNCTION_HANG_SECONDS = 60
 
 
 def agrees(actual, expected):
@@ -75,9 +80,9 @@ def sample(cell, text, library, folder, nets):
               'set wr_vecnames', 'set numdgt=17', 'ac lin 1 1e6 1e6',
               'wrdata ac.dat '+' '.join(vectors), 'quit', '.endc', '.end', '']
     (folder/'probe.cir').write_text('\n'.join(lines))
-    (folder/'ac.dat').unlink(missing_ok=True)
-    result = subprocess.run([executable('ngspice'),'-n','-b','probe.cir'],cwd=folder,
-                            capture_output=True,text=True,timeout=60)
+    result = guarded_run([executable('ngspice'), '-n', '-b', 'probe.cir'], cwd=folder,
+                         operation=f'{cell.name} junction probe', capture_output=True, text=True,
+                         timeout=JUNCTION_HANG_SECONDS, fresh=(folder/'ac.dat',))
     log = result.stdout+result.stderr
     (folder/'ngspice.log').write_text(log)
     assert result.returncode == 0 and not re.search(r'error|fatal|unknown|aborted',log,re.I), cell.name+': junction simulation failed'

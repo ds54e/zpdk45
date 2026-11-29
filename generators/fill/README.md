@@ -138,8 +138,11 @@ into place-and-route.
 
 Resource policies are project values: 100 µm per domain axis (10,000 µm²),
 10,000 selected input rectangles plus keepouts, 100,000 total input shapes,
-and a 16 MiB input file. A 60-second subprocess timeout also bounds difficult
-admitted inputs. The command runs one process, within a six-process budget.
+and a 16 MiB input file. With the pinned tools, filling all ten layers took
+about 0.7 seconds on a 10 µm by 10 µm test layout with 100 rectangles, and
+about 21 seconds on a 100 µm by 100 µm layout with 10,000 rectangles.
+Fill runs in one process and finishes without a time limit by default.
+Use `--timeout SECONDS` to set a time limit.
 On input or tool refusal it prints one sentence, exits 2, and publishes no new
 GDS or partial fill. It stages output before replacement and retains an
 existing output on input, tool or time-limit failure. Exit 0 means all

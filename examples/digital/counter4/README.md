@@ -65,10 +65,11 @@ yosys -p "read_verilog \"$PDK_ROOT/$PDK/libs.ref/zpdk45_std/verilog/zpdk45_std.v
 To load the same timing libraries in OpenSTA and OpenROAD, run this block.
 It loads separate typical, slow and fast corners in each tool, using the
 minimum library for early timing and the maximum for late timing.
+OpenROAD runs only after the Tcl file is written and OpenSTA exits successfully.
 
 <!-- guide: counter-timing-libraries -->
 ```sh
-cat > build/counter4/read-liberty.tcl <<'TCL'
+cat > build/counter4/read-liberty.tcl <<'TCL' &&
 set libdir [file join $::env(PDK_ROOT) $::env(PDK) libs.ref zpdk45_std liberty]
 define_corners tt ss ff
 foreach {corner conditions} {tt 1p00V_27C ss 0p90V_125C ff 1p10V_m40C} {
@@ -81,7 +82,7 @@ foreach lib [get_libs *] {
     puts "Liberty library [get_full_name $lib]"
 }
 TCL
-sta -exit build/counter4/read-liberty.tcl
+sta -exit build/counter4/read-liberty.tcl &&
 openroad -threads 1 -exit build/counter4/read-liberty.tcl
 ```
 

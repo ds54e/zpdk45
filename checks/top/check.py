@@ -191,6 +191,20 @@ def run(out):
             AssertionError, '^Pad list differs from the described slots and plate centres$'):
         check_pad_ports(top, cdl, changed_record, fixture)
     detected.append('pad-list')
+
+    changed_fixture = deepcopy(fixture)
+    changed_record = deepcopy(record)
+    index, = (i for i, pad in enumerate(fixture['pads']) if pad['instance'] == 'bidir')
+    pad = changed_fixture['pads'][index]
+    pad['slot'] += 1
+    assert not any(p['side'] == pad['side'] and p['slot'] == pad['slot'] for p in fixture['pads'])
+    changed_record['pads'][index]['slot'] = pad['slot']
+    with unittest.TestCase().assertRaisesRegex(
+            AssertionError, r'^bidir: east slot 1: expected plate centre \(794000, 180000\) DBU, '
+                            r'observed \(794000, 300000\) DBU$'):
+        check_pad_ports(top, cdl, changed_record, changed_fixture)
+    detected.append('pad-slot-centre')
+
     for fault in ('open', 'short', 'orientation', 'pad'):
         path = work/(fault+'.gds')
         layout_fault(gds, path, fault, record)
@@ -355,7 +369,8 @@ def run(out):
     check_core_results(counts, measurements, core_evidence)
     assert set(detected) == {'open', 'short', 'orientation', 'pad', 'label', 'exchanged-inputs',
                              'exchanged-pad-routes', 'exchanged-plate-labels', 'supply-pad-count',
-                             'antenna', 'pad-list', 'supply-cut-size', 'core-supply-cut', 'exchanged-core-supplies',
+                             'antenna', 'pad-list', 'pad-slot-centre', 'supply-cut-size',
+                             'core-supply-cut', 'exchanged-core-supplies',
                              'missing-core-pad', 'missing-reference-core-pad', 'renamed-open-core-pad',
                              'exchanged-core-pad-cells', 'core-ring-bridge', 'unjoined-core-plates'}
     assert set(refused) == {'overlap', 'ring-overlap', 'slot', 'pin', 'endpoint', 'crossing',

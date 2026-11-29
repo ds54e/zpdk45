@@ -23,6 +23,7 @@ WORKDIR = "/opt/zpdk45/check"
 COMMAND = """set -eu
 tar --extract --no-same-owner --no-same-permissions --file -
 export HOME="$PWD"
+export TOOLS_CACHE="$PWD/build/cache"
 status=0
 make pdk && make check || status=$?
 printf '%s\\n' "$status" > .container-check-status
@@ -34,8 +35,26 @@ class Terminated(Exception):
     """Stop the runner without being retried as an interrupted system call."""
 
 
-def snapshot(root, stream):
-    """Archive current tracked contents, without following links or directories."""
+def add_runtime_archive(archive, cache, lock_bytes):
+    """Ship only the ngspice bytes identified by the snapshotted tool lock."""
+    pins = [item for item in json.loads(lock_bytes)["inputs"] if item["name"] == "ngspice"]
+    if len(pins) != 1 or pins[0]["kind"] != "file":
+        raise ValueError("expected one locked ngspice file")
+    pin, = pins
+    name = pin["filename"]
+    if not name or name in (".", "..") or Path(name).name != name:
+        raise ValueError("invalid ngspice archive filename")
+    payload = (cache / name).read_bytes()
+    if hashlib.sha256(payload).hexdigest() != pin["sha256"]:
+        raise ValueError("SHA-256 mismatch: " + name)
+    member = tarfile.TarInfo("build/cache/" + name)
+    member.size = len(payload)
+    member.uid = member.gid = 65532
+    archive.addfile(member, io.BytesIO(payload))
+
+
+def snapshot(root, stream, *, cache=None):
+    """Archive tracked contents and, for a run, the verified runtime input."""
     environment = dict(os.environ)
     for variable in ("GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"):
         environment.pop(variable, None)
@@ -69,6 +88,8 @@ def snapshot(root, stream):
                         lock_digests[name] = hashlib.sha256(payload).hexdigest()
                         member.size = len(payload)
                         archive.addfile(member, io.BytesIO(payload))
+                        if cache is not None and name == "env/tools.lock.json":
+                            add_runtime_archive(archive, cache, payload)
                     else:
                         archive.addfile(member, source)
             else:
@@ -123,7 +144,8 @@ def run_checks(root, output):
     build = root / "build"
     # The archive goes over stdin, never through a working-tree bind mount.
     with tempfile.TemporaryFile(dir=build) as stream:
-        lock_digests = snapshot(root, stream)
+        cache = root / os.environ.get("TOOLS_CACHE", "build/cache")
+        lock_digests = snapshot(root, stream, cache=cache)
         identity = matching_image(lock_digests)
         name = "zpdk45-check-" + uuid.uuid4().hex
         interrupted = False
@@ -158,6 +180,7 @@ def run_checks(root, output):
             copy_failed = False
             for source, destination in (("build/checks", "checks"),
                                         ("docs/status.md", "status.md"),
+                                        ("docs/status.inputs.toml", "status.inputs.toml"),
                                         ("docs/limits.md", "limits.md")):
                 copy = subprocess.run(["podman", "cp", name + ":" + WORKDIR + "/" + source,
                                        str(output / destination)])

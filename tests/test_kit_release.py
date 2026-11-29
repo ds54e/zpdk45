@@ -15,17 +15,21 @@ from unittest.mock import patch
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
 from generators.klayout import generate, lvs, pdk, release
 from generators.sram.install import verify_views
+from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
 
 
 class KitReleaseTests(unittest.TestCase):
     def test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1(self):
-        for version in ('1.1', '1.2'):
+        self.assertTrue(release.reached('1.2', NEWER_NUMBER), 'The newer kit must reach thick oxide')
+        cases = dict.fromkeys(SELECTABLE, SELECTABLE)
+        cases.setdefault(THIN_RELEASE, (THIN_RELEASE, NEWER))
+        for version, pair in cases.items():
             with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
                 source = Path(folder) / 'source'
                 shutil.copytree(pdk.ROOT, source, ignore=shutil.ignore_patterns(
                     '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
                 marker = source / 'tech/kit.json'
-                marker.write_text(json.dumps(json.loads(marker.read_text()) | {'version': version}))
+                marker.write_text(json.dumps(dict(release.read(marker), version=version, selectable_versions=pair)))
                 self.assertFalse((source/'build').exists())
                 result = subprocess.run(['make', 'pdk', f'PYTHON={sys.executable}'], cwd=source,
                                         capture_output=True, text=True)
@@ -38,7 +42,7 @@ class KitReleaseTests(unittest.TestCase):
                             if projection.includes(f'{modules}/{p.name}')}
                 self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
                 self.check_inventory_body_modes(installed, projection.version)
-                if version == '1.1':
+                if version == THIN_RELEASE:
                     self.check_thin_sram(source, installed)
                 self.check_required_sram_timing(source, installed, projection)
 
@@ -50,7 +54,8 @@ class KitReleaseTests(unittest.TestCase):
         original = marker.read_bytes()
         document = json.loads(original)
         field = 'thkox_body_modes'
-        if selected == (1, 1):
+        oxide = release.reached('1.2', selected)
+        if not oxide:
             self.assertNotIn(field, document)
             document[field] = ['tied']
         else:
@@ -62,7 +67,7 @@ class KitReleaseTests(unittest.TestCase):
                 verify(kit, selected, expected=expected)
         finally:
             marker.write_bytes(original)
-        if selected == (1, 1):
+        if not oxide:
             self.assertIn(f'tech/kit.json: {field}: field must be absent', caught.exception.faults)
         else:
             self.assertEqual(caught.exception.faults, [f'tech/kit.json: {field}: missing required field'])
@@ -93,8 +98,8 @@ class KitReleaseTests(unittest.TestCase):
                          {f'{name}: missing installed file' for name in required})
 
     def check_thin_sram(self, source, kit):
-        expected = expected_files((1, 1))
-        files = verify(kit, (1, 1), expected=expected)
+        expected = expected_files(THIN_NUMBER)
+        files = verify(kit, THIN_NUMBER, expected=expected)
         _, views = verify_views(kit)
         for view in views:
             self.assertIn(view.relative_to(kit).as_posix(), files)
@@ -104,26 +109,26 @@ class KitReleaseTests(unittest.TestCase):
             original = path.read_bytes()
             path.unlink()
             with self.assertRaises(InventoryError) as caught:
-                verify(kit, (1, 1), expected=expected)
+                verify(kit, THIN_NUMBER, expected=expected)
             self.assertIn(f'{name}: missing installed file', caught.exception.faults)
             path.write_bytes(original)
         extra = kit/'extra.txt'
         extra.write_text('unowned content')
         with self.assertRaises(InventoryError) as caught:
-            verify(kit, (1, 1), expected=expected)
+            verify(kit, THIN_NUMBER, expected=expected)
         self.assertIn('extra.txt: unexpected installed file', caught.exception.faults)
         extra.unlink()
 
         reader = 'generators/pcells/hvt_rules.py'
         shutil.copyfile(source / reader, kit / reader)
         with self.assertRaises(InventoryError) as caught:
-            verify(kit, (1, 1), expected=expected)
+            verify(kit, THIN_NUMBER, expected=expected)
         self.assertIn(reader, {fault.partition(':')[0] for fault in caught.exception.faults})
         with self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version'):
             verify_views(kit)
 
     def test_decks_and_reference_classes(self):
-        for selected, later in [((1, 1), False), ((1, 2), True)]:
+        for selected, later in ((THIN_NUMBER, False), (NEWER_NUMBER, True)):
             with self.subTest(selected=selected):
                 projection = release.Projection(selected=selected)
                 self.assertEqual(projection.includes('tech/thkox.json'), later)
@@ -144,7 +149,7 @@ class KitReleaseTests(unittest.TestCase):
     def test_projected_install_and_faults(self):
         with tempfile.TemporaryDirectory() as folder:
             kit = Path(folder)
-            selected = (1, 1)
+            selected = THIN_NUMBER
             pdk.install_inputs(kit, release.Projection(selected=selected))
             for name in ('devices/ind_spiral.json', 'devices/thkox', 'tech/thkox.json',
                          'generators/inductor/geometry.py', 'generators/pcells/inductor.py'):
@@ -176,18 +181,18 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
     def test_lvs_identity_of_a_relocated_kit_is_independent_of_the_source_version(self):
         with tempfile.TemporaryDirectory() as folder:
             kit = Path(folder)
-            pdk.install_inputs(kit, release.Projection(selected=(1, 1)))
+            pdk.install_inputs(kit, release.Projection(selected=THIN_NUMBER))
             (kit/'libs.tech').mkdir()
-            with patch.object(generate, 'KIT_RELEASE', (1, 1)):
+            with patch.object(generate, 'KIT_RELEASE', THIN_NUMBER):
                 original = lvs.render_api(lvs.load_tech(kit/'tech'))
-            with patch.object(generate, 'KIT_RELEASE', (1, 2)):
+            with patch.object(generate, 'KIT_RELEASE', NEWER_NUMBER):
                 self.assertEqual(lvs.render_api(lvs.load_tech(kit/'tech')), original)
 
     def test_inventory_identifies_file_layer_rule_and_device(self):
         with tempfile.TemporaryDirectory() as folder:
             kit = Path(folder)
-            pdk.install_inputs(kit, release.Projection(selected=(1, 1)))
-            files, errors = scan_contents(kit, (1, 1))
+            pdk.install_inputs(kit, release.Projection(selected=THIN_NUMBER))
+            files, errors = scan_contents(kit, THIN_NUMBER)
             self.assertFalse(errors)
             self.assertIn('tech/rules.json', files)
             name = 'devices/ind_spiral.json'
@@ -195,18 +200,20 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
             cached = 'generators/pcells/__pycache__/inductor.cpython-312.pyc'
             (kit/cached).parent.mkdir(exist_ok=True)
             (kit/cached).write_bytes(b'')
+            future_major, future_minor = release.version(FUTURE)
+            layer_release = f'v{future_major}.{max(10, future_minor)}'
             for filename, key, row in [
-                    ('layers', 'layers', {'name': 'future_layer', 'release': 'v1.10'}),
-                    ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': 'v1.2'})]:
+                    ('layers', 'layers', {'name': 'future_layer', 'release': layer_release}),
+                    ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': f'v{FUTURE}'})]:
                 path = kit/'tech'/(filename+'.json')
                 data = json.loads(path.read_bytes())
                 data[key].append(row)
                 path.write_text(json.dumps(data))
-            (kit/'devices/planted.json').write_text('{"name":"later_device","release":"1.3"}')
-            number, = [number for number, layer in release.Projection(selected=(1, 1)).excluded_gds.items()
+            (kit/'devices/planted.json').write_text(json.dumps(dict(name='later_device', release=FUTURE)))
+            number, = [number for number, layer in release.Projection(selected=THIN_NUMBER).excluded_gds.items()
                        if layer == 'inductor']
             (kit/'foreign.gds').write_bytes(struct.pack('>HBBH', 6, 13, 2, number))
-            _, errors = scan_contents(kit, (1, 1))
+            _, errors = scan_contents(kit, THIN_NUMBER)
             for label in (name, cached, 'future_layer', 'FUTURE.1', 'later_device', 'foreign.gds: inductor'):
                 self.assertIn(label, '\n'.join(errors))
 
@@ -217,12 +224,12 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
             for name in ('tech', 'devices'):
                 shutil.copytree(release.ROOT/name, source/name)
             option = source/release.LAYOUT_OPTION
-            option.write_text(json.dumps(dict(release.read(option), release='1.3')))
+            option.write_text(json.dumps(dict(release.read(option), release=FUTURE)))
 
             cases = (
-                ('selected', release.Projection(selected=(1, 2)), ['tied', 'separate'], ['separate', 'tied']),
-                ('tied-only', release.Projection(source/'tech', (1, 2)), ['tied'], ['tied', 'separate']),
-                ('oxide-free', release.Projection(selected=(1, 1)), None, None),
+                ('selected', release.Projection(selected=NEWER_NUMBER), ['tied', 'separate'], ['separate', 'tied']),
+                ('tied-only', release.Projection(source/'tech', NEWER_NUMBER), ['tied'], ['tied', 'separate']),
+                ('oxide-free', release.Projection(selected=THIN_NUMBER), None, None),
             )
             field = 'thkox_body_modes'
             for name, projection, modes, wrong_order_or_list in cases:

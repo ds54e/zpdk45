@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 from checks.io.check import fixtures
 from checks.io.fixtures import (drawn, oriented, pad_rules, ring, short_core_to_ground,
                                 single_supply_core_cut, supply_measurements, supply_ring)
-from checks.io.spice import Spice, drivers, leakage_and_clamps, receivers
+from checks.io.spice import PAD_SPICE_HANG_SECONDS, Spice, drivers, leakage_and_clamps, receivers
 from checks.io.views import check_installed_gds, moved_pin
 from generators.digital.stdcells import gds
 from generators.digital.stdcells.lef import box, intersection
@@ -294,12 +294,14 @@ class IOCells(unittest.TestCase):
                 spice.transient.assert_not_called()
 
     def test_pad_transient_scale(self):
-        def command_stub(argv, log, *, cwd, timeout):
+        def command_stub(argv, log, *, cwd, timeout, fresh):
+            self.assertEqual(timeout, PAD_SPICE_HANG_SECONDS)
+            self.assertEqual(fresh, (cwd/'pad-transient.dat',))
             (cwd/'pad-transient.dat').write_text(f'{scale} v(pad)\n0 0\n1e-11 1\n')
             return Mock(stdout='', stderr='')
 
         with (tempfile.TemporaryDirectory() as folder,
-              patch('checks.io.spice.command', side_effect=command_stub)):
+              patch('checks.io.spice.guarded_command', side_effect=command_stub)):
             work = Path(folder)
             spice = Spice(work, work, 'tt', '')
             scale = 'time'
@@ -316,12 +318,14 @@ class IOCells(unittest.TestCase):
         def driver_levels(spice):
             return {pad: (levels['vol_v'], levels['voh_v']) for pad, levels in drivers(spice).items()}
 
-        def command_stub(argv, log, *, cwd, timeout):
+        def command_stub(argv, log, *, cwd, timeout, fresh):
+            self.assertEqual(timeout, PAD_SPICE_HANG_SECONDS)
             deck = (cwd/argv[-1]).read_text().splitlines()
             self.assertIn('op', deck)
             wrdata = next(line for line in deck if line.startswith('wrdata '))
             _, data, *signals = wrdata.split()
             self.assertEqual(data, f'{name}.dat')
+            self.assertEqual(fresh, (cwd/data,))
             rows = [' '.join(('v(vdd)', *signals))]
             rows.extend(' '.join(map(str, row)) for row in table)
             (cwd/data).write_text('\n'.join(rows) + '\n')
@@ -340,7 +344,7 @@ class IOCells(unittest.TestCase):
               dict.fromkeys(('IO_IN', 'IO_OUT', 'IO_BIDIR'), expected_clamps))),
         )
         with (tempfile.TemporaryDirectory() as folder,
-              patch('checks.io.spice.command', side_effect=command_stub)):
+              patch('checks.io.spice.guarded_command', side_effect=command_stub)):
             work = Path(folder)
             spice = Spice(work, work, 'ss', '')
             with patch.object(spice, 'transient', return_value=(time, edges, edges, edges)):

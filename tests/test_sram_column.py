@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Column loading, coverage and waveform judgements without ngspice."""
 
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from checks.common import CheckFailure
+from checks.mixed import execution
 from checks.sram.column import check
 from checks.sram.column.measure import control_detected, measure
 from examples.sram.column.bench import NODES, OPERATIONS, PERIOD_PS, stimulus
@@ -186,7 +190,9 @@ class ColumnTests(unittest.TestCase):
 
 class ColumnRunTests(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(check.subprocess, 'check_output', return_value='ngspice-44.2'))
+        self.work = Path(self.enterContext(TemporaryDirectory()))
+        self.version_probe = self.enterContext(patch.object(execution, 'run_process',
+            return_value=CompletedProcess(['ngspice', '--version'], 0, stdout='ngspice-44.2')))
 
         def simulated_waveforms(work, spice, corner, fault=None):
             vdd = check.CORNERS[corner][0]
@@ -196,9 +202,10 @@ class ColumnRunTests(unittest.TestCase):
         self.enterContext(patch.object(check, 'waveforms', side_effect=simulated_waveforms))
 
     def test_run_reports_measured_coverage(self):
-        result = check.run(None)
+        result = check.run(self.work)
         self.assertEqual(result['counts'], dict(corners=3, reads=18, negative_controls=3))
         self.assertEqual(set(result['measurements']['controls']), set(FAULT_SAMPLES))
+        self.assertEqual(self.version_probe.call_args.kwargs['timeout'], check.VERSION_HANG_GUARD_S)
 
     def test_run_requires_each_corner(self):
         for missing in ('tt', 'ss', 'ff'):
@@ -206,13 +213,13 @@ class ColumnRunTests(unittest.TestCase):
                 corners = {name: values for name, values in check.CORNERS.items() if name != missing}
                 with patch.object(check, 'CORNERS', corners):
                     with self.assertRaisesRegex(CheckFailure, 'expected corners') as caught:
-                        check.run(None)
+                        check.run(self.work)
                 self.assertEqual(caught.exception.counts['corners'], 2)
 
     def test_run_requires_all_twelve_operations(self):
         with patch('checks.sram.column.measure.OPERATIONS', OPERATIONS[:10]):
             with self.assertRaisesRegex(CheckFailure, 'expected 12 operations, measured 10') as caught:
-                check.run(None)
+                check.run(self.work)
         self.assertEqual(caught.exception.counts['reads'], 12)
 
     def test_run_requires_the_write_read_history(self):
@@ -223,7 +230,7 @@ class ColumnRunTests(unittest.TestCase):
 
         with patch.object(check, 'measure', side_effect=reordered):
             with self.assertRaisesRegex(CheckFailure, 'incorrect write/read history'):
-                check.run(None)
+                check.run(self.work)
 
     def test_run_requires_eighteen_measured_readbacks(self):
         def one_missing_readback(time, nodes, vdd):
@@ -234,7 +241,7 @@ class ColumnRunTests(unittest.TestCase):
 
         with patch.object(check, 'measure', side_effect=one_missing_readback):
             with self.assertRaisesRegex(CheckFailure, 'expected 18 readbacks, measured 17') as caught:
-                check.run(None)
+                check.run(self.work)
         self.assertEqual(caught.exception.counts['reads'], 17)
 
     def test_run_requires_each_reversal_direction_on_each_row(self):
@@ -248,7 +255,7 @@ class ColumnRunTests(unittest.TestCase):
             with self.subTest(cycle=cycle, row=row):
                 with patch.object(check, 'measure', side_effect=one_missing_reversal):
                     with self.assertRaisesRegex(CheckFailure, f'ss row {row}: missing write reversal direction'):
-                        check.run(None)
+                        check.run(self.work)
 
     def test_run_requires_each_control_name(self):
         for missing in FAULT_SAMPLES:
@@ -256,14 +263,14 @@ class ColumnRunTests(unittest.TestCase):
                 faults = tuple(name for name in FAULT_SAMPLES if name != missing)
                 with patch.object(check, 'FAULTS', faults):
                     with self.assertRaisesRegex(CheckFailure, 'expected controls') as caught:
-                        check.run(None)
+                        check.run(self.work)
                 self.assertEqual(caught.exception.counts['negative_controls'], 2)
                 self.assertEqual(set(caught.exception.measurements['controls']), set(faults))
 
     def test_run_records_a_control_only_after_detection(self):
         with patch.dict(FAULT_SAMPLES, short=()):
             with self.assertRaisesRegex(CheckFailure, 'short did not produce the intended failure') as caught:
-                check.run(None)
+                check.run(self.work)
         self.assertEqual(caught.exception.counts['negative_controls'], 2)
         self.assertEqual(set(caught.exception.measurements['controls']),
                          {'missing_precharge', 'unselected_wordline'})

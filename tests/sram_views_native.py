@@ -1,18 +1,36 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Run with the pinned Yosys after make pdk and the routed core check."""
+import os
 from pathlib import Path
 import re
 import shutil
 from tempfile import mkdtemp
 import unittest
 
-from checks.common import BUILD, ROOT, command, write_json
+from checks.common import BUILD, ROOT, write_json
 from checks.sram.functional import check
 from checks.sram.functional.scoreboard import compare_trace, expected_trace, stimulus
 from env.lock import load_lock
 from generators.klayout.manifest import check_version, executable
 from generators.sram.install import verify_views
+from tests.hvt_fit_fixture import guarded_run
+
+# Loaded Yosys version probes took up to 0.392 s. Use the 2 s floor.
+YOSYS_VERSION_SECONDS = 2
+
+
+def yosys_version(work):
+    result = guarded_run([executable('yosys'), '-V'], capture_output=True, text=True,
+                         env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
+                         timeout=YOSYS_VERSION_SECONDS, operation='SRAM Yosys version probe',
+                         timing_log=work / 'fixture-timings.log')
+    log = work / 'yosys-version.log'
+    log.write_text(result.stdout + '\n' + result.stderr)
+    if result.returncode:
+        raise RuntimeError('Native command failed. See ' + str(log.relative_to(ROOT)))
+    version, = re.findall(r'\bYosys (\S+)', result.stdout)
+    return version
 
 
 class SramNativeViews(unittest.TestCase):
@@ -28,8 +46,7 @@ class SramNativeViews(unittest.TestCase):
         cls.stub = cls.work / stub.name
         cls.behavior.symlink_to(behavior)
         cls.stub.symlink_to(stub)
-        result = command([executable('yosys'), '-V'], cls.work / 'yosys-version.log', timeout=30)
-        cls.version, = re.findall(r'\bYosys (\S+)', result.stdout)
+        cls.version = yosys_version(cls.work)
         digital = next(pin for pin in load_lock() if pin['name'] == 'openroad')
         check_version(cls.version, digital['components']['yosys']['version'])
         port = next(port for port in cls.contract.data['ports_in_order'] if port['role'] == 'read_data')

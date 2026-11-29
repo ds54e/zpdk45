@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
+import copy
 import json
 import math
 import os
@@ -29,6 +30,8 @@ from generators.digital.stdcells.lef import generate as cell_lef
 FIXTURE = Path(__file__).with_name('fixtures') / 'smoke_fixture.lib'
 READLINE_NOTICE = 'Failed to load tclreadline.tcl'
 DIAGNOSTIC = re.compile(r'\b(?:warning|error|failed)\b', re.I)
+# The complete tool smoke check took 1.352 s, including the launcher control.
+TOOL_HANG_SECONDS = 60
 
 
 def diagnostics(result, allow_readline=False):
@@ -46,6 +49,8 @@ def clean(result, allow_readline=False):
 
 
 def control_detected(name, result):
+    if result.returncode < 0:
+        return False
     expected = {
         'unknown-cell': '[ERROR ORD-2013] instance bad LEF master MISSING_FIXTURE_CELL not found.',
         'liberty-syntax': 'Error: 164 broken.lib line 1, syntax error',
@@ -154,7 +159,7 @@ def run(out):
                 text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
                 env={**os.environ, 'OMP_NUM_THREADS': str(job_budget()), 'TMPDIR': '.'}) as process:
             try:
-                stdout, stderr = process.communicate(timeout=15)
+                stdout, stderr = process.communicate(timeout=TOOL_HANG_SECONDS)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 stdout, stderr = process.communicate()
@@ -224,7 +229,10 @@ exit
         (out / (name + '.tcl')).write_text(script + 'puts CONTROL_ESCAPED\nexit\n')
         tool = 'openroad' if name == 'unknown-cell' else 'sta'
         result = command(tool, ['-exit', name + '.tcl'], name)
-        assert control_detected(name, result), name + ' lacks its specific tool diagnostic'
+        assert control_detected(name, result), f'{name} did not exit normally with its specific tool diagnostic'
+        terminated = copy.copy(result)
+        terminated.returncode = -signal.SIGTERM
+        assert not control_detected(name, terminated), f'{name} accepted a signal-terminated tool'
         controls += 1
     # Copy the installed launcher into a prefix-shaped fixture with one omitted
     # library directory. Even -version must fail before the executable starts.
@@ -236,9 +244,12 @@ exit
         launcher.parent.mkdir(parents=True)
         shutil.copyfile(prefix / RUNTIME / PROGRAMS['openroad'], launcher)
         launcher.chmod(0o755)
-        result = subprocess.run([str(launcher), '-version'], capture_output=True, text=True, timeout=5)
+        result = subprocess.run([str(launcher), '-version'], capture_output=True, text=True, timeout=TOOL_HANG_SECONDS)
         (out / 'missing-library.log').write_text(result.stdout + result.stderr)
         assert control_detected('missing-library', result), 'missing-library lacks its launcher diagnostic'
+        terminated = copy.copy(result)
+        terminated.returncode = -signal.SIGTERM
+        assert not control_detected('missing-library', terminated), 'missing-library accepted a signal-terminated launcher'
         controls += 1
     installed_stdout = {}
 

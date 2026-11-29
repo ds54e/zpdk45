@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
+from itertools import zip_longest
 import json
 import math
 import os
@@ -16,6 +17,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
 from checks.common import main, write_json
+from checks.mixed.execution import timed_run
 from checks.models.junction.layout import measure
 from models.fit.junction_geometry import dimensions, instance_terms
 from models.fit.run import parse_library
@@ -26,6 +28,9 @@ ALLOWANCE = .01  # Project relative allowance; not simulator rounding.
 ROUNDING = 1e-8  # Project absolute rounding for recorded relative shortfalls.
 FACTS = Path(__file__).with_name('facts.json')
 COEFFICIENTS = ('cjs', 'cjd', 'cjsws', 'cjswd', 'cjswgs', 'cjswgd')
+AC_FREQUENCY_HZ = 1_000_000
+AC_VECTORS = ('imag(i(vs0))', 'imag(i(vd0))', 'imag(i(vs1))', 'imag(i(vd1))')
+VERSION_HANG_GUARD_S = 60
 
 
 def expected(row, card):
@@ -105,16 +110,52 @@ def prepare(work):
                                                 ignored=tag=='ignored', zero_select=tag=='zero-select'))
 
 
-def sample(executable, work, row, form, tag='normal', section='tt', multiplier=1,
-           explicit=None):
+class ACColumnMismatch(ValueError):
+    """The vector names or their order differ from the probe deck."""
+
+
+def read_ac_table(table, path):
+    lines = [line.split() for line in table.splitlines() if line.strip()]
+    expected = ('frequency', *AC_VECTORS)
+    header = lines[0] if lines else []
+    for column, (wanted, actual) in enumerate(zip_longest(expected, header), start=1):
+        if actual != wanted:
+            raise ACColumnMismatch(f'{path}: header column {column}, expected {wanted!r}, got {actual!r}')
+    if len(lines) != 2:
+        raise ValueError(f'{path}: expected 1 AC sample row, got {len(lines) - 1}')
+    fields = lines[1]
+    if len(fields) != len(expected):
+        raise ValueError(f'{path}: expected {len(expected)} fields in AC sample, got {len(fields)}')
+
+    values = []
+    for label, field in zip(expected, fields, strict=True):
+        try:
+            value = float(field)
+        except ValueError as exc:
+            raise ValueError(f'{path}: invalid numeric value for {label}: {field!r}') from exc
+        if not math.isfinite(value):
+            raise ValueError(f'{path}: nonfinite value for {label}: {field!r}')
+        values.append(value)
+    frequency, *currents = values
+    if frequency != AC_FREQUENCY_HZ:
+        raise ValueError(f'{path}: expected frequency {AC_FREQUENCY_HZ} Hz, got {frequency!r} Hz')
+    return currents
+
+
+def probe_folder(work, row, form, tag='normal', section='tt', multiplier=1, explicit=None):
     polarity = row['device'][0]
-    library = 'zpdk45.lib' if form != 'checked' else ('zpdk45_mc.lib' if section=='tt' or section.endswith('_mc') else 'zpdk45_corner.lib')
     folder = work/f'{polarity}-{row["w_nm"]}-{row["nf"]}-{form}-{tag}-{section}-m{multiplier}'
     if explicit is not None:
         folder = folder.with_name(folder.name+'-'+ '-'.join(f'{k}{v:g}' for k,v in explicit.items()))
+    return folder
+
+
+def sample(executable, work, row, form, tag='normal', section='tt', multiplier=1,
+           explicit=None):
+    library = 'zpdk45.lib' if form != 'checked' else ('zpdk45_mc.lib' if section=='tt' or section.endswith('_mc') else 'zpdk45_corner.lib')
+    folder = probe_folder(work, row, form, tag, section, multiplier, explicit)
     folder.mkdir(exist_ok=True)
     lines = ['* Project zero-bias junction measurement', '.options wnflag=1', '.temp 27']
-    vectors = []
     for index in range(2):
         # Local wrapper/model names must be unique in a single comparison deck.
         # Build the coefficient-zero reference here; no unused control library
@@ -137,20 +178,20 @@ def sample(executable, work, row, form, tag='normal', section='tt', multiplier=1
         lines += [f'Vs{index} s{index} 0 0', f'Vd{index} d{index} 0 0',
                   f'{"X" if form=="checked" else "M"}{index} d{index} 0 s{index} b {name} '
                   f'w={row["w_nm"]*row["nf"]*1e-9:.17g} l=50n nf={row["nf"]} m={multiplier} {terms}']
-        vectors += [f'imag(i(vs{index}))', f'imag(i(vd{index}))']
     lines += ['Vb b 0 DC 0 AC 1', '.control', 'set wr_singlescale', 'set wr_vecnames',
-              'set numdgt=17', 'ac lin 1 1e6 1e6', 'wrdata ac.dat '+' '.join(vectors), 'quit', '.endc', '.end', '']
+              'set numdgt=17', f'ac lin 1 {AC_FREQUENCY_HZ} {AC_FREQUENCY_HZ}',
+              'wrdata ac.dat '+' '.join(AC_VECTORS), 'quit', '.endc', '.end', '']
     (folder/'probe.cir').write_text('\n'.join(lines))
-    (folder/'ac.dat').unlink(missing_ok=True)
+    path = folder/'ac.dat'
+    path.unlink(missing_ok=True)
     run = subprocess.run([str(executable), '-n', '-b', 'probe.cir'], cwd=folder, capture_output=True, text=True)
     log = run.stdout+run.stderr
     (folder/'ngspice.log').write_text(log)
     if run.returncode or re.search(r'error|fatal|unknown|aborted', log, re.I):
         raise ValueError('junction simulation failed; see '+folder.name)
-    data = list(map(float, (folder/'ac.dat').read_text().splitlines()[1].split()))[1:]
-    if len(data) != 4:
-        raise ValueError('incomplete AC data')
-    return {t:(data[i]-data[i+2])/(2*math.pi*1e6)*1e15 for i,t in enumerate(('S','D'))}
+    vs0, vd0, vs1, vd1 = read_ac_table(path.read_text(), path)
+    angular_frequency = 2*math.pi*AC_FREQUENCY_HZ
+    return {'S': (vs0-vs1)/angular_frequency*1e15, 'D': (vd0-vd1)/angular_frequency*1e15}
 
 
 def explicit_cases(executable, work, cards):
@@ -205,7 +246,8 @@ def explicit_cases(executable, work, cards):
 
 def run(work):
     executable = Path(os.environ['TOOLS_PREFIX'])/'bin/ngspice'
-    banner = subprocess.check_output([str(executable), '--version'], text=True)
+    banner = timed_run([executable, '--version'], work/'ngspice-version.log', mode='version',
+                       capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     found = re.search(r'ngspice-([0-9.]+)', banner)
     if found is None or found[1] != '44.2':
         raise ValueError('pinned ngspice 44.2 is required')
@@ -248,7 +290,16 @@ def run(work):
     for a,b in zip(actual, facts['rows']):
         assert (a['polarity'],a['width_nm']) == (b['polarity'],b['width_nm'])
         assert abs(a['maximum_relative_shortfall']-b['maximum_relative_shortfall']) <= ROUNDING, 'direct shortfall'
-    controls = {}
+    path = probe_folder(work, rows[0], 'direct')/'ac.dat'
+    header, data = path.read_text().split('\n', 1)
+    labels = header.split()
+    labels[-2], labels[-1] = labels[-1], labels[-2]
+    try:
+        read_ac_table(' '.join(labels)+'\n'+data, path)
+    except ACColumnMismatch:
+        controls = {'ac-swapped-reference-labels': True}
+    else:
+        controls = {'ac-swapped-reference-labels': False}
     for p in 'np':
         row = next(r for r in rows if r['device'][0]==p and r['w_nm']==1000 and r['nf']==1)
         changed = expected(measure(p+'fet_core',1000,1,lengthen=True), cards[p])

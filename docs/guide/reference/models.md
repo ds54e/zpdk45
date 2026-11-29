@@ -22,6 +22,9 @@ The selector symbols are in `$PDK_ROOT/$PDK/libs.tech/xschem/zpdk45/`.
 | `zpdk45_corner.lib` | `sf` | `nfet_core_x`, `pfet_core_x` | `model_selector_zpdk45_corner_sf.sym` |
 | `zpdk45_hvt.lib` | `tt` | `nfet_hvt`, `pfet_hvt` | `model_selector_zpdk45_hvt_tt.sym` |
 | `zpdk45_hvt_x.lib` | `tt` | `nfet_hvt_x`, `pfet_hvt_x` | `model_selector_zpdk45_hvt_x_tt.sym` |
+| `zpdk45_inductor.lib` | `typ` | `ind_spiral` | `model_selector_zpdk45_inductor_typ.sym` |
+| `zpdk45_inductor.lib` | `high` | `ind_spiral` | `model_selector_zpdk45_inductor_high.sym` |
+| `zpdk45_inductor.lib` | `low` | `ind_spiral` | `model_selector_zpdk45_inductor_low.sym` |
 | `zpdk45_mc.lib` | `tt` | `nfet_core_x`, `pfet_core_x` | `model_selector_zpdk45_mc_tt.sym` |
 | `zpdk45_mc.lib` | `tt_mc` | `nfet_core_x`, `pfet_core_x` | `model_selector_zpdk45_mc_tt_mc.sym` |
 | `zpdk45_mc.lib` | `ss_mc` | `nfet_core_x`, `pfet_core_x` | `model_selector_zpdk45_mc_ss_mc.sym` |
@@ -31,21 +34,61 @@ The selector symbols are in `$PDK_ROOT/$PDK/libs.tech/xschem/zpdk45/`.
 | `zpdk45_passive.lib` | `typ` | `cap_mom`, `dio_np`, `dio_pn`, `res_poly` | `model_selector_zpdk45_passive_typ.sym` |
 | `zpdk45_passive.lib` | `high` | `cap_mom`, `dio_np`, `dio_pn`, `res_poly` | `model_selector_zpdk45_passive_high.sym` |
 | `zpdk45_passive.lib` | `low` | `cap_mom`, `dio_np`, `dio_pn`, `res_poly` | `model_selector_zpdk45_passive_low.sym` |
+| `zpdk45_thkox.lib` | `tt` | `nfet_thkox_x`, `pfet_thkox_x` | `model_selector_zpdk45_thkox_tt.sym` |
 | `zpdk45_varactor.lib` | `tt` | `var_nmos` | `model_selector_zpdk45_varactor_tt.sym` |
 | `zpdk45_varactor.lib` | `ff` | `var_nmos` | `model_selector_zpdk45_varactor_ff.sym` |
 | `zpdk45_varactor.lib` | `ss` | `var_nmos` | `model_selector_zpdk45_varactor_ss.sym` |
 | `zpdk45_varactor.lib` | `fs` | `var_nmos` | `model_selector_zpdk45_varactor_fs.sym` |
 | `zpdk45_varactor.lib` | `sf` | `var_nmos` | `model_selector_zpdk45_varactor_sf.sym` |
 
-Use one core transistor selector and, if needed, one passive selector.
-The varactor has its own library,
+Use the thick-oxide selector with `nfet_thkox.sym` and `pfet_thkox.sym`.
+The selector loads guarded models. KLayout checks the design rules for the
+thick-oxide marker around IO transistors.
+Each unit has 1 well, 1 transistor island and 1 contacted body tap.
+Connect parallel units in metal. B lands on the tap’s `metal1`.
+In the default `body=tied` layout, the tap-side source is strapped to B.
+With `body=separate`, the strap is absent. Route S and B independently.
+Keep the tap wholly on S side of the gate so mixed LVS can identify S.
+
+The only thick-oxide section is `tt`. You can use it alongside any core selector,
+including the mixed-threshold selector. Core corner and Monte Carlo runs
+leave both thick-oxide devices on their 27 °C nominal models without a
+warning. The models use project-chosen threshold and drive targets.
+There are no measurements of this pair at 1.8 V.
+
+The predictive models cover loaded settled DC at 1.8 V
+and 27 °C in the `tt` section. The checks solve both
+polarities of a resistive load with a 0 V or 1 V latch input.
+Each of the two settled states uses both 500 Ω arms and the
+100 Ω differential termination.
+The 500 Ω arms alone, disabled output and start-up remain unverified.
+The unloaded slices exclude external drive.
+The declared voltage intervals are inclusive.
+
+| Device | Source to body | Gate to body | Drain to body |
+| --- | --- | --- | --- |
+| `nfet_thkox` | `V_SB` [0, +0.65] V | `V_GB` [0, +1.8] V | `V_DB` [0, +1.8] V |
+| `pfet_thkox` | `V_SB` [−0.75, 0] V | `V_GB` [−1.8, 0] V | `V_DB` [−1.8, 0] V |
+
+The loaded circuit reaches only `V_SB` = +0.509 V for nMOS and −0.501 V
+for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
+Under reverse bias, the sweep checked only the direction and monotonicity of
+the threshold shift, the sign of the body current and an upper bound on
+its magnitude. Body-effect values are unfitted BSIM4 defaults.
+The simulator’s minimum conductance sets the body current seen in the sweep,
+so these results give no leakage value.
+
+[Bias and geometry limits](../../limits.md#thick-oxide-transistors)
+
+Use one core transistor selector and, if needed, one passive selector and
+one inductor selector per schematic. The varactor has its own library,
 with one section per corner.
 When using both the passive library and the varactor in Xschem, add one
 library with a selector and include the other with an explicit `.lib` directive.
 
-Use `libs.tech/xschem/zpdk45/model_selector_mixed_tt.sym` with the guarded MOS symbols to place
+Use `model_selector_mixed_tt.sym` with the guarded MOS symbols to place
 standard- and high-threshold transistors in the same schematic. It loads
-the `tt` sections of `libs.tech/ngspice/zpdk45_mc.lib` and `libs.tech/ngspice/zpdk45_hvt_x.lib`.
+the `tt` sections of `zpdk45_mc.lib` and `zpdk45_hvt_x.lib`.
 Use it as the only transistor selector. The high-threshold pair is
 qualified at 27 °C and 1.0 V. See the [inverter example](../hvt-inverter.md).
 
@@ -62,6 +105,6 @@ The typical MOS fit samples -40, 0, 27, 85, 125 °C.
 The varactor temperature samples are -40, 27, 125 °C.
 The poly resistor is referenced to 27 °C. Passive sections
 change the resistor value. The MOM capacitor and diodes use the same model
-in each passive section.
+in each passive section. All inductor sections use the same coil model.
 These temperatures and corners describe project
 models and checks. See the [model limits](../../limits.md).

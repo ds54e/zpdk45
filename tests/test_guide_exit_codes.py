@@ -15,11 +15,18 @@ from unittest.mock import patch
 
 from checks.guide.pages import BLOCK
 from generators.klayout.manifest import validate_manifest
+from tests.test_user_guide import FENCE
 from tools import zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top
 
 ROOT = Path(__file__).resolve().parents[1]
+GUIDE = ROOT/'docs/guide/exit-codes.md'
 VERSION = 'KLayout ' + validate_manifest()['tools']['klayout']['version'] + '\n'
 COMMANDS = (zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top)
+HIDDEN_MARKDOWN = re.compile(rf'{FENCE.pattern}|<!--.*?(?:-->|\Z)', FENCE.flags)
+ATX_HEADING = re.compile(r'^ {0,3}(#{1,6})(?=[ \t]|$)', re.M)
+COMMAND_TABLE = re.compile(
+    r'^ {0,3}\|[ \t]*Command[ \t]*\|(?P<codes>[^\n]+)\|[ \t]*$'
+    r'(?P<body>(?:\n {0,3}\|[^\n]*)*)', re.M)
 
 
 def literal_codes(value):
@@ -65,16 +72,41 @@ class GuideExitCodes(unittest.TestCase):
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(redirect_stderr(io.StringIO()))
 
-    def table_rows(self):
-        guide = (ROOT/'docs/guide/exit-codes.md').read_text()
-        header = re.search(r'^\| Command \| (.+) \|$', guide, re.M)
-        self.assertIsNotNone(header, 'Missing exit-code table header')
-        codes = [int(field) for field in header[1].split(' | ')]
+    def opening_table(self, guide):
+        # Keep source offsets and line boundaries when hiding Markdown blocks.
+        visible = HIDDEN_MARKDOWN.sub(lambda block: re.sub(r'[^\n]', ' ', block[0]), guide)
+        headings = ATX_HEADING.finditer(visible)
+        boundary = next(headings, None)
+        # A leading level-one heading is the page title.
+        if boundary and boundary[1] == '#' and not visible[:boundary.start()].strip():
+            boundary = next(headings, None)
+        end = boundary.start() if boundary else len(visible)
+        table = COMMAND_TABLE.search(visible, 0, end)
+        if table is None:
+            self.fail('Missing exit-code table header')
+        return table
+
+    def table_rows(self, guide=None):
+        if guide is None:
+            guide = GUIDE.read_text(encoding='utf-8')
+        table = self.opening_table(guide)
+        codes = [int(field) for field in table['codes'].split('|')]
         self.assertEqual(len(codes), len(set(codes)), 'Duplicate exit-code column')
+
+        lines = iter(table['body'].removeprefix('\n').splitlines())
+        delimiter = next(lines, '')
+        self.assertRegex(delimiter, r'^ {0,3}\|(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*$')
+        self.assertEqual(delimiter.count('|'), len(codes) + 2, 'Wrong exit-code delimiter width')
+
         rows = {}
-        for name, meanings in re.findall(r'^\| `(zpdk45_\w+\.py)` \| (.+) \|$', guide, re.M):
-            self.assertNotIn(name, rows)
-            rows[name] = {code: meaning for code, meaning in zip(codes, meanings.split(' | '), strict=True)
+        for line in lines:
+            row = re.fullmatch(r' {0,3}\|[ \t]*`(zpdk45_\w+\.py)`[ \t]*\|(.*)\|[ \t]*', line)
+            self.assertIsNotNone(row, f'Invalid exit-code table row {line!r}')
+            name = row[1]
+            self.assertNotIn(name, rows, f'Duplicate command row for {name}')
+            meanings = [field.strip() for field in row[2].split('|')]
+            self.assertEqual(len(meanings), len(codes), f'Wrong exit-code row width for {name}')
+            rows[name] = {code: meaning for code, meaning in zip(codes, meanings, strict=True)
                           if meaning != '—'}
         return rows
 
@@ -85,10 +117,16 @@ class GuideExitCodes(unittest.TestCase):
             self.fail(f'{name}: undocumented exit codes {sorted(unexpected)}')
         return collected
 
+    def assert_public_command_rows(self, rows):
+        public = sorted(p.name for p in (ROOT/'tools').glob('zpdk45_*.py'))
+        missing = sorted(set(public) - rows.keys())
+        if missing:
+            self.fail(f'Missing exit-code table rows for {", ".join(missing)}')
+        self.assertEqual(list(rows), public)
+
     def test_table_matches_all_public_commands(self):
         rows = self.table_rows()
-        self.assertEqual(list(rows),
-                         sorted(p.name for p in (ROOT/'tools').glob('zpdk45_*.py')))
+        self.assert_public_command_rows(rows)
         self.assertIn('](exit-codes.md)', (ROOT/'docs/guide/README.md').read_text())
         for command, (name, documented) in zip(COMMANDS, rows.items(), strict=True):
             with self.subTest(command=name):
@@ -116,6 +154,43 @@ class GuideExitCodes(unittest.TestCase):
                 except SystemExit as exc:
                     status = exc.code
                 self.assertEqual(status, 2)
+
+    def test_table_reports_command_missing_when_its_row_is_outside_the_table(self):
+        guide = GUIDE.read_text(encoding='utf-8')
+        start, end = self.opening_table(guide).span()
+        table = guide[start:end]
+        without_last_row, _, row = table.rpartition('\n')
+        prefix = guide[:start] + without_last_row
+        suffix = guide[end:]
+        copies = {
+            'fenced example': f'{prefix}{suffix}\n```text\n{row}\n```\n',
+            'after a blank line': f'{prefix}\n\n{row}{suffix}',
+            'preceding HTML comment': f'<!--\n{table}\n-->\n\n{prefix}{suffix}',
+        }
+        for location, copy in copies.items():
+            with self.subTest(location=location):
+                rows = self.table_rows(copy)
+                with self.assertRaisesRegex(AssertionError,
+                                            r'^Missing exit-code table rows for zpdk45_top\.py$'):
+                    self.assert_public_command_rows(rows)
+
+    def test_table_ignores_a_preceding_fenced_copy_with_a_wrong_meaning(self):
+        guide = GUIDE.read_text(encoding='utf-8')
+        start, end = self.opening_table(guide).span()
+        table = guide[start:end]
+        example = table.replace('Invalid input or tool or report error', 'Wrong exit-2 meaning', 1)
+        self.assertNotEqual(example, table)
+        expected = self.table_rows(guide)
+        rows = self.table_rows(f'```text\n{example}\n```\n\n{guide}')
+        self.assert_public_command_rows(rows)
+        self.assertEqual(rows, expected)
+
+    def test_table_stops_at_the_next_atx_heading(self):
+        guide = GUIDE.read_text(encoding='utf-8')
+        start = self.opening_table(guide).start()
+        copy = f'{guide[:start]}# Later section\n\n{guide[start:]}'
+        with self.assertRaisesRegex(AssertionError, '^Missing exit-code table header$'):
+            self.table_rows(copy)
 
     def test_source_collects_literal_codes_and_both_conditional_arms(self):
         source = ('def main(flag):\n'
@@ -190,7 +265,7 @@ class GuideExitCodes(unittest.TestCase):
             yield 'Invalid input or flow failure', zpdk45_flow.main(args)
 
     def test_flow_timing_example_shows_both_modes_at_all_corners(self):
-        guide = (ROOT/'docs/guide/exit-codes.md').read_text(encoding='utf-8')
+        guide = GUIDE.read_text(encoding='utf-8')
         commands = [script for label, script in BLOCK.findall(guide)
                     if label == 'counter-timing-summary']
         self.assertEqual(len(commands), 1)

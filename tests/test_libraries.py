@@ -13,7 +13,20 @@ import unittest
 from generators.klayout import release
 from unittest.mock import patch
 
+from checks.mixed import execution
 from checks.models import libraries as check
+from tests.hvt_fit_fixture import (
+    FixtureHang, assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree, fixture_timing,
+    run_thread_fixture, wait_for_event, wait_for_future,
+)
+
+# Keep the simulator guards from the 0.016 s and 0.004 s enclosing tests.
+WORKER_BARRIER_SECONDS = 10
+WORKER_RELEASE_SECONDS = 10
+# Keep the existing bound for the cancellation handshake.
+CANCELLATION_COORDINATOR_SECONDS = 4
+# The busy-machine delay control took up to 1.327 s through teardown.
+WORKER_FIXTURE_SECONDS = 4.25
 
 
 class LibraryCheckTests(unittest.TestCase):
@@ -31,7 +44,7 @@ class LibraryCheckTests(unittest.TestCase):
             executable.chmod(0o700)
             stack.enter_context(patch.dict(os.environ, TOOLS_PREFIX=str(scratch)))
             stack.enter_context(patch.object(check, 'BUILD', scratch))
-            stack.enter_context(patch.object(check.subprocess, 'run', return_value=SimpleNamespace(
+            stack.enter_context(patch.object(execution, 'run_process', return_value=SimpleNamespace(
                 stdout='ngspice-44.2\ni(vd) = -0.001\nv(d) = 1\n', stderr='', returncode=0)))
             stages = dict(inventory=None, preflight={'wall_seconds': .001},
                 case_plan={'completed'}, range_cases=[check.Case('completed', None, '', '', {})],
@@ -551,32 +564,26 @@ class LibraryCheckTests(unittest.TestCase):
             self.assertEqual(runner.load_rows, [])
             self.assertEqual(runner.could_not_run, ['load-control'])
 
-    def test_cpu_measurement_uses_reaped_child_user_plus_system_and_kills_on_timeout(self):
+    def test_cpu_measurement_uses_reaped_child_user_plus_system_and_reports_timeout(self):
         from types import SimpleNamespace
         import subprocess
-        for timed_out, raced in ((False, False), (True, False), (True, True)):
-            with self.subTest(timed_out=timed_out, raced=raced), tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
+        for timed_out in (False, True):
+            with self.subTest(timed_out=timed_out), tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
                 usage = SimpleNamespace(ru_utime=2, ru_stime=.5)
-                with patch.object(check.subprocess, 'Popen') as popen, \
-                        patch.object(check.os, 'wait4', side_effect=(
-                            [(0, 0, usage), ChildProcessError()] if raced else
-                            [(0, 0, usage), (17, 9, usage)] if timed_out else [(17, 0, usage)])) as wait:
-                    child = popen.return_value.__enter__.return_value
-                    child.pid = 17
-                    child.returncode = None
-                    if raced:
-                        child.kill.side_effect = lambda: setattr(child, 'returncode', 0)
+                guard = 0 if timed_out else 300
+                with patch.object(check, 'child_process') as launch:
+                    child = launch.return_value.__enter__.return_value
+                    child.returncode = -9 if timed_out else 0
+                    child.wait.return_value = usage, timed_out
                     if timed_out:
                         with self.assertRaises(subprocess.TimeoutExpired):
-                            check.cpu_process(['simulator'], Path(temp)/'log', 0, {})
-                        child.kill.assert_called_once()
-                        self.assertEqual(wait.call_args.args, (17, 0))
-                        self.assertEqual(child.returncode, 0 if raced else -9)
+                            check.cpu_process(['simulator'], Path(temp)/'log', guard, {})
                     else:
-                        code, cpu, wall = check.cpu_process(['simulator'], Path(temp)/'log', 300, {})
+                        code, cpu, wall = check.cpu_process(['simulator'], Path(temp)/'log', guard, {})
                         self.assertEqual((code, cpu), (0, 2.5))
                         self.assertGreaterEqual(wall, 0)
-                        self.assertEqual(wait.call_args.args, (17, check.os.WNOHANG))
+                    self.assertEqual(launch.call_args.kwargs['timeout'], guard)
+                    child.wait.assert_called_once_with()
 
     def test_full_plan_needs_no_observations_and_includes_all_load_pairs(self):
         with tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
@@ -593,9 +600,12 @@ class LibraryCheckTests(unittest.TestCase):
                 self.assertEqual(name in planned, release.includes('devices/ind_spiral.json'))
             self.assertTrue(any(name.startswith('statistics-') for name in planned))
 
-    def test_passive_read_limit_and_missing_inductor_are_bound_to_simulator_output(self):
+    def test_passive_intervals_and_missing_inductor_are_bound_to_simulator_output(self):
         from types import SimpleNamespace
-        good_op = 'No. of Data Rows : 1\ni(vd) = -0.001\nv(d) = 1\n'
+        analysis = ('Doing analysis at TEMP = 27.000000 and TNOM = 27.000000\n\n'
+                    'Using SPARSE 1.3 as Direct Linear Solver\n\nNo. of Data Rows : 1\n')
+        readings = 'i(vd) = -0.001\nv(d) = 1\n'
+        good_op = analysis + readings
         unknown = 'Error: unknown subckt: xcoil d 0 ind_spiral dout=80000\n'
         elapsed = 'elapsed time since last call (seconds) = {} \n'
         cpu = 'CPU time since last call (seconds) = {} \n'
@@ -607,9 +617,9 @@ class LibraryCheckTests(unittest.TestCase):
         coil_log = timed_log(cpu.format('0.700'), cpu.format('0.003'))
         simulator_failure = 'missing a successful ngspice source and operating point timing'
         cases = [
-            ('under limit', None, timed_log(), unknown, [], (.099, .0)),
-            ('at limit', None, timed_log(source=elapsed.format('0.100')), unknown,
-             ['passive-load: source took 0.100 s (must be under 0.1 s)'], (.100, .0)),
+            ('short trace', None, timed_log(), unknown, [], (.099, .0)),
+            ('historical boundary', None, timed_log(source=elapsed.format('0.100')), unknown, [], (.100, .0)),
+            ('slow trace', None, timed_log(source=elapsed.format('1.234')), unknown, [], (1.234, .0)),
             ('unrelated diagnostic', None, timed_log(), 'Error: unrelated component',
              ['inductor-missing-library: expected ngspice to report an unknown ind_spiral subcircuit']
              if includes_coil else [], (.099, .0)),
@@ -622,12 +632,17 @@ class LibraryCheckTests(unittest.TestCase):
             cases.append(('coil exit 1 without intervals', 'inductor-load', timed_log(), unknown,
                           ['inductor-load: '+simulator_failure], (.099, .0)))
         bad_logs = {
-            'junk suffix': timed_log(source=elapsed.format('0.099junk')),
+            'junk suffix': timed_log(source=elapsed.format('1.234junk')),
             'double decimal point': timed_log(source=elapsed.format('0.1.2')),
             'nonfinite': timed_log(source=elapsed.format('nan')),
             'overflow': timed_log(source=elapsed.format('1e999')),
             'negative': timed_log(source=elapsed.format('-0.001')),
             'missing op interval': timed_log(op=''),
+            'op interval before its measurements': elapsed.format('1.234')+elapsed.format('0.000')+good_op,
+            'source interval after analysis before print': analysis+elapsed.format('1.234')+readings+elapsed.format('0.000'),
+            'data row count after readings': timed_log().replace('No. of Data Rows : 1\n'+readings,
+                                                                  readings+'No. of Data Rows : 1\n'),
+            'source interval after op current': good_op+elapsed.format('1.234')+elapsed.format('0.000'),
             'third interval': timed_log(extra=elapsed.format('0.000')),
             'malformed third interval': timed_log(extra=elapsed.format('unavailable')),
         }
@@ -642,6 +657,7 @@ class LibraryCheckTests(unittest.TestCase):
 
                 def simulator(command, *, cwd, **kwargs):
                     self.assertEqual(command[1:4], ['-n', '-Dno_spinit', '-b'])
+                    self.assertEqual(kwargs['timeout'], check.CASE_HANG_GUARD_S)
                     payload = (cwd/'payload.cir').read_text()
                     self.assertIn('.lib "models/zpdk45_passive.lib" typ', payload)
                     self.assertIn('.if (0)', payload)
@@ -654,7 +670,7 @@ class LibraryCheckTests(unittest.TestCase):
                     self.assertEqual(command[-1], 'driver.cir')
                     return SimpleNamespace(returncode=int(cwd.name == failed_probe), stdout=outputs[cwd.name])
 
-                with patch.object(check.subprocess, 'run', side_effect=simulator):
+                with patch.object(execution, 'run_process', side_effect=simulator):
                     failures, readings = check.passive_load_times(runner, Path('models'))
                 self.assertEqual(failures, expected)
                 self.assertEqual(runner.load_rows, list(readings.values()))
@@ -669,6 +685,8 @@ class LibraryCheckTests(unittest.TestCase):
                         self.assertNotIn('op_seconds', row)
                     else:
                         self.assertEqual((row['source_seconds'], row['op_seconds']), intervals)
+                        clock = 'elapsed' if probe == 'passive-load' else 'CPU'
+                        self.assertEqual((row['source_clock'], row['op_clock']), (clock, clock))
                 if not includes_coil:
                     self.assertEqual(readings.keys(), {'passive-load'})
                     continue
@@ -679,6 +697,10 @@ class LibraryCheckTests(unittest.TestCase):
                 self.assertEqual(refusal.get('diagnostic'), unknown.strip() if refused == unknown else None)
 
     def test_timeout_returns_two_with_named_case_and_keeps_completed_batch_counts(self):
+        run_thread_fixture(self.assert_timeout_preserves_completed_batch, 'library simulator error fixture',
+                           WORKER_FIXTURE_SECONDS)
+
+    def assert_timeout_preserves_completed_batch(self, *, withhold=False):
         from types import SimpleNamespace
         import subprocess
         import threading
@@ -691,13 +713,19 @@ class LibraryCheckTests(unittest.TestCase):
             cases = [check.Case(name, Path('library.lib'), 'tt', 'nfet_core', {})
                      for name in ('good-before', 'timed-out', 'good-after')]
             timeouts = []
-            ready = threading.Barrier(3)
+            ready = threading.Barrier(4 if withhold else 3)
             def process(command, **kwargs):
                 if '--version' in command:
-                    return SimpleNamespace(stdout='ngspice-44.2')
+                    self.assertEqual(kwargs['timeout'], check.VERSION_HANG_GUARD_S)
+                    return SimpleNamespace(stdout='ngspice-44.2', returncode=0)
                 timeouts.append(kwargs['timeout'])
                 if 'simulator-preflight' not in command[-1]:
-                    ready.wait(timeout=10)
+                    operation = 'library simulator barrier'
+                    with fixture_timing(operation):
+                        try:
+                            ready.wait(timeout=WORKER_BARRIER_SECONDS)
+                        except threading.BrokenBarrierError as error:
+                            raise FixtureHang(operation, WORKER_BARRIER_SECONDS) from error
                 if 'timed-out' in command[-1]:
                     raise subprocess.TimeoutExpired(command, kwargs['timeout'])
                 return SimpleNamespace(returncode=0, stdout='i(vd) = -0.001\nv(d) = 1\n', stderr='')
@@ -708,7 +736,7 @@ class LibraryCheckTests(unittest.TestCase):
                  patch.object(check, 'case_plan', return_value={
                      'simulator-preflight', 'good-before', 'timed-out', 'good-after', 'later-stage'}), \
                  patch.object(check, 'range_cases', return_value=iter(cases)), \
-                 patch.object(check.subprocess, 'run', side_effect=process), \
+                 patch.object(execution, 'run_process', side_effect=process), \
                  patch.object(check, 'ThreadPoolExecutor', wraps=check.ThreadPoolExecutor) as pool, \
                  redirect_stdout(io.StringIO()):
                 self.assertEqual(check.main(['--jobs', '64', '--out', str(scratch/'out.json')]), 2)
@@ -716,30 +744,54 @@ class LibraryCheckTests(unittest.TestCase):
                              [dict(max_workers=3), dict(max_workers=3)])
             result = json.loads((scratch/'libraries.json').read_text())
             self.assertEqual(result['verdict'], 'ERROR')
+            observations = [json.loads(line) for line in (scratch/'libraries/observations.jsonl').read_text().splitlines()]
+            if withhold:
+                self.assertIn('library simulator barrier hung', result['error'])
+                self.assertCountEqual(result['could_not_run'], [case.name for case in cases])
+                self.assertEqual((result['cases_planned'], result['cases_ran']), (5, 1))
+                self.assertEqual([row['name'] for row in observations], ['simulator-preflight'])
+                return
             self.assertEqual(result['could_not_run'], ['timed-out'])
             self.assertIn('could not run timed-out', result['error'])
             self.assertEqual((result['cases_planned'], result['cases_ran']), (5, 3))
             self.assertEqual((result['instances_tried'], result['unclassified']), (3, 0))
-            observations = [json.loads(line) for line in (scratch/'libraries/observations.jsonl').read_text().splitlines()]
             self.assertEqual([r['name'] for r in observations], ['simulator-preflight', 'good-before', 'good-after'])
-            self.assertTrue(all(seconds >= 300 for seconds in timeouts))
+            self.assertEqual(timeouts, [check.CASE_HANG_GUARD_S] + [result['case_timeout_seconds']]*3)
             aggregate = json.loads((scratch/'out.json').read_text())
             self.assertEqual((aggregate['counts']['cases_planned'], aggregate['counts']['cases_ran']), (5, 3))
 
     def assert_exception_cancels_queued_cases(self, exception):
+        run_thread_fixture(lambda: self.assert_cancellation(exception), 'library cancellation fixture',
+                           WORKER_FIXTURE_SECONDS)
+
+    def assert_cancellation(self, exception, *, withhold=False):
         import threading
         released = threading.Event()
+        entered = threading.Event()
+        cancelled = threading.Event()
+        hangs = []
         original_completed = check.as_completed
         def ordered(futures):
             futures = list(futures)
+            if withhold:
+                wait_for_event(entered, 'library cancellation case start', CANCELLATION_COORDINATOR_SECONDS)
             yield futures[0]
             # Runner cancels queued cases before asking for the next result.
-            released.set()
+            cancelled.set()
+            if not withhold:
+                released.set()
             yield from original_completed(futures[1:])
         def run(case):
             if case.name == 'timeout':
                 raise exception
-            self.assertTrue(released.wait(timeout=10))
+            entered.set()
+            try:
+                wait_for_event(cancelled, 'library coordinator finishing cancellation',
+                               CANCELLATION_COORDINATOR_SECONDS)
+                wait_for_event(released, 'library case waiting for cancellation release', WORKER_RELEASE_SECONDS)
+            except FixtureHang as error:
+                hangs.append(str(error))
+                raise
             return dict(name=case.name)
         with tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
             runner = check.Runner(Path('ngspice'), Path(temp))
@@ -750,6 +802,12 @@ class LibraryCheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(type(exception), str(exception)):
                     runner.batch(cases, 1)
             self.assertEqual(len(runner.planned), 101)
+            if withhold:
+                self.assertEqual(runner.rows, [])
+                self.assertEqual(runner.could_not_run, ['timeout', 'queued-0'])
+                self.assertEqual(hangs, ['library case waiting for cancellation release hung '
+                                         '(timed out after 0.5 seconds)'])
+                return
             self.assertLessEqual(len(runner.rows), 1)
             self.assertEqual(runner.could_not_run, ['timeout'])
 
@@ -758,6 +816,55 @@ class LibraryCheckTests(unittest.TestCase):
 
     def test_other_exceptions_cancel_queued_cases_and_preserve_running_results(self):
         self.assert_exception_cancels_queued_cases(ValueError('case defect'))
+
+    def test_worker_barrier_hang_is_distinct_from_simulator_timeout(self):
+        self.assertEqual(WORKER_BARRIER_SECONDS, 10)
+        with patch(__name__ + '.WORKER_BARRIER_SECONDS', .5):
+            run_thread_fixture(lambda: self.assert_timeout_preserves_completed_batch(withhold=True),
+                               'library simulator error fixture', WORKER_FIXTURE_SECONDS)
+
+    def test_worker_hang_during_cancellation_cannot_complete_a_case(self):
+        self.assertEqual(WORKER_RELEASE_SECONDS, 10)
+        with patch(__name__ + '.WORKER_RELEASE_SECONDS', .5):
+            run_thread_fixture(lambda: self.assert_cancellation(ValueError('case defect'), withhold=True),
+                               'library cancellation fixture', WORKER_FIXTURE_SECONDS)
+
+    def test_worker_hang_wait_starts_after_delayed_cancellation(self):
+        from time import sleep
+
+        wait = wait_for_event
+
+        def delay_coordinator(event, operation, timeout):
+            wait(event, operation, timeout)
+            if operation == 'library cancellation case start':
+                sleep(.75)
+
+        with patch(__name__ + '.wait_for_event', new=delay_coordinator):
+            self.test_worker_hang_during_cancellation_cannot_complete_a_case()
+
+    def test_executor_shutdown_cannot_keep_a_deadlocked_fixture_alive(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import subprocess
+        self.assertEqual(WORKER_FIXTURE_SECONDS, 4.25)
+        with tempfile.TemporaryDirectory(dir=check.BUILD) as directory:
+            marker = Path(directory)/'simulator-pids'
+            fixture_pid = Path(directory)/'fixture-pid'
+
+            def blocked():
+                fixture_pid.write_text(str(os.getpid()))
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    future = pool.submit(subprocess.run, detached_sleeping_tree(marker))
+                    wait_for_future(future, 'fixture blocked simulator future', .1)
+
+            with self.assertRaisesRegex(FixtureHang, 'fixture executor shutdown hung'):
+                run_thread_fixture(blocked, 'fixture executor shutdown', .5)
+            assert_reaped(self, int(fixture_pid.read_text()))
+            assert_detached_tree_reaped(self, marker)
+
+    def test_executor_exit_zero_requires_a_completion_record(self):
+        operation = 'library executor fixture'
+        with self.assertRaisesRegex(AssertionError, f'{operation} exited with status 0 without recording completion'):
+            run_thread_fixture(lambda: os._exit(0), operation, WORKER_FIXTURE_SECONDS)
 
     def test_incomplete_plan_cannot_pass(self):
         self.assertEqual(check.outcome(dict(execution='RUN', verdict='PASS', cases_planned=3, cases_ran=2)), 2)
@@ -799,7 +906,7 @@ class LibraryCheckTests(unittest.TestCase):
                     stderr='' if '--version' in command else 'no writable temporary directory')
             with patch.dict(os.environ, TOOLS_PREFIX=str(scratch)), \
                  patch.object(check, 'BUILD', scratch), \
-                 patch.object(check.subprocess, 'run', side_effect=process), \
+                 patch.object(execution, 'run_process', side_effect=process), \
                  patch.object(check, 'range_cases') as library_cases, \
                  redirect_stdout(io.StringIO()):
                 self.assertEqual(check.main([]), 2)
@@ -871,7 +978,7 @@ class LibraryCheckTests(unittest.TestCase):
         from types import SimpleNamespace
         name = 'zpdk45_refuse_nf_below_min'
         with tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
-            runner = check.Runner(Path('ngspice'), Path(temp), float('inf'))
+            runner = check.Runner(Path('ngspice'), Path(temp))
             case = check.Case('binding', Path('library.lib'), 'tt', 'nfet_core_x', {},
                               'refused', refusal=name)
             for found, expected in ((name, True), (name+'_extra', False),
@@ -879,18 +986,18 @@ class LibraryCheckTests(unittest.TestCase):
                 process = SimpleNamespace(returncode=1, stdout=(
                     'm.xdut.mref d g 0 0 xdut.'+found+' w=1u l=1u\n'
                     'could not find a valid modelname'), stderr='')
-                with patch.object(check.subprocess, 'run', return_value=process):
+                with patch.object(execution, 'run_process', return_value=process):
                     row = runner.run(case)
                 self.assertEqual(row['observed'], 'refused')
                 self.assertEqual(row['refusal_bound'], expected)
 
     def test_unclassified_output_is_a_library_finding(self):
         with tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
-            runner = check.Runner(Path('ngspice'), Path(temp), float('inf'))
+            runner = check.Runner(Path('ngspice'), Path(temp))
             case = check.Case('unclassified', Path('library.lib'), 'tt', 'nfet_core', {})
             from types import SimpleNamespace
             process = SimpleNamespace(returncode=0, stdout='unexpected output', stderr='')
-            with patch.object(check.subprocess, 'run', return_value=process):
+            with patch.object(execution, 'run_process', return_value=process):
                 rows = runner.batch([case], 1)
             self.assertEqual(rows[0]['observed'], 'error')
             self.assertTrue(check.case_failures(rows))
@@ -963,7 +1070,7 @@ class LibraryCheckTests(unittest.TestCase):
                         required_refusal=case.refusal, refusal_bound=True)
         error = dict(original, name=case.name+'-deleted', observed='error', refusal_bound=False)
         with tempfile.TemporaryDirectory(dir=check.BUILD) as temp:
-            runner = check.Runner(Path('ngspice'), Path(temp), float('inf'))
+            runner = check.Runner(Path('ngspice'), Path(temp))
             runner.rows = [original]
             with patch.object(check, 'range_cases', return_value=iter([case])), \
                  patch.object(runner, 'batch', return_value=[error]):
@@ -990,7 +1097,7 @@ class LibraryCheckTests(unittest.TestCase):
                  patch.multiple(check, preflight=lambda _: {'observed': 'accepted', 'wall_seconds': .001},
                                 case_plan=lambda *_: {'unclassified-control'}), \
                  patch.object(check, 'range_cases', return_value=iter([])), \
-                 patch.object(check.subprocess, 'run', return_value=SimpleNamespace(stdout='ngspice-44.2')), \
+                 patch.object(execution, 'run_process', return_value=SimpleNamespace(stdout='ngspice-44.2', returncode=0)), \
                  patch.object(check, 'measurements', return_value=([], [])), \
                  patch.object(check, 'multipliers', return_value=([], [])), \
                  patch.object(check, 'section_comparison', return_value=([], [], dict(detected=True))), \
@@ -1027,7 +1134,7 @@ class LibraryCheckTests(unittest.TestCase):
                  patch.object(check, 'inventory'), \
                  patch.object(check, 'preflight', return_value={'observed': 'accepted', 'wall_seconds': 2}), \
                  patch.object(check, 'range_cases', return_value=iter([case])), \
-                 patch.object(check.subprocess, 'run', side_effect=process), \
+                 patch.object(execution, 'run_process', side_effect=process), \
                  redirect_stdout(io.StringIO()):
                 self.assertEqual(check.main([]), 1)
             result = json.loads((scratch/'libraries.json').read_text())

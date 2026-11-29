@@ -20,9 +20,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 from checks.common import job_budget
+from checks.models.live_spice import LiveSimulator
 from models.fit.physical_oxide import measure
 from models.fit.run import combine_rows, parse_library
-from models.fit.spice import Simulator
 from models.fit.measure import Measurements
 from models.fit.scoring import assess, targets
 from models.fit.shipped import previous_source_values
@@ -33,6 +33,7 @@ FAILURES = {'N-L-05', 'P-L-02', 'P-L-05', 'P-L-06'}
 THRESHOLD_ROWS = {'N-S-01', 'N-S-02', 'N-L-01', 'N-L-02',
                   'P-S-01', 'P-S-02', 'P-L-01', 'P-L-02'}
 RELATIVE_TOLERANCE = 1e-6
+MEASUREMENT_HANG_GUARD_S = 1200
 EDGE_ROWS = {p+'-P-0'+str(i) for p in ('N', 'P') for i in range(2, 6)}
 FAILED_SOURCE_DIFFERENCE = ': failed source measurement differs'
 
@@ -184,7 +185,8 @@ def main(argv=None):
             (build/'tt_targets-shifted.lib').write_text(text)
         vectors = parse_library(text)
         with native_runtime(executable, build):
-            simulator = Simulator(time.monotonic()+1200, execution_log=build/'ngspice-executions.jsonl')
+            simulator = LiveSimulator(time.monotonic()+MEASUREMENT_HANG_GUARD_S,
+                                      execution_log=build/'ngspice-executions.jsonl')
             version = simulator.version()
             result['execution'] = 'RUN'
             result['card_sha256'] = hashlib.sha256(text.encode()).hexdigest()

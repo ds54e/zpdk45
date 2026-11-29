@@ -4,7 +4,8 @@
 import math
 from bisect import bisect_left
 
-from checks.common import ROOT, command
+from checks.common import ROOT
+from env.check_tools import guarded_command
 from generators.digital.liberty.config import corner_cdl, corner_conditions
 from generators.digital.stdcells.generate import topology
 from generators.klayout.manifest import executable
@@ -35,6 +36,10 @@ def storage_agrees(times, volts, expectations, stop):
     return True
 
 
+# The slowest candidate ngspice transient took 0.7206 s with two processes.
+TRANSIENT_HANG_SECONDS = 60
+
+
 def transient(name, netlist, ports, stimuli, stop, corner, load, probes, work):
     work.mkdir(parents=True, exist_ok=True)
     voltage, temp, _ = corner_conditions(corner)
@@ -57,16 +62,24 @@ def transient(name, netlist, ports, stimuli, stop, corner, load, probes, work):
               'quit', '.endc', '.end']
     (work/'bench.cir').write_text('\n'.join(lines)+'\n')
     wave = work/'samples.dat'
-    wave.unlink(missing_ok=True)
-    command([executable('ngspice'), '-n', '-b', 'bench.cir'], work/'ngspice.log', cwd=work, timeout=120)
-    header, *rows = wave.read_text().splitlines()
-    assert header.lower().split() == ['time', *(p.lower() for p in probes)]
-    data = (tuple(map(float, row.split())) for row in rows)
-    columns = dict(zip(('time', *probes), zip(*data, strict=True), strict=True))
-    columns['time'] = tuple(t*1e12 for t in columns['time'])
-    times = columns['time']
-    assert abs(times[-1] - stop) < 1e-5 and all(b > a for a, b in zip(times, times[1:]))
-    assert all(math.isfinite(v) for column in columns.values() for v in column)
+    columns = None
+
+    def validate(_):
+        nonlocal columns
+        assert wave.is_file(), f'{name} transient delay: missing fresh output {wave.name}'
+        header, *rows = wave.read_text().splitlines()
+        assert header.lower().split() == ['time', *(p.lower() for p in probes)], (
+            'Unexpected candidate transient waveform header')
+        data = (tuple(map(float, row.split())) for row in rows)
+        columns = dict(zip(('time', *probes), zip(*data, strict=True), strict=True))
+        columns['time'] = tuple(t*1e12 for t in columns['time'])
+        times = columns['time']
+        assert abs(times[-1] - stop) < 1e-5 and all(b > a for a, b in zip(times, times[1:]))
+        assert all(math.isfinite(v) for column in columns.values() for v in column)
+
+    guarded_command([executable('ngspice'), '-n', '-b', 'bench.cir'], work/'ngspice.log',
+                    cwd=work, operation=f'{name} transient delay', timeout=TRANSIENT_HANG_SECONDS,
+                    fresh=(wave,), validate=validate)
     return columns
 
 

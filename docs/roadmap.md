@@ -11,7 +11,8 @@ SPDX-License-Identifier: Apache-2.0
 | 0.8 digital | Published library of 53 cells (GDS, LEF, CDL and Verilog) and six Liberty libraries with seven-by-seven tables, a minimum and a maximum library at each of three corners. OpenROAD platform files, three digital examples and a complete set of digital flow checks. | Go from RTL through synthesis, place and route, DRC and LVS to timing analysis with the expanded cell library |
 | 1.0 | Minimal IO cells, a ramp controller as the fourth digital example, a mixed-signal example and a finished guide | Take a small mixed-signal design from start to finish |
 | 1.1 | High-threshold transistors, LibreLane configuration and a four-word SRAM with installed views | [Compare inverter leakage and delay](guide/hvt-inverter.md), [route a digital core](guide/librelane.md) and [simulate the SRAM](guide/sram-views.md) |
-| Later | Thick-oxide IO transistors and a spiral inductor | See the [limits of this kit](limits.md#thick-oxide-transistors) |
+| 1.2 | Thick-oxide IO transistors, a spiral inductor and tool commands with no time limit by default | [Place and check the transistor pair](guide/thick-oxide.md) and [simulate an LC tank](guide/spiral-inductor.md) |
+| Later | Thick-oxide AC, transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |
 
 The 0.5 digital preview used 38 cells and three-by-three timing tables.
 With the published 0.8 libraries, the OpenROAD flow uses the minimum library

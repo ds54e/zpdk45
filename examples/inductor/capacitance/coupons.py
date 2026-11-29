@@ -159,10 +159,18 @@ def parallel_coupons(env, width, gap, counts, meshes=MESHES, triplet_meshes=TRIP
         def sample(resolution, extent):
             totals, branches = matrix_terms(section(
                 env, [width] * count, gap if count > 1 else None, resolution, extent))
-            del totals['lower']
+            totals.pop('lower', None)
             return totals | branches
 
         terms, sensitivity = convergence(sample, triplet_meshes if count == 3 else meshes)
+        # Branch keys follow the solver's lexical terminal order.
+        wires = sorted(f'wire{i}' for i in range(count))
+        expected = set(wires) | {f'{a}:{b}' for a, b in combinations(('lower', *wires), 2)}
+        missing = expected - terms.keys()
+        unexpected = terms.keys() - expected
+        if missing or unexpected:
+            raise ValueError(f'straight-section term mismatch for count={count} '
+                             f'(missing {sorted(missing)}, unexpected {sorted(unexpected)})')
         row = {'count': count, 'terms_fF_per_um': terms, 'sensitivity': sensitivity}
         if count == 1:
             row['isolated_fringe_fF_per_um'] = terms['lower:wire0'] - plate

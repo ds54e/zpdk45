@@ -1,12 +1,41 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Compare bounded polygon selection with unfiltered width checks."""
-from pathlib import Path
-import random
-import subprocess
 import os
+import random
+import re
+import subprocess
+
 from generators.klayout.generate import check_expression, um, WIDE_CANDIDATES
 from generators.klayout.manifest import executable
+
+
+_COMPLETION_TAG = 'ZPDK45_WIDE_SPACING_COMPLETE'
+
+
+def _read_completions(returncode, stdout, rules):
+    if returncode != 0:
+        raise AssertionError(f'Wide-spacing comparison exited with status {returncode}. See wide-seams.log')
+
+    expected = {rule['id'] for rule in rules}
+    completed = set()
+    for line in stdout.split('\n'):
+        if not line.lstrip().startswith(_COMPLETION_TAG):
+            continue
+        match = re.fullmatch(rf'{_COMPLETION_TAG} ([A-Za-z0-9_.]+)', line)
+        if match is None:
+            raise AssertionError(f'Malformed wide-spacing completion line: {line!r}')
+        rule_id = match[1]
+        if rule_id not in expected:
+            raise AssertionError(f'Unexpected wide-spacing completion ID: {rule_id}')
+        if rule_id in completed:
+            raise AssertionError(f'Repeated wide-spacing completion ID: {rule_id}')
+        completed.add(rule_id)
+
+    missing = expected - completed
+    if missing:
+        raise AssertionError('Missing wide-spacing completion IDs: ' + ', '.join(sorted(missing)))
+    return len(completed)
 
 
 def verify_wide_space(out, doc):
@@ -73,9 +102,23 @@ def verify_wide_space(out, doc):
                 f'fault=wrong.drc(width > {um(c["width_gt_nm"])}).first_edges.separation(m.edges, {um(r["value"])}, projection, projecting > {um(c["length_gt_nm"])})',
                 'f=fault.data.each.map { |e| e.to_s }.sort',
                 f'raise "Undetected {label} filter: {r["id"]}" if f==b']
+        lines.append(f'puts "{_COMPLETION_TAG} {r["id"]}"')
     deck=out/'wide-seams.drc';deck.write_text('\n'.join(lines)+'\n')
     result=subprocess.run([executable('klayout'),'-b','-r',str(deck),'-rd','input='+str(layout)],
                           capture_output=True,text=True,env={**os.environ,'QT_QPA_PLATFORM':'offscreen'})
     (out/'wide-seams.log').write_text(result.stdout+'\n'+result.stderr)
-    assert result.returncode==0, 'Wide-spacing comparison failed; see wide-seams.log'
-    return len(rules)
+    count = _read_completions(result.returncode, result.stdout, rules)
+
+    # Remove one completion from the verified transcript to exercise the reader.
+    if rules:
+        removed_id = rules[0]['id']
+        stdout_lines = result.stdout.split('\n')
+        stdout_lines.remove(f'{_COMPLETION_TAG} {removed_id}')
+        try:
+            _read_completions(result.returncode, '\n'.join(stdout_lines), rules)
+        except AssertionError as exc:
+            if str(exc) != f'Missing wide-spacing completion IDs: {removed_id}':
+                raise
+        else:
+            raise AssertionError(f'Wide-spacing control accepted missing ID: {removed_id}')
+    return count

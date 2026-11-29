@@ -35,7 +35,8 @@ def connectivity(synth, top, cells, pins, ports, tap, design_buffers=(), clock_r
 
     clock_drivers, clock_nets = buffer_nets(clocks)
     data_drivers, data_nets = buffer_nets(buffers)
-    if data_nets & (clock_nets|{'VDD','VSS'}):
+    supply_ports = {'VDD', 'VSS'}
+    if data_nets & (clock_nets|supply_ports):
         raise ValueError('Data buffer on a clock or supply net')
 
     used = set()
@@ -59,7 +60,6 @@ def connectivity(synth, top, cells, pins, ports, tap, design_buffers=(), clock_r
         mapped[bit] = net
 
     # Each platform supply terminal can have one box per power strap.
-    supply_ports = {'VDD', 'VSS'}
     layout_ports = set()
     for name, _, _ in ports:
         if name not in supply_ports and name in layout_ports:
@@ -105,6 +105,8 @@ def connectivity(synth, top, cells, pins, ports, tap, design_buffers=(), clock_r
         raise ValueError('Shorted signals or unused physical buffers')
     for name,connections in pins.items():
         for pin,net in connections.items():
+            if pin in supply_ports and net != pin:
+                raise ValueError(f'Supply pin {name}/{pin} connects to {net}, expected {pin}')
             if net in clock_nets and not ((name in clocks and pin in ('A','Y')) or
                                          (name in original and pin=='CLK')):
                 raise ValueError('Clock buffer on a data path')

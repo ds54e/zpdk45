@@ -18,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, command, main, write_json
+from checks.common import ROOT, main, write_json
 from checks.digital.tools.check import clean
+from checks.mixed.execution import InvocationTimeout, timed_command as command
 from checks.sram.timing.inputs import resolve_release
 from generators.digital.flow.scripts import quote, read_liberty
 from generators.digital.library import LIBERTY_PATH, read
@@ -38,6 +39,12 @@ _CLOCK_LIMITS = {'min_pulse_width_high': 0.24, 'min_pulse_width_low': 0.29, 'min
 _LOAD_TRACE = 'LIBERTY_LOAD'
 _LEF_TRACE = 'LEF_LOAD'
 _VIEWS = ('min', 'max')
+# The installed timing and loader queries completed within 0.14 s.
+TIMING_HANG_GUARD_S = 60
+LOADER_HANG_GUARD_S = 60
+VERSION_HANG_GUARD_S = 60
+# Allow additional headroom for OpenROAD cold startup under concurrent load.
+OPENROAD_HANG_GUARD_S = 60
 _PROBE_SETUP = '''set_clock_transition 0.02 [get_clocks probe_clk]
 set_input_delay -clock probe_clk 0.1 [all_inputs -no_clocks]
 set_input_transition 0.02 [all_inputs -no_clocks]
@@ -259,7 +266,9 @@ def _probe_timing(work, label, loading, contract, probe, *, tool, constraints=No
     script.write_text(loading + link + create_clock + _PROBE_SETUP + clock_report
                       + _MARGIN_REPORT + '\n'.join([*lines, 'exit', '']), encoding='ascii')
     log = work / f'{label}.log'
-    result = command([executable(tool), '-exit', script.resolve()], log, cwd=cwd or work, timeout=60)
+    result = command([executable(tool), '-exit', script.resolve()], log,
+                     mode='timing-query', cwd=cwd or work,
+                     timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else TIMING_HANG_GUARD_S)
     assert clean(result, allow_readline=tool == 'sta'), f'{tool} diagnostic in {log.name}'
     if tool == 'openroad':
         linked = re.findall(r'^MACRO_LINK (.+)$', result.stdout, flags=re.M)
@@ -451,7 +460,8 @@ def _check_loader_controls(work, loader, expected_calls, macro, contract, probe)
                            f'if {{[catch {{zpdk45::load_sram {corner}}} reason]}} {{puts $reason}}\n'
                            + stop + 'exit\n', encoding='ascii')
         result = command([executable('sta'), '-exit', control.name],
-                         control.with_suffix('.log'), cwd=work, timeout=60)
+                         control.with_suffix('.log'), mode='loader-refusal', cwd=work,
+                         timeout=LOADER_HANG_GUARD_S)
         assert clean(result, allow_readline=True) and expected in result.stdout.splitlines(), (
             f'{fault}: SRAM loader did not give the expected diagnostic')
         assert not _traced_calls(result.stdout, _LOAD_TRACE), f'{fault}: Liberty was loaded before refusal'
@@ -498,7 +508,8 @@ def _check_guide(work, kit, guide, standard, macro, contract):
             script.write_text(f'set env(ZPDK45_KIT) {quote(kit)}\n' + start + example + stop + 'exit\n',
                               encoding='ascii')
             result = command([executable(tool), '-exit', script.resolve()], work / f'{label}.log',
-                             cwd=ROOT.parent, timeout=60)
+                             mode='loader-guide', cwd=ROOT.parent,
+                             timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else LOADER_HANG_GUARD_S)
             assert clean(result, allow_readline=tool == 'sta'), f'{label}: tool diagnostic'
             _check_load_calls(label, expected_calls[corner], Counter(_traced_calls(result.stdout, _LOAD_TRACE)))
             if tool == 'openroad':
@@ -798,7 +809,8 @@ def run(work):
     loader_paths, loader_refusals = _check_release_loader(work, fixtures, source, measurements, contract, probe)
     write_json(work / 'observations.json', dict(contract_sha256=contract.sha256, controls=controls,
                                                record_refusals=refusals, loader_refusals=loader_refusals))
-    version = command([executable('sta'), '-version'], work / 'version.log', timeout=60).stdout.strip()
+    version = command([executable('sta'), '-version'], work/'version.log',
+                      mode='version', timeout=VERSION_HANG_GUARD_S).stdout.strip()
     return dict(counts=dict(liberty_views=2 * len(macro), path_queries=total,
                             release_loader_path_queries=loader_paths,
                             clock_limits=len(_CLOCK_LIMITS) * len(macro),
@@ -862,7 +874,9 @@ def _installed_queries(work, kit, guide, macro, contract, expected, freeze_sha25
 
 def _timing_result(work, counts, replay):
     assert replay['counts']['replay_decks'] == 30, 'Expected 30 fresh SRAM replay decks'
-    versions = {name: command([executable(tool), '-version'], work / f'{tool}-version.log', timeout=60).stdout.strip()
+    versions = {name: command([executable(tool), '-version'], work/f'{tool}-version.log',
+                             mode='version',
+                             timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else VERSION_HANG_GUARD_S).stdout.strip()
                 for name, tool in (('opensta', 'sta'), ('openroad', 'openroad'))}
     return dict(counts=counts | replay['counts'], tool_versions=versions | replay['tool_versions'],
                 worst_abs_differences_ps=replay['worst_abs_differences_ps'],
@@ -889,6 +903,8 @@ def qualify_release(work, kit, guide):
 def run_measured(work):
     try:
         return qualify_release(work, ROOT / 'build/pdk', ROOT / 'docs/guide/digital-flow.md')
+    except InvocationTimeout:
+        raise
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f'{Path(exc.cmd[0]).name}: timed out after {exc.timeout:g} s') from exc
     except OSError as exc:

@@ -13,11 +13,11 @@ from dataclasses import asdict
 import math
 import os
 import re
-import subprocess
 from tempfile import TemporaryDirectory, mkdtemp
 import time
 
 from checks.common import ROOT, main, write_json
+from checks.mixed.execution import timed_run
 from checks.models.noise import fixture, verify_source
 from checks.models.noise.equations import (
     BOLTZMANN, COMPONENT_RTOL, CORNER_RTOL, PROBE_OHM, canonical_cards,
@@ -28,6 +28,7 @@ from checks.models.noise.report import page
 from models.corner.loader import tt_section
 
 LIBRARY = ROOT/'models/lib/zpdk45_mc.lib'
+VERSION_HANG_GUARD_S = 60
 QUANTITIES = ('flicker', 'channel', 'shot', 'floor', 'sid', 'sgate')
 CONTROLS = {'kf': ('n', {'flicker_1hz', 'sid', 'corner', 'N-L-10'}),
             'ef': ('p', {'slope', 'corner', 'P-L-11'}),
@@ -153,7 +154,8 @@ def require_control(key, failures):
 def run(work):
     prefix = Path(os.environ.get('TOOLS_PREFIX', ROOT/'build/tools')).resolve()
     exe = prefix/'bin/ngspice'
-    version = subprocess.check_output([exe, '-n', '--version'], text=True, timeout=10)
+    version = timed_run([exe, '-n', '--version'], work/'ngspice-version.log', mode='version',
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     if not re.search(r'\bngspice-44\.2\s*:', version):
         raise RuntimeError('ngspice 44.2 required')
     cache = Path(os.environ.get('TOOLS_CACHE', ROOT/'build/cache'))

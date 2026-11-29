@@ -54,6 +54,17 @@ outside nominal qualification.
 | [High-threshold pMOS](hvt/pmos.json) | 23 | 8 | 13 |
 | Total | 46 | 16 | 26 |
 
+## Thick-oxide target inventory
+
+Release 1.2 includes 13 thick-oxide target rows per polarity. The preprint
+comparisons check curve shapes from a different process.
+
+| Device | Fitted project values | Fixed project values | Roadmap entries | Project checks | Shape comparisons with a preprint |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Thick-oxide nMOS | 4 | 1 | 3 | 3 | 2 |
+| Thick-oxide pMOS | 4 | 1 | 3 | 3 | 2 |
+| Total | 8 | 2 | 6 | 6 | 4 |
+
 ## Reasons for project values
 
 The tables cover the 37 entries labelled exactly `PROJECT_VALUE`. Four more

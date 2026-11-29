@@ -4,7 +4,7 @@
 
 Exit codes: 0 all selected density windows met, 1 residual density windows
 (recorded in the report), 2 refused input or resource/tool failure. Existing
-shapes are preserved. Output is published only after the bounded run finishes.
+shapes are preserved. Output is published only after fill finishes.
 """
 import sys
 from pathlib import Path
@@ -18,10 +18,10 @@ import os
 import subprocess
 import tempfile
 from generators.fill import FillEngine
-from generators.fill.gds import TIMEOUT_SECONDS, MAX_FILE_BYTES, REFUSALS, layer_selection
+from generators.fill.gds import MAX_FILE_BYTES, REFUSALS, layer_selection
 from generators.klayout.generate import load_tech
 from generators.klayout.manifest import executable
-from tools.zpdk45_drc import Parser, CLIError
+from tools.zpdk45_drc import Parser, CLIError, add_timeout_argument, run_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,9 +62,12 @@ def report_totals(data, layers, engine):
     return count, residual
 
 
-def run(layout, output, report, layers, top=None, keepouts=None):
+def run(layout, output, report, layers, top=None, keepouts=None, *, timeout=None):
+    if keepouts == '':
+        raise CLIError('--keepouts requires a non-empty filename')
     layout, output, report = (Path(p).resolve() for p in (layout, output, report))
-    paths = [layout, output, report] + ([Path(keepouts).resolve()] if keepouts else [])
+    keepouts = Path(keepouts) if keepouts is not None else None
+    paths = [layout, output, report] + ([keepouts.resolve()] if keepouts is not None else [])
     if len(set(paths)) != len(paths):
         raise CLIError('Input, output, report and keepouts must differ')
     if not layout.is_file() or layout.stat().st_size > MAX_FILE_BYTES:
@@ -75,9 +78,11 @@ def run(layout, output, report, layers, top=None, keepouts=None):
         raise CLIError('Output must be a GDS file')
     tech = load_tech()
     layer_selection(layers, tech)
-    if keepouts and Path(keepouts).stat().st_size > MAX_FILE_BYTES:
-        raise CLIError('Keepouts exceed the supported file size')
-    blocks = json.loads(Path(keepouts).read_text()) if keepouts else []
+    blocks = []
+    if keepouts is not None:
+        if keepouts.stat().st_size > MAX_FILE_BYTES:
+            raise CLIError('Keepouts exceed the supported file size')
+        blocks = json.loads(keepouts.read_text())
     # Staging beside the output makes the final GDS replacement atomic.
     with tempfile.TemporaryDirectory(prefix='.zpdk45-fill-', dir=output.parent) as temporary:
         work = Path(temporary)
@@ -85,8 +90,8 @@ def run(layout, output, report, layers, top=None, keepouts=None):
                    layers=layers, top=top, keepouts=blocks)
         (work/'job.json').write_text(json.dumps(job, allow_nan=False))
         try:
-            result = subprocess.run([executable('python'), '-m', 'generators.fill.gds', str(work/'job.json')],
-                                    cwd=ROOT, capture_output=True, timeout=TIMEOUT_SECONDS)
+            result = run_tool([executable('python'), '-m', 'generators.fill.gds', str(work/'job.json')],
+                              cwd=ROOT, capture_output=True, timeout=timeout)
         except (OSError, subprocess.SubprocessError):
             raise CLIError('Fill exceeded its time limit or the pinned tool could not run') from None
         if result.returncode:
@@ -122,9 +127,11 @@ def main(argv=None):
     parser.add_argument('--layers', nargs='+', required=True)
     parser.add_argument('--top')
     parser.add_argument('--keepouts', help='JSON array of rectangles [x0,y0,x1,y1] in nm')
+    add_timeout_argument(parser, 'fill process')
     try:
         args = parser.parse_args(argv)
-        return run(args.layout, args.output, args.report, args.layers, args.top, args.keepouts)
+        return run(args.layout, args.output, args.report, args.layers, args.top, args.keepouts,
+                   timeout=args.timeout)
     except CLIError as error:
         print(f'Error: {error}', file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError):

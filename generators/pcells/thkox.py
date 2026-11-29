@@ -21,7 +21,12 @@ def body_modes(root):
         return selected_body_modes(tech)
     # A bare input directory without the projection reader, like an older kit,
     # has only the frozen tied interface unless the installer selected an option.
-    return marker.get("thkox_body_modes", ["tied"])
+    modes = marker.get("thkox_body_modes", ["tied"])
+    if modes not in (["tied"], ["tied", "separate"]):
+        raise ValueError(
+            f"tech/kit.json: thkox_body_modes: expected ['tied'] or ['tied', 'separate'], got {modes!r}"
+        )
+    return modes
 
 
 def _read(root, device):

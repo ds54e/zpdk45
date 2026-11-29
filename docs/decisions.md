@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
-- **Unloaded thick-oxide pair (2026-11-23, W-147, W-150 and W-152).** The owner
+- **Unloaded thick-oxide pair (2026-11-23).** The project
   approved exploring two body-tied transistors on a settled 1.8 V supply.
   The 2010 Precision Analog/RF Driver column gives a reported oxide thickness
   of 3 nm and a nominal gate length of 180 nm. The 27 °C bench, treating
@@ -17,7 +17,7 @@ SPDX-License-Identifier: Apache-2.0
   project minima of 200 nm width, 10 nm enclosure and 20 nm spacing.
   Luo's measured thresholds serve only to align the gate voltages. The
   normalized-current allowances are 0.05 for reading and 0.15 for process differences.
-  The owner chose the measured +5 V nMOS trace for the fractional-rail
+  The project chose the measured +5 V nMOS trace for the fractional-rail
   check. Each of its three normalized currents must agree within 0.20.
   The figure omits intermediate gate settings, so the absolute-overdrive
   comparison is indeterminate. The 0.15 limit on the difference between
@@ -76,7 +76,7 @@ SPDX-License-Identifier: Apache-2.0
   input state and delay on each edge. For each of these four comparisons,
   halve the maximum transient step for the delay repeat and sweep the input
   from the opposite rail to the measurement rail, solving DC again for the
-  leakage repeat (owner decisions W-160 and W-162, 2026-11-23).
+  leakage repeat (project decisions from 2026-11-23).
   The leakage decrease or delay increase must exceed twice the larger
   absolute repeat difference across the two circuits for that quantity.
   These are project choices for the comparison.
@@ -273,7 +273,19 @@ SPDX-License-Identifier: Apache-2.0
   At three checks at a time, the margin under the 1,800 s budget was about
   140 s, comparable to the 7% variation observed between two days. Four
   checks gave about 540 s of margin. At six, the longest single check set
-  the pace. The complete run keeps its 1,800 s budget.
+  the pace. The complete run kept its 1,800 s budget until 2026-11-27.
+
+- **Complete run time (2026-11-27).** One 3,600 s budget replaces the
+  earlier 1,800 s budget. Exceeding it prints a warning and leaves the check
+  results intact. Replaying the SRAM timing simulations takes about 2,325 s.
+  Shortening the replay would reduce the timing behavior it checks.
+
+- **Check duration (2026-11-28).** Completed checks keep the results they
+  measured at any duration. New reports give the elapsed time and the
+  process budget. Time limits stop work that is still running and name
+  the stalled check, test jobs or guide phase. Reports from earlier runs
+  keep their original wording and can still be verified. This replaces
+  the 3,600 s run warning adopted on 2026-11-27.
 
 - **Public direct transistor models (2026-11-19).** The project decided to
   keep the direct models in `zpdk45.lib` public. They are the primitives used
@@ -680,7 +692,7 @@ SPDX-License-Identifier: Apache-2.0
   excluded from distribution. [Source record](../sources/itrs-2007-pids.json)
 
 - **Wireless roadmaps and room-temperature CMOS measurements (2026-11-23).**
-  Owner decision W-148 admits three ITRS Wireless chapters for driver
+  A project decision admits three ITRS Wireless chapters for driver
   requirements and higher-voltage IO context, and two preprints for measured
   room-temperature facts, for the thick-oxide nominal experiment. The
   source records specify the permitted facts and document the licences.

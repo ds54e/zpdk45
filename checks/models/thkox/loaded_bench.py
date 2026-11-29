@@ -109,13 +109,26 @@ class Circuit:
         if convergence['verdict'] != 'PASS':
             yield None, None, convergence
             return
+        connections = [
+            (group.name, terminal.upper(), f'v({pin})', f'v({net})')
+            for group in self.banks.values()
+            for (terminal, pin), net in zip(group.pins.items(), group.nets, strict=True)
+        ]
         for label, _, count in analyses:
             try:
                 values = list(bench.data(directory, label, vectors, count))
+                points = [{'v(0)': 0.0, **dict(zip(vectors, row, strict=True))} for row in values]
+                for index, point in enumerate(points):
+                    for bank, terminal, pin, net in connections:
+                        pin_v, net_v = point[pin], point[net]
+                        # Use the loaded audit's twelve-decimal-place voltage differences.
+                        if round(pin_v - net_v, 12) != 0:
+                            raise ValueError(f'{label}[{index}]: {bank}.{terminal} meter voltage mismatch: '
+                                             f'private {pin}={pin_v} V, external {net}={net_v} V')
             except ValueError as exc:
                 yield label, None, str(exc)
                 continue
-            yield label, [{'v(0)': 0.0, **dict(zip(vectors, row, strict=True))} for row in values], None
+            yield label, points, None
 
 
 @dataclass(frozen=True)

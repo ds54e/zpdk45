@@ -5,14 +5,17 @@ from concurrent.futures import Future
 from contextlib import ExitStack, redirect_stdout
 import io
 import json
+from multiprocessing.util import Finalize
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from checks import common, run_all
 from tests import run_tests
+from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree
 from tests.job_budget_guard import fixed_limits
 
 
@@ -26,9 +29,12 @@ INVALID = ('', '0', '-1', 'abc', '1.5', '65', ' 2', '2 ', '+2',
 
 class StandInExecutor:
     """Execute synchronously while recording reserved process capacity."""
-    def __init__(self, *, max_workers):
+    def __init__(self, *, max_workers, **options):
         self.capacity = max_workers
         self.calls = []
+        self._processes = {}
+        self._executor_manager_thread = None
+        self.shutdown_options = None
 
     def __enter__(self):
         return self
@@ -46,6 +52,24 @@ class StandInExecutor:
         result = Future()
         result.set_result(function(*args))
         return result
+
+    def shutdown(self, *, wait, cancel_futures):
+        self.shutdown_options = wait, cancel_futures
+
+
+def sleeping_job(group, mode):
+    def hang():
+        subprocess.run(detached_sleeping_tree(root/'tree'), check=True)
+
+    (name, index, _), = group
+    root = Path(os.environ['FIXTURE_JOB_DIRECTORY'])
+    if name in ('last-job', 'shutdown-job'):
+        (root/'child-pid').write_text(str(os.getpid()))
+        if name == 'last-job':
+            hang()
+        else:
+            Finalize(None, hang, exitpriority=0)
+    return [dict(test=name, shard=index, status='pass', wall_seconds=0)]
 
 
 class JobBudgetTests(unittest.TestCase):
@@ -103,15 +127,26 @@ class JobBudgetTests(unittest.TestCase):
                 stack.enter_context(patch.object(run_all, 'missing_children', return_value=[]))
                 stack.enter_context(patch.object(run_all, 'run_one', side_effect=lambda name, jobs, store:
                     dict(name=name, status='pass', counts={})))
-                stack.enter_context(patch.object(run_all.time, 'monotonic', side_effect=[0, 2000]))
-                with redirect_stdout(io.StringIO()):
+                seconds = 3600 if budget == 1 else 3601
+                stack.enter_context(patch.object(run_all.time, 'monotonic', side_effect=[0, seconds]))
+                with redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(run_all.run([]), 0)  # Elapsed time does not decide the verdict.
                 factory.assert_called_once_with(max_workers=expected[0])
                 self.assertEqual([name for name, _, _ in executor.calls], run_all.check_order())
                 self.assertEqual({jobs for _, jobs, _ in executor.calls}, {expected[1]})
                 self.assertLessEqual(executor.capacity * max(jobs for _, jobs, _ in executor.calls), budget)
-                self.assertIn(f'2000.0 seconds; process budget: {budget}', (root/'docs/status.md').read_text())
-                self.assertEqual(json.loads((root/'results/results.json').read_text())['process_budget'], budget)
+                page = (root/'results/status.md').read_text()
+                self.assertIn(f'{seconds:.1f} seconds; process budget: {budget}', page)
+                self.assertNotIn('Run time budget', page)
+                record = json.loads((root/'results/results.json').read_text())
+                self.assertEqual(record['process_budget'], budget)
+                self.assertEqual(record['wall_seconds'], seconds)
+                self.assertEqual(record['schema_version'], run_all.RESULTS_SCHEMA_VERSION)
+                self.assertEqual(record['exit_code'], 0)
+                self.assertNotIn('budget_seconds', record)
+                self.assertNotIn('over_budget', record)
+                self.assertIn(f'Wall time: {seconds:.1f} seconds', output.getvalue())
+                self.assertNotIn('exceeded', output.getvalue())
 
     def test_child_environment_uses_share(self):
         for budget, (_, share) in BUDGETS.items():
@@ -119,15 +154,31 @@ class JobBudgetTests(unittest.TestCase):
                 out = Path(directory)
                 def child(argv, **kwargs):
                     self.assertEqual(kwargs['env']['ZPDK45_JOBS'], str(share))
+                    self.assertEqual(kwargs['timeout'], run_all.section_timeout('drc', share))
                     common.write_json(out/'drc.json', dict(name='drc', status='pass', counts={},
                         tool_versions={}, wall_seconds=0))
-                    return type('Completed', (), dict(stdout='', stderr='', returncode=0))()
+                    return 0
                 with patch.dict(os.environ, ZPDK45_JOBS=str(budget)), \
-                     patch.object(run_all, 'BUILD', out), patch.object(run_all.subprocess, 'run', side_effect=child), \
+                     patch.object(run_all, 'BUILD', out), patch.object(run_all, 'launch_check', side_effect=child), \
                      redirect_stdout(io.StringIO()):
                     self.assertEqual(run_all.run_one('drc', share)['status'], 'pass')
 
     def test_pure_capacity(self):
+        release = 'test_sram_liberty_release.SramLibertyRelease'
+        evidence = 'test_sram_liberty_release.SramMeasuredEvidence'
+        release_jobs = [(f'{release}.test_{name}', 0, 1) for name in ('first', 'second')]
+        evidence_jobs = [(f'{evidence}.test_{name}', 0, 1) for name in ('first', 'second')]
+        sharded, = run_tests.SHARDED
+        shards = [(sharded, index, 4) for index in range(4)]
+        other = ('example', 0, 1)
+        jobs = [release_jobs[0], shards[0], evidence_jobs[0], release_jobs[1],
+                *shards[1:], evidence_jobs[1], other]
+        groups = [release_jobs, [shards[0]], evidence_jobs, *[[job] for job in shards[1:]], [other]]
+
+        def execute_group(group, mode):
+            return [dict(test=name, shard=index, status='pass', wall_seconds=0)
+                    for name, index, _ in group]
+
         for budget in BUDGETS:
             with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
                 root = Path(directory)
@@ -135,18 +186,87 @@ class JobBudgetTests(unittest.TestCase):
                 stack.enter_context(patch.dict(os.environ, ZPDK45_JOBS=str(budget)))
                 stack.enter_context(patch.object(run_tests, 'ROOT', root))
                 stack.enter_context(patch('sys.argv', ['run_tests.py', '--mode', 'fast']))
-                stack.enter_context(patch.object(run_tests, 'plan', return_value=[('example', 0, 1)] * 9))
-                stack.enter_context(patch.object(run_tests, 'execute', side_effect=lambda *args:
-                    dict(test='example', shard=0, status='pass', wall_seconds=0)))
+                stack.enter_context(patch.object(run_tests, 'plan', return_value=jobs))
+                stack.enter_context(patch.object(run_tests, 'execute_group', side_effect=execute_group))
                 factory = stack.enter_context(patch.object(run_tests, 'ProcessPoolExecutor', return_value=executor))
+                collect = stack.enter_context(patch.object(run_tests, 'collect_jobs', wraps=run_tests.collect_jobs))
                 stack.enter_context(patch.object(run_tests.time, 'monotonic', side_effect=[0, 400]))
                 stack.enter_context(patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir))
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(run_tests.run(), 0)
-                factory.assert_called_once_with(max_workers=min(4, budget))
+                factory.assert_called_once_with(max_workers=min(4, budget),
+                                                mp_context=run_tests.multiprocessing.get_context('fork'),
+                                                initializer=run_tests.enable_child_reaping)
+                collect.assert_called_once_with('fast', jobs, min(4, budget),
+                                                run_tests.progress_timeout('fast', min(4, budget)))
+                self.assertEqual(executor.shutdown_options, (False, False))
                 self.assertLessEqual(executor.capacity, budget)
-                self.assertEqual(len(executor.calls), 9)
-                self.assertEqual(json.loads((root/'build/tests-fast.json').read_text())['counts']['processes'], min(4, budget))
+                self.assertEqual(executor.calls, [(group, 'fast') for group in groups])
+                record = json.loads((root/'build/tests-fast.json').read_text())
+                self.assertEqual(record['counts'], dict(tests=6, processes=min(4, budget), failed_jobs=0))
+                self.assertCountEqual([(row['test'], row['shard']) for row in record['tests']],
+                                      [(name, index) for name, index, _ in jobs])
+
+    def test_completed_fast_verdicts_across_old_boundary(self):
+        job = ('fixture', 0, 1)
+        for status in ('pass', 'fail'):
+            class Verdict(unittest.TestCase):
+                def runTest(self):
+                    self.assertEqual(status, 'pass', 'deliberate measured failure')
+
+            with patch.object(unittest.defaultTestLoader, 'loadTestsFromName',
+                              return_value=unittest.TestSuite([Verdict()])):
+                row = run_tests.execute(job, 'fast')
+            self.assertEqual(row['status'], status)
+            for elapsed in (299, 301):
+                with (self.subTest(status=status, elapsed=elapsed), tempfile.TemporaryDirectory() as directory,
+                      patch.dict(os.environ, ZPDK45_JOBS='2'),
+                      patch.object(run_tests, 'ROOT', Path(directory)),
+                      patch('sys.argv', ['run_tests.py', '--mode', 'fast']),
+                      patch.object(run_tests, 'plan', return_value=[job]),
+                      patch.object(run_tests, 'execute_group', return_value=[row]),
+                      patch.object(run_tests, 'ProcessPoolExecutor', StandInExecutor),
+                      patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
+                      patch.object(run_tests, 'time') as clock,
+                      redirect_stdout(io.StringIO()) as output):
+                    clock.monotonic.side_effect = [0, elapsed]
+                    self.assertEqual(run_tests.run(), int(status == 'fail'))
+                    record = json.loads((Path(directory)/'build/tests-fast.json').read_bytes())
+                    self.assertEqual(record['wall_seconds'], elapsed)
+                    self.assertEqual(record['tests'], [row])
+                    self.assertIn(f'fast: {status}; {elapsed:.3f} seconds', output.getvalue())
+                    self.assertNotIn('exceeded', output.getvalue())
+
+    def test_live_workers_stop_for_last_job_and_shutdown_in_both_modes(self):
+        for mode in ('fast', 'full'):
+            self.assertGreaterEqual(run_tests.progress_timeout(mode, 2), 1800)
+            for job in ('last-job', 'shutdown-job'):
+                with (self.subTest(mode=mode, job=job), tempfile.TemporaryDirectory() as directory,
+                      patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
+                      patch.object(run_tests, 'ROOT', Path(directory)),
+                      patch('sys.argv', ['run_tests.py', '--mode', mode]),
+                      patch.object(run_tests, 'plan', return_value=[('first-job', 0, 1), (job, 0, 1)]),
+                      patch.object(run_tests, 'execute_group', sleeping_job),
+                      patch.dict(run_tests.LONGEST_GROUP_SECONDS, {mode: 0.5}),
+                      patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
+                      patch.object(run_tests, 'collect_jobs', wraps=run_tests.collect_jobs) as collect,
+                      redirect_stdout(io.StringIO()) as output):
+                    self.assertEqual(run_tests.run(), 1)
+                    collect.assert_called_once_with(mode, [('first-job', 0, 1), (job, 0, 1)], 2, 1.5)
+                    root = Path(directory)
+                    result = json.loads((root/f'build/tests-{mode}.json').read_bytes())
+                    self.assertEqual(result['status'], 'fail')
+                    rows = {row['test']: row for row in result['tests']}
+                    self.assertEqual(rows['first-job']['status'], 'pass')
+                    self.assertIn('hung', result['error'])
+                    if job == 'last-job':
+                        self.assertEqual(rows[job]['status'], 'fail')
+                        self.assertIn('Outstanding jobs: last-job [0]', output.getvalue())
+                    else:
+                        self.assertEqual(rows[job]['status'], 'pass')
+                        self.assertIn('hung during shutdown', output.getvalue())
+                    assert_reaped(self, int((root/'child-pid').read_text()))
+                    assert_detached_tree_reaped(self, root/'tree')
 
     def test_no_fixed_sizes_in_checks(self):
         for path in (common.ROOT/'checks').rglob('*.py'):

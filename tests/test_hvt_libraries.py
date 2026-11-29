@@ -71,7 +71,7 @@ class HvtOperatingPoint(unittest.TestCase):
             np.savetxt(cwd/'source.dat', source, header=source_header, comments='')
             return CompletedProcess(command, 0, stdout='', stderr='')
 
-        with patch.object(point_reader.Simulator, '_invoke', side_effect=write_outputs):
+        with patch.object(point_reader.LiveSimulator, '_invoke', side_effect=write_outputs):
             point_reader.check_point(self.sim, self.contract, self.point)
 
     def test_complete_operating_point(self):

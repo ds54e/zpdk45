@@ -142,6 +142,7 @@ def run(work):
     runner = folder/'run.py'
     runner.write_text('import sys\nsys.path.insert(0, '+repr(str(ROOT))+')\n'
                       'from checks.pex.native import run\nrun('+repr(str(folder))+', '+repr(store)+')\n')
+    # The complete PEX check took 104.156 s, including the native batch and CLI calls.
     command([executable('klayout'), '-b', '-r', runner], folder/'native.log', timeout=1700)
     result = json.loads((folder/'native.json').read_text())
     write_json(work/'measurements.json', result)
@@ -177,6 +178,7 @@ def run(work):
             errors.append(name + ': deliberate fault was not detected')
     cli_cases = 0
     repeatability = []
+    # The positive and refusal CLI calls all fit within the 104.156 s PEX check.
     for name in NAMES:
         path = folder/(name+'.cli.spice')
         extracted = command([sys.executable,

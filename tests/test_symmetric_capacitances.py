@@ -25,15 +25,24 @@ def assert_pairs(test, text):
     for line in text.splitlines():
         if line.lower().startswith('.model ') and '(' not in line:
             test.assertRegex(line, r'^\.model zpdk45_[np]fet_core\.0 [np]mos level=54 version=4\.8$')
-    blocks = re.findall(r'(?im)^\.model\s+\S+\s+[np]mos\s*\(([^)]*)\)', text)
+    blocks = re.findall(r'(?im)^\.model\s+(\S+)\s+[np]mos\s*\(([^)]*)\)', text)
     test.assertTrue(blocks)
-    for block in blocks:
-        fields = dict(re.findall(r'(\w+)\s*=\s*([^\s)]+)', block))
+    pair_names = tuple(name for pair in shipped.PAIRS for name in pair)
+    for model, block in blocks:
+        fields = {name: [] for name in pair_names}
+        for name, value in re.findall(r'(\w+)\s*=\s*([^\s)]+)', block):
+            name = name.lower()
+            if name in fields:
+                fields[name].append(value)
+        for name, assignments in fields.items():
+            test.assertTrue(assignments, f'{model}: missing assignment for {name}')
+            test.assertEqual(len(assignments), 1, f'{model}: duplicate assignment for {name}')
         for source, drain in shipped.PAIRS:
-            test.assertIn(source, fields)
-            test.assertIn(drain, fields)
-            test.assertTrue(math.isfinite(float(fields[source])))
-            test.assertEqual(float(fields[source]), float(fields[drain]))
+            source_value = float(fields[source][0])
+            drain_value = float(fields[drain][0])
+            test.assertTrue(math.isfinite(source_value), f'{model}: nonfinite {source}')
+            test.assertTrue(math.isfinite(drain_value), f'{model}: nonfinite {drain}')
+            test.assertEqual(source_value, drain_value, f'{model}: unequal {source} and {drain}')
 
 
 class SymmetricCapacitanceTests(unittest.TestCase):
@@ -50,6 +59,23 @@ class SymmetricCapacitanceTests(unittest.TestCase):
                 changed = text.replace('nmos level=54 version=4.8', 'nmos level=54 version=4.8 cgso=1e-9', 1)
                 with self.assertRaises(AssertionError):
                     assert_pairs(self, changed)
+
+    def test_duplicate_pair_assignments_in_one_model_are_rejected(self):
+        text = (ROOT/'models/lib/zpdk45.lib').read_text()
+        duplicate_source = text.replace('\n+ cgso=', '\n+ cgso=99\n+ cgso=', 1)
+        drain = re.search(r'(?m)^\+ cgdo=(\S+)$', text)
+        duplicate_drain = text.replace(drain[0], f'{drain[0]}\n+ CgDo={drain[1]}', 1)
+
+        for parameter, changed in (('cgso', duplicate_source), ('cgdo', duplicate_drain)):
+            with self.subTest(parameter=parameter), self.assertRaisesRegex(
+                AssertionError, rf'nfet_core\.1: duplicate assignment for {parameter}$'
+            ):
+                assert_pairs(self, changed)
+
+    def test_pair_assignments_are_case_insensitive_and_local_to_each_model(self):
+        text = (ROOT/'models/lib/zpdk45.lib').read_text()
+        assert_pairs(self, text)
+        assert_pairs(self, text.replace('\n+ cgdo=', '\n+ CgDo=', 1))
 
     def test_rule_changes_exactly_four_fields_and_control_restores_checkpoint(self):
         for p, original in shipped.selected().items():

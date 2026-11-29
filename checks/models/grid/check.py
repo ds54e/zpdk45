@@ -21,6 +21,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[3]
 from checks.common import write_json, job_budget
+from checks.mixed.execution import child_process, invocation, timed_run
 from checks.models.grid import capacitance, decks, readers, facts
 
 CRITERIA = ('monotonic', 'gds', 'gm_over_id', 'gm_continuity', 'temperature', 'symmetry')
@@ -28,6 +29,7 @@ CONTROLS = ('discontinuity', 'exchange_asymmetry', 'exchange_asymmetry_small',
             'out_of_range_width', 'missing_point', 'absent_expected_miss')
 EXPECTED = Path(__file__).with_name('expected.json')
 BUILD = ROOT/'build/checks/models/grid'
+INITIAL_HANG_GUARD_S = 300
 
 
 class CouldNotRun(RuntimeError):
@@ -67,7 +69,7 @@ def compare(results, planned, expected):
 
 
 class Simulator:
-    def __init__(self, executable, timeout=300):
+    def __init__(self, executable, timeout=INITIAL_HANG_GUARD_S):
         self.executable, self.timeout = executable, timeout
         self.active = set()
         self.lock = threading.Lock()
@@ -78,7 +80,7 @@ class Simulator:
         self.monitor.start()
 
     def sample_memory(self):
-        # Linux resident pages, summed over this interpreter and its simulators.
+        # Linux resident pages for this interpreter, watchdogs and simulators.
         # Sampled peak (20 ms), not the sum of unrelated lifetime maxima.
         while not self.stop.is_set():
             with self.lock:
@@ -104,27 +106,29 @@ class Simulator:
         (directory/'bench.cir').write_text(payload)
         started = time.monotonic()
         log = directory/'ngspice.log'
-        with log.open('w') as output, subprocess.Popen(
-                [str(self.executable), '-b', 'bench.cir'], cwd=directory,
-                stdout=output, stderr=subprocess.STDOUT,
-                env={**os.environ, 'SPICE_ASCIIRAWFILE': '1'}) as process:
-            with self.lock:
-                self.active.add(process.pid)
-            try:
-                while True:
-                    pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-                    if pid:
-                        process.returncode = os.waitstatus_to_exitcode(status)
-                        break
-                    if time.monotonic()-started >= self.timeout:
-                        raise CouldNotRun(directory.name+': simulator timeout')
-                    time.sleep(.01)
-            finally:
-                if process.returncode is None:
-                    process.kill()
-                    process.wait()
+        argv = [str(self.executable), '-b', 'bench.cir']
+        case = '/'.join(directory.parts[-2:])
+        try:
+            with invocation(log.with_suffix('.execution.json'), argv, case=case, mode='grid',
+                            timeout=self.timeout, tool='ngspice', started=started) as row, \
+                    log.open('w') as output, child_process(
+                        argv, started=started, timeout=self.timeout, cwd=directory, stdout=output, stderr=subprocess.STDOUT,
+                        env={**os.environ, 'SPICE_ASCIIRAWFILE': '1'}) as process:
+                pids = (process.supervisor_pid, process.pid)
                 with self.lock:
-                    self.active.discard(process.pid)
+                    self.active.update(pids)
+                try:
+                    usage, timed_out = process.wait()
+                    if timed_out:
+                        raise subprocess.TimeoutExpired(argv, self.timeout)
+                finally:
+                    row['exit_status'] = process.returncode
+                    with self.lock:
+                        self.active.difference_update(pids)
+        except subprocess.TimeoutExpired as exc:
+            raise CouldNotRun(f'{case}: simulator timeout after {self.timeout:g} s') from exc
+        if process.returncode < 0:
+            raise CouldNotRun(f'{case}: simulator terminated by signal {-process.returncode}')
         with self.lock:
             self.peak_simulator_rss_kib = max(self.peak_simulator_rss_kib, usage.ru_maxrss)
         return dict(exit_status=process.returncode, cpu_seconds=usage.ru_utime+usage.ru_stime,
@@ -230,7 +234,7 @@ def accuracy_summary(results):
 
 
 def width_refused(status, log):
-    return (status != 0 and 'zpdk45_refuse_wf_below_min' in log.lower()
+    return (status > 0 and 'zpdk45_refuse_wf_below_min' in log.lower()
             and 'could not find a valid modelname' in log.lower()
             and 'no. of data rows' not in log.lower())
 
@@ -300,7 +304,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     args.jobs = min(args.jobs, budget)
     started = time.monotonic()
-    result = dict(name='models/grid', status='fail', counts={'planned_points': 0, 'completed_points': 0},
+    result = dict(name='models/grid', status='could not run', counts={'planned_points': 0, 'completed_points': 0},
                   tool_versions={}, jobs=args.jobs)
     simulator, rows, code = None, [], 2
     try:
@@ -314,8 +318,9 @@ def main(argv=None):
         if not prefix:
             raise CouldNotRun('TOOLS_PREFIX is not set')
         executable = Path(prefix)/'bin/ngspice'
-        version = subprocess.run([str(executable), '--version'], capture_output=True,
-                                 text=True, timeout=300, check=True).stdout
+        version = timed_run([str(executable), '--version'], BUILD/'ngspice-version.log',
+                            mode='version', capture_output=True, text=True,
+                            timeout=INITIAL_HANG_GUARD_S, check=True).stdout
         match = re.search(r'ngspice-([^\s:]+)', version)
         if not match or match[1] != '44.2':
             raise CouldNotRun('pinned ngspice 44.2 is required')
@@ -325,7 +330,7 @@ def main(argv=None):
             'Trivial preflight\nVtest a 0 1\nRtest a 0 1000\n.op\n.end\n')
         if preflight['exit_status']:
             raise CouldNotRun('trivial simulation failed')
-        simulator.timeout = max(300, 3000*preflight['wall_seconds'])
+        simulator.timeout = max(INITIAL_HANG_GUARD_S, 3000*preflight['wall_seconds'])
         result['case_timeout_seconds'] = simulator.timeout
         result['preflight'] = preflight
         library = ROOT/'models/lib'

@@ -8,9 +8,16 @@ text = '''
 '''
 
 [[blocks]]
-when = "later_devices"
+when = "release_12"
 text = '''
-## 1.2 (in preparation)
+## 1.2
+
+Release 1.2 includes everything in 1.1. The complete 1.2 run with the
+pinned tools covers 51 checks. Of those, 48 passed and three passed with
+known failures listed in the [check results](status.md) and [limits](limits.md).
+
+Metal fill, DRC, LVS, parasitic extraction and the digital flow now run
+without a time limit by default. Use `--timeout SECONDS` to set one.
 
 '''
 
@@ -59,15 +66,16 @@ pair at 1.8 V. [Model limits](limits.md#thick-oxide-transistors)
 '''
 
 [[blocks]]
-when = "candidate"
 text = '''
 ## 1.1
-
-This is release 1.1. The [check results page](status.md) shows which
-measurements are available. A row marked “not run” has no result for this kit.
 '''
-otherwise = '''
-## 1.1 (in preparation)
+
+[[blocks]]
+when = "release_11"
+text = '''
+
+The [check results for this kit](status.md) show which measurements are
+available. A row marked “not run” has no result for this kit.
 '''
 
 [[blocks]]
@@ -81,7 +89,7 @@ text = '''
 '''
 
 [[blocks]]
-when = "candidate"
+when = "release_11"
 text = '''
   installed inverter example compares leakage and switching delays at the
   same load. The high-threshold
@@ -101,7 +109,7 @@ text = '''
 '''
 
 [[blocks]]
-when = "candidate"
+when = "release_11"
 text = '''
   counter, divider, ramp controller and fractional-N controller are examples
   for placement, routing, timing, design rule and layout-versus-schematic checks.
@@ -135,7 +143,7 @@ text = '''
 '''
 
 [[blocks]]
-when = "candidate"
+when = "release_11"
 text = '''
   words with one rising-edge read/write port. In the installed kit,
   `libs.ref/zpdk45_sram/macro.json` describes the ports and word layout.
@@ -278,23 +286,8 @@ text = '''
 
 ### What was checked
 
-'''
-
-[[blocks]]
-when = "candidate"
-text = '''
 The published 1.0 check inventory lists 49 checks. All passed with the
 pinned tools. The run took longer than the 1,800-second budget.
-See the [check results for this kit](status.md).
-'''
-otherwise = '''
-The [status page](status.md) lists 49 checks from the complete run with the
-pinned tools. All passed. The run took longer than the 1,800-second budget.
-Run `make check` to regenerate the page.
-'''
-
-[[blocks]]
-text = '''
 
 | Group | What the checks show |
 | --- | --- |
@@ -471,15 +464,18 @@ and completed the roadmap's IO cells, mixed-signal example and guide.
 '''
 
 [[blocks]]
-when = "candidate"
+when = "release_11"
 text = '''
 Release 1.1 adds high-threshold transistors, LibreLane and SRAM views.
 Thick-oxide transistors and the spiral inductor are planned for a later release.
 [Roadmap](roadmap.md)
 '''
-otherwise = '''
-[Check results](status.md)
-SRAM macros, LibreLane configuration, multiple threshold voltages,
-thick-oxide I/O devices and inductors are planned for later.
-[Roadmap](roadmap.md)
+
+[[blocks]]
+when = "release_12"
+text = '''
+Release 1.1 added high-threshold transistors, LibreLane and four-word SRAM
+views. Release 1.2 adds thick-oxide transistors, the spiral inductor and
+tool commands with no time limit by default. See the [roadmap](roadmap.md)
+for later work.
 '''

@@ -77,8 +77,9 @@ class RevisionControls(unittest.TestCase):
             self.assertEqual(run_all.unregistered(root),['checks/new/check.py'])
         self.assertEqual(run_all.exit_code([dict(status='pass')]),0)
         self.assertEqual(run_all.exit_code([dict(status='not run')]),1)
-        text=run_all.render([dict(name='models',status='pass',counts={})],1994,6)
-        self.assertIn('over budget',text); self.assertIn('1800',text)
+        text=run_all.render([dict(name='models',status='pass',counts={})],3601,6)
+        self.assertIn('3601.0 seconds; process budget: 6', text)
+        self.assertNotIn('Run time budget', text)
         self.assertNotIn('fail',text)
 
     def test_removed_registration_is_reported_without_scheduling_it(self):

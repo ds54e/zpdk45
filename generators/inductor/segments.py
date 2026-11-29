@@ -10,6 +10,7 @@ The model omits bend and via fields, external leads, the circuit return
 path, and frequency-dependent current redistribution and substrate effects.
 """
 
+from fractions import Fraction
 from functools import lru_cache
 from itertools import chain, combinations
 import math
@@ -270,6 +271,12 @@ def square_spiral_segments(outer_span_m, width_m, gap_m, turns, *, stack_path=No
     half_width = width_m / 2
     if turns > outer_span_m / pitch:
         raise ValueError("winding has no room for its final inward step")
+    # Rounded endpoints can leave a spurious run when exact clearance is nonpositive.
+    exact_width = Fraction(width_m)
+    exact_pitch = exact_width + Fraction(gap_m)
+    if Fraction(outer_span_m) - exact_width <= (2 * turns - 1) * exact_pitch:
+        raise ValueError("winding has no room for its final inward step")
+    # The final endpoints must also form a downward run in float coordinates.
     if outer_span_m - (half_width + (turns - 1) * pitch) <= half_width + turns * pitch:
         raise ValueError("winding has no room for its final inward step")
 

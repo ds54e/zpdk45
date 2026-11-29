@@ -24,6 +24,12 @@ from checks.sram.functional.scoreboard import (
 )
 from generators.sram.contract import CONTRACT_PATH, load_contract
 from generators.sram.verilog import render, write
+from tests.hvt_fit_fixture import FixtureHang, run_thread_fixture, wait_for_event
+
+# Keep the event guards. Their enclosing replay test took 0.012 s.
+REPLAY_EVENT_SECONDS = 5
+# The busy-machine replay fixture took up to 0.135 s through teardown. Keep the 2 s startup floor.
+REPLAY_FIXTURE_SECONDS = 2
 
 
 class VerilogTests(unittest.TestCase):
@@ -408,6 +414,11 @@ class CoreReplayTests(unittest.TestCase):
                 check.replay_controls(views, None, self.contract, (), ['xx', '01'], bits)
 
     def test_registered_replay_waits_for_a_delayed_successful_export(self):
+        run_thread_fixture(self.assert_delayed_export, 'SRAM producer and consumer',
+                           REPLAY_FIXTURE_SECONDS)
+        self.assertEqual(tuple(self.load()), self.corners)
+
+    def assert_delayed_export(self):
         # Release the producer when the replay thread waits on its future. If
         # the wait is removed, entering the consumer releases it instead.
         from threading import current_thread
@@ -436,13 +447,14 @@ class CoreReplayTests(unittest.TestCase):
             if name == 'sram/core':
                 self.assertFalse(self.receipt.exists())
                 producer_running.set()
-                self.assertTrue(consumer_arrived.wait(5), 'Replay thread never reached the dependency')
+                wait_for_event(consumer_arrived, 'SRAM producer waiting for replay consumer', REPLAY_EVENT_SECONDS)
                 self.publish()
                 # A timestamp taken after the producer finishes is too late.
                 start_ns = self.result.stat().st_mtime_ns + 1
             else:
                 try:
-                    self.assertTrue(producer_running.wait(5))
+                    wait_for_event(producer_running, 'SRAM replay consumer waiting for producer',
+                                   REPLAY_EVENT_SECONDS)
                     self.assertEqual(tuple(self.load()), self.corners)
                 finally:
                     consumer_arrived.set()
@@ -454,7 +466,23 @@ class CoreReplayTests(unittest.TestCase):
                 patch.object(run_all, 'ThreadPoolExecutor', Pool):
             rows = run_all.run_checks(2, 1)
         self.assertEqual([row['status'] for row in rows], ['pass', 'pass'])
-        self.assertEqual(tuple(self.load()), self.corners)
+
+    def test_producer_and_consumer_waits_report_missing_signals(self):
+        self.assertEqual(REPLAY_EVENT_SECONDS, 5)
+        self.assertEqual(REPLAY_FIXTURE_SECONDS, 2)
+        actual_wait = wait_for_event
+        for operation in ('SRAM producer waiting for replay consumer',
+                          'SRAM replay consumer waiting for producer'):
+            with self.subTest(operation=operation):
+                def withhold(event, label, timeout):
+                    if label == operation:
+                        return actual_wait(Event(), label, .05)
+                    return actual_wait(event, label, timeout)
+
+                with (patch(__name__ + '.wait_for_event', new=withhold),
+                      self.assertRaisesRegex(FixtureHang, operation + ' hung')):
+                    self.test_registered_replay_waits_for_a_delayed_successful_export()
+                self.assertEqual(self.receipt.exists(), operation.startswith('SRAM replay consumer'))
 
     def test_replay_requires_an_already_submitted_producer(self):
         self.record()

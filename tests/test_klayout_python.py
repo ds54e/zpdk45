@@ -9,13 +9,18 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
+from tests.hvt_fit_fixture import guarded_run
+
 from generators.klayout.manifest import executable
+
+# The source and installed view compile took 0.376 s under Python 3.9
+# and 2.949 s through the pinned KLayout application's Python.
+COMPILE_SECONDS = 10
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -202,6 +207,13 @@ def interpreter_command(probe):
                          'or the pinned KLayout application in TOOLS_PREFIX or on PATH')
 
 
+def compile_sources(command, scratch):
+    return guarded_run(command, cwd=ROOT, capture_output=True, text=True, timeout=COMPILE_SECONDS,
+                       operation='KLayout Python 3.9 compile',
+                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen',
+                            'KLAYOUT_HOME': str(scratch), 'PYTHONDONTWRITEBYTECODE': '1'})
+
+
 class KLayoutPythonTests(unittest.TestCase):
     def test_batch_launch_inventory(self):
         expected = Counter((path, target) for path, targets in LAUNCHES.items()
@@ -228,10 +240,7 @@ class KLayoutPythonTests(unittest.TestCase):
             self.assertIn('installed/libs.tech/klayout/pymacros/zpdk45.lym', sources)
             (scratch/'sources.json').write_text(json.dumps(sources))
             probe.write_text(PROBE)
-            result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30,
-                                    env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen',
-                                         'KLAYOUT_HOME': str(scratch),
-                                         'PYTHONDONTWRITEBYTECODE': '1'})
+            result = compile_sources(command, scratch)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('KLayout Python 3.9 compatibility passed', result.stdout,
                           result.stdout + result.stderr)

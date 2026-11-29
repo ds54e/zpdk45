@@ -16,24 +16,38 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests.hvt_fit_fixture import FixtureHang, assert_reaped, assert_stopped, fixture_processes, fixture_timing
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "env"))
 import check_in_container as runner
 from image import LOCK_LABELS
 
+# Keep the 10 s fixture guards. The interrupted launch test took 0.249 s.
+MARKER_SECONDS = 10
+INTERRUPTED_EXIT_SECONDS = 10
 
 PODMAN = r'''
 import json, os, pathlib, shutil, signal, subprocess, sys, time
 base = pathlib.Path(os.environ['FAKE_BASE'])
 args = sys.argv[1:]
+
+def hold_at(marker):
+    pending = base / (marker + '.pending')
+    pending.write_text(f'{os.getpid()} {os.getppid()}')
+    pending.replace(base / marker)
+    # The parent fixture interrupts the wrapper or stops its process group.
+    while True:
+        signal.pause()
+
 with (base / 'calls.jsonl').open('a') as log:
     log.write(json.dumps(args) + '\n')
 mode = os.environ.get('FAKE_IMAGE', 'matching')
 runtime = base / 'runtime'
 if args[:2] == ['image', 'inspect']:
     if os.environ.get('FAKE_SLOW_INSPECT'):
-        (base / 'inspecting-image').touch()
-        time.sleep(1)
+        time.sleep(float(os.environ.get('FAKE_INSPECT_DELAY', 0)))
+        hold_at('inspecting-image')
     if mode == 'missing':
         sys.exit(125)
     labels = {} if mode == 'unlabelled' else json.loads(os.environ['FAKE_LABELS'])
@@ -60,10 +74,9 @@ elif args[0] == 'run':
     (base / 'sent.tar').write_bytes(payload)
     if os.environ.get('FAKE_START_FAIL'):
         sys.exit(int(os.environ['FAKE_START_FAIL']))
-    (base / 'container-running').touch()
     if os.environ.get('FAKE_WAIT'):
-        while True:
-            time.sleep(0.05)
+        hold_at('container-running')
+    (base / 'container-running').touch()
     if image != 'sha256:test-image':
         # A local image can even forge the expected check completion record.
         runtime.mkdir()
@@ -101,6 +114,8 @@ elif args[0] == 'rm':
     assert args[1] == '--force'
     if os.environ.get('FAKE_TERM_DURING_REMOVE'):
         os.kill(os.getppid(), signal.SIGTERM)
+    if os.environ.get('FAKE_HOLD_REMOVAL'):
+        hold_at('removing-container')
     (base / 'container-running').unlink(missing_ok=True)
     if os.environ.get('FAKE_REMOVE_RACE') and not (base / 'removed-once').exists():
         # Model a container appearing after an interrupted runtime startup
@@ -112,7 +127,7 @@ else:
 '''
 
 MAKE = r'''
-import json, os, pathlib, sys
+import hashlib, json, os, pathlib, sys
 stage = sys.argv[1]
 base = pathlib.Path(os.environ['FAKE_BASE'])
 with (base / 'make-calls.jsonl').open('a') as log:
@@ -123,12 +138,18 @@ assert not pathlib.Path('build/leaked.txt').exists()
 assert pathlib.Path('tracked.txt').read_text() == 'current working contents\n'
 assert pathlib.Path('a file with spaces.txt').read_text() == 'project fixture\n'
 assert pathlib.Path('tracked-link').is_symlink()
+pin, = [item for item in json.loads(pathlib.Path('env/tools.lock.json').read_text())['inputs']
+        if item['name'] == 'ngspice']
+cache = pathlib.Path(os.environ['TOOLS_CACHE'])
+assert cache == pathlib.Path.cwd() / 'build/cache'
+assert hashlib.sha256((cache / pin['filename']).read_bytes()).hexdigest() == pin['sha256']
 if stage == 'pdk':
     sys.exit(int(os.environ.get('FAKE_PDK_STATUS', '0')))
 assert stage == 'check'
 pathlib.Path('build/checks').mkdir(parents=True)
 pathlib.Path('build/checks/results.json').write_text('project check results\n')
 pathlib.Path('docs/status.md').write_text('regenerated status\n')
+pathlib.Path('docs/status.inputs.toml').write_text('regenerated companion\n')
 pathlib.Path('docs/limits.md').write_text('regenerated limits\n')
 sys.exit(int(os.environ.get('FAKE_CHECK_STATUS', '0')))
 '''
@@ -154,7 +175,18 @@ class ContainerCheckTests(unittest.TestCase):
                      "librelane.lock.json"):
             shutil.copyfile(ROOT / "env" / name, self.project / "env" / name)
         shutil.copyfile(ROOT / "Makefile", self.project / "Makefile")
-        for name in ("tracked.txt", "a file with spaces.txt", "docs/status.md", "docs/limits.md"):
+        lock = self.project / "env/tools.lock.json"
+        data = json.loads(lock.read_bytes())
+        pin, = [item for item in data["inputs"] if item["name"] == "ngspice"]
+        pin["filename"] = "fixture-ngspice.tar.gz"
+        self.cache = self.project / "build/cache"
+        self.cache.mkdir()
+        self.archive = self.cache / pin["filename"]
+        self.archive.write_bytes(b"locked test archive")
+        pin["sha256"] = hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        lock.write_text(json.dumps(data))
+        for name in ("tracked.txt", "a file with spaces.txt", "docs/status.md",
+                     "docs/status.inputs.toml", "docs/limits.md"):
             (self.project / name).write_text("project fixture\n")
         (self.project / "tracked-link").symlink_to("tracked.txt")
         (self.project / ".gitignore").write_text("build/\n")
@@ -177,6 +209,7 @@ class ContainerCheckTests(unittest.TestCase):
                                 FAKE_LABELS=json.dumps({label: self.lock_digests[name]
                                                         for name, label in LOCK_LABELS.items()}))
         self.environment.pop("ZPDK45_PODMAN_ARGS", None)
+        self.environment.pop("TOOLS_CACHE", None)
 
     def invoke(self, **environment):
         return subprocess.run([sys.executable, "env/check_in_container.py"], cwd=self.project,
@@ -193,10 +226,13 @@ class ContainerCheckTests(unittest.TestCase):
         output = self.project / "build/container"
         self.assertEqual((output / "checks/results.json").read_text(), "project check results\n")
         self.assertEqual((output / "status.md").read_text(), "regenerated status\n")
+        self.assertEqual((output / "status.inputs.toml").read_text(), "regenerated companion\n")
         self.assertEqual((output / "limits.md").read_text(), "regenerated limits\n")
 
     def test_pass_arguments_archive_and_results(self):
-        result = self.invoke(ZPDK45_PODMAN_ARGS='--cgroup-parent "shared group" --memory=2g')
+        cache = self.base / "alternate cache"
+        self.cache.rename(cache)
+        result = self.invoke(TOOLS_CACHE=str(cache), ZPDK45_PODMAN_ARGS='--cgroup-parent "shared group" --memory=2g')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls()
         run = next(call for call in calls if call[0] == "run")
@@ -221,7 +257,9 @@ class ContainerCheckTests(unittest.TestCase):
             self.assertIn("env/librelane.lock.json", names)
             self.assertIn("a file with spaces.txt", names)
             self.assertNotIn("untracked.txt", names)
-            self.assertFalse(any(name.startswith(("build/", ".git/")) for name in names))
+            runtime_input = "build/cache/" + self.archive.name
+            self.assertEqual([name for name in names if name.startswith(("build/", ".git/"))], [runtime_input])
+            self.assertEqual(archive.extractfile(runtime_input).read(), b"locked test archive")
             self.assertTrue(archive.getmember("tracked-link").issym())
         stages = [json.loads(line) for line in (self.base / "make-calls.jsonl").read_text().splitlines()]
         self.assertEqual([stage["stage"] for stage in stages], ["pdk", "check"])
@@ -230,7 +268,19 @@ class ContainerCheckTests(unittest.TestCase):
             self.assertEqual(stage["home"], stage["cwd"])
         self.assert_copied_results()
         self.assertEqual((self.project / "docs/status.md").read_text(), "project fixture\n")
+        self.assertEqual((self.project / "docs/status.inputs.toml").read_text(), "project fixture\n")
         self.assert_outcome("pass")
+
+    def test_missing_or_corrupt_archive_prevents_run(self):
+        self.archive.unlink()
+        for message in (self.archive.name, "SHA-256 mismatch"):
+            with self.subTest(message=message):
+                result = self.invoke()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assert_outcome("could-not-run")
+                self.assertFalse((self.base / "calls.jsonl").exists())
+            self.archive.write_bytes(b"damaged")
 
     def test_check_failure_propagates_and_results_are_copied(self):
         result = self.invoke(FAKE_CHECK_STATUS="7")
@@ -247,7 +297,7 @@ class ContainerCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_outcome('pass')
         self.assertEqual([call[0] for call in self.calls()],
-                         ['image', 'run', 'container', 'cp', 'cp', 'cp', 'cp', 'rm'])
+                         ['image', 'run', 'container', 'cp', 'cp', 'cp', 'cp', 'cp', 'rm'])
         self.assertEqual((self.project / 'build/container/status.md').read_text(),
                          'regenerated status\n')
 
@@ -535,27 +585,49 @@ class ContainerCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_outcome("pass")
 
-    def interrupt_at(self, marker, **environment):
-        with subprocess.Popen([sys.executable, "env/check_in_container.py"], cwd=self.project,
-                              env={**self.environment, **environment},
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+    def wait_for_marker(self, process, marker, timeout):
+        operation = f"container marker {marker}"
+        with fixture_timing(operation):
+            deadline = time.monotonic() + timeout
+            while True:
+                self.assertIsNone(process.poll(), f"container runner exited before {marker}")
+                if (self.base / marker).exists():
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise FixtureHang(operation, timeout)
+                time.sleep(min(.02, remaining))
+
+    def interrupt_at(self, marker, *, ready_marker=None, marker_timeout=None, **environment):
+        with fixture_processes("interrupted container runner") as children:
+            process = subprocess.Popen([sys.executable, "env/check_in_container.py"], cwd=self.project,
+                                      env={**self.environment, **environment},
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                      start_new_session=True)
+            children.append(process)
             try:
-                deadline = time.monotonic() + 10
-                while not (self.base / marker).exists():
-                    self.assertIsNone(process.poll(), "runner stopped before " + marker)
-                    self.assertLess(time.monotonic(), deadline, "runner did not reach " + marker)
-                    time.sleep(0.02)
+                if ready_marker is not None:
+                    self.wait_for_marker(process, ready_marker, MARKER_SECONDS)
+                self.wait_for_marker(process, marker, MARKER_SECONDS if marker_timeout is None else marker_timeout)
                 process.send_signal(signal.SIGTERM)
-                stdout, stderr = process.communicate(timeout=10)
+                operation = "interrupted container runner exit"
+                with fixture_timing(operation):
+                    try:
+                        stdout, stderr = process.communicate(timeout=INTERRUPTED_EXIT_SECONDS)
+                    except subprocess.TimeoutExpired as error:
+                        raise FixtureHang(operation, INTERRUPTED_EXIT_SECONDS) from error
                 self.assertEqual(process.returncode, 2, stdout + stderr)
             finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
+                process.stdout.close()
+                process.stderr.close()
         self.assert_outcome("could-not-run")
+        return process.pid
 
     def test_sigterm_during_image_inspection_does_not_start_container(self):
-        self.interrupt_at("inspecting-image", FAKE_SLOW_INSPECT="1")
+        pid = self.interrupt_at("inspecting-image", FAKE_SLOW_INSPECT="1")
+        engine, parent = map(int, (self.base / "inspecting-image").read_text().split())
+        self.assertEqual(parent, pid)
+        assert_stopped(self, pid, engine)
         self.assertEqual([call[:2] for call in self.calls()], [["image", "inspect"]])
         self.assertFalse((self.base / "make-calls.jsonl").exists())
 
@@ -571,6 +643,31 @@ class ContainerCheckTests(unittest.TestCase):
         removals = [call for call in self.calls() if call[0] == "rm"]
         self.assertEqual(len(removals), 2)
         self.assertEqual(removals[0], removals[1])
+
+    def test_marker_watchdog_stops_wrapper_and_engine(self):
+        self.assertEqual(MARKER_SECONDS, 10)
+        with self.assertRaisesRegex(FixtureHang, "container marker absent hung"):
+            self.interrupt_at("absent", ready_marker="inspecting-image", marker_timeout=.5,
+                              FAKE_SLOW_INSPECT="1", FAKE_INSPECT_DELAY=".75")
+        assert_reaped(self, *map(int, (self.base / "inspecting-image").read_text().split()))
+        self.assertEqual([call[:2] for call in self.calls()], [["image", "inspect"]])
+        self.assert_outcome("could-not-run")
+
+    def test_exit_watchdog_stops_blocked_container_removal(self):
+        self.assertEqual(INTERRUPTED_EXIT_SECONDS, 10)
+        with (patch(__name__ + ".INTERRUPTED_EXIT_SECONDS", .5),
+              self.assertRaisesRegex(FixtureHang, "interrupted container runner exit hung")):
+            self.interrupt_at("container-running", FAKE_WAIT="1", FAKE_HOLD_REMOVAL="1")
+        pids = {int(pid) for marker in ("container-running", "removing-container")
+                for pid in (self.base / marker).read_text().split()}
+        assert_reaped(self, *pids)
+        self.assert_outcome("could-not-run")
+
+    def test_early_exit_is_reported_before_the_marker_deadline(self):
+        with self.assertRaisesRegex(AssertionError, "container runner exited before absent"):
+            self.interrupt_at("absent", FAKE_IMAGE="missing")
+        self.assertEqual([call[:2] for call in self.calls()], [["image", "inspect"]])
+        self.assert_outcome("could-not-run")
 
     def test_main_restores_previous_signal_handler_on_every_exit(self):
         def previous_handler(signum, frame):

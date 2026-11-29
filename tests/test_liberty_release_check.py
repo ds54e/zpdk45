@@ -2,16 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent final-grid check controls without native tools."""
 from collections import Counter
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
 import json
 import math
 from pathlib import Path
 import re
+import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from checks import common
 from checks.common import CheckFailure
 from checks.liberty import check, history, oracle, sta, validation
 from generators.digital.liberty import config, writer
@@ -34,65 +38,247 @@ class PairedOpenSTA(unittest.TestCase):
             sta.selections({})
 
     def test_conditional_paths_use_distinct_analysis_views_and_control_the_pair(self):
-        late = writer.emit(fixture(names=('XOR2_X1',)), library_suffix='__max')
-        data = fixture(names=('XOR2_X1',))
+        names = ('MUX2_X1', 'TIEHI', 'TIELO')
+        late = writer.emit(fixture(names=names), library_suffix='__max')
+        data = fixture(names=names)
         for row in data['values']:
             if row['kind'] in ('cell_rise', 'cell_fall'):
                 row['value'] *= .7
         early = writer.emit(data, library_suffix='__min')
-        specs = config.contracts(('XOR2_X1',))
-        pin = sta.sense_control_pin(sta.conditional_pins(specs))
-        roles = Counter()
+        specs = config.contracts(names)
+        name, source, senses = sta.sense_control_pin(sta.conditional_pins(specs))
 
-        def execute(folder, script, label):
-            reads = dict(re.findall(r'^read_liberty -(min|max) (\S+)$', script, re.M))
-            self.assertEqual(set(reads), {'min', 'max'})
-            if label.startswith('sta_'):
-                self.assertEqual(reads, {'min': label+'-early.lib', 'max': label+'-library.lib'})
-            else:
-                self.assertEqual(reads, {'min': 'early.lib', 'max': 'library.lib'})
-            roles.update(reads.values())
+        def render(folder, script, reads):
+            """Model the lifetime of constants within one OpenSTA process."""
             texts = {mode: (folder/path).read_text() for mode, path in reads.items()}
             values = {mode: writer.read_values(text) for mode, text in texts.items()}
             arcs = {}
             for mode, text in texts.items():
-                cell, = parse(text).children('cell')
+                cell, = [c for c in parse(text).children('cell') if c.args == (name,)]
                 output, = [p for p in cell.children('pin') if p.args == ('Y',)]
-                arcs[mode] = [arc.attrs for arc in output.children('timing') if arc.attrs['related_pin'] == 'A']
-            case = re.search(r'set_case_analysis ([01])', script)
+                arcs[mode] = [arc.attrs for arc in output.children('timing') if arc.attrs['related_pin'] == source]
+            net, = re.findall(r'^read_verilog (\S+)$', script, re.M)
+            ties = re.findall(r'^TIE(HI|LO) tie_\w+\(\.Y\((\w+)\)\);$', (folder/net).read_text(), re.M)
+            constants = {pin: '1' if tie == 'HI' else '0' for tie, pin in ties}
             markers = {'rise': '^', 'fall': 'v', 'any': '^'}
             lines = []
-            for mode, edge, input_edge in re.findall(r'puts "PATH (\w+) (\w+) (\w+)"', script):
-                lines.append(f'PATH {mode} {edge} {input_edge}')
+            for line in script.splitlines():
+                if match := re.fullmatch(r'set_case_analysis ([01]) \[get_ports (\w+)\]', line):
+                    bit, port = match.groups()
+                    constants[port] = bit
+                if match := re.fullmatch(r'unset_case_analysis \[get_ports \{(.*)\}\]', line):
+                    for port in match[1].split():
+                        del constants[port]
+                if not (match := re.fullmatch(r'puts "([^"]+)"', line)):
+                    continue
+                lines.append(match[1])
+                if not match[1].startswith('PATH '):
+                    continue
+                _, mode, edge, input_edge = match[1].split()
                 eligible = [a for a in arcs[mode]
-                            if (case is None or a['when'] == ('B' if case[1] == '1' else '!B'))
+                            if all(('!' if bit == '0' else '')+port in a['when'].split(' & ')
+                                   for port, bit in constants.items())
                             and (input_edge == 'any' or a['timing_sense'] == 'non_unate'
                                  or (input_edge == edge) == (a['timing_sense'] == 'positive_unate'))]
                 if not eligible:
                     lines.append('No paths found.')
                     continue
                 delay = (min if mode == 'min' else max)(
-                    values[mode]['XOR2_X1', 'A', 'Y', 'combinational', 'cell_'+edge, 40, 4, a['when']]
+                    values[mode][name, source, 'Y', 'combinational', 'cell_'+edge, 40, 4, a['when']]
                     for a in eligible)
-                lines.extend(('Startpoint: A (input port)', 'Endpoint: Y (output port)',
-                              f'0 0 {markers[input_edge]} A (in)',
-                              f'{delay:.9f} {delay:.9f} {markers[edge]} dut/Y (XOR2_X1)'))
-            return SimpleNamespace(returncode=0, stdout='\n'.join(lines)+'\n', stderr='')
+                lines.extend((f'Startpoint: {source} (input port)', 'Endpoint: Y (output port)',
+                              f'Path Type: {mode}',
+                              f'0 0 {markers[input_edge]} {source} (in)',
+                              f'{delay:.9f} {delay:.9f} {markers[edge]} dut/Y ({name})'))
+            return '\n'.join(lines)+'\n'
 
-        with TemporaryDirectory() as directory:
-            folder = Path(directory)
-            (folder/'library.lib').write_text(late)
-            with patch.object(sta, 'conditional_pins', return_value=[pin]):
-                rows, controls = sta.conditional_paths(folder, late, specs, writer.read_values(late),
-                                                        execute, config.SHIPPED_GRID, False, early_text=early)
-            self.assertEqual((folder/'early.lib').read_text(), early)
-        self.assertEqual(len(rows), 28)
-        self.assertTrue(all(r['passed'] for r in rows))
-        self.assertEqual({r['control'] for r in controls}, {'sta_flipped_sense', 'sta_non_unate_sense'})
-        for row in controls:
-            self.assertTrue(row['detected'])
-            for source in ('early', 'library'):
-                self.assertEqual(roles[f'{row["control"]}-{source}.lib'], 1)
+        for arcs in (senses, list(reversed(senses))):
+            with self.subTest(order=[a['when'] for a in arcs]), TemporaryDirectory() as directory:
+                folder = Path(directory)
+                (folder/'library.lib').write_text(late)
+                roles = Counter()
+                groups = []
+                labels = [f'path-{name}-{source}-{index}' for index in range(6)]
+
+                def execute(folder, script, label, *, timeout=30):
+                    loads = re.findall(r'^read_liberty -(min|max) (\S+)$', script, re.M)
+                    self.assertEqual(len(loads), 2)
+                    reads = dict(loads)
+                    self.assertEqual(script.count('link_design probe\n'), 1)
+                    self.assertEqual(script.count('create_clock -name virtual'), 1)
+                    stdout = render(folder, script, reads)
+                    if label.startswith('sta_'):
+                        self.assertEqual(reads, {'min': label+'-early.lib', 'max': label+'-library.lib'})
+                    else:
+                        self.assertEqual(reads, {'min': 'early.lib', 'max': 'library.lib'})
+                        setup = script.split('puts "BEGIN_PROBE ', 1)[0]
+                        sections = re.findall(r'^puts "BEGIN_PROBE ([^"]+)"\n(.*?)^puts "END_PROBE \1"$',
+                                              script, re.M | re.S)
+                        groups.append([probe for probe, _ in sections])
+                        self.assertGreaterEqual(timeout, 30*len(sections))
+                        resets = re.findall(r'^unset_case_analysis \[get_ports \{(.*)\}\]$', script, re.M)
+                        self.assertEqual([set(ports.split()) for ports in resets],
+                                         [set(arc['side']) for index, arc in enumerate(arcs)
+                                          if labels[index] in groups[-1]])
+                        separate = ''.join(f'BEGIN_PROBE {probe}\n'+render(folder, setup+body, reads)
+                                           +f'END_PROBE {probe}\n' for probe, body in sections)
+                        self.assertEqual(stdout, separate)
+                    roles.update(reads.values())
+                    return SimpleNamespace(returncode=0, stdout=stdout, stderr='')
+
+                with patch.object(sta, 'conditional_pins', return_value=[(name, source, arcs)]):
+                    rows, controls = sta.conditional_paths(folder, late, specs, writer.read_values(late),
+                                                            execute, config.SHIPPED_GRID, False, early_text=early)
+                self.assertEqual((folder/'early.lib').read_text(), early)
+                self.assertEqual(groups, [[labels[0], labels[1], labels[4], labels[5]], [labels[2]], [labels[3]]])
+                expected = [(mode, [a['when'] for a in active], *query)
+                            for mode, active in [('case', [arcs[0]]), ('case', [arcs[1]]),
+                                                 ('tie', [arcs[0]]), ('tie', [arcs[1]]),
+                                                 ('free', arcs), ('free_edges', arcs)]
+                            for query in sta.path_queries(mode != 'free')]
+                self.assertEqual([(r['stimulus'], r['conditions'], r['mode'], r['edge'], r['input_edge'])
+                                  for r in rows], expected)
+                self.assertTrue(all(r['passed'] for r in rows))
+                self.assertEqual([r['control'] for r in controls], ['sta_flipped_sense', 'sta_non_unate_sense'])
+                for row in controls:
+                    self.assertTrue(row['detected'])
+                    for library in ('early', 'library'):
+                        self.assertEqual(roles[f'{row["control"]}-{library}.lib'], 1)
+
+    def test_grouped_reports_require_exact_probe_and_query_labels(self):
+        labels = ['one', 'two']
+        queries = ''.join(f'PATH {mode} {edge} {input_edge}\nNo paths found.\n'
+                          for mode, edge, input_edge in sta.path_queries(False))
+        first, second = (f'BEGIN_PROBE {label}\n{queries}END_PROBE {label}\n' for label in labels)
+        self.assertEqual(sta.probe_reports(first+second, labels), [queries, queries])
+        for output in (first, first+first+second, second+first,
+                       first+second.replace('END_PROBE two', 'END_PROBE unexpected')):
+            with self.assertRaisesRegex(AssertionError, 'OpenSTA conditional probe labels'):
+                sta.probe_reports(output, labels)
+        for output in (queries+first+second, first+queries+second, first+second+queries):
+            with self.assertRaisesRegex(AssertionError, 'outside conditional probes'):
+                sta.probe_reports(output, labels)
+        pin = sta.sense_control_pin(sta.conditional_pins(config.contracts(('XOR2_X1',))))
+        name, source, arcs = pin
+
+        def reports(body):
+            return sta.path_reports(body, name, source, arcs, {}, (40, 4), directional=False)
+
+        self.assertTrue(all(r['expected_path'] and not r['passed'] for r in reports(queries)))
+        for body in ('', queries+queries, queries+'PATH extra\n'):
+            with self.assertRaisesRegex(AssertionError, 'Missing OpenSTA conditional path reports'):
+                reports(body)
+        wrong_edge = queries.replace('No paths found.\n', 'Startpoint: A (input port)\n'
+                                     'Endpoint: Y (output port)\n0 0 ^ A (in)\n'
+                                     '0.01 0.01 v dut/Y (XOR2_X1)\n', 1)
+        with self.assertRaisesRegex(AssertionError, 'Unexpected OpenSTA conditional path edges or delay'):
+            reports(wrong_edge)
+        directional = ''.join(f'PATH {mode} {edge} {input_edge}\nNo paths found.\n'
+                              for mode, edge, input_edge in sta.path_queries(True))
+        wrong_direction = directional.replace('No paths found.\n', 'Startpoint: A (input port)\n'
+                                               'Endpoint: Y (output port)\n0 0 v A (in)\n'
+                                               '0.01 0.01 ^ dut/Y (XOR2_X1)\n', 1)
+        with self.assertRaisesRegex(AssertionError, 'Unexpected OpenSTA conditional path edges or delay'):
+            sta.path_reports(wrong_direction, name, source, arcs, {}, (40, 4), directional=True)
+
+    def test_grouped_paths_reject_misplaced_and_mislabeled_reports(self):
+        specs = config.contracts(('XOR2_X1',))
+        name, source, arcs = sta.sense_control_pin(sta.conditional_pins(specs))
+        arcs = sorted(arcs, key=lambda arc: not arc['positive'])
+        values = {(name, source, 'Y', 'combinational', 'cell_'+edge, 40, 4, arc['when']): .01
+                  for arc in arcs for edge in ('rise', 'fall')}
+
+        def report(mode, edge, input_edge):
+            start, end = ('v' if direction == 'fall' else '^' for direction in (input_edge, edge))
+            return (f'Startpoint: {source} (input port)\nEndpoint: Y (output port)\nPath Type: {mode}\n'
+                    f'0 0 {start} {source} (in)\n0.010000000 0.010000000 {end} dut/Y ({name})\n')
+
+        no_path = 'No paths found.\n'
+        probes = []
+        for index, (active, directional) in enumerate(((arcs[:1], True), (arcs[1:], True),
+                                                        (arcs, False), (arcs, True))):
+            label = f'path-{name}-{source}-{index}'
+            queries = []
+            for mode, edge, input_edge in sta.path_queries(directional):
+                found = not directional or any((input_edge == edge) == a['positive'] for a in active)
+                queries.append(f'PATH {mode} {edge} {input_edge}\n'
+                               + (report(mode, edge, input_edge) if found else no_path))
+            probes.append(f'BEGIN_PROBE {label}\n'+''.join(queries)+f'END_PROBE {label}\n')
+
+        # The free probe and first case use identical delays and rise directions.
+        free_max = report('max', 'rise', 'any')
+        free_min = report('min', 'rise', 'any')
+        original = ''.join(probes)
+        replacements = (
+            ('wrong view', probes[0].replace(free_min, free_max, 1), 'conditional path type'),
+            ('missing view', probes[0].replace('Path Type: min\n', '', 1), 'conditional path type'),
+            ('duplicate view', probes[0].replace('Path Type: min\n', 'Path Type: min\n'*2, 1),
+             'conditional path type'),
+            ('before first query', probes[0].replace('PATH min rise rise\n', free_min+'PATH min rise rise\n', 1),
+             'before the first conditional path report'),
+            ('no-path response before report', probes[0].replace(free_min, no_path+free_min, 1),
+             'OpenSTA no-path response must stand alone'),
+            ('no-path response after report', probes[0].replace(free_min, free_min+no_path, 1),
+             'OpenSTA no-path response must stand alone'),
+        )
+        with (TemporaryDirectory() as directory,
+              patch.object(sta, 'conditional_pins', return_value=[(name, source, arcs)]),
+              patch.object(sta, 'sense_control_pin', return_value=None)):
+            def evaluate(stdout):
+                result = subprocess.CompletedProcess([], 0, stdout, '')
+                return sta.conditional_paths(Path(directory), '', specs, values, lambda *args, **kwargs: result,
+                                             config.SHIPPED_GRID, False)
+
+            rows, _ = evaluate(original)
+            self.assertEqual(len(rows), 28)
+            self.assertTrue(all(row['passed'] for row in rows))
+            for problem, first_probe, diagnostic in replacements:
+                with self.subTest(problem=problem), self.assertRaisesRegex(AssertionError, diagnostic):
+                    evaluate(first_probe+''.join(probes[1:]))
+            for content in (free_min, no_path):
+                with self.subTest(content=content), self.assertRaisesRegex(AssertionError, 'outside conditional probes'):
+                    evaluate(original+content)
+
+    def test_grouped_process_failures_name_all_probes_in_the_check_result(self):
+        names = ('XOR2_X1',)
+        text = writer.emit(fixture(names=names))
+        labels = [f'path-XOR2_X1-A-{index}' for index in range(4)]
+        for status, code, diagnostic in (('fail', 1, 'exit status -11'), ('could not run', 2, 'timed out')):
+            with self.subTest(status=status), TemporaryDirectory() as directory:
+                out = Path(directory)/'result.json'
+
+                def run(command, *, cwd, timeout, **kwargs):
+                    if command[-1] == 'inventory.tcl':
+                        return subprocess.CompletedProcess(command, 0, '', '')
+                    self.assertEqual(command[-1], labels[0]+'.tcl')
+                    script = (cwd/command[-1]).read_text()
+                    self.assertEqual(re.findall(r'^puts "BEGIN_PROBE (\S+)"$', script, re.M), labels)
+                    if status == 'could not run':
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    return subprocess.CompletedProcess(command, -11, '', '')
+
+                with (patch.object(common, 'BUILD', Path(directory)/'checks'),
+                      patch('sys.argv', ['check', '--out', str(out)]), redirect_stdout(StringIO()),
+                      patch.object(sta, 'program', return_value=Path('sta')),
+                      patch.object(sta, 'inventory', return_value=5),
+                      patch.object(sta.subprocess, 'check_output', return_value='3.1.0\n'),
+                      patch.object(sta.subprocess, 'run', side_effect=run)):
+                    self.assertEqual(common.main('liberty', lambda folder: sta.evaluate(folder, {'tt': text},
+                                                                                       names=names)), code)
+                row = json.loads(out.read_text())
+                self.assertEqual(row['status'], status)
+                for detail in (diagnostic, *labels):
+                    with self.subTest(detail=detail):
+                        self.assertIn(detail, row['error'])
+
+    def test_grouped_paths_reject_warning_and_syntax_error(self):
+        specs = config.contracts(('XOR2_X1',))
+        for diagnostic in ('Warning: unexpected input\n', 'Error: syntax error\n'):
+            with self.subTest(diagnostic=diagnostic), TemporaryDirectory() as directory:
+                result = SimpleNamespace(returncode=0, stdout='', stderr=diagnostic)
+                with self.assertRaisesRegex(AssertionError, 'OpenSTA warning or error in conditional path'):
+                    sta.conditional_paths(Path(directory), '', specs, {}, lambda *args, **kwargs: result,
+                                          config.SHIPPED_GRID, False)
 
 
 class ReleaseStructure(unittest.TestCase):

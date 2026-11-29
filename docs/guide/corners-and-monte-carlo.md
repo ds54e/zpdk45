@@ -173,10 +173,23 @@ and hold the corner, temperature and passive section fixed while
 changing the seed.
 
 The helper sets the ngspice seed before it sources the circuit.
-Sourcing draws a new set of offsets for each seed. Keep the same seed
-and circuit to reproduce a draw. The example runs 16 seeds at 27 °C
-and writes the switching points in volts to
+Keep the same seed and circuit to reproduce a draw. The example runs 16
+seeds at 27 °C and writes the switching points in volts to
 `build/inverter-variation/mismatch.tsv`.
+
+In a mismatch section, `m=2` gives two parallel copies of the transistor
+with independent mismatch draws. Their currents add, so doubling the
+current from `m=1` can give a different result even with the same seed.
+Changing `m` changes the number of copies in one circuit. Changing the
+seed between runs draws new offsets for the same circuit.
+
+For example, a single `nfet_core_x` with `w=400n`, `l=100n` and `nf=1`
+was simulated at 27 °C with the drain and gate at 1 V and the source and
+body grounded. With seed 1 set before sourcing each circuit, the drain
+current in `tt` went from about 128.5 µA at `m=1` to 257.0 µA at `m=2`.
+In `tt_mc`, it went from about 98.5 µA to 254.2 µA. Doubling the first
+`tt_mc` current would give about 197.1 µA. These currents illustrate one
+seed. See the [mismatch model notes](../../models/mc/README.md).
 
 <!-- guide: inverter-mismatch -->
 ```sh
@@ -214,5 +227,4 @@ The mismatch coefficients have no temperature dependence and have
 yet to be validated against measured statistics. Changing `.temp`
 still changes the simulated circuit response through the device models.
 Predictions of manufacturing yield, failure rates or statistical bounds
-over temperature require measured and validated statistics. See the
-[mismatch model assumptions](../../models/mc/README.md).
+over temperature require measured and validated statistics.

@@ -19,7 +19,7 @@ class PostLayoutMeasurementTests(unittest.TestCase):
                 for suffix in ('.area-only.spice', '.spice'):
                     (folder/(name+suffix)).write_text(f'* {name}\n')
             with (patch.object(post_layout, 'executable', return_value='ngspice'),
-                  patch.object(post_layout.subprocess, 'run',
+                  patch.object(post_layout, 'guarded_run',
                                return_value=CompletedProcess([], 0, '', '')) as simulate,
                   patch.object(post_layout.waveforms, 'assess',
                                return_value=dict(errors=[], measured={}, failed_checks=[])),
@@ -31,6 +31,8 @@ class PostLayoutMeasurementTests(unittest.TestCase):
         self.assertEqual([call.kwargs['cwd'].name for call in simulate.call_args_list],
                          [f"post-{row['bench']}-{mode}" for row in rows
                           for mode in ('area_only', 'with_edges')])
+        self.assertEqual({call.kwargs['timeout'] for call in simulate.call_args_list},
+                         {post_layout.POST_LAYOUT_HANG_SECONDS})
 
     def test_offset_interpolation_and_missing_crossing(self):
         cm=BENCH_SAMPLING['ota_common_mode_v']

@@ -14,6 +14,7 @@ from generators.klayout import lvs, netlist_ref, pdk, release
 from generators.pcells import thkox
 from generators.symbols.generate import all_contracts
 from models.fit import limits
+from tests.release_support import FUTURE, NEWER, NEWER_NUMBER
 from tests.test_user_guide import FENCE
 from tools.zpdk45_lvs import mixed_reference
 
@@ -27,9 +28,11 @@ class LayoutOptionTests(unittest.TestCase):
         self.tech = self.root/'tech'
         self.kit = self.root/'kit'
         marker = self.tech/'kit.json'
-        marker.write_text(json.dumps(dict(release.read(marker), version='1.2')))
+        marker.write_text(json.dumps(dict(release.read(marker), version=NEWER)))
         self.document = dict(release.read(self.option), release='1.2')
         self.option.write_text(json.dumps(self.document))
+        self.assertTrue(release.Projection(self.tech).includes(release.LAYOUT_OPTION),
+                        'The newer kit must reach the thick-oxide bases and layout option')
 
     def install(self):
         pdk.install_inputs(self.kit, release.Projection(self.tech))
@@ -92,7 +95,7 @@ class LayoutOptionTests(unittest.TestCase):
         base.unlink()
         with self.assertRaisesRegex(ValueError, 'layout_option.json.*missing base.*pfet_thkox'):
             self.install()
-        base.write_text(json.dumps(dict(doc, release='1.3')))
+        base.write_text(json.dumps(dict(doc, release=FUTURE)))
         self.install()
         self.assertFalse((self.kit/release.LAYOUT_OPTION).exists())
         self.assertEqual(release.selected_body_modes(self.tech), ['tied'])
@@ -146,8 +149,9 @@ class LayoutOptionTests(unittest.TestCase):
         loaded.write_text(json.dumps(dict(release.read(loaded), release='1.2')))
         for enabled in (True, False):
             if not enabled:
-                self.option.write_text(json.dumps(dict(self.document, release='1.3')))
-                self.assertEqual(release.Projection(self.tech, (1, 3)).body_modes, ['tied', 'separate'])
+                self.option.write_text(json.dumps(dict(self.document, release=FUTURE)))
+                self.assertEqual(release.Projection(self.tech, release.version(FUTURE)).body_modes,
+                                 ['tied', 'separate'])
             self.install()
             installed = self.kit/release.LAYOUT_OPTION
             self.assertEqual(installed.exists(), enabled)
@@ -179,11 +183,11 @@ class LayoutOptionTests(unittest.TestCase):
                 self.assertIn('loaded settled DC', page)
                 self.assertIn('tap-side source is strapped to B' if enabled
                               else 'default layout straps S to B', page)
-            self.assertFalse(scan_contents(self.kit, (1, 2))[1])
+            self.assertFalse(scan_contents(self.kit, NEWER_NUMBER)[1])
 
         # In the inverse selection only the simulation extension is deferred.
         self.option.write_text(json.dumps(self.document))
-        loaded.write_text(json.dumps(dict(release.read(loaded), release='1.3')))
+        loaded.write_text(json.dumps(dict(release.read(loaded), release=FUTURE)))
         self.install()
         self.assertTrue((self.kit/release.LAYOUT_OPTION).exists())
         self.assertFalse((self.kit/release.LOADED_RANGE).exists())

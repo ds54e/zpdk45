@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compare persisted IO pin geometry, physical nets, abstracts and CDL ports."""
+"""Check persisted IO geometry, routing obstructions, physical nets and CDL ports."""
 from collections import Counter, defaultdict
 from fractions import Fraction
 import re
 
-from checks.common import command
+from env.check_tools import guarded_command
 from generators.digital.flow.scripts import quote
 from generators.digital.stdcells.junction import decimal
 from generators.io.cells import SPECS
@@ -45,19 +45,21 @@ def shapes(layout, cell, frame, layer, purpose='drawing'):
     return () if index is None else cell.shapes(index).each()
 
 
-def gds_pins(path, name, frame):
+def gds_geometry(path, name, frame):
+    """Read the cell bounds, labeled pin rectangles and blocked metal regions."""
     import klayout.db as db
 
     layout, cell = read_gds(path, name, frame)
     stack = frame.inputs.stack
     metals = [row['layer'] for row in stack if row.get('layer', '').startswith('metal')]
-    regions = {}
+    drawing = {}
     for layer in metals:
         region = db.Region()
         for shape in shapes(layout, cell, frame, layer):
             assert shape.is_box(), f'{name}: nonrectangular drawn metal'
             region.insert(shape.box)
-        regions[layer] = list(region.merged().each())
+        drawing[layer] = region.merged()
+    regions = {layer: list(region.each()) for layer, region in drawing.items()}
 
     def component(layer, point):
         found = [i for i, polygon in enumerate(regions[layer]) if polygon.inside(point)]
@@ -92,7 +94,9 @@ def gds_pins(path, name, frame):
             nets.add(label.string)
 
     pins = defaultdict(Counter)
+    blocked = {}
     for layer in metals:
+        exposed = db.Region()
         for shape in shapes(layout, cell, frame, layer, 'pin'):
             assert shape.is_box(), f'{name}: nonrectangular pin'
             box = shape.box
@@ -102,9 +106,11 @@ def gds_pins(path, name, frame):
             node = root(local)
             assert node in labels, f'{name}: pin shape disconnected from its label'
             pins[labels[node]][(layer, box.left, box.bottom, box.right, box.top)] += 1
+            exposed.insert(box)
+        blocked[name, layer] = drawing[layer] - exposed
     if name not in LOGIC_PORTS:
         assert pins.keys() == nets, f'{name}: label without pin geometry'
-    return (cell.bbox().width(), cell.bbox().height()), dict(pins)
+    return (cell.bbox().width(), cell.bbox().height()), dict(pins), blocked
 
 
 def rail_paths(path, name, frame):
@@ -125,10 +131,15 @@ def rail_paths(path, name, frame):
     return paths
 
 
+# OpenROAD took up to 0.103 s to read a pad LEF, including the changed abstract.
+PAD_GEOMETRY_HANG_SECONDS = 60
+
+
 def openroad_geometry(path, out, tech):
-    """Read LEF into OpenDB and list the resulting sites, masters and pins."""
+    """Read the OpenDB sites, masters, pins and obstruction rectangles."""
     script = out / f'{path.stem}.tcl'
     script.write_text(f'read_lef -tech {quote(tech)}\nread_lef -library {quote(path)}\n' + r'''
+puts "DBU [[[ord::get_db] getTech] getDbUnitsPerMicron]"
 foreach lib [[ord::get_db] getLibs] {
     foreach site [$lib getSites] {
         puts "SITE [$site getName] [$site getClass] [$site getWidth] [$site getHeight]"
@@ -137,6 +148,10 @@ foreach lib [[ord::get_db] getLibs] {
         set name [$master getName]
         set site [[$master getSite] getName]
         puts "MASTER $name [$master getType] [$master getWidth] [$master getHeight] $site"
+        foreach box [$master getObstructions] {
+            set layer [[$box getTechLayer] getName]
+            puts "OBS $name $layer [$box xMin] [$box yMin] [$box xMax] [$box yMax]"
+        }
         foreach pin [$master getMTerms] {
             set port [$pin getName]
             puts "PIN $name $port [$pin getSigType] [$pin getIoType]"
@@ -152,18 +167,26 @@ foreach lib [[ord::get_db] getLibs] {
 puts IO_LEF_COMPLETE
 exit
 ''')
-    result = command([executable('openroad'), '-threads', '1', '-exit', script],
-                     out / f'{path.stem}-road.log', cwd=out, timeout=30)
+    result = guarded_command([executable('openroad'), '-threads', '1', '-exit', script],
+                             out/f'{path.stem}-road.log', cwd=out, timeout=PAD_GEOMETRY_HANG_SECONDS)
     lines = result.stdout.splitlines()
     assert lines.count('IO_LEF_COMPLETE') == 1, 'OpenROAD LEF read did not finish'
     assert not re.search(r'\b(error|warning|failed)\b', result.stdout+result.stderr, re.I), (
         'OpenROAD reported a LEF diagnostic')
-    return Counter(line for line in lines if line.startswith(('SITE ', 'MASTER ', 'PIN ', 'RECT ')))
+    records = Counter(line for line in lines
+                      if line.startswith(('DBU ', 'SITE ', 'MASTER ', 'PIN ', 'RECT ')))
+    obstructions = defaultdict(list)
+    for line in lines:
+        if line.startswith('OBS '):
+            _, name, layer, x1, y1, x2, y2 = line.split()
+            obstructions[name, layer].append(tuple(map(int, (x1, y1, x2, y2))))
+    return records, obstructions
 
 
 def expected_geometry(cells, frame):
     sites = {cell_site(name) for name in cells}
     records = Counter({f'SITE {site} PAD {frame.pitch} {frame.pitch}': 1 for site in sites})
+    records[f'DBU {1000 / frame.inputs.dbu_nm}'] = 1
     for name, ((width, height), pins) in cells.items():
         records[f'MASTER {name} PAD_{SPECS[name][1]} {width} {height} {cell_site(name)}'] += 1
         for pin, boxes in pins.items():
@@ -179,6 +202,54 @@ def compare_geometry(actual, expected):
                                 f'Unexpected {list((actual-expected).elements())}.')
 
 
+def reject_polygon_obstructions(text):
+    """Check shape keywords that OpenDB's rectangle view can hide."""
+    words = re.findall(r'"(?:\\.|[^"\\])*"|#[^\n]*|[^\s;#"][^\s;"]*|;', text)
+    tokens = (word for word in words if not word.startswith('#'))
+    master = block = layer = None
+    for word in tokens:
+        keyword = word.upper()
+        if keyword == 'MACRO':
+            master = next(tokens, None)
+        elif master is not None:
+            if keyword in ('OBS', 'PORT', 'DENSITY'):
+                block = keyword
+                layer = None
+            elif keyword == 'END':
+                if block is not None:
+                    block = None
+                elif next(tokens, None) == master:
+                    master = None
+            elif keyword == 'PIN':
+                next(tokens, None)
+            else:
+                if block == 'OBS':
+                    if keyword == 'POLYGON':
+                        location = f'{master} {layer}' if layer else master
+                        raise AssertionError(f'{location}: unsupported LEF POLYGON obstruction')
+                    if keyword == 'LAYER':
+                        layer = next(tokens, None)
+                for field in tokens:
+                    if field == ';':
+                        break
+
+
+def compare_obstructions(actual, expected, *, lef_text):
+    """Compare occupied area by master and layer in integer database units."""
+    reject_polygon_obstructions(lef_text)
+    import klayout.db as db
+
+    for key in sorted(actual.keys() | expected.keys()):
+        name, layer = key
+        blocked = db.Region([db.Box(*coords) for coords in actual.get(key, ())])
+        drawn = expected.get(key, db.Region())
+        missing = drawn - blocked
+        unexpected = blocked - drawn
+        assert missing.is_empty() and unexpected.is_empty(), (
+            f'{name} {layer}: LEF blocked-area mismatch '
+            f'(missing {missing.area()} DBU^2, unexpected {unexpected.area()} DBU^2)')
+
+
 def moved_pin(text, frame):
     before, start, ana = text.partition('  PIN ANA\n')
     prefix, layer, after = ana.partition('      LAYER metal1 ;\n')
@@ -188,6 +259,14 @@ def moved_pin(text, frame):
     step = frame.inputs.grid * frame.inputs.dbu_nm / 1000
     left, right = (decimal(Fraction(x)+step) for x in (x1, x2))
     return before+start+prefix+layer+f'      RECT {left} {y1} {right} {y2} ;\n'+tail
+
+
+def without_ana_obstructions(text):
+    before, macro, tail = text.partition('MACRO IO_ANA\n')
+    ana, end, after = tail.partition('END IO_ANA\n')
+    ana, removed = re.subn(r'^  OBS\n.*?^  END\n', '', ana, flags=re.M | re.S)
+    assert macro and end and removed == 1, 'Expected one IO_ANA obstruction block'
+    return before + macro + ana + end + after
 
 
 def check_views(out, library, tech):
@@ -203,10 +282,10 @@ def check_views(out, library, tech):
     combined_cdl, ignored = subcircuits((library/'cdl'/f'{LIBRARY}.cdl').read_text())
     assert not ignored and set(combined_cdl) == {name.lower() for name in SPECS}, (
         'Combined CDL master inventory mismatch')
-    cells = {}
+    cells, blocked = {}, {}
     lef_scale = Fraction(str(layout.dbu)) * 1000 / frame.inputs.dbu_nm
     for name, (sites, _, pad) in SPECS.items():
-        size, pins = gds_pins(library/'gds'/f'{name}.gds', name, frame)
+        size, pins, cell_blocked = gds_geometry(library/'gds'/f'{name}.gds', name, frame)
         assert size == (sites*frame.pitch, frame.pitch), f'{name}: GDS size mismatch'
         extra = (pad,) if pad == 'ANA' or pad in CORE_SUPPLIES else LOGIC_PORTS.get(name, ())
         pin_names = [*SUPPLIES, *extra]
@@ -220,13 +299,20 @@ def check_views(out, library, tech):
         assert cdl[name.lower()] == combined_cdl[name.lower()], f'{name}: CDL views disagree'
         assert cdl[name.lower()][1] == pin_names, f'{name}: CDL/GDS pin mismatch'
         cells[name] = size, pins
+        blocked.update(cell_blocked)
         expected = expected_geometry({name: cells[name]}, frame)
-        compare_geometry(openroad_geometry(library/'lef'/f'{name}.lef', out, tech), expected)
+        path = library/'lef'/f'{name}.lef'
+        actual, obstructions = openroad_geometry(path, out, tech)
+        compare_obstructions(obstructions, cell_blocked, lef_text=path.read_text())
+        compare_geometry(actual, expected)
     expected = expected_geometry(cells, frame)
-    compare_geometry(openroad_geometry(combined, out, tech), expected)
+    combined_text = combined.read_text()
+    actual, obstructions = openroad_geometry(combined, out, tech)
+    compare_obstructions(obstructions, blocked, lef_text=combined_text)
+    compare_geometry(actual, expected)
     mutant = out / 'moved-pin.lef'
-    mutant.write_text(moved_pin(combined.read_text(), frame))
-    moved = openroad_geometry(mutant, out, tech)
+    mutant.write_text(moved_pin(combined_text, frame))
+    moved, _ = openroad_geometry(mutant, out, tech)
     try:
         compare_geometry(moved, expected)
     except AssertionError as exc:
@@ -234,4 +320,15 @@ def check_views(out, library, tech):
         assert len(changed) == 2 and all(r.startswith('RECT IO_ANA ANA metal1 ') for r in changed), str(exc)
     else:
         raise AssertionError('Moved LEF pin escaped the geometry comparison')
+    mutant = out / 'missing-obstructions.lef'
+    without_obstructions = without_ana_obstructions(combined_text)
+    mutant.write_text(without_obstructions)
+    unchanged, unblocked = openroad_geometry(mutant, out, tech)
+    compare_geometry(unchanged, expected)
+    try:
+        compare_obstructions(unblocked, blocked, lef_text=without_obstructions)
+    except AssertionError as exc:
+        assert re.match(r'IO_ANA metal\d+: LEF blocked-area mismatch', str(exc)), str(exc)
+    else:
+        raise AssertionError('Missing LEF obstructions escaped the blocked-area comparison')
     return len(cells)

@@ -2,10 +2,10 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Check the typical converter, its die layout and its published corner readings."""
+from functools import partial
 import json
 import os
 import re
-import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -16,53 +16,75 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, CheckFailure, command, main, write_json
+from checks.common import ROOT, CheckFailure, checkout_path, command, main, write_json
 from checks.digital.paths.spice import Simulator
 from checks.digital.ramp.check import HOLD_NETS
 from checks.mixed import converter, corners, layout_check
+from checks.mixed.execution import child_process, pinned_versions, timed_command
 from checks.mixed.measurement import assess
 from env.lock import load_lock
 from generators.klayout.manifest import check_version, executable
 
 
 NGSPICE_TIMEOUT_S = 600
+# The slowest of 43 successful converter decks under load took 31.204 s.
+CONVERTER_HANG_GUARD_S = 100
+VERSION_HANG_GUARD_S = 60
 
 
 class SimulationSignal(RuntimeError):
     """The simulator process was terminated by a signal."""
 
 
-def simulate(argv, directory, log, *, timeout=NGSPICE_TIMEOUT_S):
+class SimulationTimeout(TimeoutError):
+    """The simulator was still running at the hang deadline."""
+
+
+def simulate(argv, directory, log, *, timeout=NGSPICE_TIMEOUT_S, omp_thread_limit=None, mode='transient', case=None):
     """Record the Linux wait4 peak RSS of this ngspice process, including on failure."""
+    case = case or '/'.join(directory.parts[-2:])
     started = time.monotonic()
-    timed_out = False
-    with log.open('w') as output, subprocess.Popen(
-            argv, cwd=directory, stdout=output, stderr=subprocess.STDOUT,
-            env={**os.environ, 'OMP_NUM_THREADS': '1'}) as process:
-        while True:
-            pid, status, usage = os.wait4(process.pid, os.WNOHANG)
-            if pid:
-                break
-            if time.monotonic() - started >= timeout:
-                timed_out = True
-                os.kill(process.pid, signal.SIGKILL)
-                _, status, usage = os.wait4(process.pid, 0)
-                break
-            time.sleep(.05)
-        process.returncode = os.waitstatus_to_exitcode(status)
-    metrics = dict(wall_s=round(time.monotonic()-started, 3), peak_rss_kib=usage.ru_maxrss,
-                   exit_status=process.returncode)
-    write_json(directory/'resources.json', metrics)
+    env = {**os.environ, 'OMP_NUM_THREADS': '1'}
+    if omp_thread_limit is not None:
+        try:
+            inherited_limit = int(env.get('OMP_THREAD_LIMIT', ''))
+        except ValueError:
+            inherited_limit = omp_thread_limit
+        if inherited_limit > 0:
+            omp_thread_limit = min(omp_thread_limit, inherited_limit)
+        env['OMP_THREAD_LIMIT'] = str(omp_thread_limit)
+    with log.open('w') as output, child_process(
+            argv, started=started, timeout=timeout, interval=.05,
+            cwd=directory, stdout=output, stderr=subprocess.STDOUT, env=env) as process:
+        usage, timed_out = process.wait()
+    metrics = dict(wall_s=round(time.monotonic()-started, 6), peak_rss_kib=usage.ru_maxrss,
+                   exit_status=process.returncode, case=case, mode=mode, deck=Path(argv[-1]).name,
+                   pinned_version=pinned_versions()['ngspice'], hang_guard_s=timeout,
+                   outcome='timeout' if timed_out else 'signal' if process.returncode < 0 else 'exit')
+    if Path(case).is_absolute():
+        case = checkout_path(case)
+    timeout_error = None
     if timed_out:
-        raise TimeoutError(f'ngspice exceeded {timeout:g} s, see {log}')
+        timeout_error = SimulationTimeout(f'{case}: ngspice exceeded {timeout:g} s, see {checkout_path(log)}')
+    receipt = directory/'resources.json'
+    try:
+        write_json(receipt, metrics)
+    except OSError as exc:
+        if timeout_error is None:
+            raise
+        reason = exc.strerror or type(exc).__name__
+        timeout_error.add_note(f'Could not write execution record {checkout_path(receipt)}: {reason}')
+    if timeout_error is not None:
+        raise timeout_error
     if process.returncode < 0:
-        raise SimulationSignal(f'ngspice exited with {process.returncode}, see {log}')
+        raise SimulationSignal(f'{case}: ngspice exited with {process.returncode}, see {checkout_path(log)}')
     if process.returncode:
-        raise RuntimeError(f'ngspice exited with {process.returncode}, see {log}')
+        raise RuntimeError(f'ngspice exited with {process.returncode}, see {checkout_path(log)}')
 
 
 def ngspice_version(work):
-    probe = command([executable('ngspice'), '--version'], work/'ngspice-version.log', timeout=30)
+    probe = timed_command([executable('ngspice'), '--version'], work/'ngspice-version.log',
+                          mode='version', timeout=VERSION_HANG_GUARD_S)
     versions = re.findall(r'\bngspice-([^\s:]+)', probe.stdout + probe.stderr)
     if len(versions) != 1:
         raise ValueError('Could not identify the ngspice version')
@@ -86,6 +108,7 @@ def run(out):
     module = json.loads((work/'flow/synth.json').read_text())['modules']['ramp_ctrl']
     summary = dict(max_step_ps=converter.STEP_PS, conversions=[], controls={})
     result = work/'measurements.json'
+    run_deck = partial(simulate, timeout=CONVERTER_HANG_GUARD_S, mode='converter')
 
     def conversion(label, vin, design, *, bypass=False):
         directory = work/label
@@ -94,7 +117,7 @@ def run(out):
         circuit, probes, model = converter.compose(design, order, pdk/'libs.tech/ngspice', vin)
         summary['devices'] = devices
         write_json(result, summary)
-        sim = Simulator(directory/'spice', model, cdl, simulate, corner=converter.CORNER)
+        sim = Simulator(directory/'spice', model, cdl, run_deck, corner=converter.CORNER)
         trace = sim.trace('converter', circuit, probes, converter.END_PS, step=converter.STEP_PS)
         row = assess(trace, vin)
         converter.verify_supplies(design)
@@ -142,7 +165,7 @@ def run(out):
                             controls=len(summary['controls']), max_step_ps=converter.STEP_PS),
                 measurements=summary, tool_versions={'ngspice': version})
     result = layout_check.add_layout(work, pdk, result)
-    summary['corners'] = corners.sweep(work, pdk, module, simulate)
+    summary['corners'] = corners.sweep(work, pdk, module, run_deck)
     corner_rows = [(corner, row) for corner in corners.CORNERS
                    for row in summary['corners'][corner]['conversions']]
     errors = [f"{corner} VIN={row['input_v']:g} V: {row['note']}"

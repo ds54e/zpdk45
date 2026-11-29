@@ -17,9 +17,21 @@ are fitted to 45 nm-generation targets. Of the 72 standard-threshold target rows
 textbook, preprint or peer-reviewed paper classification. The other 41 are
 project values, with their reasons recorded where known. The high-threshold
 pair has 46 nominal project target rows, 16 paired comparison rows and 26
-deferred rows. See the
-[model targets](../../models/targets/README.md) for source counts and the
-reasons for project values.
+deferred rows.
+'''
+
+[[blocks]]
+when = "release_12"
+text = '''
+The thick-oxide pair has 13 rows per polarity with four fitted and one
+fixed project value, three roadmap entries, three project checks and two
+shape comparisons with a preprint.
+'''
+
+[[blocks]]
+text = '''
+See the [model targets](../../models/targets/README.md) for source counts
+and the reasons for project values.
 Contamination from training data cannot be excluded. The
 [fit logs](../../models/fit/README.md) record what the transistor model authors read.
 

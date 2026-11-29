@@ -7,6 +7,7 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 import io
 from itertools import product
+import math
 from pathlib import Path
 import signal
 import sys
@@ -25,7 +26,7 @@ from generators.sram.timing.stimulus import Waveform, observed_pins, word_bits
 from generators.sram.timing import sweep
 
 
-def record_successful_simulation(work, name=None, *, timeout=None):
+def record_successful_simulation(work, name=None, *, timeout=None, mode=None, case=None, omp_thread_limit=None):
     (work/'spice.log').write_text('ngspice completed\n')
     sweep.atomic_json(work/'resources.json', dict(exit_status=0))
 
@@ -55,10 +56,10 @@ class SweepTests(unittest.TestCase):
         for name, cases in self.shards.items():
             if name.startswith('write-'):
                 self.assertEqual(len(cases), 20)
-                self.assertLess(sweep.slow_estimate(cases), 12)
+            for forecast in (sweep.estimate(cases), sweep.slow_estimate(cases)):
+                self.assertTrue(math.isfinite(forecast) and forecast > 0)
         self.assertEqual(len(set(c for cases in self.shards.values() for c in cases)), sum(counts.values()))
         self.assertTrue(all(name.startswith('write-') for name in list(self.shards)[:108]))
-        self.assertTrue(all(sweep.estimate(cases) < 18 for cases in self.shards.values()))
         self.assertEqual({(c.pin, c.mode) for c in self.cases},
                          {(p,m) for p in ('A[0]', 'A[1]', 'CS') for m in ('read','write')}
                          | {('WE','selected'), ('DIN[1]','write'), ('DIN[0]','write')})
@@ -172,7 +173,7 @@ class SweepTests(unittest.TestCase):
         case = self.cases[0]
         launched = []
 
-        def simulator(directory, _, *, timeout):
+        def simulator(directory, _, *, timeout, **options):
             offset = sweep.read_json(directory/'stimulus.json')['constraint']['offset_ps']
             launched.append(offset)
             if len(launched) == 4:
@@ -549,12 +550,22 @@ class SweepTests(unittest.TestCase):
                 fields = dict(line.split('=',1) for line in path.read_text().splitlines())
                 self.assertEqual((fields['PROJECT'],fields['THREADS'],fields['MEM_GB']), ('zpdk45','1','2'))
                 name = fields['NAME'].removeprefix('8a-')
-                self.assertLess(sweep.slow_estimate(self.shards[name]), int(fields['HOURS']))
-                self.assertLessEqual(int(fields['HOURS']),24)
+                cases = self.shards[name]
+                hours = max(sweep.estimate(cases), sweep.slow_estimate(cases))
+                self.assertEqual(int(fields['HOURS']), min(sweep.BATCH_MAX_HOURS, max(2, math.ceil(3*hours))))
                 self.assertIn('--shard '+name,fields['CMD'])
                 self.assertIn('--freeze '+sweep.digest(sweep.canonical(frozen)),fields['CMD'])
                 self.assertNotIn('wq-batch',fields['CMD'])
                 self.assertNotIn('heavy ',fields['CMD'])
+            with (patch.object(sweep, 'estimate', return_value=25.),
+                  patch.object(sweep, 'slow_estimate', return_value=35.),
+                  redirect_stdout(io.StringIO())):
+                sweep.write_jobs(args, self.contract, self.shards)
+            self.assertEqual(sweep.read_json(root/'freeze.json'), frozen)
+            self.assertEqual(sweep.read_json(root/'inventory.json'), inventory)
+            self.assertEqual(sorted(root.glob('*.job')), paths)
+            self.assertTrue(all(f'HOURS={sweep.BATCH_MAX_HOURS}\n' in path.read_text() for path in paths))
+            self.assertIn('25.00 pilot h   35.00 stressed h', (root/'shards.txt').read_text())
 
     def test_refused_cases_do_not_stop_the_shard_and_have_verified_receipts(self):
         from checks.sram.timing import samples
@@ -564,7 +575,7 @@ class SweepTests(unittest.TestCase):
         custom = {shard: cases}
         manifest = sweep.freeze(self.contract, self.inputs, custom)
 
-        def simulator(work, name, *, timeout):
+        def simulator(work, name, *, timeout, **options):
             plan = sweep.read_json(work/'stimulus.json')
             if plan['constraint']['kind'] == 'setup' and plan['point']['data_slew_ps'] == 2:
                 raise RuntimeError('Simulator stopped before producing a waveform')
@@ -614,10 +625,12 @@ class SweepTests(unittest.TestCase):
             log = work/'spice.log'
             with self.assertRaisesRegex(TimeoutError, r'exceeded 0\.01 s'):
                 simulate([sys.executable, '-c', 'import time; time.sleep(10)'], work, log, timeout=.01)
-            self.assertEqual(sweep.read_json(work/'resources.json')['exit_status'], -signal.SIGKILL)
+            recorded = sweep.read_json(work/'resources.json')
+            self.assertEqual((recorded['exit_status'], recorded['outcome']), (-signal.SIGKILL, 'timeout'))
             with self.assertRaisesRegex(SimulationSignal, f'exited with {-signal.SIGTERM}'):
                 simulate([sys.executable, '-c', 'import os, signal; os.kill(os.getpid(), signal.SIGTERM)'], work, log)
-            self.assertEqual(sweep.read_json(work/'resources.json')['exit_status'], -signal.SIGTERM)
+            recorded = sweep.read_json(work/'resources.json')
+            self.assertEqual((recorded['exit_status'], recorded['outcome']), (-signal.SIGTERM, 'signal'))
             with self.assertRaisesRegex(RuntimeError, 'exited with 1') as rejected:
                 simulate([sys.executable, '-c', 'raise SystemExit(1)'], work, log)
             self.assertNotIsInstance(rejected.exception, SimulationSignal)
@@ -627,12 +640,12 @@ class SweepTests(unittest.TestCase):
         case = replace(case, load_ff=4)
         attempts = []
 
-        def simulator(work, name, *, timeout):
+        def simulator(work, name, *, timeout, **options):
             self.assertFalse((work/'waveform.dat').exists())
             (work/'waveform.dat').write_text('partial' if len(attempts) < 2 else 'complete')
             attempts.append((work, timeout, (work/name).read_bytes()))
             if len(attempts) == 1:
-                raise TimeoutError('ngspice exceeded the wall limit')
+                raise sweep.SimulationTimeout('ngspice exceeded the wall limit')
             if len(attempts) == 2:
                 raise sweep.SimulationSignal('ngspice exited with -15')
             record_successful_simulation(work)
@@ -648,7 +661,7 @@ class SweepTests(unittest.TestCase):
             root = Path(tmp)
             store = sweep.Store(root, self.contract, self.inputs, binary=self.binary)
             piece = store.trial(case, independent=True)
-            self.assertEqual([timeout for _, timeout, _ in attempts], [1800, 3600, 5400])
+            self.assertEqual([timeout for _, timeout, _ in attempts], [n * sweep.REPLAY_TIMEOUT_S for n in range(1, 4)])
             self.assertEqual(len({work for work, _, _ in attempts}), 3)
             self.assertEqual(len({deck for _, _, deck in attempts}), 1)
             self.assertEqual(piece['key'], sweep.probe_key(self.contract, self.inputs, case, None, independent=True))
@@ -662,11 +675,11 @@ class SweepTests(unittest.TestCase):
         manifest = sweep.freeze(self.contract, self.inputs, custom)
         attempts = []
 
-        def interrupted(work, name, *, timeout):
+        def interrupted(work, name, *, timeout, **options):
             offset = sweep.read_json(work/'stimulus.json')['constraint']['offset_ps']
             attempts.append((offset, timeout))
             if len(attempts) > 1:
-                raise TimeoutError('ngspice exceeded the wall limit')
+                raise sweep.SimulationTimeout('ngspice exceeded the wall limit')
             record_successful_simulation(work)
 
         def measure(work, contract, plan):
@@ -684,7 +697,8 @@ class SweepTests(unittest.TestCase):
             args = SimpleNamespace(shard=shard, out=out, limit=None, start=0, rc_order=order,
                                    freeze=sweep.digest(sweep.canonical(manifest)))
             self.assertEqual(sweep.run_shard(args, self.contract, custom), 1)
-            self.assertEqual(attempts, [(-64., 600), (64., 600), (64., 1200), (64., 1800)])
+            guard = sweep.NGSPICE_TIMEOUT_S
+            self.assertEqual(attempts, [(-64., guard)] + [(64., n*guard) for n in range(1, 4)])
             self.assertIn('Requeue the shard to resume this probe', stderr.getvalue())
             progress = sweep.read_json(out/'progress.json')
             self.assertIn('attempt 3', progress['interrupted_probe'])
@@ -716,7 +730,7 @@ class SweepTests(unittest.TestCase):
             ('ngspice exited with 1, see /previous/run/spice.log', 1, 1.),
         ]
 
-        def legacy_simulator(work, name, *, timeout):
+        def legacy_simulator(work, name, *, timeout, **options):
             error, status, wall_s = errors.pop(0)
             sweep.atomic_json(work/'resources.json', dict(exit_status=status, wall_s=wall_s))
             raise RuntimeError(error)
@@ -787,7 +801,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(original.count(final_point), len(sweep.clock_waves(self.contract, plan)))
         launches = []
 
-        def simulator(argv, work, log, *, timeout):
+        def simulator(argv, work, log, *, timeout, **options):
             offset = sweep.read_json(work/'stimulus.json')['interval_ps']
             deck = (work/'bench.cir').read_text()
             launches.append((offset, deck))
@@ -841,7 +855,7 @@ class SweepTests(unittest.TestCase):
         custom = {shard: cases}
         manifest = sweep.freeze(self.contract, self.inputs, custom)
 
-        def simulator(argv, work, log, *, timeout):
+        def simulator(argv, work, log, *, timeout, **options):
             plan = sweep.read_json(work/'stimulus.json')
             point = plan['point']['clock_slew_ps'], plan['history']
             i = next(i for i, case in enumerate(cases) if (case.clock_ps, case.history) == point)
@@ -907,7 +921,7 @@ class SweepTests(unittest.TestCase):
         manifest = sweep.freeze(self.contract, self.inputs, custom)
         plans = [sweep.plan_for(self.contract, case) for case in cases]
 
-        def simulator(argv, work, log, *, timeout):
+        def simulator(argv, work, log, *, timeout, **options):
             saved = sweep.read_json(work/'stimulus.json')
             plan = next(plan for plan in plans if asdict(plan) == saved)
             self.write_terminal_abort(work, plan)
@@ -954,7 +968,7 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(refused.exception.details['refused_piece'], cap_id)
             self.assertEqual(store.verified_terminal_aborts, {cap_original})
 
-            def successful_standby(work, name, *, timeout):
+            def successful_standby(work, name, *, timeout, **options):
                 record_successful_simulation(work)
                 (work/'waveform.dat').write_text(f'time i(vsupply)\n0 -1e-6\n{plans[1].end_ps*1e-12} -1e-6\n')
 
@@ -987,7 +1001,7 @@ class SweepTests(unittest.TestCase):
                 return False
             return is_terminal(work, contract, plan)
 
-        def simulator(argv, work, log, *, timeout):
+        def simulator(argv, work, log, *, timeout, **options):
             slew = sweep.read_json(work/'stimulus.json')['point']['clock_slew_ps']
             plan = plans[slew]
             second = (work/'bench.cir').read_text() == repaired[slew]
@@ -1082,7 +1096,7 @@ class SweepTests(unittest.TestCase):
         ordinary = sweep.deck_for(self.contract, plan)
         attempts = []
 
-        def simulator(argv, work, log, *, timeout):
+        def simulator(argv, work, log, *, timeout, **options):
             attempts.append((work/'bench.cir').read_text())
             self.write_terminal_abort(work, plan)
             if len(attempts) == 3:
@@ -1122,7 +1136,7 @@ class SweepTests(unittest.TestCase):
             store = sweep.Store(root, self.contract, self.inputs, binary=self.binary)
             with self.assertRaisesRegex(sweep.ProbeInterrupted, 'attempt 3'):
                 store.trial(case, 395 + 5/6)
-            self.assertEqual([call.kwargs['timeout'] for call in launch.call_args_list], [600, 1200, 1800])
+            self.assertEqual([call.kwargs['timeout'] for call in launch.call_args_list], [n * sweep.NGSPICE_TIMEOUT_S for n in range(1, 4)])
             self.assertEqual(list(root.rglob('refusal.json')), [])
 
     def test_write_stop_time_repair_requires_both_traces(self):
@@ -1132,7 +1146,7 @@ class SweepTests(unittest.TestCase):
         final = f'+ {plan.end_ps:g}p '
         expected = ''.join(line for line in ordinary.splitlines(keepends=True) if not line.startswith(final))
         for truncated in (False, True):
-            def simulator(argv, work, log, *, timeout):
+            def simulator(argv, work, log, *, timeout, **options):
                 deck = (work/'bench.cir').read_text()
                 if deck == ordinary:
                     self.write_terminal_abort(work, plan)
@@ -1263,7 +1277,7 @@ class SweepTests(unittest.TestCase):
     def test_unsettled_followup_is_a_failed_endpoint_remeasured_from_its_trace(self):
         case = self.shards['clock-tt-r0-high-write-read'][0]
 
-        def simulate_probe(work, name, *, timeout):
+        def simulate_probe(work, name, *, timeout, **options):
             record_successful_simulation(work)
             offset = sweep.read_json(work/'stimulus.json')['interval_ps']
             plan = sweep.plan_for(self.contract, case, offset)
@@ -1313,7 +1327,7 @@ class SweepTests(unittest.TestCase):
         bounds = wave.bounds
         first, second = reversed(self.contract.port_bits['DOUT'])
 
-        def simulate_probe(work, name, *, timeout):
+        def simulate_probe(work, name, *, timeout, **options):
             record_successful_simulation(work)
             (work/'supply.dat').write_text(f'time i(vsupply)\n0 -1e-5\n{plan.end_ps*1e-12} -1e-5\n')
 

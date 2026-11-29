@@ -11,14 +11,14 @@ require_python()
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from importlib.metadata import version
 from math import isfinite
 import os
 import re
-import subprocess
 
-from checks.common import ROOT, CheckFailure, command, job_budget, main, write_json
+from checks.common import ROOT, CheckFailure, job_budget, main, write_json
+from env.check_tools import guarded_command, guarded_run, rejected_output_notes
 from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules, plate_label,
                                 rail_pair, ring, short_core_to_ground, single_supply_core_cut,
                                 supply_measurements, supply_ring, wrong_core_pin)
@@ -33,6 +33,14 @@ from generators.io.views import LIBRARY, write_gds
 from generators.klayout import generate, netlist_ref
 from generators.klayout.manifest import check_python, check_version, executable, validate_manifest
 from tools.zpdk45_drc import report_complete, report_counts
+
+
+# Logic-ring DRC took 9.3089 s with two processes, the longest pad check.
+IO_LAYOUT_HANG_SECONDS = 35
+# The isolated ngspice clamp sweep took 0.005 s.
+CLAMP_HANG_SECONDS = 60
+# OpenROAD, ngspice and Yosys version probes took at most 0.034 s.
+IO_VERSION_HANG_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -164,17 +172,19 @@ def fixtures(out, library, cells):
 def execute(out, case, deck, rules):
     kind = case.kind
     report = out / (case.name + ('.lyrdb' if kind == 'drc' else '.lvsdb'))
-    report.unlink(missing_ok=True)
     argv = [executable('python'), ROOT/'tools'/f'zpdk45_{kind}.py',
             '--layout', case.layout, '--report', report]
     if case.netlist:
         argv += ['--netlist', case.netlist, '--cell', case.top]
     if case.reference:
         argv += ['--reference', case.reference]
-    result = subprocess.run(list(map(str, argv)), capture_output=True, text=True, timeout=300,
-                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
+    result = guarded_run(argv, operation=f'{case.name} IO {kind.upper()}', capture_output=True, text=True,
+                         timeout=IO_LAYOUT_HANG_SECONDS, fresh=(report,), expected_exit=int(case.control),
+                         env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
     (out/f'{case.name}-{kind}.log').write_text(result.stdout+'\n'+result.stderr)
-    assert result.returncode == int(case.control), f'{case.name}: unexpected {kind} exit {result.returncode}'
+    assert result.returncode == int(case.control), '. '.join((
+        f'{case.name}: unexpected {kind} exit {result.returncode}',
+        *rejected_output_notes(report, relative_to=ROOT)))
     assert report.is_file() and report.stat().st_size, f'{case.name}: missing {kind} report'
     record = dict(name=case.name, kind=kind, control=case.control)
     if kind == 'lvs':
@@ -194,16 +204,43 @@ def execute(out, case, deck, rules):
     return record
 
 
-def clamp_voltage(out, pdk, library):
-    bench = out/'clamp.cir'
-    model = pdk/'libs.tech/ngspice/zpdk45_passive.lib'
-    cdl = library/'cdl/IO_ANA.cdl'
-    bench.write_text(f'IO clamp current sweep\n.lib "{model}" typ\n.include "{cdl}"\n'
-                     'VDD VDD 0 1\nXANA 0 VDD ANA IO_ANA\nIDRIVE 0 ANA 0\n'
-                     '.temp 27\n.dc IDRIVE -1u 1u 1u\n.print dc v(ANA)\n.end\n')
-    result = command([executable('ngspice'), '-n', '-b', bench], out/'clamp.log', cwd=out, timeout=30)
-    rows = [tuple(map(Decimal, row)) for row in re.findall(
-        r'(?m)^\d+\s+([-+\d.eE]+)\s+([-+\d.eE]+)[ \t]*$', result.stdout)]
+class ClampVectorError(AssertionError):
+    """The clamp print table declared unexpected vectors."""
+
+
+def read_clamp_table(log):
+    lines = log.splitlines()
+    headers = [index for index, line in enumerate(lines) if line.split()[:1] == ['Index']]
+    assert headers, 'Missing clamp table header (expected Index i-sweep v(ana))'
+    if len(headers) > 1:
+        first, second = (lines[index].strip() for index in headers[:2])
+        raise AssertionError(f'Second clamp table header: {second!r} (first header: {first!r})')
+    header_index, = headers
+    header = lines[header_index]
+    if header.split() != ['Index', 'i-sweep', 'v(ana)']:
+        raise ClampVectorError(f'Wrong clamp table vectors: expected Index i-sweep v(ana), got {header.strip()}')
+    table = iter(lines[header_index + 1:])
+    assert re.fullmatch(r'-+', next(table, '').strip()), 'Missing separator below the clamp table header'
+
+    rows = []
+    for index, line in enumerate(table):
+        if not line.strip():
+            break
+        assert index < 3, f'Extra clamp table row after index 2: {line.strip()!r}'
+        fields = line.split()
+        assert len(fields) == 3, f'Clamp table row {index} must have three columns: {line.strip()!r}'
+        assert fields[0] == str(index), f'Wrong clamp table row index: expected {index}, got {fields[0]!r}'
+        numbers = fields[1:]
+        assert all('_' not in number for number in numbers), (
+            f'Invalid numeric value in clamp table row {index}: underscores in {line.strip()!r}')
+        try:
+            row = tuple(map(Decimal, numbers))
+        except InvalidOperation as error:
+            raise AssertionError(f'Invalid numeric value in clamp table row {index}: {line.strip()!r}') from error
+        assert all(value.is_finite() for value in row), f'Nonfinite numeric value in clamp table row {index}'
+        rows.append(row)
+    assert len(rows) == 3, f'Missing clamp table row: expected index {len(rows)}'
+
     current, voltage = zip(*rows)
     assert current == (Decimal('-1e-6'), Decimal(0), Decimal('1e-6')), 'Wrong clamp current sweep'
     drops = (-voltage[0], voltage[2]-1)
@@ -211,6 +248,32 @@ def clamp_voltage(out, pdk, library):
     assert all(Decimal('0.45') <= v <= Decimal('0.9') for v in drops) and 0 <= voltage[1] <= 1, (
         f'Clamp voltage outside the project bench bounds: {voltage}')
     return dict(current_a=list(map(float, current)), pad_voltage_v=list(map(float, voltage)))
+
+
+def clamp_voltage(out, pdk, library):
+    bench = out/'clamp.cir'
+    model = pdk/'libs.tech/ngspice/zpdk45_passive.lib'
+    cdl = library/'cdl/IO_ANA.cdl'
+    bench.write_text(f'IO clamp current sweep\n.lib "{model}" typ\n.include "{cdl}"\n'
+                     'VDD VDD 0 1\nXANA 0 VDD ANA IO_ANA\nIDRIVE 0 ANA 0\n'
+                     '.temp 27\n.dc IDRIVE -1u 1u 1u\n.print dc v(ANA)\n.end\n')
+    result = guarded_command([executable('ngspice'), '-n', '-b', bench], out/'clamp.log',
+                             cwd=out, timeout=CLAMP_HANG_SECONDS)
+    return read_clamp_table(result.stdout)
+
+
+def check_clamp_vector_control(out):
+    log = (out/'clamp.log').read_text()
+    control, replacements = re.subn(
+        r'(?m)^([ \t]*Index[ \t]+i-sweep[ \t]+)v\(ana\)(?=[ \t]*$)',
+        r'\g<1>v(other)', log)
+    assert replacements == 1, 'Clamp wrong-vector control requires one v(ana) heading'
+    (out/'clamp-wrong-vector.log').write_text(control)
+    try:
+        read_clamp_table(control)
+    except ClampVectorError:
+        return
+    raise AssertionError('Clamp wrong-vector control accepted v(other)')
 
 
 def supply_paths(cells):
@@ -241,13 +304,14 @@ def run(out):
     versions = {'klayout': version('klayout')}
     check_version(versions['klayout'], manifest['tools']['klayout']['version'])
     pins = {pin['name']: pin for pin in load_lock()}
-    versions['openroad'] = command([executable('openroad'), '-version'], out/'openroad-version.log',
-                                   timeout=30).stdout.strip()
+    versions['openroad'] = guarded_command([executable('openroad'), '-version'], out/'openroad-version.log',
+                                          timeout=IO_VERSION_HANG_SECONDS).stdout.strip()
     check_version(versions['openroad'], pins['openroad']['components']['openroad']['version'])
-    spice = command([executable('ngspice'), '--version'], out/'ngspice-version.log', timeout=30)
+    spice = guarded_command([executable('ngspice'), '--version'], out/'ngspice-version.log',
+                            timeout=IO_VERSION_HANG_SECONDS)
     versions['ngspice'], = re.findall(r'\bngspice-(\d+\.\d+(?:\.\d+)?)\b', spice.stdout+spice.stderr)
     check_version(versions['ngspice'], pins['ngspice']['version'])
-    yosys = command([executable('yosys'), '-V'], out/'yosys-version.log', timeout=30)
+    yosys = guarded_command([executable('yosys'), '-V'], out/'yosys-version.log', timeout=IO_VERSION_HANG_SECONDS)
     versions['yosys'], = re.findall(r'\bYosys (\S+)', yosys.stdout)
     check_version(versions['yosys'], pins['openroad']['components']['yosys']['version'])
     pdk = ROOT/'build/pdk'
@@ -288,6 +352,8 @@ def run(out):
         errors.append(str(error) or 'LEF view check failed')
     try:
         measured['clamp_dc'] = clamp_voltage(out, pdk, library)
+        check_clamp_vector_control(out)
+        counts['controls_detected'] += 1
     except (AssertionError, RuntimeError, ValueError, OSError) as error:
         errors.append(str(error) or 'Clamp voltage check failed')
     try:

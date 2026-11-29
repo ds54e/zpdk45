@@ -20,12 +20,29 @@ def sweep(simulator, directory, library):
             values = row['capacitances']['normal']
             # Signed larger/smaller ratio, matching the existing 1 V table.
             # Keep both shares so opposite signs remain visible in the record.
-            shares = [values['cgd_f'], values['cgs_f']]
+            smaller, larger = sorted((values['cgd_f'], values['cgs_f']))
             rows.append(dict(point=decks.point_id(point), gate_magnitude_v=gate,
-                gate_drain_f=shares[0], gate_source_f=shares[1],
-                gate_ratio=max(shares)/min(shares),
+                gate_drain_f=values['cgd_f'], gate_source_f=values['cgs_f'],
+                gate_ratio=larger/smaller if smaller else math.nan,
                 terminal_total_ratio=values['terminal_larger_smaller_ratio']))
     validate_sweep(rows)
+
+    # Change one measured ratio in a copy so no simulator runs are needed.
+    for index, row in enumerate(rows):
+        if row['gate_ratio'] != 0:
+            break
+    else:
+        raise ValueError('gate sweep has no nonzero gate_ratio for the sign-flip control')
+    control = rows.copy()
+    control[index] = dict(row, gate_ratio=-row['gate_ratio'])
+    try:
+        validate_sweep(control)
+    except ValueError as exc:
+        if not str(exc).startswith('invalid gate_ratio '):
+            raise
+    else:
+        raise ValueError('gate sweep accepted the sign-flipped gate_ratio control')
+
     write_json(directory/'measurements.json', rows)
     return rows
 
@@ -37,8 +54,24 @@ def validate_sweep(rows):
         raise ValueError('incomplete gate-voltage sweep')
     for row in rows:
         if not all(math.isfinite(row[k]) for k in
-                   ('gate_drain_f', 'gate_source_f', 'gate_ratio', 'terminal_total_ratio')):
+                   ('gate_drain_f', 'gate_source_f', 'terminal_total_ratio')):
             raise ValueError('nonfinite gate-voltage fact')
+        smaller, larger = sorted((row['gate_drain_f'], row['gate_source_f']))
+        ratio = row['gate_ratio']
+        # The JSON rounds each field independently, so check only the ratio's range.
+        if smaller == 0:
+            valid = False
+        elif smaller > 0:
+            valid = ratio >= 1
+        elif larger > 0:
+            valid = ratio < 0
+        elif larger == 0:
+            valid = ratio == 0
+        else:
+            valid = 0 < ratio <= 1
+        if not valid or not math.isfinite(ratio):
+            raise ValueError(f"invalid gate_ratio {ratio} for {row['point']} at "
+                             f"{row['gate_magnitude_v']:g} V with shares {smaller:g}, {larger:g}")
 
 
 def excitation_deck(point, gate, excitation, library):

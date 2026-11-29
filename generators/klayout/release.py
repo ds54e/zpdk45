@@ -20,11 +20,31 @@ def version(tag):
     return tuple(map(int, tag.removeprefix("v").split(".")))
 
 
+def selectable_versions(config, *, requested=None):
+    """Check the requested (or active) kit against the released and development pair."""
+    pair = config.get("selectable_versions")
+    if (not isinstance(pair, list) or len(pair) != 2
+            or not all(isinstance(tag, str) and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
+                       for tag in pair)
+            or version(pair[0]) >= version(pair[1])):
+        raise ValueError("Expected two canonical selectable_versions in increasing release order")
+    tag = config["version"] if requested is None else requested
+    if not isinstance(tag, str):
+        raise ValueError("Expected a kit version string")
+    if tag not in pair:
+        raise ValueError(f"Kit version {tag!r} is unavailable. Select {pair[0]} or {pair[1]}.")
+    return pair
+
+
 def kit_version(directory=ROOT / "tech"):
     marker = Path(directory) / "kit.json"
     if not marker.exists():
         marker = ROOT / "tech/kit.json"
-    value = version(json.loads(marker.read_text())["version"])
+    config = read(marker)
+    # Installed markers contain only the projected kit's version and interface.
+    if "components" in config or "selectable_versions" in config:
+        selectable_versions(config)
+    value = version(config["version"])
     if value is None:
         raise ValueError(f"Invalid kit version in {marker}")
     return value

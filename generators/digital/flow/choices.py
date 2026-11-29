@@ -24,12 +24,6 @@ WIRE_REPAIR_LENGTH_UM = 75
 CLOCK_WIRE_REPAIR_LENGTH_UM = 60
 # Scale strap pitch while keeping the installed widths, offsets and via stack.
 SCALED_STRAP_PITCH_MULTIPLIER = 4
-STAGE_TIMEOUT_SECONDS = 240
-# Detailed routing gets longer than ordinary stages to accommodate path search
-# and rip-up and reroute in larger cores, with a bound on a stalled route.
-ROUTING_TIMEOUT_SECONDS = 600
-# Allow the other stages to finish around a long detailed route.
-FLOW_CHECK_GRACE_SECONDS = 120
 
 # Fractional-N qualification thresholds and per-process containment cap.
 FRACN_SETUP_SLACK_FRACTION = 0.10

@@ -13,12 +13,17 @@ from env.python_requirement import require_python
 require_python()
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from functools import partial
 import argparse
+import ctypes
 from hashlib import sha256
 import json
 import math
 import os
+import select
+import shutil
+import signal
 import subprocess
 import time
 import tempfile
@@ -27,6 +32,7 @@ from checks.common import ROOT, BUILD, write_json, job_budget, error_summary
 from checks.status_inputs import input_digests
 
 TOOL_LOCK = ROOT/'env/tools.lock.json'
+RESULTS_SCHEMA_VERSION = 2
 
 CHECKS = {
     'digital/counter': 'Counter: RTL to routed GDS, DRC, LVS and timing',
@@ -141,6 +147,31 @@ CHECKS['examples/tank'], TYPICAL_SECONDS['examples/tank'] = (
 
 CHECKS['kit/inventory'] = 'Installed files, rules, layers and devices for the kit version'
 TYPICAL_SECONDS['kit/inventory'] = 1.0
+
+# Use the slower of the published eight-process times and earlier observed
+# times, rounded up where needed. Allow up to five times the standalone
+# measurements for the complete wire check (376.216 s), noise (64.754 s)
+# and the SRAM pilot (257.125 s). The earlier loaded run stopped noise
+# and the pilot before they finished.
+SECTION_SECONDS = {
+    'sram/timing': 5707, 'full-tests': 2986, 'liberty': 2208,
+    'pcells': 1648, 'lvs': 1362, 'digital/librelane': 713,
+    'digital/fracn': 557, 'mixed': 944, 'sram/pilot': 1300,
+    'drc': 451, 'sram/core': 395, 'models/libraries': 743,
+    'guide': 342, 'cells': 241, 'fill': 191,
+    'pcells/passive': 167, 'examples': 194, 'io': 157,
+    'pex': 117, 'pex/complete': 1882, 'pex/field': 135, 'models/grid': 202,
+    'digital/divider': 116, 'digital/platform': 85, 'top': 118,
+    'models/inductor': 86, 'models': 127, 'models/junction': 36,
+    'sram/tile': 31, 'digital/ramp': 26, 'examples/hvt_inverter': 28.0,
+    'digital/counter': 26, 'models/noise': 325, 'schematic': 39,
+    'models/varactor': 22, 'examples/tank': 21, 'kit/inventory': 22.0,
+    'sram/abstract': 15, 'models/thkox/installed': 14,
+    'sram/array': 10, 'models/hvt/nominal': 21, 'sram/column': 6,
+    'models/thkox': 5, 'pcells/technology': 4, 'digital/tools': 2,
+    'sram/bit': 2, 'sram/functional': 1, 'io/openroad': 0.666,
+    'sram/timing/samples': 0.424, 'techlef': 0.126, 'sram/assembled': 0.149,
+}
 ALL_CHECKS = CHECKS.copy()
 SCRIPTS = {name: ('tests/run_tests.py' if name=='full-tests' else
            'checks/models/libraries.py' if name=='models/libraries' else
@@ -208,6 +239,168 @@ def division(budget):
     return concurrent, max(1, budget // concurrent)
 
 
+def section_timeout(name, jobs):
+    # Keep the loaded allowance at higher allocations and double the time
+    # basis for one process. Give an unmeasured section the longest known basis.
+    measured = (max(SECTION_SECONDS.get(name, 0), TYPICAL_SECONDS.get(name, 0))
+                or max(*SECTION_SECONDS.values(), *TYPICAL_SECONDS.values()))
+    seconds = measured * max(1, 2 / jobs)
+    # The guide can use 1,150 s across its phases and 150 s across handoffs.
+    # Leave time for startup and cleanup so the guide can report its own hang.
+    minimum = 1350 if name == 'guide' else 300
+    return max(minimum, 5 * math.ceil(3 * seconds / 5))
+
+
+def enable_child_reaping():
+    # The publisher also has a subreaper that owns the checkout lock. The
+    # runner adopts children orphaned by its watchdog so it can reap them here.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0) != 0:  # Linux PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), 'Cannot adopt orphaned check processes')
+
+
+def process_children(pid):
+    children = set()
+    for task in Path(f'/proc/{pid}/task').glob('*/children'):
+        with suppress(FileNotFoundError, ProcessLookupError):
+            children.update(map(int, task.read_text().split()))
+    return children
+
+
+def stop_process_trees(roots, *, reap_roots=False):
+    """Stop launched processes and their descendants, including new sessions."""
+    with ExitStack() as opened:
+        tree = {}
+        pending = list(roots)
+        deadline = time.monotonic() + 10
+        while pending and time.monotonic() < deadline:
+            pid = pending.pop()
+            if pid in tree:
+                continue
+            try:
+                fd = os.pidfd_open(pid)
+            except ProcessLookupError:
+                continue
+            opened.callback(os.close, fd)
+            tree[pid] = fd
+            # Freeze parents before collecting their children so they cannot
+            # keep spawning work during cleanup.
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(fd, signal.SIGSTOP)
+            pending.extend(process_children(pid))
+
+        poll = select.poll()
+        waiting = {fd: pid for pid, fd in tree.items()}
+        for fd in waiting:
+            poll.register(fd, select.POLLIN)
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+
+        while waiting:
+            for fd, _ in poll.poll(math.ceil(1000 * max(0, deadline - time.monotonic()))):
+                poll.unregister(fd)
+                del waiting[fd]
+            if waiting and time.monotonic() >= deadline:
+                raise TimeoutError(f'Could not reap stopped processes {sorted(waiting.values())}')
+        for pid, fd in tree.items():
+            # Reap after reparenting. Popen or the executor owns the roots.
+            if reap_roots or pid not in roots:
+                with suppress(ChildProcessError):
+                    os.waitid(os.P_PIDFD, fd, os.WEXITED | os.WNOHANG)
+
+
+def stop_adopted_children(exclude=()):
+    stop_process_trees(process_children(os.getpid()).difference(exclude), reap_roots=True)
+
+
+class CheckHang(TimeoutError):
+    def __init__(self, message, seconds):
+        super().__init__(message)
+        self.seconds = seconds
+
+
+def watch_check(timeout, report, argv):
+    """Supervise a single check in its own adoption scope."""
+    enable_child_reaping()
+    started = time.monotonic()
+    process = subprocess.Popen(argv)
+    report.write(f'{process.pid}\n')
+    report.flush()
+    try:
+        process.wait(timeout=max(0, timeout - (time.monotonic() - started)))
+    except subprocess.TimeoutExpired:
+        if process.poll() is None:
+            cleanup_error = ''
+            try:
+                stop_process_trees({process.pid})
+                process.wait(timeout=5)
+                # Children orphaned before the timeout were adopted here.
+                stop_adopted_children()
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                cleanup_error = str(exc)
+            json.dump({'hang': round(time.monotonic() - started, 3),
+                       'cleanup_error': cleanup_error}, report)
+            return
+    json.dump({'returncode': process.returncode}, report)
+
+
+CHECK_WATCHDOG = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from checks.run_all import watch_check
+with open(int(sys.argv[2]), 'w') as report:
+    watch_check(float(sys.argv[3]), report, sys.argv[4:])
+"""
+
+
+def launch_check(argv, *, name, env, log, timeout):
+    # Files let us keep partial output and wait for the check itself even if
+    # an outliving descendant inherited its output descriptors.
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with (tempfile.TemporaryFile(dir=log.parent) as stdout,
+          tempfile.TemporaryFile(dir=log.parent) as stderr,
+          tempfile.TemporaryFile(dir=log.parent) as report):
+        fd = report.fileno()
+        command = [sys.executable, '-c', CHECK_WATCHDOG, str(Path(__file__).resolve().parents[1]),
+                   str(fd), str(timeout), *argv]
+        started = time.monotonic()
+        diagnostic = ''
+        try:
+            result = subprocess.run(command, stdout=stdout, stderr=stderr, env=env,
+                                    timeout=timeout + 30, pass_fds=(fd,))
+            report.seek(0)
+            report.readline()  # The launched PID is available for emergency cleanup.
+            payload = report.read()
+            if payload:
+                receipt = json.loads(payload)
+                if 'hang' in receipt:
+                    diagnostic = f'{name} hung after {timeout:g} seconds'
+                    if receipt['cleanup_error']:
+                        diagnostic += f"; {receipt['cleanup_error']}"
+                    raise CheckHang(diagnostic, receipt['hang'])
+                return receipt['returncode']
+            return result.returncode
+        except subprocess.TimeoutExpired:
+            diagnostic = f'{name} watchdog hung during launch or cleanup'
+            report.seek(0)
+            launched = report.readline().strip()
+            if launched.isdigit() and int(launched) in process_children(os.getpid()):
+                try:
+                    stop_process_trees({int(launched)}, reap_roots=True)
+                except OSError as exc:
+                    diagnostic += f'; {exc}'
+            raise CheckHang(diagnostic, round(time.monotonic() - started, 3)) from None
+        finally:
+            stdout.seek(0)
+            stderr.seek(0)
+            with log.open('wb') as stream:
+                shutil.copyfileobj(stdout, stream)
+                stream.write(b'\n')
+                shutil.copyfileobj(stderr, stream)
+                if diagnostic:
+                    stream.write(f'\n{diagnostic}\n'.encode())
+
+
 def run_one(name, jobs=None, section_store=None):
     if jobs is None: jobs = job_budget()
     path=BUILD/(name+'.json')
@@ -226,16 +419,24 @@ def run_one(name, jobs=None, section_store=None):
         env.pop('ZPDK45_CHECK_SECTION_STORE', None)
         if section_store is not None and name in ('pex', 'pex/field', 'guide'):
             env['ZPDK45_CHECK_SECTION_STORE'] = str(section_store)
-        result=subprocess.run(argv,capture_output=True,text=True,env=env)
-        (BUILD/(name+'.log')).write_text(result.stdout+'\n'+result.stderr)
-        if result.returncode not in (0, 1, 2):
-            raise ValueError('Unexpected check exit status '+str(result.returncode))
+        code = launch_check(argv, name=name, env=env, log=BUILD/(name+'.log'),
+                            timeout=section_timeout(name, jobs))
+        if code not in (0, 1, 2):
+            raise ValueError('Unexpected check exit status '+str(code))
         try:
-            row=validate_result(json.loads(path.read_text()),name,result.returncode)
+            row=validate_result(json.loads(path.read_text()),name,code)
         except (OSError, ValueError) as exc:
             raise ValueError('Missing or invalid result; see build/checks logs') from exc
         if row['status']=='could not run' and not row.get('error'):
             row['error']='Check exited with status 2; see build/checks logs'
+    except CheckHang as exc:
+        reason = str(exc)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            reason += f'; could not remove the unfinished result: {error.strerror}'
+        row = dict(name=name, status='could not run', counts={}, tool_versions={},
+                   wall_seconds=exc.seconds, error=reason)
     except (OSError,ValueError) as exc:
         row=dict(name=name,status='could not run',counts={},error=' '.join(str(exc).split()))
     timing = f" ({row['wall_seconds']:.1f} seconds)" if 'wall_seconds' in row else ''
@@ -269,6 +470,19 @@ def display_counts(row):
 
 
 def render(rows, seconds, budget):
+    return render_page(rows, seconds, budget)
+
+
+def render_legacy(rows, seconds, budget, budget_seconds):
+    return render_page(rows, seconds, budget, legacy_budget=budget_seconds)
+
+
+def render_page(rows, seconds, budget, *, legacy_budget=None):
+    def duration(value):
+        if legacy_budget is not None or seconds is None:
+            return f'{value:.1f}'
+        return f'{value}.0' if type(value) is int else str(value)
+
     digest = sha256(TOOL_LOCK.read_bytes()).hexdigest()
     lines=['<!--',
            # REUSE-IgnoreStart
@@ -295,11 +509,14 @@ def render(rows, seconds, budget):
                 reason += '; see build/checks/'+row['name']+'.log'
             values.append(reason.replace('|', '\\|'))
         label = CHECKS.get(row['name'], row['name'])
-        wall_seconds = f"{row['wall_seconds']:.1f}" if 'wall_seconds' in row else '—'
+        wall_seconds = duration(row['wall_seconds']) if 'wall_seconds' in row else '—'
         lines.append(f"| {label} | {status} | {wall_seconds} | {'; '.join(values)} |")
     if seconds is not None:
-        lines+=['',f'- Total wall time: {seconds:.1f} seconds; process budget: {budget}.',
-                '- Run time budget (1800 seconds): '+('within budget.' if seconds<=1800 else 'over budget.'),'']
+        lines += ['', f'- Total wall time: {duration(seconds)} seconds; process budget: {budget}.']
+        if legacy_budget is not None:
+            lines.append(f'- Run time budget ({legacy_budget} seconds): '
+                         + ('within budget.' if seconds <= legacy_budget else 'over budget.'))
+        lines.append('')
     for row in rows:
         if row.get('tool_versions'):
             lines.append('- '+CHECKS.get(row['name'], row['name'])+': '+', '.join(k+' '+str(v).splitlines()[0] for k,v in row['tool_versions'].items())+'.')
@@ -349,6 +566,7 @@ def run(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.parse_args(argv)
     budget = job_budget()
+    enable_child_reaping()
     concurrent, per_check = division(budget)
     BUILD.mkdir(parents=True,exist_ok=True)
     scratch=BUILD/'tmp';scratch.mkdir(exist_ok=True)
@@ -360,16 +578,16 @@ def run(argv=None):
     rows += [dict(name=p, status='not run', counts={}, error='Check script is unregistered') for p in unregistered()]
     rows += [dict(name=p, status='not run', counts={}, error='Registered child script is missing')
              for p in missing_children()]
-    seconds=time.monotonic()-start
+    seconds = round(time.monotonic() - start, 3)
     table = render(rows,seconds,budget).encode()
-    (ROOT/'docs/status.md').write_bytes(table)
-    write_json(BUILD/'results.json',dict(results=rows,wall_seconds=seconds,process_budget=budget,budget_seconds=1800,
-               over_budget=seconds>1800, input_digests=inputs, status_sha256=sha256(table).hexdigest()))
+    (BUILD/'status.md').write_bytes(table)
+    code = exit_code(rows)
+    write_json(BUILD/'results.json',dict(schema_version=RESULTS_SCHEMA_VERSION, results=rows,
+               wall_seconds=seconds, process_budget=budget, exit_code=code,
+               input_digests=inputs, status_sha256=sha256(table).hexdigest()))
     print('\n'.join(summary(r) for r in rows))
     print(f'Wall time: {seconds:.1f} seconds')
-    if seconds>1800:
-        print('Complete checks exceeded 1800 seconds')
-    return exit_code(rows)
+    return code
 
 
 if __name__=='__main__':raise SystemExit(run())

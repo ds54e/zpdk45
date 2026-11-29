@@ -5,7 +5,6 @@
 from bisect import bisect_left, bisect_right
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -13,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, command, main
+from checks.common import ROOT, main
+from checks.mixed.execution import timed_command, timed_run
 from checks.io.spice import bind_models
 from examples.sram.bit.bench import pulse
 from examples.sram.bit.measure import load_samples, stored_bit
@@ -30,6 +30,8 @@ PERIOD = 1200
 WRITES = ((0, 2), (1, 0), (2, 3), (3, 1))
 READS = (2, 0, 3, 1)
 OPERATIONS = [*WRITES, *((row, None) for row in READS)]
+DECK_HANG_GUARD_S = 180
+VERSION_HANG_GUARD_S = 60
 
 
 def transient(work, name, schematic, operations, *, crossed_data=False):
@@ -60,8 +62,8 @@ def transient(work, name, schematic, operations, *, crossed_data=False):
         'set wr_singlescale', 'set wr_vecnames', 'set numdgt=15',
         'save ' + ' '.join(probes), f'tran 4p {stop}p 0 4p',
         f'wrdata {data_path.name} ' + ' '.join(probes), 'quit', '.endc', '.end', '']))
-    command([executable('ngspice'), '-n', '-b', deck.name], work/(name+'.log'),
-            cwd=work, timeout=180)
+    timed_command([executable('ngspice'), '-n', '-b', deck.name], work/(name+'.log'),
+                  mode='array', cwd=work, timeout=DECK_HANG_GUARD_S)
     times, volts = load_samples(data_path, 'time', probes, 0, stop*1e-12)
     return [t*1e12 for t in times], {n: volts[p] for n, p in zip(nodes, probes, strict=True)}
 
@@ -104,6 +106,8 @@ def read_outputs(volts, sample, row, word):
 def run(work):
     import klayout.db as db
 
+    version = timed_run([executable('ngspice'), '--version'], work/'ngspice-version.log', mode='version',
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     array = work/'array.gds'
     model = Array()
     model.write_gds(array)
@@ -186,7 +190,6 @@ def run(work):
     else:
         raise AssertionError('Crossed DIN and DOUT escaped the physical storage check')
 
-    version = subprocess.check_output([executable('ngspice'), '--version'], text=True)
     return dict(counts=dict(storage_mos=len(devices), writes=len(state), reads=len(outputs),
                             negative_controls=3),
                 measurements=dict(contract_sha256=load_contract().sha256, wordlines=selected,

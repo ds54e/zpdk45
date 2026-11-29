@@ -15,8 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import command, main, write_json
+from checks.common import main, write_json
 from checks.digital.simulation import rising_samples
+from checks.mixed.execution import timed_command
 from checks.sram.core.bench import CORNERS_VT
 from checks.sram.functional.scoreboard import (
     TraceMismatch, compare_replay, compare_trace, expected_trace, replay_samples, stimulus,
@@ -28,6 +29,7 @@ from generators.sram.verilog import write
 
 CORE_RECEIPT = 'core-export.json'
 CORE_STIMULUS = 'stimulus.json'
+YOSYS_HANG_GUARD_S = 60
 
 
 def core_result_export(result, contract):
@@ -145,8 +147,8 @@ def decode_corner(contract, corner, cycles, stimulus_pins, trace):
 def yosys(work, label, script):
     path = work / f'{label}.ys'
     path.write_text(script, encoding='ascii')
-    command([executable('yosys'), '-Q', '-T', '-s', path.name], work / f'{label}.log',
-            cwd=work, timeout=60)
+    timed_command([executable('yosys'), '-Q', '-T', '-s', path.name], work/f'{label}.log',
+                  mode='functional', cwd=work, timeout=YOSYS_HANG_GUARD_S)
 
 
 def elaborate(view, label):

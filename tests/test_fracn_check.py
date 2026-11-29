@@ -34,6 +34,46 @@ class WideDividerTest(unittest.TestCase):
         self.assertGreaterEqual(writes[index + 1][0] - cycle, 4 * (value + 1))
 
 
+class PoweredRowsTest(unittest.TestCase):
+    VDD_RAIL = '    + ROUTED m1 5 + SHAPE FOLLOWPIN ( 20 50 ) ( 100 50 )\n'
+    VSS_RAIL = '    + ROUTED m1 5 + SHAPE FOLLOWPIN ( 20 30 ) ( 100 30 )\n'
+    DEFINITION = (
+        'ROW ROW_0 site 20 30 N DO 8 BY 1 STEP 10 0 ;\n'
+        'SPECIALNETS 2 ;\n'
+        '  - VDD ( * VDD ) + USE POWER\n' + VDD_RAIL + '    ;\n'
+        '  - VSS ( * VSS ) + USE GROUND\n' + VSS_RAIL + '    ;\n'
+        'END SPECIALNETS\nEND DESIGN\n'
+    )
+
+    def test_each_supply_needs_an_active_followpin(self):
+        self.assertEqual(qualification.powered_rows(self.DEFINITION, 20, 'm1'), 1)
+        for net, rail in (('VDD', self.VDD_RAIL), ('VSS', self.VSS_RAIL)):
+            for replacement in ('# ' + rail, ''):
+                definition = self.DEFINITION.replace(rail, replacement)
+                with (self.subTest(net=net, commented=bool(replacement)),
+                      self.assertRaisesRegex(
+                          AssertionError, f'^Incomplete {net} followpins across the placement rows$')):
+                    qualification.powered_rows(definition, 20, 'm1')
+
+    def test_comments_do_not_add_rails_or_delimit_special_nets(self):
+        for placement, definition in (
+            ('before section', '# SPECIALNETS 0 ; END SPECIALNETS\n' + self.DEFINITION),
+            ('inside net', self.DEFINITION.replace(
+                self.VDD_RAIL, self.VDD_RAIL.rstrip('\n') +
+                ' # NEW m1 5 + SHAPE FOLLOWPIN ( 0 60 ) ( 80 60 )\n')),
+            ('between nets', self.DEFINITION.replace('  - VSS', '# END SPECIALNETS\n  - VSS')),
+        ):
+            with self.subTest(placement=placement):
+                self.assertEqual(qualification.powered_rows(definition, 20, 'm1'), 1)
+
+    def test_hash_in_a_name_or_quoted_value_preserves_active_routes(self):
+        definition = self.DEFINITION.replace('ROW_0', 'ROW_0#tag').replace(
+            '( * VDD )', '( tap#0 VDD )').replace(
+            self.VDD_RAIL, self.VDD_RAIL +
+            '    + PROPERTY note "# NEW m1 5 + SHAPE FOLLOWPIN ( 0 60 ) ( 80 60 ) ; END SPECIALNETS"\n')
+        self.assertEqual(qualification.powered_rows(definition, 20, 'm1'), 1)
+
+
 class QualificationReportTest(unittest.TestCase):
     def test_librelane_handoff_requires_control_inventory(self):
         check_fracn_control_inventory(self)

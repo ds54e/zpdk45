@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """No native tools: fill validation, output safety and deck purpose handling."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 import io
 import hashlib
 import json
@@ -19,6 +19,79 @@ from tools import zpdk45_fill as cli
 
 
 class FillContractTests(unittest.TestCase):
+    def test_keepout_filename_at_cli(self):
+        old_gds = b'previous GDS\x00'
+        old_report = b'{"previous": true}\r\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root/'in.gds'
+            output = root/'out.gds'
+            report = root/'report.json'
+            source.write_bytes(b'input')
+            output.write_bytes(old_gds)
+            report.write_bytes(old_report)
+            args = ['--layout', str(source), '--output', str(output),
+                    '--report', str(report), '--layers', 'metal1']
+
+            with patch.object(cli.subprocess, 'run') as fill_process, \
+                    redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(cli.main(args + ['--keepouts', '']), 2)
+            fill_process.assert_not_called()
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue(), 'Error: --keepouts requires a non-empty filename\n')
+            self.assertEqual(output.read_bytes(), old_gds)
+            self.assertEqual(report.read_bytes(), old_report)
+
+            with chdir(root), patch.object(cli.subprocess, 'run') as fill_process, \
+                    redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(cli.main(args + ['--keepouts', ' ']), 2)
+            fill_process.assert_not_called()
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue(),
+                             'Error: invalid fill input, technology or output destination\n')
+            self.assertEqual(output.read_bytes(), old_gds)
+            self.assertEqual(report.read_bytes(), old_report)
+
+            empty_keepouts = root/'empty keepouts.json'
+            full_keepouts = root/'full keepouts.json '
+            rectangle = [0, 0, 1000, 1000]
+            empty_keepouts.write_text('[]')
+            full_keepouts.write_text(json.dumps([rectangle]))
+            new_gds = b'filled GDS'
+            for filename_args, expected_keepouts, shapes, residual in (
+                ([], [], 25, 0),
+                (['--keepouts', str(empty_keepouts)], [], 25, 0),
+                (['--keepouts', str(full_keepouts)], [rectangle], 0, 1),
+            ):
+                with self.subTest(filename_args=filename_args):
+                    output.write_bytes(old_gds)
+                    report.write_bytes(old_report)
+                    staged_report = {'layers': [{
+                        'layer': 'metal1', 'fill_shapes': shapes, 'after': [{
+                            'fraction': 0 if residual else 0.5,
+                            'below_minimum': bool(residual), 'above_maximum': False,
+                        }],
+                    }]}
+
+                    def produce(argv, **kwargs):
+                        job = json.loads(Path(argv[-1]).read_text())
+                        self.assertEqual(job['keepouts'], expected_keepouts)
+                        Path(job['output']).write_bytes(new_gds)
+                        Path(job['report']).write_text(json.dumps(staged_report))
+                        return subprocess.CompletedProcess([], 0, b'', b'')
+
+                    with patch.object(cli.subprocess, 'run', side_effect=produce) as fill_process, \
+                            redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
+                        self.assertEqual(cli.main(args + filename_args), residual)
+                    fill_process.assert_called_once()
+                    self.assertEqual(stdout.getvalue(),
+                                     f'Fill: {shapes} shapes, {residual} density windows remain; see report\n')
+                    self.assertEqual(stderr.getvalue(), '')
+                    self.assertEqual(output.read_bytes(), new_gds)
+                    published = dict(staged_report, output_gds_sha256=hashlib.sha256(new_gds).hexdigest())
+                    self.assertEqual(report.read_bytes(),
+                                     (json.dumps(published, indent=2, sort_keys=True) + '\n').encode())
+
     def test_zero_area_has_its_own_reader_token_before_grid(self):
         for rect in ([0,0,0,100], [0,0,100,0], [1,0,1,100]):
             with self.subTest(rect=rect), self.assertRaisesRegex(ValueError, '^ZERO_AREA$'):

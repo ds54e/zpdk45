@@ -73,6 +73,32 @@ def tap_layers(kind, layers, derived):
     return {"well": wells.pop(), "implant": implants.pop()}
 
 
+def validate_mom_terminal_layers(terminals, bottoms, connections):
+    names = [terminal["name"] for terminal in terminals]
+    for name in ("A", "B"):
+        count = names.count(name)
+        assert count == 1, f"cap_mom requires exactly one terminal {name}, found {count}"
+    assert len(names) == 2, f"cap_mom expected only terminals A and B, found {names!r}"
+
+    for bottom in bottoms:
+        for top in connections[bottom]:
+            selection = {"bottom": bottom, "top": top}
+            for terminal in terminals:
+                name = terminal["name"]
+                if "layer" in terminal:
+                    layer = terminal["layer"]
+                else:
+                    parameter = terminal.get("layer_parameter")
+                    assert parameter in selection, (
+                        f"cap_mom terminal {name} uses unknown layer parameter {parameter!r}"
+                    )
+                    layer = terminal.get("layer_prefix", "") + str(selection[parameter])
+                assert layer == bottom, (
+                    f"cap_mom terminal {name} resolves to {layer} for stack "
+                    f"{bottom}-metal{top}, expected {bottom}"
+                )
+
+
 def validate(device, stem, layers, rules, derived):
     common = {"schema_version", "name", "description", "terminals", "parameters", "layers", "range_policy"}
     assert common <= set(device) <= common | {"connections", "spice_model", "width_semantics"}
@@ -123,6 +149,8 @@ def validate(device, stem, layers, rules, derived):
     if stem == "var_nmos":
         assert specs == {k: {"reference": {"device": "nfet_core", "parameter": k}} for k in ("W", "L", "NF")}
     terminals = device["terminals"]
+    if stem == "cap_mom":
+        validate_mom_terminal_layers(terminals, specs["bottom"]["values"], device["connections"])
     assert terminals and len({t["name"] for t in terminals}) == len(terminals)
     for terminal in terminals:
         assert terminal["name"] and terminal["role"]
@@ -191,6 +219,43 @@ class DeviceContractsTest(unittest.TestCase):
         for path in entries:
             with self.subTest(device=path.stem):
                 validate(json.loads(path.read_text()), path.stem, layers, rules, derived)
+
+    def test_mom_terminal_layers(self):
+        inputs = load_inputs()
+        original = json.loads((ROOT / "devices/cap_mom.json").read_text())
+        validate(original, "cap_mom", *inputs)
+
+        fixed_a = copy.deepcopy(original)
+        terminal_a = next(terminal for terminal in fixed_a["terminals"] if terminal["name"] == "A")
+        del terminal_a["layer_parameter"]
+        terminal_a["layer"] = "metal1"
+
+        upper_b = copy.deepcopy(original)
+        terminal_b = next(terminal for terminal in upper_b["terminals"] if terminal["name"] == "B")
+        terminal_b.update(layer_parameter="top", layer_prefix="metal")
+
+        missing_b = copy.deepcopy(original)
+        missing_b["terminals"] = [terminal for terminal in missing_b["terminals"] if terminal["name"] != "B"]
+
+        bottoms = original["parameters"]["bottom"]["values"]
+        connections = original["connections"]
+        for name, bad in (("A", fixed_a), ("B", upper_b)):
+            with self.subTest(terminal=name):
+                with self.assertRaises(AssertionError) as error:
+                    validate(bad, "cap_mom", *inputs)
+                expected = []
+                for bottom in bottoms:
+                    for top in connections[bottom]:
+                        layer = "metal1" if name == "A" else f"metal{top}"
+                        if layer != bottom:
+                            expected.append(
+                                f"cap_mom terminal {name} resolves to {layer} for stack "
+                                f"{bottom}-metal{top}, expected {bottom}"
+                            )
+                self.assertIn(str(error.exception), expected)
+
+        with self.assertRaisesRegex(AssertionError, "cap_mom requires exactly one terminal B, found 0"):
+            validate(missing_b, "cap_mom", *inputs)
 
     def test_diode_terminal_order_negative_controls(self):
         inputs = load_inputs()

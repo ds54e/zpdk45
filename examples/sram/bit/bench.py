@@ -14,6 +14,7 @@ if __name__ == "__main__":
     require_python()
 
 from checks.common import CheckFailure, ROOT, write_json
+from checks.mixed.execution import timed_run
 from generators.digital.liberty.config import CORNERS
 from generators.klayout.manifest import executable
 from generators.pcells.tapvia import Inputs
@@ -34,6 +35,8 @@ INIT_WRITE = (100, 400)
 CYCLES = ((0, (600, 900), (2900, 3200)), (1, (3500, 3800), (5800, 6100)))
 STORAGE = ("v(q)", "v(qb)")
 TRANSIENT_VECTORS = (*STORAGE, "v(bl)", "v(blb)")
+DECK_HANG_GUARD_S = 60
+VERSION_HANG_GUARD_S = 60
 
 
 def mos(name, drain, gate, source, body, device, size):
@@ -119,8 +122,8 @@ def simulate(spice, work, corner, name, circuit, analysis, vectors, axis, start,
     ]))
     data.unlink(missing_ok=True)
     with log.open("w") as output:
-        process = subprocess.run([spice, "-n", "-b", deck.name], cwd=work, stdout=output,
-                                 stderr=subprocess.STDOUT, timeout=15)
+        process = timed_run([spice, "-n", "-b", deck.name], log, mode="bit-or-column", tool="ngspice",
+                            cwd=work, stdout=output, stderr=subprocess.STDOUT, timeout=DECK_HANG_GUARD_S)
     if process.returncode or not data.is_file() or re.search(
         r"^\s*(?:error\b|.*simulation\(s\) aborted)", log.read_text(), re.IGNORECASE | re.MULTILINE
     ):
@@ -187,7 +190,8 @@ def control_detected(fault, row):
 
 
 def run(work, spice):
-    version = subprocess.check_output([spice, "--version"], text=True, timeout=15)
+    version = timed_run([spice, "--version"], work/"ngspice-version.log", mode="version", tool="ngspice",
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     match = re.search(r"\bngspice-(\d+\.\d+(?:\.\d+)?)\b", version)
     if match is None:
         raise ValueError("could not identify ngspice version")

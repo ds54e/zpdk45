@@ -15,7 +15,6 @@ import json
 from math import isfinite
 import re
 import shutil
-import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +22,7 @@ from checks.common import CheckFailure, main, write_json
 from checks.drc import runtime
 from checks.examples import waveforms
 from checks.schematic.check import Native
+from env.check_tools import guarded_run, rejected_output_notes
 from examples.analog import schematic
 from examples.analog.layout.build import build, negative, write_gds
 from examples.analog.sim import benches, netlist
@@ -260,6 +260,56 @@ def check_ota_dc_control(installed, native, meta, damaged_path):
         raise AssertionError(f"{meta['bench']}: output fault at input {vin:.3f} V escaped detection")
 
 
+# Public DRC on the comparator and spacing controls took up to 3.6585 s.
+EXAMPLE_DRC_HANG_SECONDS = 60
+# Public LVS on the analog layouts and deliberate changes took up to 3.3626 s.
+EXAMPLE_LVS_HANG_SECONDS = 60
+
+
+def drc(work, deck, layout, label, fault=False, public=False):
+    gds, report = work/(label+'.gds'), work/(label+'.lyrdb')
+    write_gds(layout, gds)
+    repeat = work/(label+'.repeat.gds')
+    write_gds(layout, repeat)
+    if gds.read_bytes() != repeat.read_bytes():
+        raise AssertionError('GDS output is not deterministic')
+    if public:
+        proc = guarded_run([sys.executable, ROOT/'tools/zpdk45_drc.py',
+            '--layout', gds, '--report', report], operation=f'{label} example DRC',
+            capture_output=True, text=True, timeout=EXAMPLE_DRC_HANG_SECONDS, fresh=(report,),
+            expected_exit=int(fault))
+        (work/(label+'.log')).write_text(proc.stdout+'\n'+proc.stderr)
+        if proc.returncode != int(fault) or not report.is_file():
+            raise AssertionError('. '.join((f'DRC outcome differs: {label}',
+                                            *rejected_output_notes(report, relative_to=ROOT))))
+    else:
+        runtime.invoke(deck, gds, report)
+    markers, warnings = report_counts(report, generate.load_tech())
+    violations = {k: v for k, v in markers.items() if k not in warnings}
+    if fault:
+        if set(violations) != {'METAL1.2'}:
+            raise AssertionError('spacing fault produced unexpected DRC categories')
+    elif violations:
+        raise AssertionError('example DRC violations: '+str(violations))
+    return gds, sum(markers[k] for k in warnings)
+
+
+def lvs(work, gds, netlist_path, name, label, fault=False):
+    report = work/(label+'.lvsdb')
+    proc = guarded_run([sys.executable, ROOT/'tools/zpdk45_lvs.py',
+        '--layout', gds, '--netlist', netlist_path, '--cell', name.upper(), '--report', report],
+        operation=f'{label} example LVS', capture_output=True, text=True,
+        timeout=EXAMPLE_LVS_HANG_SECONDS, fresh=(report,), expected_exit=int(fault))
+    output = proc.stdout+'\n'+proc.stderr
+    (work/(label+'.log')).write_text(output)
+    result = 'MISMATCH' if fault else 'MATCH'
+    if (proc.returncode != int(fault) or not report.is_file()
+            or not report.stat().st_size
+            or proc.stdout.strip() != 'LVS: '+result.lower()+' (connectivity and drawn device parameters)'):
+        raise AssertionError('. '.join((f'LVS outcome differs: {label}',
+                                        *rejected_output_notes(report, relative_to=ROOT))))
+
+
 def run(work):
     counts = dict(designs=0, drc_clean=0, lvs_matched=0, benches_run=0,
                   known_failures=0, density_warnings=0, negative_controls=0,
@@ -278,44 +328,6 @@ def run(work):
     native_netlists = {}
     installed = ROOT/'build/pdk/examples/analog'
     measurements = []
-
-    def drc(layout, label, fault=False, public=False):
-        gds, report = work/(label+'.gds'), work/(label+'.lyrdb')
-        write_gds(layout, gds)
-        repeat = work/(label+'.repeat.gds')
-        write_gds(layout, repeat)
-        if gds.read_bytes() != repeat.read_bytes():
-            raise AssertionError('GDS output is not deterministic')
-        if public:
-            proc = subprocess.run([sys.executable, str(ROOT/'tools/zpdk45_drc.py'),
-                '--layout', str(gds), '--report', str(report)],
-                capture_output=True, text=True, timeout=120)
-            (work/(label+'.log')).write_text(proc.stdout+'\n'+proc.stderr)
-            if proc.returncode != int(fault) or not report.is_file():
-                raise AssertionError('DRC outcome differs: '+label)
-        else:
-            runtime.invoke(deck, gds, report)
-        markers, warnings = report_counts(report, generate.load_tech())
-        violations = {k: v for k, v in markers.items() if k not in warnings}
-        if fault:
-            if set(violations) != {'METAL1.2'}:
-                raise AssertionError('spacing fault produced unexpected DRC categories')
-        elif violations:
-            raise AssertionError('example DRC violations: '+str(violations))
-        return gds, sum(markers[k] for k in warnings)
-
-    def lvs(gds, netlist_path, name, label, fault=False):
-        report = work/(label+'.lvsdb')
-        proc = subprocess.run([sys.executable, str(ROOT/'tools/zpdk45_lvs.py'),
-            '--layout', str(gds), '--netlist', str(netlist_path), '--cell', name.upper(),
-            '--report', str(report)], capture_output=True, text=True, timeout=120)
-        output = proc.stdout+'\n'+proc.stderr
-        (work/(label+'.log')).write_text(output)
-        result = 'MISMATCH' if fault else 'MATCH'
-        if (proc.returncode != int(fault) or not report.is_file()
-                or not report.stat().st_size
-                or proc.stdout.strip() != 'LVS: '+result.lower()+' (connectivity and drawn device parameters)'):
-            raise AssertionError('LVS outcome differs: '+label)
 
     def simulate(bench, corner, temperature, wrong_expected=False, *, vin=None, fault=None):
         name = bench.split('_', 1)[0]
@@ -379,20 +391,20 @@ def run(work):
             counts['installed_netlists'] += 1
             counts['designs'] += 1
             comparator = name == 'comparator'
-            gds, warnings = drc(layout, name, public=comparator)
+            gds, warnings = drc(work, deck, layout, name, public=comparator)
             counts['drc_clean'] += 1; counts['density_warnings'] += warnings
             reference = installed/'netlist/comparator.spice' if comparator else native_netlists[name, 'tt']
-            lvs(gds, reference, name, name+'-lvs')
+            lvs(work, gds, reference, name, name+'-lvs')
             counts['lvs_matched'] += 1
             if comparator:
-                drc(negative(layout, 'm1_spacing'), name+'-drc-spacing', True, public=True)
+                drc(work, deck, negative(layout, 'm1_spacing'), name+'-drc-spacing', True, public=True)
                 counts['negative_controls'] += 1
                 for label, changed in lvs_faults(design).items():
                     path = work/(name+'-'+label+'.gds'); write_gds(changed, path)
-                    lvs(path, reference, name, name+'-lvs-'+label, True)
+                    lvs(work, path, reference, name, name+'-lvs-'+label, True)
                     counts['negative_controls'] += 1
         design = netlist.load('inv')
-        drc(negative(build(design), 'm1_spacing'), 'drc-spacing', True)
+        drc(work, deck, negative(build(design), 'm1_spacing'), 'drc-spacing', True)
         counts['negative_controls'] += 1
         installed_inv = (installed/'netlist/inv.spice').read_text()
         changed = installed_inv.replace('w=0.000001 ', 'w=0.0000010025 ', 1)
@@ -407,7 +419,7 @@ def run(work):
         counts['negative_controls'] += 1
         for label, layout in lvs_faults(design).items():
             path = work/(label+'.gds'); write_gds(layout, path)
-            lvs(path, native_netlists['inv', 'tt'], 'inv', 'lvs-'+label, True)
+            lvs(work, path, native_netlists['inv', 'tt'], 'inv', 'lvs-'+label, True)
             counts['negative_controls'] += 1
         for bench in benches.BENCHES:
             measurements.append(simulate(bench, 'tt', 27))

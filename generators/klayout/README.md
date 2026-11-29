@@ -5,11 +5,20 @@ SPDX-License-Identifier: Apache-2.0
 
 # Routed LVS
 
-From the kit root, generate the PDK and compare the routed layout with its CDL.
-Use the Python interpreter from the pinned tool environment.
+Start at the root of the ZPDK45 source checkout and use the Python
+interpreter from the pinned tool environment. `make pdk` builds the kit
+in `build/pdk`.
+
+Follow the [fractional-N example](../../examples/digital/fracn/) to run
+the RTL-to-layout flow. A successful run writes the layout `merged.gds`
+and its netlist `routed.cdl` to the chosen output directory, `build/fracn`
+in the example. If you already routed the example, reuse both files from
+that run.
+
+Run the comparison below. If you chose a different output directory,
+adjust the two input paths and the report path.
 
 ```sh
-make pdk
 python tools/zpdk45_lvs.py --layout build/fracn/merged.gds \
   --routed-netlist build/fracn/routed.cdl --cell fracn --report build/fracn/lvs.rpt
 ```
@@ -37,8 +46,7 @@ memory per process for the single layout and 1.112 GB for the two-copy
 layout. These measurements apply to those v0.5 preview layouts with
 axis-parallel shapes and the pinned tools.
 
-On an earlier v0.5 preview route of the controller using area-only wire
-capacitance, adding one 45° triangle on the n-well layer caused the public
-LVS command to hit its KLayout time limit. The largest process used
-0.590 GB of resident memory with two jobs.
-A timeout ends the command with a refusal and exit status 2.
+On an earlier v0.5 preview route of the fractional-N controller using
+area-only wire capacitance, adding a single 45° triangle on the n-well
+layer made the run slow enough that it was stopped while KLayout was still
+working. The largest process used 0.590 GB of resident memory with two jobs.

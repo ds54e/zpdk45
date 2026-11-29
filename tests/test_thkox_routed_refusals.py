@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 from checks.lvs.thkox_body import CDL
 from checks.pex import check as pex_check
 from generators.klayout import lvs
+from tests.release_support import NEWER, NEWER_NUMBER, THIN_NUMBER, THIN_RELEASE
 from tools import zpdk45_lvs, zpdk45_pex
 
 
@@ -66,11 +67,12 @@ class RoutedRefusals(unittest.TestCase):
         for name in ('tools', 'env', 'tech', 'devices', 'generators/klayout', 'generators/pcells'):
             shutil.copytree(zpdk45_lvs.ROOT/name, checkout/name)
         marker = checkout/'tech/kit.json'
-        config = json.loads(marker.read_text())
+        # Exercise opposing reader boundaries even after both selections include thick oxide.
+        config = dict(release.read(marker), selectable_versions=[THIN_RELEASE, NEWER])
         report = self.folder/'comparison.rpt'
         for version, selected, expected in (
-                ('1.1', (1, 2), 'ROUTED_UNSUPPORTED_THICK_OXIDE_IO: nfet_thkox'),
-                ('1.2', (1, 1), 'NO_SPICE_MODEL_IN_CONTRACT')):
+                (THIN_RELEASE, NEWER_NUMBER, 'ROUTED_UNSUPPORTED_THICK_OXIDE_IO: nfet_thkox'),
+                (NEWER, THIN_NUMBER, 'NO_SPICE_MODEL_IN_CONTRACT')):
             with self.subTest(checkout=version, selected=selected):
                 marker.write_text(json.dumps(dict(config, version=version)))
                 kit = self.folder/f'kit-{selected[0]}.{selected[1]}'
@@ -165,7 +167,7 @@ class RoutedRefusals(unittest.TestCase):
         def assess(coupons, observations, expected):
             return [row['error'] for row in observations if 'error' in row], {}
 
-        with (patch.object(pex_check.release, 'kit_version', return_value=(1, 1)),
+        with (patch.object(pex_check.release, 'kit_version', return_value=THIN_NUMBER),
               patch.object(pex_check.layouts, 'write_gds'),
               patch.object(pex_check, 'command', side_effect=invoke),
               patch.object(pex_check, 'assess', side_effect=assess),

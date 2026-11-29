@@ -7,29 +7,40 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from tempfile import mkdtemp
 
 from checks.common import ROOT
+from checks.mixed.execution import timed_run
 from models.passive.varactor import FREQUENCY
 
+DECK_HANG_GUARD_S = 90
 
 def simulator():
     return str(Path(os.environ['TOOLS_PREFIX'])/'bin/ngspice')
 
 
 def invoke(out, text, *, refusal=False):
+    return _invoke(out, text, refusal=refusal)[1]
+
+
+def _invoke(out, text, *, refusal=False):
     out.mkdir(parents=True, exist_ok=True)
-    (out/'bench.cir').write_text(text)
-    result = subprocess.run([simulator(), '-n', '-b', 'bench.cir'], cwd=out,
-                            capture_output=True, text=True, timeout=90)
+    work = Path(mkdtemp(prefix='attempt-', dir=out))
+    (work/'bench.cir').write_text(text)
+    result = timed_run([simulator(), '-n', '-b', 'bench.cir'], work/'ngspice.log',
+                       case=out.name, mode='varactor-refusal' if refusal else 'varactor',
+                       cwd=work, capture_output=True, text=True, timeout=DECK_HANG_GUARD_S)
     log = result.stdout+'\n'+result.stderr
-    (out/'ngspice.log').write_text(log)
+    (work/'ngspice.log').write_text(log)
+    if result.returncode < 0:
+        raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
     failed = result.returncode != 0 or bool(re.search(
         r'(?im)^\s*(?:error|fatal)|no such|unknown parameter|not converg|timestep too small|out of range|\bnan\b', log))
     if refusal:
         assert failed, 'invalid instance was accepted'
-        return log
-    assert not failed, 'native varactor simulation failed: '+out.name
-    return log
+    else:
+        assert not failed, 'native varactor simulation failed: '+out.name
+    return work, log
 
 
 def table(path, expected_vectors, count=None):
@@ -65,11 +76,11 @@ def ac(out, library, corner, temperature, params, biases, **instances):
     for n, voltage in enumerate(biases):
         lines += [f'alter Vg dc = {voltage+.2:.17g}', f'ac lin 1 {FREQUENCY:g} {FREQUENCY:g}',
                   f'wrdata sample-{n}.dat imag(i(Vg)) imag(i(Vw))']
-    invoke(out, '\n'.join(lines+['quit', '.endc', '.end', '']))
+    work, _ = _invoke(out, '\n'.join(lines+['quit', '.endc', '.end', '']))
     rows = []
     for n, voltage in enumerate(biases):
         frequency, gate, well = table(
-            out/f'sample-{n}.dat', ('frequency', 'imag(i(Vg))', 'imag(i(Vw))'), count=1
+            work/f'sample-{n}.dat', ('frequency', 'imag(i(Vg))', 'imag(i(Vw))'), count=1
         )[0]
         assert frequency == FREQUENCY, 'wrong probe frequency'
         cap = -gate/(2*math.pi*frequency)
@@ -88,8 +99,8 @@ def transient(out, library, corner, temperature, params, **instances):
     lines += ['.control','set numdgt=17','set wr_singlescale','set wr_vecnames',
               'tran 0.5n 4u 0 0.5n', 'wrdata transient.dat i(Vg) i(Vw) v(g,nw)',
               'quit','.endc','.end','']
-    invoke(out,'\n'.join(lines))
-    rows = table(out/'transient.dat', ('time', 'i(Vg)', 'i(Vw)', 'v(g,nw)'))
+    work, _ = _invoke(out,'\n'.join(lines))
+    rows = table(work/'transient.dat', ('time', 'i(Vg)', 'i(Vw)', 'v(g,nw)'))
     for sample, (previous, current) in enumerate(pairwise(rows), start=2):
         if current[0] <= previous[0]:
             raise AssertionError(

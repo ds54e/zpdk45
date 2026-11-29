@@ -95,6 +95,8 @@ def run(out):
             counts[label] = len(cases)
     counts["oxide_free_slanted_gates"] = thkox.check_oxide_free(out, doc)
     if has_oxide:
+        from tests.test_thkox_boundary_closure import check_boundary_closure
+
         counts["exact_io_coupons"] = thkox.check_exact_array(out, doc)
         counts["io_placement_coupons"] = thkox.check_placements(out, doc, deck)
         counts["io_shape_representations"] = thkox.check_shape_representations(out, doc)
@@ -102,6 +104,7 @@ def run(out):
         counts["io_hairpin_coupons"] = thkox.check_hairpins(out, doc)
         counts["io_rounded_placement"] = thkox.check_rounded_placement(out, doc)
         counts["io_library_structure"] = thkox.check_library_structure(out, doc)
+        counts["io_boundary_closure"] = check_boundary_closure(out, doc)
         counts["io_mutation_mismatches"] = thkox.check_reference_mutations(out, doc, deck)
     return dict(counts=counts, tool_versions={'klayout':identities()['tools']['klayout']['version']},
                 limits=['Wide-spacing comparisons include L shapes, holes and triangles. The triangles alone produce no markers and do not establish that the rectilinear guard is necessary.'])

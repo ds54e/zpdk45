@@ -12,8 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, command, main, write_json
+from checks.common import ROOT, main, write_json
 from checks.digital.simulation import clock_samples, rising_samples
+from checks.mixed.execution import timed_command
 from generators.io.cells import SPECS
 from generators.io.frame import SUPPLIES
 from generators.io.logic import LOGIC_PORTS
@@ -27,6 +28,7 @@ DRIVE_PORTS = ('CLK_IN', 'RESET_IN')
 READBACK_PORTS = ('DATA_1', 'DATA_0')  # MSB first, as named at the die boundary.
 READBACK = '/'.join(READBACK_PORTS)
 INPUT_ROLES = ('select', 'write_enable', 'word_address', 'write_data')
+YOSYS_HANG_GUARD_S = 60
 
 # Project values for this exercise of the example controller. The expected
 # columns are select, write enable, address, write data, and settled readback.
@@ -178,7 +180,8 @@ def simulate(work, chip, controller, contract, yosys, input_pins):
         'hierarchy -check -top sram_assembled\nproc\nflatten\nopt_clean\nmemory_map\ncheck -assert\n'
         f'sim -clock {clock} -reset {reset} -rstlen 1 -n {len(EXPECTED_EDGES)} -vcd trace.vcd\n',
         encoding='ascii')
-    command([yosys, '-Q', '-T', '-s', 'simulate.ys'], work / 'simulate.log', cwd=work, timeout=60)
+    timed_command([yosys, '-Q', '-T', '-s', 'simulate.ys'], work/'simulate.log',
+                  case=work.name, mode='assembled', cwd=work, timeout=YOSYS_HANG_GUARD_S)
     probes = tuple(f'sampled_{pin}' for pin in input_pins)
     macro_clock = f'macro_{contract.data["sample"]["pin"]}'
     wave = work / 'trace.vcd'
@@ -208,7 +211,8 @@ def delay_capture(source):
 
 def run(work):
     yosys = executable('yosys')
-    version = command([yosys, '-V'], work / 'yosys-version.log', timeout=60).stdout.strip().removeprefix('Yosys ')
+    probe = timed_command([yosys, '-V'], work/'yosys-version.log', mode='version', timeout=YOSYS_HANG_GUARD_S)
+    version = probe.stdout.strip().removeprefix('Yosys ')
     chip = json.loads((EXAMPLE / 'chip.json').read_text())
     controller = (EXAMPLE / 'controller.v').read_text()
     contract = load_contract()

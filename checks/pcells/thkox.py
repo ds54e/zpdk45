@@ -152,6 +152,12 @@ def _pair(inputs, name, purpose='drawing'):
     return layer['gds_layer'], layer['purposes'][purpose]
 
 
+def _channel_box(gate):
+    polygons = list(gate.each_merged())
+    assert len(polygons) == 1 and polygons[0].is_box(), 'Channel shape must be a single rectangle'
+    return polygons[0].bbox()
+
+
 def _junctions(masks, device):
     well, channel, implant, _, _ = WIRING[device]
     assert len(boxes(masks[well])) == 1, 'Expected one dedicated well'
@@ -165,8 +171,7 @@ def _junctions(masks, device):
     assert (island & tap).is_empty() and (active - (island | tap)).is_empty(), 'Wrong active implant'
     assert ((active | masks['thkox']) - masks[well]).is_empty(), 'Tap, island or marker outside gate well'
     poly = masks['poly']
-    gate = island & poly
-    gbox, = boxes(gate)
+    gbox = _channel_box(island & poly)
     assert gbox.left > tap.bbox().right and (tap & poly).is_empty(), 'Tap is not wholly on the S side'
     assert len(boxes(poly)) == 1 and len(boxes(masks['thkox'])) == 1, 'Extra poly or marker'
     sd = (island - poly).merged()
@@ -325,6 +330,50 @@ def _swapped_landing(db, layout, inputs, contract, mode, values, trans, terminal
     return diagnostic
 
 
+def _notched_channel(db, api, thkox, inputs, contract, mode, values, out):
+    device = contract['name']
+    stem = f'{device}_{mode}_channel'
+    layout, _, trans, _, landings = _placement(db, api, thkox, inputs, device, mode, values)
+    path = out / f'{stem}_base.gds'
+    clean = _round_trip(db, layout, path)
+
+    def inspect_stream(stream):
+        return inspect(db, stream, stream.top_cell(), inputs, contract, mode, values, trans, landings)
+
+    original = inspect_stream(clean)
+    base = _material(db, clean, clean.top_cell(), inputs)
+    channel = WIRING[device][1]
+    gbox = (base['active'] & base[channel] & base['poly']).bbox()
+    step = int(inputs.grid)
+    assert gbox.width() > 2 * step and gbox.height() > step, f'{stem}: gate is too small for notch'
+    cut = db.Box(gbox.left + step, gbox.top - step, gbox.right - step, gbox.top)
+    notch = db.Region(cut)
+    changed = clean.dup()
+    _replace(changed, _pair(inputs, 'active'), base['active'] - notch)
+    loaded = _round_trip(db, changed, out / f'{stem}_notched.gds')
+
+    fault = _material(db, loaded, loaded.top_cell(), inputs)
+    gate = fault['active'] & fault[channel] & fault['poly']
+    assert boxes(gate) == [gbox], f'{stem}: notch changed gate count or bounds'
+    assert gate.area() == gbox.area() - cut.area(), f'{stem}: wrong channel area removed'
+    assert ((base['active'] ^ fault['active']) ^ notch).is_empty(), f'{stem}: unexpected active change'
+    for name in base.keys() - {'active'}:
+        assert (base[name] ^ fault[name]).is_empty(), f'{stem}: {name} changed'
+    label = _pair(inputs, 'metal1', 'label')
+    clean_labels, fault_labels = (
+        sorted(s.to_s() for s in stream.top_cell().shapes(stream.find_layer(*label)).each())
+        for stream in (clean, loaded)
+    )
+    assert fault_labels == clean_labels, f'{stem}: labels changed'
+
+    diagnostic = 'Channel shape must be a single rectangle'
+    expect_failure(diagnostic, inspect_stream, loaded)
+    restored = inspect_stream(_read_static_gds(db, path))
+    assert restored == original, f'{stem}: restored junction values differ'
+    return dict(bounds_dbu=[gbox.width(), gbox.height()], removed_dbu2=cut.area(),
+                clean=original, fault=diagnostic, restored=restored)
+
+
 def _controls(db, api, thkox, inputs, contract, out, values, modes):
     device = contract['name']
     mode = 'separate' if 'separate' in modes else 'tied'
@@ -414,6 +463,10 @@ def _controls(db, api, thkox, inputs, contract, out, values, modes):
             if name == 'diffusion_edge':
                 measured = observed
         diagnostics[name] = diagnostic or ('PRJ.THKOX.3' if name == 'marker_edge' else f'a{moved} and p{moved}')
+    channel_values = dict(W=1000, L=180, NF=1, M=1)
+    diagnostics['channel_shape'] = {
+        mode: _notched_channel(db, api, thkox, inputs, contract, mode, channel_values, out) for mode in modes
+    }
     write_json(out / f'{device}_faults.json', diagnostics)
     return dict(pin=moved, values=values, junctions=measured)
 
@@ -1091,6 +1144,7 @@ print(json.dumps(_place(out, kit)))
                 parallel_core_coupons=len(installed['parallel']), drc_errors=0, drc_warnings=drc_warnings,
                 marker_controls=len(marker_faults), body_controls=len(DEVICES) + 2 * len(upper_shorts),
                 landing_controls=len(DEVICES) * len(modes),
+                channel_shape_controls=len(DEVICES) * len(modes),
                 junction_comparisons=len(rows) * len(ARGS), junction_controls=len(DEVICES),
                 pcell_refusals=installed['pcell_refusals'], raw_pcell_refusals=installed['raw_pcell_refusals'],
                 spice_refusals=_spice_refusals(spice, kit), **mixed)

@@ -27,8 +27,11 @@ import sys
 import urllib.request
 from html.parser import HTMLParser
 from pathlib import Path
+from time import monotonic
 
 ROOT = Path(__file__).resolve().parents[1]
+# Limit each blocking socket operation independently of the full download time.
+SOCKET_INACTIVITY_SECONDS = 120
 
 
 class _TableText(HTMLParser):
@@ -117,20 +120,25 @@ def main(argv):
             print(f"{record['id']}: FAIL (missing sha256 or content_sha256 digest)")
             continue
         request = urllib.request.Request(record["url"], headers={"User-Agent": "zpdk45"})
+        started = monotonic()
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:
+            with urllib.request.urlopen(request, timeout=SOCKET_INACTIVITY_SECONDS) as response:
                 data = response.read()
         except OSError as error:
             failed = True
-            print(f"{record['id']}: FAIL (download: {error})")
+            reason = (f"download timed out after {SOCKET_INACTIVITY_SECONDS:g} seconds of socket inactivity"
+                      if isinstance(getattr(error, 'reason', error), TimeoutError)
+                      else f"download: {error}")
+            print(f"{record['id']}: FAIL ({reason}) after {monotonic()-started:.3f} seconds")
             continue
+        seconds = monotonic()-started
         (dest / (record["id"] + Path(record["url"]).suffix)).write_bytes(data)
         results = verify(record, data)
         # Content digest decides for volatile pages; otherwise all checks must pass.
         ok = dict(results).get("content_sha256", all(ok for _, ok in results))
         failed |= not ok
         detail = ", ".join(f"{name} {'match' if good else 'MISMATCH'}" for name, good in results)
-        print(f"{record['id']}: {'OK' if ok else 'FAIL'} ({detail})")
+        print(f"{record['id']}: {'OK' if ok else 'FAIL'} ({detail}) after {seconds:.3f} seconds")
     return 1 if failed else 0
 
 

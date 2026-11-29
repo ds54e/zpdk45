@@ -154,10 +154,16 @@ def cases(root=ROOT):
 
 def schematic(case, symbol_dir, root=ROOT, commands=None, *, extra_selectors=()):
     cs = symbols.all_contracts(root)
+    # The symbol writer uses the contract name for guarded IO defaults.
+    io_owners = {c['name'] + '.sym': c['name'] for c in cs.values()
+                 if c.get('spice_model') and 'bench' in c}
     text = HEADER
     for i, record in enumerate(case['instances']):
-        text += instance(cs[record['contract']], record['values'], record['nets'],
-                         (Path(symbol_dir)/record['symbol']).read_text(), record['symbol'],
+        device, filename = record['contract'], record['symbol']
+        if device in io_owners.values() and filename in io_owners and io_owners[filename] != device:
+            raise ValueError(f"{record['name']}: requested {device}, conflicting symbol {filename}")
+        text += instance(cs[device], record['values'], record['nets'],
+                         (Path(symbol_dir)/filename).read_text(), filename,
                          record['name'], y=i*200, root=root)
     selector = case.get('selector') or ('model_selector_' + Path(case['library']).stem
                                         + '_' + case['section'] + '.sym')

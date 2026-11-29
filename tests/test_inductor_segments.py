@@ -3,6 +3,7 @@
 """Check the independent spiral estimate with analytic and geometric controls."""
 
 from dataclasses import replace
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -237,6 +238,37 @@ class SegmentInductanceTests(unittest.TestCase):
                 ValueError, "^winding has no room for its final inward step$"
             ):
                 model.square_spiral_segments(span_units * unit_m, unit_m, unit_m, turns)
+
+    def test_last_inward_step_uses_exact_input_clearance(self):
+        cases = (
+            (38e-6, 5e-6, 6e-6, 2, Fraction(0)),
+            (87e-6, 7e-6, 9e-6, 3, Fraction(0)),
+            (74e-6, 2e-6, 6e-6, 5, Fraction(-5, 1180591620717411303424)),
+        )
+        for span, width, gap, turns, expected_clearance in cases:
+            with self.subTest(turns=turns):
+                # The span must cover 2N widths and 2N-1 gaps.
+                occupied = 2 * turns * Fraction(width) + (2 * turns - 1) * Fraction(gap)
+                self.assertEqual(Fraction(span) - occupied, expected_clearance)
+
+                smaller = math.nextafter(span, -math.inf)
+                for refused_span in (span, smaller):
+                    with self.subTest(span=refused_span), self.assertRaisesRegex(
+                        ValueError, "^winding has no room for its final inward step$"
+                    ):
+                        model.square_spiral_segments(refused_span, width, gap, turns)
+
+                larger = math.nextafter(span, math.inf)
+                self.assertGreater(Fraction(larger), occupied)
+                path = model.square_spiral_segments(larger, width, gap, turns)
+                self.assertEqual(len(path), 4 * turns + 1)
+                last_run, underpass = path[-2:]
+                self.assertEqual(last_run.z_m, path[0].z_m)
+                self.assertEqual(last_run.start_m[0], last_run.end_m[0])
+                self.assertGreater(last_run.start_m[1], last_run.end_m[1])
+                self.assertEqual(underpass.start_m, last_run.end_m)
+                self.assertEqual(underpass.end_m, (0, last_run.end_m[1]))
+                self.assertLess(underpass.z_m, last_run.z_m)
 
     def test_invalid_geometry_is_refused(self):
         spiral = (100e-6, 6e-6, 4e-6, 3)

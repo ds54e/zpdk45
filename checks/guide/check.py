@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from itertools import zip_longest
 import json
 import math
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from env.python_requirement import require_python
@@ -28,6 +30,7 @@ from checks.digital.simulation import rising_samples
 from checks.examples import waveforms
 from checks.examples.hvt_inverter import measure as hvt_measure
 from checks.guide import pages
+from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
 from examples.analog.hvt_inverter import bench as hvt_bench
 from examples.analog.schematic import CORNERS as ANALOG_CORNERS, selectors
 from generators.digital.flow.validate import timing, timing_met
@@ -52,20 +55,25 @@ NETGEN_SETUP = Path('libs.tech/klayout/lvs/zpdk45_setup.tcl')
 PHASE_BUDGETS = {
     # Keep the pages in one shell so they share the installation exports.
     # With two processes the main phase took 120.866 s, including the uncached
-    # extraction replay. Round 1.5 times that time up for shared-machine load.
-    'main': 190,
+    # extraction replay. Allow three times that cold run.
+    'main': 365,
     'own_design': 120,
-    'pad_ring': 30,
-    'converter': 30,
+    # Direct runs took 11.625 s and 14.785 s including the controls.
+    'pad_ring': 35,
+    'converter': 45,
     # The layout phase took 19.173 s with two processes, including the LVS control.
-    'own_layout': 35,
+    'own_layout': 60,
     # With two processes and the claim controls, corners took 1.160 s and mismatch 2.444 s.
     'inverter-corners': 5,
     'inverter-mismatch': 8,
-    'hvt-inverter': 30,
+    'hvt-inverter': 32,  # Three times the measured 10.657 s.
     # Also covers offline LibreLane installation and a fresh divider route.
     'relocated': 480,
 }
+# The guide process imports its code before it starts. Bound the small handoff
+# between phase records and the final result separately from the phase work.
+HANDOFF_SECONDS = 15
+phase_updates = None
 
 
 class CommandFailed(AssertionError):
@@ -85,10 +93,14 @@ def shell_blocks(blocks, source, logs, prefix, deadline, section_store=None, *,
     home.mkdir()
     tmp = logs/'tmp'
     tmp.mkdir()
+    current_block = logs/'current-block'
+    if phase_updates is not None:
+        phase_updates.send(('shell', current_block))
     shell = []
     for label, commands in blocks:
         script = logs/(label+'.sh')
         script.write_text(commands, encoding='utf-8')
+        shell.append(f'printf "%s\\n" {shlex.quote(label)} > {shlex.quote(str(current_block))}')
         shell.append(f'printf "%s\\n" {shlex.quote(label)}')
         shell.append(f'source {shlex.quote(str(script))} > {shlex.quote(str(logs/(label+".log")))} 2>&1')
         if label == 'install':
@@ -116,13 +128,17 @@ def shell_blocks(blocks, source, logs, prefix, deadline, section_store=None, *,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           start_new_session=True) as process:
         try:
-            stdout, stderr = process.communicate(timeout=max(0, deadline-time.monotonic()))
+            remaining = max(0, deadline - time.monotonic()) if phase_updates is None else None
+            stdout, stderr = process.communicate(timeout=remaining)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             stdout, _ = process.communicate()
             label = stdout.splitlines()[-1] if stdout else 'shell setup'
             raise AssertionError(
-                f'Guide phase {phase} exceeded {PHASE_BUDGETS[phase]} seconds in {label}') from None
+                f'Guide phase {phase} hung after {PHASE_BUDGETS[phase]:g} seconds in {label}') from None
+    if phase_updates is not None:
+        label = stdout.splitlines()[-1] if stdout else 'shell setup'
+        phase_updates.send(('python', f'Python verification after {label}'))
     if process.returncode:
         label = stdout.splitlines()[-1] if stdout else 'shell setup'
         log = logs/(label+'.log')
@@ -935,41 +951,122 @@ def start_phase(phase):
     return time.monotonic() + PHASE_BUDGETS[phase]
 
 
-def finish_phase(deadline, phase, phases, *, enforce_budget=True):
+def finish_phase(deadline, phase, phases):
     budget = PHASE_BUDGETS[phase]
     remaining = deadline - time.monotonic()
     phases[phase] = {'wall_seconds': round(budget - remaining, 3), 'budget_seconds': budget}
-    if enforce_budget and remaining < 0:
-        raise AssertionError(f'Guide phase {phase} exceeded {budget} seconds')
 
 
 @contextmanager
 def timed_phase(phase, phases):
     deadline = start_phase(phase)
+    if phase_updates is not None:
+        phase_updates.send(('start', phase, deadline, PHASE_BUDGETS[phase]))
+    failed = False
     try:
         yield deadline
-        finish_phase(deadline, phase, phases)
-    except Exception:
-        # An overrun from finish_phase already has a timing record.
-        if phase not in phases:
-            finish_phase(deadline, phase, phases, enforce_budget=False)
-        phases[phase]['failed'] = True
+    except BaseException:
+        failed = True
         raise
+    finally:
+        finish_phase(deadline, phase, phases)
+        if failed:
+            phases[phase]['failed'] = True
+        if phase_updates is not None:
+            phase_updates.send(('finish', phase, phases[phase]))
+
+
+def guide_process(work, updates, reader):
+    global phase_updates
+    reader.close()
+    phase_updates = updates
+    enable_child_reaping()
+    phases = {}
+    try:
+        result = run_pages(work, phases)
+    except Exception as exc:
+        updates.send(('error', isinstance(exc, AssertionError), str(exc), traceback.format_exc()))
+    else:
+        updates.send(('result', result))
+    finally:
+        updates.close()
+
+
+def guide_failure(work, phases, message, *, assertion=True, detail=None):
+    measurements = {'phases': phases}
+    error = (CheckFailure([message], {}, {}, measurements=measurements)
+             if assertion else RuntimeError(message))
+    if detail is not None:
+        error.add_note(detail)
+    try:
+        write_json(work/'measurements.json', measurements)
+    except OSError as exc:
+        error.add_note(f'Could not write guide phase timings: {exc}')
+    raise error
+
+
+def stop_guide_process(child, previous_children):
+    if child.is_alive():
+        stop_process_trees({child.pid})
+        child.join(5)
+    if child.is_alive():
+        raise TimeoutError('Could not reap the stopped guide process')
+    stop_adopted_children(previous_children)
 
 
 def run(work):
+    enable_child_reaping()
     phases = {}
-    try:
-        return run_pages(work, phases)
-    except Exception as exc:
-        measurements = {'phases': phases}
+    phase = None
+    active = 'guide startup'
+    previous_children = process_children(os.getpid())
+    context = multiprocessing.get_context('fork')
+    reader, updates = context.Pipe(duplex=False)
+    child = context.Process(target=guide_process, args=(work, updates, reader))
+    with reader, updates:
+        child.start()
+        updates.close()
+        deadline = time.monotonic() + HANDOFF_SECONDS
         try:
-            write_json(work/'measurements.json', measurements)
-        except OSError as error:
-            exc.add_note(f'Could not write guide phase timings: {error}')
-        if isinstance(exc, AssertionError):
-            raise CheckFailure([str(exc)], {}, {}, measurements=measurements) from exc
-        raise
+            while reader.poll(max(0, deadline - time.monotonic())):
+                try:
+                    event, *data = reader.recv()
+                except EOFError:
+                    guide_failure(work, phases, f'Guide process exited during {phase or active}',
+                                  assertion=False)
+                match event:
+                    case 'start':
+                        phase, deadline, budget = data
+                        active = 'Python setup'
+                    case 'shell' | 'python':
+                        active, = data
+                    case 'finish':
+                        finished, record = data
+                        phases[finished] = record
+                        phase, active = None, 'guide phase handoff'
+                        deadline = time.monotonic() + HANDOFF_SECONDS
+                    case 'error':
+                        assertion, message, detail = data
+                        guide_failure(work, phases, message, assertion=assertion, detail=detail)
+                    case 'result':
+                        result, = data
+                        return result
+
+            if phase is None:
+                guide_failure(work, phases, f'Guide process hung during {active}')
+            stop_guide_process(child, previous_children)
+            if isinstance(active, Path):
+                try:
+                    active = active.read_text().strip() or 'shell setup'
+                except FileNotFoundError:
+                    active = 'shell setup'
+            finish_phase(deadline, phase, phases)
+            phases[phase].update(failed=True, current_block=active)
+            guide_failure(work, phases, f'Guide phase {phase} hung after {budget:g} seconds in {active}')
+        finally:
+            child.join(0 if phase is not None else 1)
+            if child.is_alive():
+                stop_guide_process(child, previous_children)
 
 
 def copy_checkout(destination):

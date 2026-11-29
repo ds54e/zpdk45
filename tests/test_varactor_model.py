@@ -93,7 +93,8 @@ class VaractorMeasurementTests(unittest.TestCase):
     def test_ac_requires_both_terminal_current_vectors(self):
         expected = 'frequency imag(i(Vg)) imag(i(Vw))'
         data = f'\n{v.FREQUENCY} -1e-6 1e-6\n'
-        with TemporaryDirectory() as directory, patch.object(measure, 'invoke'):
+        with (TemporaryDirectory() as directory,
+              patch.object(measure, '_invoke', side_effect=lambda out, _: (out, ''))):
             out = Path(directory)
             path = out/'sample-0.dat'
             path.write_text(expected + data)
@@ -132,7 +133,8 @@ class VaractorMeasurementTests(unittest.TestCase):
         expected = self.transient_vectors
         observed = 'time i(Vg) i(Vw) v(nw)'
         data = self.transient_data
-        with TemporaryDirectory() as directory, patch.object(measure, 'invoke'):
+        with (TemporaryDirectory() as directory,
+              patch.object(measure, '_invoke', side_effect=lambda out, _: (out, ''))):
             out = Path(directory)
             path = out/'transient.dat'
             path.write_text(expected + data)
@@ -170,7 +172,8 @@ class VaractorMeasurementTests(unittest.TestCase):
             ('backward', rows[:6] + rows[4:6] + rows[6:], 'samples 6 and 7 (2.25e-06 s, 2e-06 s)'),
             ('startup duplicate', [startup, startup] + rows, 'samples 1 and 2 (0.0 s, 0.0 s)'),
         )
-        with TemporaryDirectory() as directory, patch.object(measure, 'invoke'):
+        with (TemporaryDirectory() as directory,
+              patch.object(measure, '_invoke', side_effect=lambda out, _: (out, ''))):
             out = Path(directory)
             path = out/'transient.dat'
             for fault, edited_rows, samples in cases:

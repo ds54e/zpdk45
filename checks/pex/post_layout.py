@@ -6,12 +6,17 @@ Capacitance changes are observations, not performance acceptance criteria.
 The area-only and extended netlists are produced from the same layout audit.
 """
 from pathlib import Path
-import subprocess
+from env.check_tools import guarded_run
 
 from checks.examples import waveforms
 from examples.analog.sim import benches, netlist
 from generators.klayout.manifest import executable
 from generators.pex.rules import ROOT
+
+
+# The twelve native post-layout ngspice calls (two capacitance modes) each
+# finished within 0.028 s.
+POST_LAYOUT_HANG_SECONDS = 60
 
 
 def offset(rows):
@@ -38,8 +43,9 @@ def run(folder):
             deck,meta=benches.deck(bench,circuit,library_dir=libraries)
             work=folder/('post-'+bench+'-'+mode);work.mkdir()
             (work/'bench.cir').write_text(deck)
-            process=subprocess.run([executable('ngspice'),'-b','bench.cir'],cwd=work,
-                                   capture_output=True,text=True,timeout=120)
+            process=guarded_run([executable('ngspice'), '-b', 'bench.cir'], cwd=work,
+                                operation=f'{bench} post-layout {mode}', capture_output=True,
+                                text=True, timeout=POST_LAYOUT_HANG_SECONDS)
             log=process.stdout+'\n'+process.stderr
             (work/'run.log').write_text(log)
             data=(work/'wave.dat').read_text() if (work/'wave.dat').exists() else ''

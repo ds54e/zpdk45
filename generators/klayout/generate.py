@@ -756,7 +756,7 @@ class Zpdk45DrawingForms
             @hierarchy << [id.bytesize+4, 0x2c, 6].pack("nCC") << id << bytes  # PROPVALUE, ENDEL
             ref_bytes = nil
           end
-          store(cell, element)
+          return false unless store(cell, element)
           element = nil
         else
           next unless element
@@ -793,13 +793,16 @@ class Zpdk45DrawingForms
     kind = e[:kind]
     if [0x0a, 0x0b].include?(kind)
       cell.refs << reference(e)
-      return
+      return true
     end
     # DATATYPE, TEXTTYPE, NODETYPE and BOXTYPE all identify the purpose.
     purpose = e[0x0e] || e[0x16] || e[0x2a] || e[0x2e]
     layer = @layers[[e.fetch(0x0d).unpack1("n"), purpose.unpack1("n")]]
-    return unless layer
+    return true unless layer
     points = e.fetch(0x10).unpack("l>*").each_slice(2).to_a
+    # KLayout closes an open BOUNDARY on import. Check the original endpoints
+    # after the reader has joined any continued XY records.
+    return false if kind == 0x08 && layer == :oxide && points.first != points.last
     xs, ys = points.transpose
     box = RBA::Box.new(xs.min, ys.min, xs.max, ys.max)
     issues = []
@@ -845,6 +848,7 @@ class Zpdk45DrawingForms
     @has_unsupported_form ||= !issues.empty?
     marker = layer == :oxide && region_shape
     cell.shapes << Drawing.new(layer, box, issues, outline, imported_outline || outline, absolute_path, marker)
+    true
   end
 
   def plain_path_error(points, width, ends)

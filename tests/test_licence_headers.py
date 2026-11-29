@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check SPDX coverage without Git or a REUSE installation."""
 from collections import defaultdict
+from io import StringIO
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import tempfile
+import tokenize
 import tomllib
 import unittest
 
@@ -47,6 +49,7 @@ THIRD_PARTY = {
 HASH_SUFFIXES = {'.py', '.sh', '.tcl', '.rb', '.sdc', '.toml', '.yaml'}
 HASH_NAMES = {'Containerfile', 'Makefile', '.gitattributes', '.gitignore'}
 BLOCK_COMMENTS = {'.md': ('<!--', '-->'), '.lib': ('/*', '*/')}
+HEADER_LINES = 5
 
 
 def source_files(root):
@@ -90,9 +93,20 @@ def header_comments(lines, opening, closing):
                 yield number, line.removeprefix(opening)
 
 
-def visible_lines(path, contents, opening, closing):
+def python_header_comments(path, source):
+    try:
+        for token in tokenize.generate_tokens(source.readline):
+            number, column = token.start
+            if (number <= HEADER_LINES and token.type == tokenize.COMMENT
+                    and not token.line[:column].strip()):
+                yield number, token.string.removeprefix('#')
+    except (tokenize.TokenError, SyntaxError) as error:
+        raise ValueError(f'{path}: cannot tokenize Python source: {error}') from error
+
+
+def visible_lines(path, lines, opening, closing):
     ignoring = False
-    for number, line in enumerate(contents.splitlines(), 1):
+    for number, line in enumerate(lines, 1):
         text = line.strip()
         if opening and text.startswith(opening) and text.endswith(closing):
             marker = text.removeprefix(opening).removesuffix(closing).strip()
@@ -109,11 +123,19 @@ def visible_lines(path, contents, opening, closing):
 
 def file_statements(path, contents):
     opening, closing = comment_delimiters(path)
-    lines = list(visible_lines(path, contents, opening, closing))
+    if path.suffix == '.py':
+        source = StringIO(contents, newline=None)
+        lines = list(visible_lines(path, source, opening, closing))
+        source.seek(0)
+        comments = ((number, line) for number, line in python_header_comments(path, source)
+                    if lines[number - 1])
+    else:
+        lines = list(visible_lines(path, contents.splitlines(), opening, closing))
+        comments = header_comments(lines[:HEADER_LINES], opening, closing)
     tags = (COPYRIGHT_TAG, LICENCE_TAG)
     statements = defaultdict(list)
     header_tags = defaultdict(set)
-    for number, line in header_comments(lines[:5], opening, closing):
+    for number, line in comments:
         key, separator, value = line.strip().partition(':')
         if separator and key in tags:
             statements[key].append(value.strip())
@@ -161,8 +183,17 @@ def validate(root):
     covered = annotations(root, files)
     for path in sorted(files):
         statements = covered[path]
-        if not (root/path).is_symlink():
-            header = file_statements(path, (root/path).read_text(encoding='utf-8', errors='replace'))
+        source = root/path
+        if not source.is_symlink():
+            if path.suffix == '.py':
+                try:
+                    with tokenize.open(source) as stream:
+                        contents = stream.read()
+                except (SyntaxError, UnicodeError, LookupError) as error:
+                    raise ValueError(f'{path}: cannot decode Python source: {error}') from error
+            else:
+                contents = source.read_text(encoding='utf-8', errors='replace')
+            header = file_statements(path, contents)
             if any(header):
                 statements.append(header)
         if len(statements) != 1:
@@ -221,6 +252,46 @@ class LicenceHeaderTests(unittest.TestCase):
     def test_valid_header_and_annotation(self):
         validate(self.root)
 
+    def test_python_multiline_spdx_examples_inside_ignore_markers(self):
+        self.source.write_text(self.header + f'# {IGNORE_START}\nsample = """\n'
+                               + self.header + f'"""\n# {IGNORE_END}\n')
+        validate(self.root)
+
+    def test_python_strings_cannot_supply_header(self):
+        for opening, number in (('"""\n', 2),
+                                ('#!/usr/bin/env python3\n\nsample = """\n', 4)):
+            with self.subTest(opening=opening):
+                self.source.write_text(opening + self.header + '"""\nprint(1)\n')
+                message = rf'source\.py:{number}: {COPYRIGHT_TAG} outside the SPDX header'
+                with self.assertRaisesRegex(ValueError, message):
+                    validate(self.root)
+
+    def test_python_tokenizer_errors_are_rejected(self):
+        unterminated = 'sample = """\n'
+        for code in (unterminated, '\n'*5 + unterminated,
+                     'if True:\n    pass\n  pass\n', '# comment with a NUL\x00\n',
+                     '\n'*5 + 'x = (\n'):
+            with self.subTest(code=code):
+                self.source.write_text(self.header + code)
+                with self.assertRaisesRegex(ValueError, r'source\.py: cannot tokenize Python source'):
+                    validate(self.root)
+
+    def test_python_source_encodings_are_supported(self):
+        latin1_header = '# coding: latin-1\n' + self.header.replace('# ', '#\xa0', 1)
+        for header, encoding in ((self.header, 'utf-8-sig'), (latin1_header, 'latin-1')):
+            with self.subTest(encoding=encoding):
+                self.source.write_text(header + 'sample = "café"\n', encoding=encoding)
+                validate(self.root)
+
+    def test_python_invalid_source_encodings_are_rejected(self):
+        for prefix, code in ((b'# coding: unknown-encoding\n', b'print(1)\n'),
+                             (b'# coding: ascii\n', b'sample = "\xc3\xa9"\n'),
+                             (b'', b'sample = "\xff"\n')):
+            with self.subTest(prefix=prefix, code=code):
+                self.source.write_bytes(prefix + self.header.encode('ascii') + code)
+                with self.assertRaisesRegex(ValueError, r'source\.py: cannot decode Python source'):
+                    validate(self.root)
+
     def test_yaml_requires_a_commented_spdx_header(self):
         config = self.root/'librelane.yaml'
         config.write_text(self.header + 'DESIGN_NAME: my_core\n')
@@ -249,6 +320,7 @@ class LicenceHeaderTests(unittest.TestCase):
         for text, message in (('print(1)\n', 'exactly one SPDX statement'),
                               (self.header.splitlines()[0] + '\n', 'incorrect SPDX licence'),
                               ('\n'*5 + self.header, 'outside the SPDX header'),
+                              ('print(1) ' + self.header, 'outside the SPDX header'),
                               (self.header.replace('# ', ''), 'outside the SPDX header')):
             with self.subTest(text=text):
                 self.source.write_text(text)

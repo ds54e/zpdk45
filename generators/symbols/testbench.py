@@ -79,6 +79,7 @@ def validated_values(contract, values, root=ROOT):
                 raise ValueError("non-numeric geometry")
             v = Decimal(str(value))
             if (not v.is_finite() or not spec["min"] <= v <= spec["max"]
+                    or ("values" in spec and v not in spec["values"])
                     or v % spec["grid"]
                     or (spec["type"] == "integer" and v != v.to_integral_value())):
                 raise ValueError("out-of-range, off-grid or fractional geometry")

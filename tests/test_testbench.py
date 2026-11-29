@@ -107,19 +107,163 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(next(words for words in elements if words[0] == "VS"), ["VS", "s", "0", "0"])
         self.assertEqual(next(words for words in elements if words[0] == "VB"), ["VB", "b", "0", "0"])
 
-    def test_all_deck_source_current_topology_and_old_body_return_negative(self):
+    def assert_current_sweeps(self, text, sweep_files, deck):
+        """Check each write against the assignments after its own dc command."""
+        outputs = {
+            "vg_out": ("v", "g"),
+            "vd_out": ("v", "d"),
+            "id_out": ("abs", "vd#branch"),
+            "is_out": ("abs", "vs#branch"),
+            "ig_out": ("abs", "vg#branch"),
+        }
+        vectors = list(outputs)
+        settings = {"noaskquit", "wr_singlescale", "wr_vecnames", "numdgt=17"}
+        number = r"-?[0-9]+(?:\.[0-9]+)?"
+        control_start = None
+        in_control = False
+        assignments = None
+        written = 0
+        for line_number, line in enumerate(text.split("\n"), 1):
+            words = line.split()
+            if not words:
+                continue
+            command = words[0].lower()
+            location = f"{deck}:{line_number}: {line.strip()!r}"
+            if not in_control:
+                if command == ".control":
+                    self.assertEqual(len(words), 1, f"{location}: invalid .control")
+                    self.assertIsNone(control_start, f"{location}: repeated .control")
+                    control_start = line_number
+                    in_control = True
+                continue
+
+            arguments = " ".join(words[1:])
+            sweep = f"sweep {written + 1}"
+            if written < len(sweep_files):
+                sweep += f" ({sweep_files[written]})"
+            context = f"{location}: {sweep}"
+            if command == ".endc":
+                self.assertFalse(arguments, f"{location}: invalid .endc")
+                self.assertIsNone(assignments, f"{context} is missing wrdata before .endc")
+                self.assertEqual(written, len(sweep_files), f"{location}: number of completed sweeps")
+                in_control = False
+            elif command == "dc":
+                self.assertIsNotNone(
+                    re.fullmatch(rf"V[DG] {number} {number} {number}", arguments),
+                    f"{context} requires a complete dc command",
+                )
+                self.assertIsNone(assignments, f"{context} is missing wrdata before the next dc")
+                self.assertLess(written, len(sweep_files), f"{context} has an unexpected dc")
+                assignments = dict.fromkeys(vectors, 0)
+            elif command == "let":
+                name, equals, expression = arguments.partition("=")
+                vector = name.strip()
+                self.assertTrue(equals and vector in outputs, f"{context} has an invalid let target {vector!r}")
+                self.assertIsNotNone(assignments, f"{context} has let without a preceding dc")
+                expression = expression.strip()
+                self.assertTrue(expression, f"{context} has an empty {vector} assignment")
+                function, signal = outputs[vector]
+                self.assertIsNotNone(
+                    re.fullmatch(rf"{function}\s*\(\s*{signal}\s*\)", expression),
+                    f"{context} must assign {vector} from {function}({signal}), got {expression!r}",
+                )
+                assignments[vector] += 1
+            elif command == "wrdata":
+                self.assertIsNotNone(assignments, f"{context} has wrdata without a preceding dc")
+                filename = sweep_files[written]
+                destination = words[1] if len(words) > 1 else None
+                columns = words[2:]
+                self.assertEqual(destination, filename, f"{context} wrdata destination is {destination!r}")
+                self.assertEqual(columns, vectors, f"{context} wrdata columns are {' '.join(columns)!r}")
+                for vector, count in assignments.items():
+                    self.assertEqual(count, 1, f"{context} must assign {vector} once, got {count}")
+                written += 1
+                assignments = None
+            elif command == "set" and arguments in settings:
+                continue
+            elif command == "alter" and re.fullmatch(rf"VG {number}", arguments):
+                continue
+            elif command == "quit" and arguments == "0":
+                self.assertEqual(written, len(sweep_files), f"{context} has quit before all writes")
+            else:
+                self.fail(f"{context} has an unexpected control command")
+        self.assertIsNotNone(control_start, f"{deck}: missing .control")
+        self.assertFalse(in_control, f"{deck}:{control_start}: '.control' has no .endc")
+
+    def test_all_deck_current_topology_and_sweep_outputs(self):
         dest = self.generate()
         manifest = json.loads((dest / "manifest.json").read_text())
         self.assertEqual(len(manifest), 30)
+        sweep_count = 0
         for meta in manifest:
             contract = next(c for c in self.contracts if c["name"] == meta["contract"])
             text = (dest / meta["file"]).read_text()
             with self.subTest(deck=meta["file"]):
                 self.assert_current_topology(text, contract)
+                sweep_files = [spec["file"] for spec in meta["sweeps"]]
+                self.assert_current_sweeps(text, sweep_files, meta["file"])
+                sweep_count += len(sweep_files)
                 old = text.replace("VB b 0 0", "VB b s 0")
                 self.assertNotEqual(old, text)
                 with self.assertRaises(AssertionError):
                     self.assert_current_topology(old, contract)
+        self.assertEqual(sweep_count, 60)
+
+    def test_last_sweep_current_and_write_negative_controls(self):
+        dest = self.generate()
+        manifest = json.loads((dest / "manifest.json").read_text())
+        deck = "nfet_core__short__id_vds_family.cir"
+        meta = next(meta for meta in manifest if meta["file"] == deck)
+        sweep_files = [spec["file"] for spec in meta["sweeps"]]
+        self.assertEqual(len(sweep_files), 4)
+        text = (dest / deck).read_text()
+        self.assert_current_sweeps(text, sweep_files, deck)
+        before_last, dc, last = text.rpartition("\ndc ")
+        self.assertEqual(before_last.count("\ndc "), 3)
+        source = "\nlet is_out = abs(vs#branch)\n"
+        columns = "vg_out vd_out id_out is_out ig_out"
+        swapped_columns = "vg_out vd_out is_out id_out ig_out"
+        previous_file, last_file = sweep_files[-2:]
+        write = f"\nwrdata {last_file} {columns}\n"
+        sweep_pattern = rf"sweep 4 \({re.escape(last_file)}\) "
+        for fault, before, after, diagnostic in (
+            ("drain branch for source", source, source.replace("vs#branch", "vd#branch"),
+             "must assign is_out from abs(vs#branch), got 'abs(vd#branch)'"),
+            ("missing source assignment", source, "\n", "must assign is_out once, got 0"),
+            ("duplicate source assignment", source, source + source.lstrip("\n"),
+             "must assign is_out once, got 2"),
+            ("swapped current columns", write, f"\nwrdata {last_file} {swapped_columns}\n",
+             f"wrdata columns are {swapped_columns!r}"),
+            ("previous sweep destination", write, f"\nwrdata {previous_file} {columns}\n",
+             f"wrdata destination is {previous_file!r}"),
+        ):
+            with self.subTest(fault=fault):
+                self.assertEqual(last.count(before), 1)
+                self.assertNotEqual(before, after)
+                mutated = before_last + dc + last.replace(before, after, 1)
+                with self.assertRaisesRegex(AssertionError, sweep_pattern + re.escape(diagnostic)):
+                    self.assert_current_sweeps(mutated, sweep_files, deck)
+
+        last_sweep = dc + last
+        dc_line = last_sweep.splitlines()[1]
+        for before, after, bad_line, diagnostic in (
+            (source, source + "unlet is_out\n", "unlet is_out", "unexpected control command"),
+            (write, "\nif 0" + write + "end\n", "if 0", "unexpected control command"),
+            (source, source + "+ + 1\n", "+ + 1", "unexpected control command"),
+            (f"\n{dc_line}\n", "\ndc\n", "dc", "requires a complete dc command"),
+            (source, source + "let is_out[0] = abs(vd#branch)\n",
+             "let is_out[0] = abs(vd#branch)", "invalid let target 'is_out[0]'"),
+        ):
+            with self.subTest(command=bad_line):
+                self.assertEqual(last_sweep.count(before), 1)
+                self.assertNotIn(bad_line, text.splitlines())
+                mutated = before_last + last_sweep.replace(before, after, 1)
+                lines = mutated.splitlines()
+                self.assertEqual(lines.count(bad_line), 1)
+                line_number = lines.index(bad_line) + 1
+                location = re.escape(f"{deck}:{line_number}: {bad_line!r}: ")
+                with self.assertRaisesRegex(AssertionError, location + sweep_pattern + ".*" + re.escape(diagnostic)):
+                    self.assert_current_sweeps(mutated, sweep_files, deck)
 
     def test_thirty_deterministic_decks_and_complete_metadata(self):
         first, second = self.generate(), self.generate("second")

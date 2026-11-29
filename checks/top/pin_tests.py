@@ -10,12 +10,26 @@ from generators.top.assemble import Assembly
 from generators.top.description import ROTATIONS
 
 
+def expected_pad_centre(die, side, slot, pitch, local_centre):
+    """Find the plate centre from the die format's slot directions."""
+    width, height = die
+    x, y = local_centre
+    offset = (slot + 1) * pitch
+    return {
+        'north': (offset + x, height - pitch + y),
+        'west': (pitch - y, offset + x),
+        'south': (width - offset - x, pitch - y),
+        'east': (width - pitch + y, height - offset - x),
+    }[side]
+
+
 def check_pad_ports(top, cdl, record, description):
     import klayout.db as db
 
     frame = Frame()
     left, bottom, right, upper = frame.plate_box
-    center = db.Point((left + right)//2, (bottom + upper)//2)
+    local_centre = (left + right)//2, (bottom + upper)//2
+    center = db.Point(*local_centre)
     metal = frame.inputs.layers[PAD_METAL]
     layer = top.layout().layer(metal['gds_layer'], metal['purposes']['label'])
     labels = [shape.text for shape in top.shapes(layer).each() if shape.is_text()]
@@ -27,12 +41,18 @@ def check_pad_ports(top, cdl, record, description):
         placement = placements[pad['instance']]
         transform = db.Trans(ROTATIONS.index(placement['orientation']), False, *placement['origin'])
         point = transform * center
+        side, slot = pad['side'], pad['slot']
+        expected_centre = expected_pad_centre(description['die_dbu'], side, slot, frame.pitch, local_centre)
+        observed_centre = point.x, point.y
+        assert observed_centre == expected_centre, (
+            f"{pad['instance']}: {side} slot {slot}: expected plate centre {expected_centre} DBU, "
+            f"observed {observed_centre} DBU")
         expected = pad.get('port', SPECS[pad['cell']][2])
         actual = [text.string for text in labels if text.trans.disp == point]
         assert actual == [expected], f"{pad['instance']}: expected plate label {expected}, got {actual}"
         assert top_ports.count(expected) == 1, f"{pad['instance']}: expected one CDL top port {expected}"
-        pads.append(dict(port=expected, cell=pad['cell'], side=pad['side'], slot=pad['slot'],
-                         plate_center_dbu=[point.x, point.y]))
+        pads.append(dict(port=expected, cell=pad['cell'], side=side, slot=slot,
+                         plate_center_dbu=list(observed_centre)))
     assert record['pads'] == pads, 'Pad list differs from the described slots and plate centres'
 
 

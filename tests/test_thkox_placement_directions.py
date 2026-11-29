@@ -48,14 +48,6 @@ CLAIMS = {
 }
 
 
-def load_tests(loader, suite, pattern):
-    # Both IO device bases inherit the thick-oxide technology's release.
-    # Decide from that owner before loading any guide or device contracts.
-    if release.uses_oxide(TECH, release.kit_version(TECH)):
-        return suite
-    return unittest.TestSuite()
-
-
 def visible_markdown(page):
     def visible(match):
         if match["fenced"] is not None:
@@ -210,6 +202,10 @@ def placement_differences(claims, geometry, layers):
     return differences
 
 
+# Both IO device bases inherit the thick-oxide technology's release.
+# Decide from that owner before loading any guide or device contracts.
+@unittest.skipUnless(release.uses_oxide(TECH, release.kit_version(TECH)),
+                     "Thick-oxide devices are absent in this release")
 class ThickOxidePlacementDirections(unittest.TestCase):
     def setUp(self):
         self.page = GUIDE.read_text(encoding="utf-8")

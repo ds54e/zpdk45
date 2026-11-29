@@ -3,13 +3,16 @@
 """Synthetic handoff, installed tables and the independent SPICE measurement interface."""
 from copy import deepcopy
 from dataclasses import asdict, replace
+import os
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from checks.common import ROOT, write_json
+from checks.mixed import check as mixed
 from checks.sram.timing import replay
 from checks.sram.timing.check import fixture
 from checks.sram.timing.samples import summarize
@@ -156,6 +159,36 @@ def kit_with_bounds(kit, contract, propagation, freeze, collection):
 
 
 class ReplayTests(unittest.TestCase):
+    def test_ngspice_thread_limit_is_optional_and_child_only(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        with (patch.object(sweep, 'executable', return_value='ngspice'),
+              patch.object(sweep, 'simulate', wraps=mixed.simulate) as simulate,
+              patch.object(mixed, 'child_process') as launch):
+            process = launch.return_value.__enter__.return_value
+            process.returncode = 0
+            process.wait.return_value = SimpleNamespace(ru_maxrss=1), False
+            for inherited, options, expected in (
+                    (None, {'omp_thread_limit': 1}, '1'),
+                    ('8', {'omp_thread_limit': 1}, '1'),
+                    ('1', {'omp_thread_limit': 2}, '1'),
+                    ('0', {'omp_thread_limit': 1}, '1'),
+                    ('invalid', {'omp_thread_limit': 1}, '1'),
+                    (None, {}, None),
+                    ('8', {}, '8')):
+                with self.subTest(inherited=inherited, options=options):
+                    parent = {'OMP_NUM_THREADS': '4', 'OMP_DYNAMIC': 'TRUE'}
+                    if inherited is not None:
+                        parent['OMP_THREAD_LIMIT'] = inherited
+                    child = dict(parent, OMP_NUM_THREADS='1')
+                    if expected is not None:
+                        child['OMP_THREAD_LIMIT'] = expected
+                    with patch.dict(os.environ, parent, clear=True):
+                        sweep.ngspice(directory, 'bench.cir', timeout=60, **options)
+                        self.assertEqual(dict(os.environ), parent)
+                    self.assertEqual(simulate.call_args.kwargs, dict(timeout=60, mode='sweep', case=None, **options))
+                    self.assertEqual(launch.call_args.args, (['ngspice', '-n', '-b', 'bench.cir'],))
+                    self.assertEqual(launch.call_args.kwargs['env'], child)
+
     def test_frozen_stimulus_grid_and_histories(self):
         contract = load_contract()
         shards = sweep.inventory(contract)
@@ -315,7 +348,7 @@ class SyntheticReplayTests(unittest.TestCase):
                     replay.qualify_replay(*paths)
                 path.write_bytes(raw)
 
-            def simulate(directory, name, *, timeout):
+            def simulate(directory, name, *, timeout, mode, case, omp_thread_limit):
                 stimulus = sweep.read_json(directory/'stimulus.json')
                 candidate = next(row for row in rows if row['case']['kind'] == 'replay'
                                  and Path(directory).name.startswith(
@@ -328,6 +361,9 @@ class SyntheticReplayTests(unittest.TestCase):
                 self.assertEqual((directory/sweep.MODEL_FILES[target.corner]).read_bytes(), inputs[target.corner].model)
                 self.assertFalse((directory/'spice.log').exists())
                 self.assertEqual(timeout, sweep.REPLAY_TIMEOUT_S)
+                self.assertEqual(mode, 'installed-replay')
+                self.assertIn(candidate['case']['pin'], case)
+                self.assertEqual(omp_thread_limit, 1)
                 spice_log(directory, contract, plan, fresh=True)
 
             with (patch.object(replay, 'handoff', return_value=inputs),

@@ -9,17 +9,19 @@ import json
 import os
 from pathlib import Path
 from shutil import copytree, ignore_patterns
-from subprocess import run as run_process
+from subprocess import TimeoutExpired, run as run_process
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from checks import run_all as runner
 from checks import common
+from env import check_tools
+from generators.klayout import set_version
+from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree
 
 
-def run_with_cpu_limit(argv, **kwargs):
+def cpu_limited_argv(argv):
     # Passive PCells used the most CPU after the Liberty fix (about 6 s).
     # Give each child 20 CPU seconds so waiting to be scheduled costs nothing.
     launcher = (
@@ -27,7 +29,11 @@ def run_with_cpu_limit(argv, **kwargs):
         'resource.setrlimit(resource.RLIMIT_CPU, (20, 20))\n'
         'os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n'
     )
-    return run_process([argv[0], '-B', '-S', '-c', launcher, *argv[1:]], **kwargs)
+    return [argv[0], '-B', '-S', '-c', launcher, *argv[1:]]
+
+
+def run_with_cpu_limit(argv, **kwargs):
+    return run_process(cpu_limited_argv(argv), **kwargs)
 
 
 class ResultTests(unittest.TestCase):
@@ -50,7 +56,7 @@ class ResultTests(unittest.TestCase):
         for title in titles.values():
             with self.subTest(title=title):
                 prefix = f'| {title}: RTL to routed GDS, DRC, LVS and timing |'
-                self.assertIn(f'{prefix} pass | 30.0 | {counts} |', rendered)
+                self.assertIn(f'{prefix} pass | 29.965 | {counts} |', rendered)
                 published = next(line for line in tracked if line.startswith(prefix))
                 if published.split(' | ')[1].startswith('pass'):
                     self.assertIn(counts, published)
@@ -58,10 +64,66 @@ class ResultTests(unittest.TestCase):
                     self.assertIn(published.split(' | ')[1], ('not run', 'fail', 'could not run'))
         for line in tracked:
             if line.startswith('| ') and line.split(' | ')[1].startswith('pass'):
-                self.assertRegex(line.split(' | ')[2], r'^\d+\.\d$')
+                self.assertRegex(line.split(' | ')[2], r'^\d+(?:\.\d+)?(?:e[+-]\d+)?$')
 
     def test_typical_seconds_cover_exactly_the_registered_checks(self):
         self.assertEqual(runner.TYPICAL_SECONDS.keys(), runner.CHECKS.keys())
+
+    def test_section_timeout_uses_slower_measurements_and_startup_floor(self):
+        for name, seconds in (('kit/inventory', 300), ('schematic', 300),
+                              ('examples/hvt_inverter', 300), ('pex', 810), ('pex/complete', 5650),
+                              ('guide', 1350), ('techlef', 300)):
+            with self.subTest(name=name):
+                self.assertEqual(runner.section_timeout(name, 2), seconds)
+                self.assertEqual(runner.section_timeout(name, 4), seconds)
+        self.assertEqual(runner.section_timeout('pex/complete', 1), 11295)
+        self.assertEqual(runner.section_timeout('unmeasured', 2), 17125)
+
+    def test_loaded_sections_have_three_times_the_observed_run_time(self):
+        loaded_seconds = {
+            'sram/timing': 3608, 'full-tests': 1919, 'liberty': 1392, 'lvs': 923,
+            'pcells': 915, 'models/libraries': 743, 'mixed': 693, 'sram/pilot': 595,
+            'digital/librelane': 515, 'drc': 451, 'digital/fracn': 409, 'guide': 331,
+            'sram/core': 307, 'cells': 241, 'models/grid': 202, 'examples': 194,
+            'pex/complete': 188, 'fill': 179, 'io': 157, 'pcells/passive': 152,
+            'models': 127, 'top': 111, 'pex/field': 106, 'digital/divider': 104,
+            'pex': 98, 'models/inductor': 86, 'digital/platform': 79, 'models/noise': 75,
+            'schematic': 39, 'models/junction': 31, 'sram/tile': 31, 'digital/ramp': 26,
+            'digital/counter': 23, 'models/varactor': 22, 'examples/hvt_inverter': 21,
+            'models/hvt/nominal': 21, 'examples/tank': 20, 'kit/inventory': 16,
+            'sram/abstract': 14, 'models/thkox/installed': 14, 'sram/array': 10,
+        }
+        self.assertLessEqual(loaded_seconds.keys(), runner.ALL_CHECKS.keys())
+        self.assertEqual(runner.SECTION_SECONDS.keys(), runner.ALL_CHECKS.keys())
+        for name in runner.ALL_CHECKS:
+            with self.subTest(name=name):
+                self.assertGreaterEqual(runner.section_timeout(name, 8),
+                                        max(300, 3 * loaded_seconds.get(name, 0)))
+
+    def assert_published_section_allowances(self, table):
+        names = {label: name for name, label in runner.ALL_CHECKS.items()}
+        for line in set_version.status_rows(table):
+            label, _, seconds, _ = line[2:].split(' | ', 3)
+            name = names[label]
+            if seconds != '—':
+                with self.subTest(name=name, wall_seconds=seconds):
+                    self.assertGreaterEqual(runner.section_timeout(name, 8), 3 * float(seconds))
+
+    def test_published_sections_have_three_times_the_observed_run_time(self):
+        self.assert_published_section_allowances((common.ROOT/'docs/status.md').read_bytes())
+
+    def test_published_techlef_timing_can_increase_by_one_millisecond(self):
+        label = runner.ALL_CHECKS['techlef']
+        for seconds in ('0.126', '0.127'):
+            self.assert_published_section_allowances(f'| {label} | pass | {seconds} | |\n'.encode())
+
+    def test_sections_cover_loaded_estimates_from_standalone_runs(self):
+        for name, seconds, minimum in (
+                ('sram/pilot', 257.125, 3750),
+                ('models/noise', 64.754, 975),
+                ('pex/complete', 376.216, 0)):
+            with self.subTest(name=name):
+                self.assertGreaterEqual(runner.section_timeout(name, 8), max(15 * seconds, minimum))
 
     def test_checks_start_longest_first_with_unknown_checks_at_the_front(self):
         checks = dict.fromkeys(('short', 'tie-b', 'new-b', 'long', 'tie-a', 'new-a'))
@@ -104,16 +166,18 @@ class ResultTests(unittest.TestCase):
                                'TOOLS_PREFIX': str(Path(directory)/'missing-tools')}
                 codes = []
 
+                launch = runner.launch_check
+
                 def invoke(argv, **kwargs):
                     # Disable installed EDA Python extensions as well as binaries.
-                    result = run_with_cpu_limit([argv[0], '-B', '-E', '-S', *argv[1:]], **kwargs)
-                    codes.append(result.returncode)
-                    return result
+                    code = launch(cpu_limited_argv([argv[0], '-B', '-E', '-S', *argv[1:]]), **kwargs)
+                    codes.append(code)
+                    return code
 
                 with patch.dict(os.environ, environment, clear=True), \
                         patch.object(runner, 'ROOT', root), \
                         patch.object(runner, 'BUILD', Path(directory)), \
-                        patch.object(runner.subprocess, 'run', side_effect=invoke), \
+                        patch.object(runner, 'launch_check', side_effect=invoke), \
                         redirect_stdout(output):
                     row = runner.run_one(name, 1)
                 self.assertEqual(codes, [2], output.getvalue())
@@ -162,7 +226,7 @@ class ResultTests(unittest.TestCase):
             out=Path(directory)
             (out/'drc.json').write_text(json.dumps(dict(name='drc',status='pass')))
             output = io.StringIO()
-            with patch.object(runner,'BUILD',out),patch.object(runner.subprocess,'run',return_value=SimpleNamespace(returncode=1,stdout='',stderr='')), redirect_stdout(output):
+            with patch.object(runner,'BUILD',out),patch.object(runner, 'launch_check', return_value=1), redirect_stdout(output):
                 self.assertEqual(runner.run_one('drc')['status'],'could not run')
                 self.assertFalse((out/'drc.json').exists())
             self.assertIn('drc: could not run', output.getvalue())
@@ -185,10 +249,10 @@ class ResultTests(unittest.TestCase):
                 def process(argv, **kwargs):
                     if payload is not None:
                         (out/'drc.json').write_text(payload if isinstance(payload,str) else json.dumps(payload))
-                    return SimpleNamespace(returncode=code,stdout='',stderr='')
+                    return code
                 output=io.StringIO()
                 with patch.object(runner,'BUILD',out), \
-                     patch.object(runner.subprocess,'run',side_effect=process), redirect_stdout(output):
+                     patch.object(runner, 'launch_check',side_effect=process), redirect_stdout(output):
                     row=runner.run_one('drc')
                 self.assertEqual(row['status'],status)
                 self.assertEqual(runner.exit_code([row]),int(status!='pass'))
@@ -206,7 +270,7 @@ class ResultTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(runner,'ROOT',Path(directory)), \
              patch.object(runner,'BUILD',Path(directory)), \
-             patch.object(runner.subprocess,'run') as process, redirect_stdout(output):
+             patch.object(runner, 'launch_check') as process, redirect_stdout(output):
             row=runner.run_one('drc')
         self.assertEqual(row['status'],'could not run')
         self.assertIn('script is missing',row['error'])
@@ -235,7 +299,8 @@ class ResultTests(unittest.TestCase):
                 self.assertEqual(row['status'], 'not run')
                 self.assertEqual(row['error'], reason)
                 self.assertIn(row['name'] + ': not run: ' + reason, output.getvalue())
-                table = (root / 'docs/status.md').read_text()
+                table = (root / 'build/checks/status.md').read_text()
+                self.assertFalse((root / 'docs/status.md').exists())
                 self.assertIn('| not run |', table)
                 self.assertIn(reason, table)
 
@@ -273,19 +338,158 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(common.error_summary('  one\t fault \n\n'), 'one fault')
         self.assertEqual(common.error_summary(' \n'), '')
 
+    def test_raw_subprocess_timeout_hides_command_paths_in_status(self):
+        for command in ([str(common.ROOT/'build/tools/bin/ngspice'), str(common.BUILD/'probe.cir')],
+                        ['ngspice', r'Q:\fixture\probe.cir']):
+            with self.subTest(command=command):
+                row = dict(name='models/noise', status='could not run', counts={},
+                           error=str(TimeoutExpired(command, 60)))
+                table = runner.render([row], 1, 1)
+                self.assertIn('Command timed out after 60 seconds', table)
+                self.assertNotIn(str(command), table)
+                self.assertNotIn('probe.cir', table)
+
+    def test_historical_failed_page_with_relative_timeout_still_authenticates(self):
+        name = 'models/noise'
+        label = runner.ALL_CHECKS[name]
+        row = dict(name=name, status='fail', wall_seconds=60, counts={})
+        with (patch.object(runner, 'CHECKS', {name: label}),
+              tempfile.TemporaryDirectory() as directory,
+              patch.object(set_version, 'ROOT', Path(directory))):
+            historical = runner.render_legacy([row], 60, 8, 3600).encode()
+            empty_row = f'| {label} | fail | 60.0 |  |'.encode()
+            original_row = (f"| {label} | fail | 60.0 | Command 'ngspice benches/nominal.cir'"
+                            ' timed out after 60 seconds |').encode()
+            self.assertIn(empty_row, historical)
+            historical = historical.replace(empty_row, original_row)
+            row['error'] = str(TimeoutExpired('ngspice benches/nominal.cir', 60))
+            inputs = {name: 'a' * 64}
+            common.write_json(Path(directory)/'build/checks/results.json', {
+                'results': [row], 'input_digests': inputs, 'exit_code': 1,
+                'wall_seconds': 60, 'process_budget': 8, 'budget_seconds': 3600,
+                'over_budget': False, 'status_sha256': sha256(historical).hexdigest(),
+            })
+            self.assertEqual(runner.render_legacy([row], 60, 8, 3600).encode(), historical)
+            self.assertEqual(set_version.result_inputs(historical, runner),
+                             set_version.bind_inputs(historical, inputs))
+
+    def test_nonzero_native_commands_report_safe_log_paths(self):
+        argv = [sys.executable, '-c', 'raise SystemExit(1)']
+        with tempfile.TemporaryDirectory() as directory:
+            external = Path(directory)/'tool.log'
+            root = external.parent/'checkout'
+            (root/'build').mkdir(parents=True)
+            relative = Path(os.path.relpath(root/'build/tool.log'))
+            for command in (common.command, check_tools.guarded_command):
+                for log, expected in ((relative, 'build/tool.log'), (external, 'tool.log')):
+                    with (self.subTest(command=command.__name__, log=log),
+                          patch.object(common, 'ROOT', root),
+                          patch.object(check_tools, 'ROOT', root),
+                          self.assertRaises(RuntimeError) as caught):
+                        command(argv, log, timeout=10)
+                    self.assertEqual(str(caught.exception), f'Native command failed; see {expected}')
+
     def test_every_check_uses_runner_interpreter(self):
         for name in runner.CHECKS:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 def process(argv, **kwargs):
                     common.write_json(argv[-1],dict(name=name,status='pass',counts={},
                         tool_versions={},wall_seconds=0))
-                    return SimpleNamespace(returncode=0,stdout='',stderr='')
+                    return 0
                 with patch.object(runner,'BUILD',Path(directory)), \
-                     patch.object(runner.subprocess,'run',side_effect=process) as run, \
+                     patch.object(runner, 'launch_check',side_effect=process) as run, \
                      redirect_stdout(output := io.StringIO()):
                     self.assertEqual(runner.run_one(name)['status'],'pass')
                 self.assertEqual(run.call_args.args[0][0],runner.sys.executable)
+                self.assertEqual(run.call_args.kwargs['timeout'],
+                                 runner.section_timeout(name, common.job_budget()))
                 self.assertIn(name+': pass', output.getvalue())
+
+    def test_completed_native_verdicts_across_old_boundary(self):
+        program = """
+import json, os, sys
+from pathlib import Path
+status = os.environ['FIXTURE_VERDICT']
+Path(sys.argv[-1]).write_text(json.dumps(dict(
+    name='fixture', status=status, counts={'completed': 1}, tool_versions={}, wall_seconds=1.234)))
+sys.exit(int(status == 'fail'))
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root/'check.py'
+            script.write_text(program)
+            with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', root/'build'),
+                  patch.object(runner, 'CHECKS', {'fixture': 'Fixture check'}),
+                  patch.object(runner, 'SCRIPTS', {'fixture': script.name}),
+                  patch.object(runner, 'unregistered', return_value=[]),
+                  patch.object(runner, 'missing_children', return_value=[]),
+                  patch.object(runner, 'input_digests', return_value={}),
+                  patch.dict(os.environ, ZPDK45_JOBS='2'), redirect_stdout(io.StringIO()) as output):
+                for status in ('pass', 'fail'):
+                    with patch.dict(os.environ, FIXTURE_VERDICT=status):
+                        row = runner.run_one('fixture', 2)
+                    for elapsed in (3599, 3601):
+                        with (self.subTest(status=status, elapsed=elapsed),
+                              patch.object(runner, 'run_checks', return_value=[row]),
+                              patch.object(runner, 'time') as clock):
+                            clock.monotonic.side_effect = [0, elapsed]
+                            self.assertEqual(runner.run([]), int(status == 'fail'))
+                            record = json.loads((root/'build/results.json').read_bytes())
+                            self.assertEqual(record['results'], [row])
+                            self.assertEqual(record['wall_seconds'], elapsed)
+                            self.assertEqual(record['exit_code'], int(status == 'fail'))
+                            page = (root/'build/status.md').read_text()
+                            self.assertIn(f'| Fixture check | {status} | 1.234 | completed: 1 |', page)
+                            self.assertIn(f'{elapsed}.0 seconds; process budget: 2', page)
+                self.assertNotIn('exceeded', output.getvalue())
+
+    def test_check_watchdog_reaps_detached_children_and_runs_the_next_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root/'build'
+            marker = root/'tree'
+            program = """
+import json, os, subprocess, sys
+from pathlib import Path
+out = Path(sys.argv[-1])
+row = dict(name=out.stem, status='pass', counts={}, tool_versions={}, wall_seconds=0)
+out.write_text(json.dumps(row))
+if out.stem == 'drc':
+    (out.parent/'root-pid').write_text(str(os.getpid()))
+    print('partial DRC output', flush=True)
+    subprocess.run(FIXTURE_COMMAND, check=True)
+""".replace('FIXTURE_COMMAND', repr(detached_sleeping_tree(marker)))
+            script = root/'check.py'
+            script.write_text(program)
+            names = ('drc', 'techlef')
+            docs = root/'docs'
+            docs.mkdir()
+            for path in (docs/'status.md', docs/'status.inputs.toml'):
+                path.write_text('previous publication\n')
+            launch = runner.launch_check
+            with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', build),
+                  patch.object(runner, 'CHECKS', dict(zip(names, names))),
+                  patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
+                  patch.object(runner, 'unregistered', return_value=[]),
+                  patch.object(runner, 'missing_children', return_value=[]),
+                  patch.object(runner, 'input_digests', return_value={}),
+                  patch.object(runner, 'launch_check', wraps=launch) as watched,
+                  patch.object(runner, 'section_timeout', side_effect=(1.0, runner.section_timeout('techlef', 2))),
+                  patch.dict(os.environ, ZPDK45_JOBS='2'), redirect_stdout(io.StringIO())):
+                self.assertEqual(runner.run([]), 1)
+            self.assertEqual([call.kwargs['timeout'] for call in watched.call_args_list],
+                             [1.0, runner.section_timeout('techlef', 2)])
+            record = json.loads((build/'results.json').read_bytes())
+            self.assertEqual([(row['name'], row['status']) for row in record['results']],
+                             [('drc', 'could not run'), ('techlef', 'pass')])
+            self.assertIn('drc hung after 1 seconds', record['results'][0]['error'])
+            self.assertFalse((build/'drc.json').exists())
+            self.assertIn('partial DRC output', (build/'drc.log').read_text())
+            self.assertIn('drc hung', (build/'drc.log').read_text())
+            assert_reaped(self, int((build/'root-pid').read_text()))
+            assert_detached_tree_reaped(self, marker)
+            for path in (docs/'status.md', docs/'status.inputs.toml'):
+                self.assertEqual(path.read_text(), 'previous publication\n')
 
     def test_common_check_outcomes_preserve_reason_and_counts(self):
         cases=[(None,0,'pass'), (AssertionError('kit defect'),1,'fail'),

@@ -284,10 +284,15 @@ A separate switch-network solver in the check requires exactly that set of
 conditions and senses.
 Supply-only cells have areas and supply pins, with no invented measurements.
 
-The shipped grid is 10, 40 and 160 ps by 1, 4 and 16 fF. These and the corner
-conditions are project values. Input slew is the 20% to 80% time of a linear
-ramp; output transition uses the same thresholds. The load is one capacitor
-to ground. Delay uses the input and output 50% crossings. Every corner uses checked transistor subcircuits.
+| Grid | Input slew | Output load |
+| --- | --- | --- |
+| Published (`final`) | 2, 5, 10, 20, 40, 80, 160 ps | 0.25, 0.5, 1, 2, 4, 8, 16 fF |
+| Older preview (`--grid shipped`) | 10, 40, 160 ps | 1, 4, 16 fF |
+
+The grid points and corner conditions are project values. Input slew is the
+20% to 80% time of a linear ramp. Output transition uses the same thresholds. The
+load is one capacitor to ground. Delay uses the input and output 50% crossings.
+Every corner uses checked transistor subcircuits.
 The typical model selector is the `tt` section of `zpdk45_mc.lib` without
 random mismatch; the other corners use `zpdk45_corner.lib`.
 

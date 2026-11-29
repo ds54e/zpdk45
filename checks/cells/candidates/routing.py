@@ -2,11 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Detailed-route a standard cell between its inverter drivers and receiver."""
 
-from checks.common import ROOT, command
+from checks.common import ROOT
+from env.check_tools import guarded_command
 from generators.digital.flow.scripts import quote
 from generators.digital.platform.routing import pin_layers
 from generators.digital.stdcells.generate import topology
 from generators.klayout.manifest import executable
+
+
+# The largest per-cell OpenROAD pin-access fixture took 7.222 s with two processes.
+PIN_ACCESS_HANG_SECONDS = 30
 
 
 def route(name, work):
@@ -77,9 +82,9 @@ if {{![catch {{check_pins $dut $connections}} reason] || $reason ne "Disconnecte
 puts "CELL_ROUTE_OK"
 '''
     (work/'access.tcl').write_text(script)
-    (work/'route.drc').unlink(missing_ok=True)
-    result = command([executable('openroad'), '-exit', 'access.tcl'],
-                     work/'openroad.log', cwd=work, timeout=300)
+    outputs = tuple(work/name for name in ('route.drc', 'route.guide', 'routed.def'))
+    result = guarded_command([executable('openroad'), '-exit', 'access.tcl'], work/'openroad.log',
+                             cwd=work, operation=f'{name} pin access', timeout=PIN_ACCESS_HANG_SECONDS, fresh=outputs)
     assert 'CELL_ROUTE_OK' in result.stdout.splitlines()
     assert not (work/'route.drc').read_text().strip(), 'Nonempty detailed-route report'
     return dict(violations=0, pins=list(signals)+['VDD', 'VSS'], disconnected_output='detected')

@@ -3,7 +3,7 @@
 """Read routed DEF with exact kit GDS masters and run the complete kit DRC deck."""
 from collections import Counter
 import re
-from checks.common import command
+from env.check_tools import guarded_command
 from generators.pcells.tapvia import Inputs
 from generators.klayout import generate
 from generators.klayout.manifest import executable
@@ -25,11 +25,15 @@ def merge(source, target, pdk):
     return dict(actual)
 
 
+# KLayout took up to 2.164 s to run the platform DRC fixtures.
+PLATFORM_DRC_HANG_SECONDS = 60
+
+
 def drc(layout, report, pdk):
     deck = pdk/'libs.tech/klayout/drc/zpdk45.drc'
-    report.unlink(missing_ok=True)
-    command([executable('klayout'), '-b', '-r', deck, '-rd', 'input='+str(layout),
-             '-rd', 'report='+str(report)], report.with_suffix('.log'), timeout=180)
+    guarded_command([executable('klayout'), '-b', '-r', deck, '-rd', 'input='+str(layout),
+                     '-rd', 'report='+str(report)], report.with_suffix('.log'),
+                    timeout=PLATFORM_DRC_HANG_SECONDS, fresh=(report,))
     doc = generate.load_tech()
     report_complete(report, deck, doc)
     counts, warnings = report_counts(report, doc)

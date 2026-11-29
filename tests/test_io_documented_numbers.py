@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check signal-pad table headings and figures against the guide's IO record."""
+"""Check signal-pad table headings, row labels and figures against the guide's IO record."""
 
-from itertools import zip_longest
+from itertools import groupby, zip_longest
 from math import floor
 from pathlib import Path
 import re
@@ -79,7 +79,7 @@ def expected_numbers(record):
 
     # None marks geometry, ground and crossing conventions absent from the record.
     # A tuple in a single slot means all of its values support the same figure.
-    expected = {
+    paragraphs = {
         'These pads share': (None, supply, None, supply),
         'Each plate has': (None, None),
         'These are transistor-level observations': (
@@ -111,14 +111,15 @@ def expected_numbers(record):
             *span(row[key] for row in other_tx for key in DELAY_FIELDS),
             max(abs(value) * 1e9 for corner in other for value in corner['leakage'].values())),
     }
-    for cell, label in (('IO_OUT', '`IO_OUT`'), ('IO_BIDIR', '`IO_BIDIR`, enabled')):
-        for column, (heading, keys) in enumerate(DRIVER_COLUMNS, 2):
-            expected[measurement_label('driver', column, heading, label)] = tuple(
-                tt['drivers'][cell][key] for key in keys)
-    for cell in ('IO_IN', 'IO_OUT', 'IO_BIDIR'):
-        for column, (heading, key, scale) in enumerate(CLAMP_COLUMNS, 2):
-            expected[measurement_label('clamp', column, heading, f'`{cell}`')] = clamp_field(cell, key, scale)
-    return expected
+    drivers = {
+        label: tuple(tuple(tt['drivers'][cell][key] for key in keys) for _, keys in DRIVER_COLUMNS)
+        for cell, label in (('IO_OUT', '`IO_OUT`'), ('IO_BIDIR', '`IO_BIDIR`, enabled'))
+    }
+    clamps = {
+        f'`{cell}`': tuple(clamp_field(cell, key, scale) for _, key, scale in CLAMP_COLUMNS)
+        for cell in ('IO_IN', 'IO_OUT', 'IO_BIDIR')
+    }
+    return paragraphs, {'driver': drivers, 'clamp': clamps}
 
 
 def io_section(path):
@@ -130,8 +131,32 @@ def io_section(path):
     return body.split(f'\n{heading} ', 1)[0]
 
 
+def measured_row_indices(lines):
+    headings = {(first, *columns): table for first, (table, columns) in TABLE_HEADINGS.items()}
+    for blank, block in groupby(enumerate(lines), key=lambda item: not item[1].strip()):
+        if blank:
+            continue
+        _, header = next(block)
+        table = headings.get(table_cells(header))
+        if table is not None:
+            next(block, None)  # Skip the Markdown separator.
+            for index, _ in block:
+                yield table, index
+
+
+def measurement_sections():
+    for path in (README, LIMITS):
+        body = io_section(path)
+        yield path, False, body
+        lines = body.splitlines(keepends=True)
+        for _, index in measured_row_indices(lines):
+            lines[index] = lines[index].replace('|', '| ', 1)
+        yield path, True, ''.join(lines)
+
+
 class IODocumentedNumbers(unittest.TestCase):
-    def passages(self, body):
+    def passages(self, body, record):
+        paragraphs, tables = expected_numbers(record)
         for block in re.split(r'\n\s*\n', body.strip()):
             if block.startswith('|'):
                 header, _, *lines = block.splitlines()
@@ -144,24 +169,33 @@ class IODocumentedNumbers(unittest.TestCase):
                 table, expected_headings = TABLE_HEADINGS[row_heading]
                 for position, (actual, expected) in enumerate(zip_longest(headings, expected_headings), 2):
                     self.assertEqual(actual, expected, f'{table} table, column {position} ({expected or actual})')
+                self.assertIn(table, tables, f'Duplicate {table} table')
+                expected_rows = tables.pop(table)
+                remaining_rows = expected_rows.copy()
                 for cell, *measurements in rows:
+                    self.assertIn(cell, expected_rows, f'{table} table, unexpected row {cell}')
+                    self.assertIn(cell, remaining_rows, f'{table} table, duplicate row {cell}')
                     self.assertEqual(len(measurements), len(expected_headings),
                                      f'{table} table, row {cell}: number of measurement cells')
-                    for column, (heading, measurement) in enumerate(zip(expected_headings, measurements), 2):
-                        yield measurement_label(table, column, heading, cell), measurement
+                    row_values = remaining_rows.pop(cell)
+                    for column, (heading, measurement, values) in enumerate(
+                            zip(expected_headings, measurements, row_values, strict=True), 2):
+                        yield measurement_label(table, column, heading, cell), measurement, values
+                self.assertFalse(remaining_rows, f'{table} table, missing rows: {", ".join(remaining_rows)}')
             else:
                 paragraph = ' '.join(block.split())
-                yield paragraph, paragraph
+                anchor = next((key for key in paragraphs if key in paragraph), None)
+                if anchor is None:
+                    self.assertIsNone(NUMBER.search(paragraph), f'Unmapped figures in {paragraph}')
+                else:
+                    yield anchor, paragraph, paragraphs.pop(anchor)
+        self.assertFalse(paragraphs, f'Missing IO passages: {", ".join(paragraphs)}')
+        for table, rows in tables.items():
+            self.fail(f'{table} table, missing rows: {", ".join(rows)}')
 
     def assert_numbers_match(self, body, record):
-        remaining = expected_numbers(record)
-        for label, passage in self.passages(body):
+        for anchor, passage, expected in self.passages(body, record):
             numbers = list(NUMBER.finditer(passage))
-            anchor = next((key for key in remaining if key in label), None)
-            if anchor is None:
-                self.assertFalse(numbers, f'Unmapped figures in {label}')
-                continue
-            expected = remaining.pop(anchor)
             self.assertEqual(len(numbers), len(expected), f'{anchor}: number of figures')
             for position, (match, values) in enumerate(zip(numbers, expected, strict=True), 1):
                 if values is None:
@@ -176,13 +210,64 @@ class IODocumentedNumbers(unittest.TestCase):
                         value = (floor(value * scale) + 1) / scale
                     self.assertEqual(number, f'{value:.{digits}f}',
                                      f'{anchor}, figure {position}: {match[0]} differs from record')
-        self.assertFalse(remaining, f'Missing IO passages: {", ".join(remaining)}')
 
     def test_hand_written_figures_match_record(self):
         record = read_io_measurements(ROOT)
+        for path, padded, body in measurement_sections():
+            with self.subTest(page=path, padded=padded):
+                self.assert_numbers_match(body, record)
+
+    def measurement_row_index(self, lines, table, label):
+        matches = [index for name, index in measured_row_indices(lines)
+                   if name == table and table_cells(lines[index])[0] == label]
+        self.assertEqual(len(matches), 1, f'{table} table, row {label}: expected exactly one control row')
+        return matches[0]
+
+    def test_changed_measurement_row_labels_are_rejected(self):
+        record = read_io_measurements(ROOT)
+        controls = (
+            ('driver', '`IO_BIDIR`, enabled', '`IO_BIDIR`, enabled and disabled'),
+            ('clamp', '`IO_IN`', '`IO_IN` and `IO_OUT`'),
+        )
+        for path, padded, body in measurement_sections():
+            for table, label, changed in controls:
+                with self.subTest(page=path, padded=padded, table=table, label=changed):
+                    lines = body.splitlines(keepends=True)
+                    index = self.measurement_row_index(lines, table, label)
+                    prefix, cell, rest = lines[index].split('|', 2)
+                    lines[index] = '|'.join((prefix, cell.replace(label, changed, 1), rest))
+                    diagnostic = rf'{table} table, unexpected row {re.escape(changed)}'
+                    with self.assertRaisesRegex(AssertionError, diagnostic):
+                        self.assert_numbers_match(''.join(lines), record)
+
+    def test_duplicate_and_missing_measurement_rows_are_rejected(self):
+        record = read_io_measurements(ROOT)
+        controls = (
+            (2, r'driver table, duplicate row `IO_OUT`'),
+            (0, r'driver table, missing rows: `IO_OUT`'),
+        )
+        for path, padded, body in measurement_sections():
+            for copies, diagnostic in controls:
+                with self.subTest(page=path, padded=padded, diagnostic=diagnostic):
+                    lines = body.splitlines(keepends=True)
+                    index = self.measurement_row_index(lines, 'driver', '`IO_OUT`')
+                    lines[index:index + 1] = [lines[index]] * copies
+                    with self.assertRaisesRegex(AssertionError, diagnostic):
+                        self.assert_numbers_match(''.join(lines), record)
+
+    def test_reordered_measurement_rows_match_record(self):
+        record = read_io_measurements(ROOT)
         for path in (README, LIMITS):
             with self.subTest(page=path):
-                self.assert_numbers_match(io_section(path), record)
+                blocks = io_section(path).split('\n\n')
+                reordered = 0
+                for index, block in enumerate(blocks):
+                    if block.startswith(('| Driver |', '| Cell | Pad voltage')):
+                        header, separator, *rows = block.splitlines()
+                        blocks[index] = '\n'.join((header, separator, *reversed(rows)))
+                        reordered += 1
+                self.assertEqual(reordered, 2)
+                self.assert_numbers_match('\n\n'.join(blocks), record)
 
     def test_changed_table_headings_are_rejected(self):
         record = read_io_measurements(ROOT)

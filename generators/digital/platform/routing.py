@@ -16,7 +16,12 @@ def layer_map(lef, *, root=ROOT):
     by_name = {r['name']: r for r in layers}
     if len(by_name) != len(layers):
         raise ValueError('Duplicate tech layer')
-    names = set(re.findall(r'^\s*LAYER\s+(\S+?)\s*;?\s*$', lef, re.MULTILINE))
+    names = set()
+    for line in lef.splitlines():
+        statement = line.partition('#')[0].strip()
+        match = re.fullmatch(r'LAYER\s+([^\s;]+)\s*;?', statement)
+        if match:
+            names.add(match[1])
     if not names:
         raise ValueError('No LEF layers')
     missing = names - by_name.keys()

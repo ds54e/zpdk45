@@ -588,7 +588,7 @@ class TimedPilot(unittest.TestCase):
             pilot.write_json(log.parent / 'qualification-result.json',
                              dict(measurements={}, producer_peak_rss_kib=1, child_peak_rss_kib=1))
 
-        def simulate(directory, name):
+        def simulate(directory, name, *, extended=False):
             pilot.write_json(directory / 'resources.json', {'peak_rss_kib': 1})
 
         def waveform(path, contract, plan):

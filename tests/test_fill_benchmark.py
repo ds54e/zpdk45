@@ -115,11 +115,15 @@ class FillBenchmarkTests(unittest.TestCase):
         self.assert_rejects('Expected one refusal line', case=(MAX_SIDE_NM, MAX_INPUT_RECTS + 1),
                             outcome=(result, 0.05))
 
-    def test_rejects_a_supported_case_at_or_above_the_time_limit(self):
+    def test_validates_and_records_slow_results(self):
         for seconds in (60, 61):
             with self.subTest(seconds=seconds):
-                self.assert_rejects('reached the 60-second limit',
-                                    outcome=(CompletedProcess([], 0, '', ''), seconds))
+                slow = (CompletedProcess([], 0, '', ''), seconds)
+                rows = self.measure(outcome=slow)
+                self.assertEqual(rows[0]['seconds'], seconds)
+                self.assertEqual(json.loads(self.summary.read_text())['cases'], rows)
+                self.assert_rejects('Stale fill report', outcome=slow,
+                                    edit_outputs=lambda gds, report: gds.write_bytes(b'wrong GDS'))
 
     def test_rejects_invalid_json_or_a_non_object_report(self):
         for content, diagnostic in (('{', 'could not read JSON'), ('[]', 'expected a JSON object')):

@@ -16,16 +16,17 @@ import math
 import os
 import random
 import re
-import subprocess
 import tempfile
 
 from checks.common import ROOT, CheckFailure, main
+from checks.mixed.execution import timed_run
 from checks.models import libraries as core_libraries
 from checks.models.thkox import bench, criteria, loaded
 from generators.symbols.generate import specifications
 from models.fit.thkox import inputs, library
 
 SEED = 18027
+VERSION_HANG_GUARD_S = 60
 CORE_TT = ('zpdk45_mc.lib', 'tt')
 CORE_SS = ('zpdk45_corner.lib', 'ss')
 CORE_FF_MC = ('zpdk45_mc.lib', 'ff_mc')
@@ -163,6 +164,14 @@ def scored_row(row, width, length, result):
     if result['status'] != 'pass':
         detail['condition'] = row['condition']
     return detail
+
+
+def require_matching_sweep_endpoint(endpoint):
+    transfer = endpoint['transfer_ID_A']
+    output = endpoint['output_ID_A']
+    if not core_libraries.same_current(transfer, output):
+        raise ValueError(f"sweep endpoint at VGS={endpoint['VGS_V']} V, VDS={endpoint['VDS_V']} V: "
+                         f'transfer current {transfer} A differs from output current {output} A')
 
 
 def measure_pair_member(executable, work, contract, table, comparison, paths):
@@ -343,7 +352,7 @@ def measure_core_sections(executable, work, io_path, contracts):
     for name, section in CORE_SECTIONS:
         try:
             rows.append(measure_core_section(executable, work, io_path, io_path.with_name(name), section, contracts))
-        except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        except (ValueError, OSError) as exc:
             errors.append(f'{name}/{section}: {exc}')
     errors.extend(score_core_sections(rows))
     if not errors:
@@ -361,7 +370,8 @@ def run(work):
     if not all(p.is_file() for p in paths):
         raise FileNotFoundError('missing installed model libraries, run make pdk')
     executable = Path(os.environ['TOOLS_PREFIX']).resolve() / 'bin/ngspice'
-    version = subprocess.check_output([executable, '--version'], text=True)
+    version = timed_run([executable, '--version'], work/'ngspice-version.log', mode='version',
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     pin = next(r['version'] for r in json.loads((ROOT/'env/tools.lock.json').read_bytes())['inputs']
                if r['name'] == 'ngspice')
     if not re.search(r'\bngspice-' + re.escape(pin) + r'\b', version):
@@ -390,6 +400,11 @@ def run(work):
         member, misses = measure_pair_member(executable, directory, contract, table, comparison, paths)
         members[p] = member
         errors.extend(misses)
+        for coupon in member['coupons']:
+            try:
+                require_matching_sweep_endpoint(coupon['sweep_endpoint'])
+            except (ValueError, KeyError) as exc:
+                errors.append(f"{p}MOS W{coupon['W_nm']:g}-L{coupon['L_nm']}: {exc}")
         try:
             member['controls'] = controls(executable, directory, contract, paths, criteria.fit_rows(table)[0])
         except (ValueError, AssertionError) as exc:

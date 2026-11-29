@@ -9,8 +9,9 @@ from env.python_requirement import require_python
 require_python()
 
 from checks.common import ROOT
-from checks.mixed.converter import END_PS, INPUTS_V, PERIOD_PS, START_PS, TIMEOUT_CODE
+from checks.mixed import converter
 from checks.mixed.corners import CORNERS, RECORD, table
+from generators.digital.liberty.config import corner_conditions
 
 
 def refresh(mixed_result, root=ROOT):
@@ -19,14 +20,19 @@ def refresh(mixed_result, root=ROOT):
         raise ValueError('Expected a mixed check result with corner measurements')
     results = result['measurements']['corners']
     version = result['tool_versions']['ngspice']
-    edge_count = (END_PS - START_PS) // PERIOD_PS
-    completed_limits = (('code', TIMEOUT_CODE), ('done_edge', edge_count - 1))
+    edge_count = (converter.END_PS - converter.START_PS) // converter.PERIOD_PS
+    completed_limits = (('code', converter.TIMEOUT_CODE), ('done_edge', edge_count - 1))
     lines = Path(__file__).read_text().splitlines()[:2]
     lines.extend(('', f'# Pre-layout simulations with ngspice {version}. Delays are in picoseconds.', ''))
     for corner in CORNERS:
         sweep = results[corner]
+        _, temperature, _ = corner_conditions(corner)
+        for field, expected in (('temperature_c', temperature), ('supply_v', converter.SUPPLY_V)):
+            value = sweep.get(field)
+            if type(value) not in (int, float) or value != expected:
+                raise ValueError(f'{corner} has invalid {field}: expected {expected!r}, got {value!r}')
         rows = sweep['conversions']
-        if tuple(row['input_v'] for row in rows) != INPUTS_V:
+        if tuple(row['input_v'] for row in rows) != converter.INPUTS_V:
             raise ValueError(f'{corner} sweep must contain all converter inputs in order')
         lines.extend((f'[{corner}]', f'temperature_c = {sweep["temperature_c"]}',
                       f'supply_v = {sweep["supply_v"]}', 'conversions = ['))

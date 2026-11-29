@@ -22,6 +22,8 @@ from generators.io.views import CORNER_SITE, LIBRARY, SITE, USES
 from generators.klayout.manifest import check_version, executable
 
 
+# All pad fixtures and the version probe together took 0.393 s.
+OPENROAD_HANG_SECONDS = 60
 PADS = {
     'NORTH': ('IO_VDD', 'IO_ANA', 'IO_IN'),
     'EAST': ('IO_OUT', 'IO_VSS', 'IO_BIDIR'),
@@ -118,7 +120,7 @@ def run_tcl(out, name, script):
     path = out / f'{name}.tcl'
     path.write_text(script + '\nputs IO_PAD_COMPLETE\n')
     result = command([executable('openroad'), '-threads', '1', '-exit', path],
-                     out / f'{name}.log', cwd=out, timeout=15)
+                     out / f'{name}.log', cwd=out, timeout=OPENROAD_HANG_SECONDS)
     assert result.stdout.splitlines().count('IO_PAD_COMPLETE') == 1, f'{name}: OpenROAD did not finish'
     return result.stdout + result.stderr
 
@@ -143,7 +145,8 @@ def check_abutment(native, placements):
 
 def run(out):
     pins = {pin['name']: pin for pin in load_lock()}
-    openroad = command([executable('openroad'), '-version'], out/'openroad-version.log', timeout=15).stdout.strip()
+    openroad = command([executable('openroad'), '-version'], out/'openroad-version.log',
+                       timeout=OPENROAD_HANG_SECONDS).stdout.strip()
     check_version(openroad, pins['openroad']['components']['openroad']['version'])
     klayout = version('klayout')
     check_version(klayout, pins['klayout-python']['version'])

@@ -5,12 +5,12 @@ from dataclasses import replace
 from itertools import product
 import math
 import re
-import subprocess
 from unittest.mock import patch
 
 from checks.cells.fixtures import moved_pin
 from checks.cells.views import check_views
-from checks.common import ROOT, command, write_json
+from checks.common import ROOT, write_json
+from env.check_tools import guarded_command, guarded_run
 from .drive import compare
 from .routing import route
 from .scan import scan_storage
@@ -76,6 +76,12 @@ def wrong_table(table):
     return faulty
 
 
+# The longest candidate logic DC probe took 0.020 s.
+LOGIC_HANG_SECONDS = 60
+# Candidate DRC and LVS, including deliberate faults, took up to 4.2672 s.
+LAYOUT_HANG_SECONDS = 20
+
+
 def simulate(name, views, work):
     table = truth_table(name)
     model = ROOT/'build/pdk/libs.tech/ngspice/zpdk45.lib'
@@ -91,9 +97,8 @@ def simulate(name, views, work):
               'op', 'wrdata levels.dat '+' '.join(probes), 'quit', '.endc', '.end', '']
     (work/'logic.cir').write_text('\n'.join(lines))
     path = work/'levels.dat'
-    path.unlink(missing_ok=True)
-    result = command([executable('ngspice'), '-n', '-b', 'logic.cir'], work/'ngspice.log',
-                     cwd=work, timeout=60)
+    result = guarded_command([executable('ngspice'), '-n', '-b', 'logic.cir'], work/'ngspice.log',
+                             cwd=work, operation=f'{name} candidate logic', timeout=LOGIC_HANG_SECONDS, fresh=(path,))
     assert not re.search(r'error|fatal|aborted', result.stdout+result.stderr, re.I), 'DC analysis failed'
     header, row = path.read_text().splitlines()
     assert header.split()[1:] == probes, 'Unexpected ngspice output vectors'
@@ -187,15 +192,19 @@ def row(cell, mirrored=False, reverse_candidate=False, *, neighbor=None, right_t
 
 def layout_report(kind, path, work, netlist=None, *, fault=False):
     report = (work/path.name).with_suffix('.lyrdb' if kind == 'drc' else '.lvsdb')
-    report.unlink(missing_ok=True)
     args = [executable('python'), ROOT/'tools'/f'zpdk45_{kind}.py',
             '--layout', path, '--report', report]
     if netlist:
         args += ['--netlist', netlist, '--cell', netlist.stem]
-    result = subprocess.run(args, cwd=work, timeout=300, capture_output=True, text=True)
-    (work/(path.stem+'-'+kind+'.log')).write_text(result.stdout+result.stderr)
-    assert report.is_file() and report.stat().st_size, f'{path.stem}: no {kind} report'
-    assert result.returncode == int(fault), f'{path.stem}: unexpected {kind} exit {result.returncode}'
+
+    def validate(result):
+        (work/(path.stem+'-'+kind+'.log')).write_text(result.stdout+result.stderr)
+        assert result.returncode == int(fault), f'{path.stem}: unexpected {kind} exit {result.returncode}'
+        assert report.is_file() and report.stat().st_size, f'{path.stem}: no {kind} report'
+
+    result = guarded_run(args, operation=f'{path.stem} candidate {kind.upper()}', cwd=work,
+                         timeout=LAYOUT_HANG_SECONDS, capture_output=True, text=True, fresh=(report,),
+                         expected_exit=int(fault), validate=validate)
     return report, result.stdout
 
 

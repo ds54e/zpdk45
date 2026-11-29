@@ -88,6 +88,8 @@ python tools/zpdk45_drc.py --layout build/ota-flow/ota5t.gds --top OTA5T \
 
 Expect `DRC: 0 violations, 30 warnings`. The warnings are metal density
 markers. Open `build/ota-flow/ota5t.lyrdb` in KLayout with the GDS to see them.
+With the pinned tools, DRC took about four seconds on the inverter example.
+Use `--timeout SECONDS` to limit each tool invocation.
 
 ## Compare layout and schematic
 
@@ -141,7 +143,10 @@ Block boundaries and physical placement are outside this electrical comparison.
 
 Count identical transistors in parallel on the same four nets across the
 whole top, including those inside blocks. More than 100 in the mixed CDL
-gives `OUT_OF_RANGE: M` (exit 2). KLayout has a 300 s time limit. A timeout
+gives `OUT_OF_RANGE: M` (exit 2).
+
+LVS took about four seconds on the inverter example with the pinned tools.
+Use `--timeout SECONDS` to limit each tool invocation. A KLayout timeout
 gives `KLayout application could not run` (exit 2).
 
 In all LVS modes the p-substrate provides no electrical connection.
@@ -161,6 +166,10 @@ extended subcircuit to `build/ota-flow/ota5t-extracted.spice` with metal and via
 resistors and wire capacitors. The command has been checked on the inverter,
 current mirror and OTA layouts and requires the matching design data. See the
 [extraction limits](../limits.md#parasitic-extraction).
+
+With two jobs and the pinned tools, extraction took about 27 seconds on
+the inverter with a fresh set of section solves. Use `--timeout SECONDS`
+to limit each tool invocation.
 
 ## Simulate the extracted circuit
 

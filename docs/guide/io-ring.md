@@ -199,14 +199,14 @@ about 1.9 Ω from each ring supply plate to its rail. All four supply pads
 have about 3.1 to 3.2 Ω from plate to core contact when a wire uses the
 whole 14.24 µm contact. A narrow wire that lands at the pin label adds a few
 tenths of an ohm. See the
-“Supply path resistance” table in the installed IO notes at `libs.ref/zpdk45_io/README.md`.
+[supply path table](../../generators/io/README.md#supply-path-resistance).
 The signal pads have no Liberty timing data. Use the functional Verilog
 for logic simulation and the CDL and kit models for circuit simulation.
 
 The [four-bit converter exercise](converter.md) simulates a circuit with
 analog, logic and supply pads connected.
 
-See the installed supply and analog pad notes at `libs.ref/zpdk45_io/README.md`,
+See the [supply and analog pad notes](../../generators/io/README.md),
 [signal pad notes](../../generators/io/README.logic.md),
 [pad opening limits](../limits.md#pad-openings) and
 [IO signal pad limits](../limits.md#io-signal-pads).

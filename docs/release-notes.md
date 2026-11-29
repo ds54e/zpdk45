@@ -5,25 +5,65 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 release notes
 
-## 1.1
+## 1.2
 
-This is release 1.1. The [check results page](status.md) shows which
-measurements are available. A row marked “not run” has no result for this kit.
+Release 1.2 includes everything in 1.1. The complete 1.2 run with the
+pinned tools covers 51 checks. Of those, 48 passed and three passed with
+known failures listed in the [check results](status.md) and [limits](limits.md).
+
+Metal fill, DRC, LVS, parasitic extraction and the digital flow now run
+without a time limit by default. Use `--timeout SECONDS` to set one.
+
+The kit adds a square spiral inductor, `ind_spiral`: a KLayout PCell with a
+metal10 winding and a metal9 underpass, an Xschem symbol, layout-versus-
+schematic support and a SPICE model in its own library,
+`zpdk45_inductor.lib`. The model gives the coil's DC resistance and its
+inductance, summed from the partial inductances of its drawn segments, as a
+series resistor and inductor; its `typ`, `high` and `low` sections are
+identical. It has no winding capacitance or substrate loss. It is a
+prediction with no measurements.
+[Place and simulate a spiral inductor](guide/spiral-inductor.md)
+
+The kit adds two guarded thick-oxide transistor models, `nfet_thkox_x` and
+`pfet_thkox_x`, and their Xschem symbols. They cover selected steady DC
+voltages at a nominal 1.8 V and 27 °C in the `tt` section. The loaded DC
+declaration gives the limits for simulating a source away from its rail
+with the body still on its rail. The loaded checks solve both polarities of
+a resistive load with a 0 V or 1 V latch input.
+The KLayout layout cells strap the source to the local body tap in the
+default tied placement. If the device reference lists separate-body
+placement, you can wire the source and body independently. The installed
+KLayout design-rule checks cover the width, spacing and gate enclosure of
+the thick-oxide marker. Mixed layout-versus-schematic comparison (LVS)
+compares saved masks with four-pin CDL in drain, gate, source and body
+order. Routed LVS and parasitic extraction (PEX) refuse thick-oxide layouts
+whatever the body placement. See the device reference for the selected
+kit's placement choices.
+[nMOS device reference](guide/reference/devices.md#nfet_thkox) ·
+[pMOS device reference](guide/reference/devices.md#pfet_thkox) ·
+[Loaded DC declaration](../devices/thkox/loaded_range.json)
+See the placement and mixed LVS steps in the [thick-oxide placement guide](guide/thick-oxide.md).
+
+The models are predictions fitted at 27 °C. The project chose the absolute
+threshold voltages and drive currents. There are no measurements of this
+pair at 1.8 V. [Model limits](limits.md#thick-oxide-transistors)
+
+## 1.1
 
 - **Use high-threshold transistors.** The kit adds `nfet_hvt` and `pfet_hvt`
   with the core devices' geometry and terminals and a higher threshold
   magnitude set by the project. Checks cover the installed ngspice models
   and Xschem symbols, the threshold marker in KLayout and layout-versus-
   schematic comparison that distinguishes the two threshold families. The
-  installed inverter example compares leakage and switching delays at the
-  same load. The high-threshold
+  installed inverter example shows lower leakage and longer switching
+  delays for the high-threshold pair at the tested load. The high-threshold
   models are qualified only at the typical corner, 1.0 V and 27 °C.
   [Compare the inverters](guide/hvt-inverter.md) ·
   [High-threshold model limits](limits.md#high-threshold-transistors)
 - **Route a digital core with LibreLane.** The kit supplies a movable
   configuration for LibreLane 3.0.17 and the standard-cell library. The
-  counter, divider, ramp controller and fractional-N controller are examples
-  for placement, routing, timing, design rule and layout-versus-schematic checks.
+  counter, divider, ramp controller and fractional-N controller passed
+  placement, routing, timing, design rule and layout-versus-schematic checks.
   The flow covers single-clock standard-cell cores and uses wire resistance
   and capacitance estimated from placement for timing.
   [Route a core design with LibreLane](guide/librelane.md)
@@ -43,14 +83,17 @@ measurements are available. A row marked “not run” has no result for this ki
   [Fit read log](../models/fit/log/shipped/read-log.md#11-verification-reads) ·
   [Pinned tool setup](guide/install.md)
 - **Use a four-word SRAM.** Instantiate `ZPDK45_SRAM_4X2` for four two-bit
-  words with one rising-edge read/write port. In the installed kit,
-  `libs.ref/zpdk45_sram/macro.json` describes the ports and word layout.
-  `libs.ref/zpdk45_sram/views.json` identifies the GDS layout, CDL netlist,
-  block LEF, functional Verilog and synthesis black box by filename and hash.
-  This release installs an early and a late Liberty file at each of
-  TT, SS and FF. The timing record in
-  `libs.ref/zpdk45_sram/liberty/record.json` identifies those six files and
-  records the simulations used to build their tables.
+  words with one rising-edge read/write port. The kit installs Verilog for
+  functional simulation and a Verilog black box for synthesis, GDS for
+  layout, CDL for layout-versus-schematic comparison and block LEF for
+  OpenROAD. Liberty comes in early and late timing pairs at the typical
+  (TT), slow (SS) and fast (FF) corners.
+  Checks covered layout rules, circuit agreement and OpenROAD pin access.
+  Verilog readback matched transistor simulations.
+  Predictive routed simulations support up to 4 fF of total load per
+  output bit, including the wire. Read data must settle within 700 ps of
+  the rising clock edge. Consecutive reads set the Liberty minimum clock
+  periods, which round up to 701 ps at TT and FF and 780 ps at SS.
   `CLK` loads its driver by about 22 fF (21.79 fF at TT, 21.57 fF at SS,
   22.02 fF at FF), above the 16 fF maximum for standard-cell outputs with
   characterized drive (`TIEHI/Y` and `TIELO/Y` have no rating), and release
@@ -127,8 +170,7 @@ Xschem, KLayout, netgen and OpenROAD ([project overview](../README.md)).
   5 Ω). The pad openings and spacing are placeholder project values; DRC
   checks the cells against them, and a pad plate drawn alone can exceed the
   metal10 density limit.
-  The installed IO notes are at `libs.ref/zpdk45_io/README.md`.
-  [Signal pads](../generators/io/README.logic.md) ·
+  [IO cells](../generators/io/README.md) · [Signal pads](../generators/io/README.logic.md) ·
   [IO cell catalog](guide/reference/io-cells.md) · [Build a pad ring](guide/io-ring.md)
 - **Assemble and check a die.** `tools/zpdk45_top.py` builds a die from a
   description: the pad ring with a port name per pad, blocks with their
@@ -157,7 +199,6 @@ Xschem, KLayout, netgen and OpenROAD ([project overview](../README.md)).
 
 The published 1.0 check inventory lists 49 checks. All passed with the
 pinned tools. The run took longer than the 1,800-second budget.
-See the [check results for this kit](status.md).
 
 | Group | What the checks show |
 | --- | --- |
@@ -260,8 +301,7 @@ with physical measurements, and no check compares anything with silicon.
   protection, and the supply pads have no current rating. Their drive, delay
   and threshold values are simulation results at 1.0 V and 27 °C, not
   specifications, and the IO cells have no Liberty view.
-  See the installed IO notes at `libs.ref/zpdk45_io/README.md` and the
-  [IO signal pad limits](limits.md#io-signal-pads).
+  [IO cells](../generators/io/README.md) · [IO signal pad limits](limits.md#io-signal-pads)
 - The converter is simulated at ten inputs from 0.55 to 0.95 V with one ramp,
   one 2.5 ns clock and an ideal supply, at the typical corner and 27 °C,
   before layout. It can return only the codes 3 through 14 and the timeout
@@ -319,6 +359,7 @@ Follow the [contribution guide](../CONTRIBUTING.md) and include tests with chang
 
 Release 1.0 passed the complete set of checks in the pinned tool environment
 and completed the roadmap's IO cells, mixed-signal example and guide.
-Release 1.1 adds high-threshold transistors, LibreLane and SRAM views.
-Thick-oxide transistors and the spiral inductor are planned for a later release.
-[Roadmap](roadmap.md)
+Release 1.1 added high-threshold transistors, LibreLane and four-word SRAM
+views. Release 1.2 adds thick-oxide transistors, the spiral inductor and
+tool commands with no time limit by default. See the [roadmap](roadmap.md)
+for later work.

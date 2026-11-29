@@ -3,7 +3,7 @@
 """Exercise the installed functional models with the pinned Yosys simulator."""
 import re
 
-from checks.common import command
+from env.check_tools import guarded_command
 from checks.digital.simulation import mutate_module, rising_samples
 from generators.io.frame import SUPPLIES
 from generators.io.logic import LOGIC_PORTS
@@ -32,6 +32,10 @@ endmodule
 """
 
 
+# Yosys took up to 0.013 s for the pad simulations and readback control.
+PAD_YOSYS_HANG_SECONDS = 60
+
+
 def check_verilog(out, library):
     models = library/'verilog'/f'{LIBRARY}.v'
     sources = []
@@ -54,15 +58,14 @@ def check_verilog(out, library):
     def simulate(label, source, top, signals, *, permit_two_drivers=False):
         script = out/f'{label}.ys'
         vcd = out/f'{label}.vcd'
-        vcd.unlink(missing_ok=True)
         # For the shared pad, merge the mutually exclusive drivers and assert
         # they never contend. The floating-pad bench samples literal Z.
         merge = 'tribuf -formal\n' if permit_two_drivers else ''
         script.write_text(f'read_verilog {source.name} {bench.name}\n'
                           f'hierarchy -check -top {top}\nproc\nflatten\n{merge}'
                           f'sim -q -assert -clock clk -n 8 -vcd {vcd.name}\n')
-        command([executable('yosys'), '-Q', '-T', '-s', script], out/f'{label}.log',
-                cwd=out, timeout=30)
+        guarded_command([executable('yosys'), '-Q', '-T', '-s', script], out/f'{label}.log',
+                        cwd=out, timeout=PAD_YOSYS_HANG_SECONDS, fresh=(vcd,))
         return rising_samples(vcd, 'clk', signals)
 
     def shared_pad(label, source):

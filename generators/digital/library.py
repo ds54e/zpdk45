@@ -36,11 +36,22 @@ class Libraries:
         return (late,) if early == late else (early, late)
 
 
+def _unique_fields(pairs):
+    fields = {}
+    for key, value in pairs:
+        if key in fields:
+            raise LibraryError(f'Duplicate JSON key {key!r} in the Liberty release record.')
+        fields[key] = value
+    return fields
+
+
 def _read_inventory(directory):
     try:
-        receipt = json.loads((directory/'record.json').read_text())
+        receipt = json.loads((directory/'record.json').read_text(), object_pairs_hook=_unique_fields)
     except FileNotFoundError:
         raise LibraryError(f'Missing Liberty release record. Publish with {PUBLISH}, then run make pdk.') from None
+    except LibraryError:
+        raise
     except (OSError, ValueError) as exc:
         raise LibraryError('Cannot read the Liberty release record.') from exc
     try:

@@ -70,12 +70,20 @@ the same nominal placement-estimated parasitics. The flow requires
 nonnegative setup and hold slack and zero total negative slack at each
 corner, plus zero slew and capacitance violations at typical.
 
-KLayout DRC reports density separately as warnings. For LVS, the kit
-checks the routed database against the synthesis netlist before writing
-the reference CDL. It then extracts the GDS with KLayout and compares
-the circuits with Netgen. Find the layout in `final/gds/`, the reference
-in `final/cdl/`, and the OpenROAD, DRC and LVS reports in their numbered
-step directories under `--out`.
+For LVS, the kit checks the routed database against the synthesis netlist
+before writing the reference CDL. It then extracts the GDS with KLayout and
+compares the circuits with Netgen. Find the layout in `final/gds/`, the
+reference in `final/cdl/`, and the OpenROAD, DRC and LVS reports in their
+numbered step directories under `--out`.
+
+After the divider run finishes, open its layout and DRC markers together
+from the checkout root with
+`klayout build/librelane-divider/final/gds/divider.gds -m build/librelane-divider/[0-9]*-zpdk45-drc/routed.lyrdb`.
+The shell finds the numbered DRC directory. If you used a different `--out`
+directory for the divider, replace `build/librelane-divider` in both paths
+with that directory. A density warning marks an area where metal coverage
+falls outside the density limits. This flow leaves out metal fill and can
+finish with density warnings.
 
 During divider stream-out, KLayout may report
 `No mapping for purpose 'OUTLINE' - layer is ignored` in

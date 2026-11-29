@@ -52,3 +52,44 @@ then emits the capacitors and report. `spice_writer.write` recovers drawn poly
 connectivity and active masks natively and calls this path through pinned
 Python. See [wire capacitance](README.md#wire-capacitance) for the model and
 [the limits](../../docs/limits.md#parasitic-extraction) for its measured scope.
+
+## Measure a wire after reopening its GDS
+
+The GDS carries the conductor shapes. Keep the two port rectangles from
+`coupon_geometry` with their layer names and coordinates in nm. After reading
+the GDS, use `polygon` with the same technology mapping to convert each
+rectangle to a polygon in database units.
+
+From the checkout root, create the `build/` directory and save this macro as
+`build/wire_coupon_resistance.py`.
+
+```python
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path.cwd()))
+from generators.pex import extract
+
+coupons = json.loads(Path("generators/pex/coupons.json").read_text())["coupons"]
+coupon = next(coupon for coupon in coupons if coupon["id"] == "wire_metal1")
+tech = extract.technology()
+geometry = extract.coupon_geometry(coupon, tech)
+port_rectangles = geometry["ports"]
+
+gds = Path("build/wire_metal1.gds")
+extract.write_gds(geometry, gds, tech)
+reopened = extract.read_gds(gds, tech)
+ports = [(layer, extract.polygon(rect, tech)) for layer, rect in port_rectangles]
+resistance = extract.net_resistance(reopened, ports, tech)
+print(f"{resistance:.6g} ohms")
+```
+
+Run the macro from the checkout root with `TOOLS_PREFIX` set to the pinned
+tool installation.
+
+```sh
+QT_QPA_PLATFORM=offscreen "$TOOLS_PREFIX/bin/klayout" -b -r build/wire_coupon_resistance.py
+```
+
+The macro prints `19.38 ohms`.

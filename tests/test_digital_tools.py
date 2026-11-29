@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -513,6 +514,9 @@ class SmokeProtocolTests(WorkspaceTest):
             with self.subTest(name=name):
                 result = subprocess.CompletedProcess([], code, '', message + '\n')
                 self.assertTrue(control_detected(name, result))
+                terminated = copy.copy(result)
+                terminated.returncode = -signal.SIGTERM
+                self.assertFalse(control_detected(name, terminated))
                 for unrelated in ('Error: unrelated fault', READLINE_NOTICE,
                                   message.replace('missing', 'other').replace('syntax', 'other')
                                   .replace('MISSING_FIXTURE_CELL', 'OTHER_CELL')):

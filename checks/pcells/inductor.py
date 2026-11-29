@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from checks.drc.runtime import invoke, items
 from checks.drc.verify import marker_center, verify
+from checks.models.inductor.static_gds import read_static_gds, write_static_gds
 from checks.pcells.batches import check_batch, partition, prepare_batch, regions, same_geometry
+from checks.pcells.hvt import expect_failure
 from checks.pcells.sampling import number
 from generators.klayout.generate import rules_v05
 from generators.pcells import zpdk45_pcells as api
@@ -132,32 +134,48 @@ def _expected_regions(db, rectangles, placement):
 
 def _round_trip(db, layout, top, path, expected, *, moved_layer=None):
     same_geometry(expected, regions(layout, top))
-    layout.write(str(path))
-    loaded = db.Layout()
-    loaded.read(str(path))
-    assert loaded.dbu == layout.dbu and len(loaded.top_cells()) == 1, path.stem
-    assert loaded.top_cell().name == top.name, path.stem
+    write_static_gds(db, layout, path)
 
-    def compare_readback():
-        same_geometry(expected, regions(loaded, loaded.top_cell()))
+    def readback(saved):
+        drawing = read_static_gds(db, saved)
+        assert drawing.dbu == layout.dbu and len(drawing.top_cells()) == 1, saved.stem
+        assert drawing.top_cell().name == top.name, saved.stem
+        return drawing
 
-    compare_readback()
-    if moved_layer is not None:
-        # Shift the sole via9 drawing rectangle in memory after the clean read-back.
-        pair, grid = moved_layer
-        layer = loaded.find_layer(*pair)
-        (shape,) = (shape for cell in loaded.each_cell() for shape in cell.shapes(layer).each())
-        assert shape.is_box(), pair
-        shape.transform(db.Trans(grid, 0))
-        try:
-            compare_readback()
-        except AssertionError as exc:
-            assert str(exc) == 'Batch copy changed physical geometry: ' + str(pair), str(exc)
-        else:
-            raise AssertionError('Moved read-back rectangle was accepted: ' + str(pair))
+    def compare_saved(saved, wanted):
+        drawing = readback(saved)
+        same_geometry(wanted, regions(drawing, drawing.top_cell()))
+        return drawing
+
+    loaded = readback(path)
+    same_geometry(expected, regions(loaded, loaded.top_cell()))
+    if moved_layer is None:
+        return
+
+    pair, grid = moved_layer
+    layer = loaded.find_layer(*pair)
+    (shape,) = (shape for cell in loaded.each_cell() for shape in cell.shapes(layer).each())
+    assert shape.is_box(), pair
+    clean_box = shape.box
+    shift = db.Trans(grid, 0)
+    shape.transform(shift)
+    diagnostic = 'Batch copy changed physical geometry: ' + str(pair)
+    expect_failure(diagnostic, same_geometry, expected, regions(loaded, loaded.top_cell()))
+
+    moved_path = path.with_name(path.stem + '_moved_via9.gds')
+    write_static_gds(db, loaded, moved_path)
+    expect_failure(diagnostic, compare_saved, moved_path, expected)
+    shifted = dict(expected)
+    shifted[pair] = expected[pair].transformed(shift)
+    moved = compare_saved(moved_path, shifted)
+    moved_box = moved.top_cell().bbox(moved.find_layer(*pair))
+
+    compare_saved(path, expected)
+    print(f'via9 drawing {pair} moved from {clean_box} in {path.name} '
+          f'to {moved_box} in {moved_path.name} (DBU). {diagnostic}')
 
 
-def _positive(db, inputs, row, out):
+def _positive(db, inputs, row, out, *, context_path=None):
     layout = _layout(db, inputs)
     g = ind_spiral(**row.parameters)
     variant = api.create(layout, DEVICE, {} if row.category == 'default' else row.parameters)
@@ -170,6 +188,10 @@ def _positive(db, inputs, row, out):
         moved_layer = ((via['gds_layer'], via['purposes']['drawing']), int(inputs.grid))
     _round_trip(db, layout, top, path, _expected_regions(db, g.rectangles, db.Trans()),
                 moved_layer=moved_layer)
+    if context_path is not None:
+        options = db.SaveLayoutOptions()
+        options.write_context_info = True
+        layout.write(str(context_path), options)
     return dict(id=row.name), path, []
 
 
@@ -272,6 +294,13 @@ def _drc_faults(db, inputs, parameters, rows, out, deck, doc):
     return results
 
 
+def _prepare_spiral_batch(db, index, entries, out, doc):
+    # The shared batch writer reopens these paths with a plain KLayout read.
+    for _, path, _ in entries:
+        read_static_gds(db, path)
+    return prepare_batch(index, entries, out, doc)
+
+
 def check(out, deck, doc):
     """Check this device without sending its geometry through generic LVS."""
     import klayout.db as db
@@ -280,7 +309,8 @@ def check(out, deck, doc):
     out.mkdir(parents=True, exist_ok=True)
     inputs = Inputs()
     rows = list(samples())
-    default = rows[0].parameters
+    default = rows[0]
+    context_path = out / (default.name + '_batch_with_context.gds')
     positives = []
     counts = Counter()
     refusals = Counter()
@@ -289,16 +319,27 @@ def check(out, deck, doc):
             _refused(db, inputs, row)
             refusals[row.reason] += 1
         else:
-            positives.append(_positive(db, inputs, row, out))
+            positives.append(_positive(db, inputs, row, out,
+                                       context_path=context_path if row is default else None))
             counts[row.category] += 1
-    positives.append(_transformed(db, inputs, default, out))
+    positives.append(_transformed(db, inputs, default.parameters, out))
+
+    control_out = out / 'batch_context_control'
+    control_out.mkdir(exist_ok=True)
+    default_record, _, expected_rules = positives[0]
+    diagnostic = f'{context_path}: GDS restored live spiral cell {DEVICE!r}'
+    detected = expect_failure(diagnostic, _prepare_spiral_batch, db, 0,
+                              [(default_record, context_path, expected_rules)], control_out, doc)
+    assert not any(control_out.iterdir()), 'Context-bearing control wrote a batch'
+    print(diagnostic)
+
     drc = Counter()
     for n, entries in enumerate(partition(positives)):
-        stem, locations = prepare_batch(n, entries, out, doc)
+        stem, locations = _prepare_spiral_batch(db, n, entries, out, doc)
         drc.update(check_batch(stem, locations, deck, doc))
-    faults = _drc_faults(db, inputs, default, rows, out, deck, doc)
+    faults = _drc_faults(db, inputs, default.parameters, rows, out, deck, doc)
     drc['negative'] = len(faults)
     return dict(positive_samples=dict(counts), gds_round_trips=len(positives),
-                gds_negative_controls=counts['default'], transformed_instances=4,
+                gds_negative_controls=2 * counts['default'] + detected, transformed_instances=4,
                 refusals=dict(refusals), drc=dict(drc),
                 drc_faults=faults)

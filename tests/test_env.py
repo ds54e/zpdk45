@@ -10,12 +10,21 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest import mock
+
+from tests.hvt_fit_fixture import (
+    FixtureHang, REAP_SECONDS, assert_detached_tree_reaped, assert_guarded_command, assert_reaped,
+    detached_sleeping_tree, guarded_run,
+)
+
+# The bootstrap, install, image and version commands took up to 1.099 s.
+COMMAND_SECONDS = 4
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = ROOT / "env"
@@ -94,8 +103,224 @@ class WorkspaceTest(unittest.TestCase):
     def invoke(self, command, **kwargs):
         environment = dict(kwargs.pop("env", os.environ))
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        return subprocess.run([str(arg) for arg in command], text=True,
-                              capture_output=True, timeout=30, env=environment, **kwargs)
+        operation = f"bootstrap {Path(command[0]).name} {Path(command[1]).name}"
+        return guarded_run([str(arg) for arg in command], text=True, operation=operation,
+                           capture_output=True, timeout=COMMAND_SECONDS, env=environment, **kwargs)
+
+
+class FixtureCommandTests(WorkspaceTest):
+    def test_recipe_commands_stop_their_children_on_a_hang(self):
+        from tests import test_corner_library_comparison_guide as corner
+        from tests import test_counter_timing_block as counter
+        from tests import test_librelane_counter_jobs_guide as jobs
+        from tests import test_librelane_drc_view_guide as markers
+        from tests import test_pex_inverter_recipe as inverter
+        from tests import test_techlef_command_guide as techlef
+
+        cases = (
+            (corner, corner.CornerLibraryComparisonGuideTests, 2, 'corner library comparison recipe',
+             'test_matching_copy_succeeds_silently'),
+            (counter, counter.CounterTimingBlockTests, 2, 'counter timing recipe',
+             'test_success_writes_tcl_and_runs_both_tools_in_order'),
+            (jobs, jobs.LibreLaneCounterJobsGuideTests, 2, 'LibreLane counter recipe',
+             'test_counter_receives_the_callers_budget_or_the_default'),
+            (markers, markers.LibreLaneDRCViewGuideTests, 2, 'LibreLane marker recipe',
+             'test_opens_markers_from_the_same_run_at_either_step_number'),
+            (inverter, inverter.PexInverterRecipeTests, 2, 'inverter extraction recipe',
+             'test_success_extracts_the_fresh_layout'),
+            (techlef, techlef.TechLEFCommandGuideTests, 2, 'technology LEF recipe',
+             'test_writes_documented_technology_lef'),
+        )
+        for module, cls, seconds, operation, method in cases:
+            with self.subTest(operation=operation):
+                fixture = cls(method)
+                try:
+                    fixture.setUp()
+                    assert_guarded_command(self, self.root/module.__name__, module, 'REPLAY_SECONDS',
+                                           seconds, operation, getattr(fixture, method))
+                finally:
+                    fixture.doCleanups()
+
+    def test_bootstrap_and_installed_readers_stop_their_children_on_a_hang(self):
+        from tests import sram_views_native as sram
+        from tests import test_hvt_install as hvt
+        from tests import test_klayout_python as klayout
+        from tests import test_python_requirement as python
+
+        with mock.patch.object(sram, 'executable', return_value=sys.executable):
+            cases = (
+                (sys.modules[__name__], 'COMMAND_SECONDS', 4, 'bootstrap',
+                 lambda: self.invoke([sys.executable, ENV/"check_tools.py", "--prefix", self.root])),
+                (python, 'REFUSAL_SECONDS', 1.25, 'Python entry point refusal',
+                 lambda: python.run_old_entry_point(Path('tools/zpdk45_lvs.py'), "pass")),
+                (klayout, 'COMPILE_SECONDS', 10, r'KLayout Python 3\.9 compile',
+                 lambda: klayout.compile_sources([sys.executable, self.root/'probe.py'], self.root)),
+                (hvt, 'SELECTOR_SECONDS', 2.6, 'HVT selector inventory',
+                 lambda: hvt.selector_inventory(self.root/'inv_hvt.cdl', self.root)),
+                (sram, 'YOSYS_VERSION_SECONDS', 2, 'SRAM Yosys version probe',
+                 lambda: sram.yosys_version(self.root)),
+            )
+            for module, setting, seconds, operation, invoke in cases:
+                with self.subTest(operation=operation):
+                    assert_guarded_command(self, self.root/setting, module, setting, seconds, operation, invoke)
+
+    def test_guard_reaps_its_detached_processes(self):
+        self.assertEqual(REAP_SECONDS, 10)
+        marker = self.root/'detached-pids'
+        with self.assertRaisesRegex(FixtureHang, 'fixture command hung'):
+            guarded_run(detached_sleeping_tree(marker), operation='fixture command',
+                        timeout=.45, capture_output=True)
+        assert_detached_tree_reaped(self, marker)
+
+    def test_supervisor_exit_zero_requires_launch_acknowledgment(self):
+        from tests import hvt_fit_fixture
+
+        supervisor = self.root/'early-supervisor.py'
+        supervisor.write_text('raise SystemExit(0)\n')
+        marker = self.root/'tool-ran'
+        command = [sys.executable, '-c', f'from pathlib import Path; Path({str(marker)!r}).touch()']
+        with (mock.patch.object(hvt_fit_fixture, '__file__', str(supervisor)),
+              self.assertRaisesRegex(AssertionError, 'supervisor exited with status 0 without acknowledging launch')):
+            guarded_run(command, operation='fixture launch control', timeout=COMMAND_SECONDS, check=True)
+        self.assertFalse(marker.exists())
+
+    def test_supervisor_nonzero_prelaunch_exit_is_not_a_tool_failure(self):
+        from tests import hvt_fit_fixture
+
+        supervisor = self.root/'failed-supervisor.py'
+        supervisor.write_text('raise SystemExit(7)\n')
+        for script, status in ((supervisor, 7), (self.root/'missing-supervisor.py', 2)):
+            command = [sys.executable, '-c', f'raise SystemExit({status})']
+            with (self.subTest(status=status),
+                  mock.patch.object(hvt_fit_fixture, '__file__', str(script)),
+                  self.assertRaisesRegex(AssertionError, f'supervisor exited with status {status} '
+                                         'without acknowledging launch')):
+                guarded_run(command, operation='fixture failure stub', timeout=COMMAND_SECONDS, capture_output=True)
+
+    def test_supervisor_acknowledgment_without_tool_completion_is_refused(self):
+        from tests import hvt_fit_fixture
+
+        supervisor = self.root/'premature-supervisor.py'
+        marker = self.root/'tool-pid'
+        supervisor.write_text(f"""
+import os
+from pathlib import Path
+import runpy
+import subprocess
+from time import sleep
+
+def exit_without_waiting(_process):
+    while not Path({str(marker)!r}).exists():
+        sleep(.01)
+    os._exit(0)
+
+subprocess.Popen.wait = exit_without_waiting
+runpy.run_path({hvt_fit_fixture.__file__!r}, run_name='__main__')
+""")
+        command = [sys.executable, '-c', f"""
+import os
+from pathlib import Path
+from time import sleep
+
+Path({str(marker)!r}).write_text(str(os.getpid()))
+sleep(30)
+raise SystemExit(7)
+"""]
+        with (mock.patch.object(hvt_fit_fixture, '__file__', str(supervisor)),
+              self.assertRaisesRegex(AssertionError, 'supervisor exited with status 0 without recording tool completion')):
+            guarded_run(command, operation='fixture completion control', timeout=COMMAND_SECONDS, check=True)
+        assert_reaped(self, int(marker.read_text()))
+
+    def test_tool_signal_status_survives_the_callers_blocked_signal(self):
+        command = [sys.executable, '-c', """
+import signal
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+signal.raise_signal(signal.SIGTERM)
+"""]
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            result = guarded_run(command, operation='fixture signal control', timeout=COMMAND_SECONDS)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        self.assertEqual(result.returncode, -signal.SIGTERM)
+
+    def assert_unresponsive_supervisor_reaped(self, suspend, *, stop_watchdog=False):
+        from tests import hvt_fit_fixture
+
+        self.assertEqual(REAP_SECONDS, 10)
+        supervisor = self.root/'unresponsive-supervisor.py'
+        supervisor_pid = self.root/'supervisor-pid'
+        watchdog_pid = self.root/'watchdog-pid'
+        tool_pids = self.root/'tool-pids'
+        supervisor.write_text(f"""
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+from time import sleep
+
+def withhold_exit(_process):
+    tools = Path({str(tool_pids)!r})
+    while not tools.exists() or len(tools.read_text().split()) != 3:
+        sleep(.01)
+    suspend = {suspend!r}
+    if not suspend:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    Path({str(supervisor_pid)!r}).write_text(str(os.getpid()))
+    if {stop_watchdog!r}:
+        watchdog = os.getppid()
+        Path({str(watchdog_pid)!r}).write_text(str(watchdog))
+        os.kill(watchdog, signal.SIGSTOP)
+    if suspend:
+        signal.raise_signal(signal.SIGSTOP)
+    while True:
+        signal.pause()
+
+subprocess.Popen.wait = withhold_exit
+runpy.run_path({hvt_fit_fixture.__file__!r}, run_name='__main__')
+""")
+        with (mock.patch.object(hvt_fit_fixture, '__file__', str(supervisor)),
+              mock.patch.object(hvt_fit_fixture, 'REAP_SECONDS', 1),
+              self.assertRaisesRegex(FixtureHang, r'^fixture supervisor control hung')):
+            guarded_run(detached_sleeping_tree(tool_pids), operation='fixture supervisor control',
+                        timeout=2, capture_output=True, check=True)
+        assert_reaped(self, int(supervisor_pid.read_text()))
+        assert_detached_tree_reaped(self, tool_pids)
+        if stop_watchdog:
+            assert_reaped(self, int(watchdog_pid.read_text()))
+
+    def test_watchdog_reaps_blocked_supervisor_and_tool_processes(self):
+        self.assert_unresponsive_supervisor_reaped(suspend=False)
+
+    def test_watchdog_reaps_stopped_supervisor_and_tool_processes(self):
+        self.assert_unresponsive_supervisor_reaped(suspend=True)
+
+    def test_caller_reaps_stopped_watchdog_supervisor_and_detached_children(self):
+        self.assert_unresponsive_supervisor_reaped(suspend=True, stop_watchdog=True)
+
+    def test_guard_preserves_slow_success_and_a_fixture_failure(self):
+        from tests import hvt_fit_fixture
+
+        self.assertEqual(REAP_SECONDS, 10)
+        for code in (0, 7):
+            with self.subTest(code=code):
+                command = [sys.executable, '-c',
+                           f'import time; time.sleep(.2); print("fixture result"); raise SystemExit({code})']
+                result = guarded_run(command, operation='fixture exit control', timeout=COMMAND_SECONDS,
+                                     text=True, capture_output=True)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (code, "fixture result\n", ""))
+
+        startup = self.root/'delayed-supervisor.py'
+        startup.write_text(
+            'import runpy\nfrom time import sleep\nsleep(.5)\n'
+            f'runpy.run_path({hvt_fit_fixture.__file__!r}, run_name="__main__")\n'
+        )
+        with mock.patch.object(hvt_fit_fixture, '__file__', str(startup)):
+            result = guarded_run(['/bin/echo', 'fixture result'], operation='fixture startup control',
+                                 timeout=.2, text=True, capture_output=True, check=True)
+        self.assertEqual(result.stdout, 'fixture result\n')
 
 
 class ToolPrefixTest(WorkspaceTest):
@@ -307,6 +532,42 @@ class VersionTests(ToolPrefixTest):
             with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
                 self.assertFalse(check_tools.check(self.root, self.data["inputs"]))
         self.assertIn("netgen: FAIL", output.getvalue())
+
+    def test_version_probe_guard_reaps_detached_children_before_continuing(self):
+        prefix = self.fake_prefix()
+        marker = self.root / "probe-tree"
+        native = check_tools._run_native
+        scratch = []
+
+        def launch(command, operation, timeout, **options):
+            self.assertEqual(timeout, check_tools.VERSION_HANG_SECONDS)
+            if operation == "ngspice version probe":
+                scratch.append(Path(options["cwd"]))
+                return native(detached_sleeping_tree(marker), operation, .65, **options)
+            return native(command, operation, timeout, **options)
+
+        with (mock.patch.multiple(check_tools.lock, DEFAULT_LOCK=self.env / "tools.lock.json",
+                                  LIBRELANE_LOCK=self.env / "librelane.lock.json"),
+              mock.patch.object(check_tools, "_run_native", side_effect=launch),
+              mock.patch("sys.stdout", new_callable=io.StringIO) as output):
+            self.assertFalse(check_tools.check(prefix, self.data["inputs"]))
+        self.assertIn("LibreLane wheels: SHA-256 verified", output.getvalue())
+        self.assertIn("ngspice version probe hung", output.getvalue())
+        self.assertRegex(output.getvalue(), r"netgen: .* OK")
+        assert_detached_tree_reaped(self, marker)
+        sandbox, = scratch
+        self.assertFalse(sandbox.exists())
+
+    def test_slow_version_probe_still_requires_the_pinned_banner(self):
+        prefix = self.fake_prefix()
+        binary = prefix / "bin/ngspice"
+        pin = next(row for row in self.data["inputs"] if row["name"] == "ngspice")
+        for version, expected in ((pin["version"], True), ("0.0", False)):
+            with self.subTest(version=version):
+                executable(binary, f"import time\ntime.sleep(0.12)\nprint('ngspice-{version}')\n")
+                result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
+                self.assertEqual(result.returncode, 0 if expected else 1, result.stdout + result.stderr)
+                self.assertIn("ngspice: " + version, result.stdout)
 
     def test_child_configuration_is_disposable_and_caller_environment_is_unchanged(self):
         binary = self.root / "configuration-probe"

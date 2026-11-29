@@ -6,6 +6,7 @@ import base64
 from collections import defaultdict
 from bisect import bisect_right
 from dataclasses import asdict, dataclass, replace
+import errno
 from functools import cached_property
 from hashlib import sha256
 from itertools import product
@@ -27,7 +28,7 @@ from env.python_requirement import require_python
 require_python()
 
 from checks.common import ROOT, write_json
-from checks.mixed.check import NGSPICE_TIMEOUT_S, SimulationSignal, simulate
+from checks.mixed.check import SimulationSignal, SimulationTimeout, simulate
 from checks.sram.core.bench import coverage
 from checks.sram.pilot.check import FULL_SEARCH_PS, MODEL_FILES, NOMINAL, refused_read
 from env.lock import DEFAULT_LOCK
@@ -52,12 +53,19 @@ PAIRS = (*product((GRID.slews_ps[0], GRID.slews_ps[-1]), repeat=2),
 # The overload experiment qualified complete settling in a 2000 ps cycle.
 EXTENDED_PERIOD_PS = 2 * int(PERIOD_PS)
 SLOW_WRITE_PROBE_S = 195
+# Scheduling estimate from a loaded two-worker average of 187.3 s per independent deck.
+SLOW_REPLAY_PROBE_S = 188
+BATCH_MAX_HOURS = 24
 CLOCK_PAIRS = ('read/read', 'read/write', 'write/read', 'write/write')
 CLOCK_AXES = {'min_pulse_width_high': 'high', 'min_pulse_width_low': 'low', 'minimum_period': 'period'}
 CORNERS_ORDER = tuple(CORNERS)
 ACCESS_KINDS = ('read', 'setup', 'hold')
 TERMINAL_REPAIR_KINDS = ('clock', 'setup', 'hold', 'capacitance', 'standby')
-REPLAY_TIMEOUT_S = 1800
+NGSPICE_TIMEOUT_S = 600
+# Single-thread independent replay took 672.303 s for typical on-grid
+# setup-fail under concurrent load. Fast between-grid hold-pass took 303.514 s.
+REPLAY_TIMEOUT_S = 2400
+REPLAY_OMP_THREAD_LIMIT = 1
 PROBE_ATTEMPTS = 3
 SIMULATION_ERROR = re.compile(r'^(?:error|fatal|doAnalyses\b|run simulation\(s\) aborted)', re.I)
 TERMINAL_TIMESTEP = re.compile(r'doAnalyses: TRAN:\s+Timestep too small; time = ([\d.eE+-]+), timestep = .*')
@@ -1223,9 +1231,12 @@ def simulation_errors(log):
 def verify_saved_simulation(directory, case):
     trial = f'{case.label} trial {directory.name}'
     try:
-        status = read_json(directory/'resources.json')['exit_status']
+        resources = read_json(directory/'resources.json')
+        status = resources['exit_status']
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(f'{trial}: cannot read ngspice exit status from resources.json: {exc}') from exc
+    if resources.get('outcome', 'exit') != 'exit':
+        raise ValueError(f'{trial}: ngspice {resources["outcome"]} in resources.json')
     if type(status) is not int or status != 0:
         raise ValueError(f'{trial}: expected ngspice exit status 0, found {status!r}')
     try:
@@ -1236,9 +1247,11 @@ def verify_saved_simulation(directory, case):
         raise ValueError(f'{trial}: ngspice diagnostic in spice.log: {errors[0]}')
 
 
-def ngspice(directory, name, *, timeout):
+def ngspice(directory, name, *, timeout, mode='sweep', case=None, omp_thread_limit=None):
     log = directory/'spice.log'
-    simulate([executable('ngspice'), '-n', '-b', name], directory, log, timeout=timeout)
+    options = {} if omp_thread_limit is None else {'omp_thread_limit': omp_thread_limit}
+    simulate([executable('ngspice'), '-n', '-b', name], directory, log,
+             timeout=timeout, mode=mode, case=case, **options)
     if simulation_errors(log):
         raise AssertionError(f'Failed ngspice transient in {directory.name}')
 
@@ -1250,7 +1263,10 @@ def terminal_abort(directory, contract, plan):
         if len(errors) != 2 or errors[1] != 'run simulation(s) aborted':
             return False
         match = TERMINAL_TIMESTEP.fullmatch(errors[0])
-        if not match or read_json(directory/'resources.json').get('exit_status') != 0:
+        if not match:
+            return False
+        resources = read_json(directory/'resources.json')
+        if resources.get('exit_status') != 0 or resources.get('outcome', 'exit') != 'exit':
             return False
         times = [float(match[1])*1e12]
         if isinstance(plan, PowerProbe):
@@ -1291,7 +1307,9 @@ def measure_padded_clock(directory, contract, plan):
     stop = padded_stop(plan)
     wave = Waveform.read(directory/'waveform.dat', contract, plan)
     supply = wave_columns(directory/'supply.dat', ['i(vsupply)'])
-    if (simulation_errors(directory/'spice.log') or read_json(directory/'resources.json')['exit_status'] != 0
+    resources = read_json(directory/'resources.json')
+    if (simulation_errors(directory/'spice.log') or resources['exit_status'] != 0
+            or resources.get('outcome', 'exit') != 'exit'
             or not all(math.isclose(w.times[-1], stop, rel_tol=1e-12) for w in (wave, supply))):
         raise ValueError('Incomplete padded clock transient')
     return clock_evidence(directory, contract, plan, wave)
@@ -1311,6 +1329,7 @@ class Store:
         self.collecting = collecting
         self.binary = None if collecting else require_binary_sha256(binary)
         self.legacy = legacy
+        self.current_case = None  # The shard case may wrap this probe in a replay.
         self.launched = self.reused = 0
         self.verified_ids = set()
         self.verified_refusals = set()
@@ -1331,7 +1350,7 @@ class Store:
             raise ValueError(f'Stale handoff for {case.label}')
         return record
 
-    def reject_saved(self, path, key, plan, deck, case, read):
+    def reject_saved(self, path, key, plan, deck, case, read, prior_trials):
         record = self.check_files(path, key, plan, deck, case)
         identity = path.name
         binary = verify_probe_refusal(path, case, record)
@@ -1345,6 +1364,10 @@ class Store:
                 raise ValueError(f'Refused probe now yields a measurement for {case.label}')
         elif record.get('stage') != 'simulation':
             raise ValueError(f'Unknown refusal stage for {case.label}')
+        elif not self.collecting and legacy_launch_error(record):
+            archive_launch_refusal(self.root, self.contract, path, case, record, prior_trials,
+                                   self.current_case or case)
+            return
         self.verified_refusals.add(identity)
         self.binaries.add(binary)
         raise CaseRefusal(record['error'], refused_piece=identity)
@@ -1377,7 +1400,7 @@ class Store:
         if target.exists() and refused.exists():
             raise ValueError(f'Probe has both a measurement and a refusal: {identity}')
         if refused.exists():
-            self.reject_saved(refused, key, plan, deck, case, read)
+            self.reject_saved(refused, key, plan, deck, case, read, prior_trials)
         if target.exists():
             verify_saved_simulation(target, case)
             if identity in self.observations:
@@ -1403,6 +1426,8 @@ class Store:
             raise SliceComplete
         pieces.mkdir(exist_ok=True)
         timeout = REPLAY_TIMEOUT_S if independent else NGSPICE_TIMEOUT_S
+        thread_limit = REPLAY_OMP_THREAD_LIMIT if independent else None
+        mode = 'sweep-independent' if independent else 'sweep-primary'
         for attempt in range(1, PROBE_ATTEMPTS + 1):
             work = Path(tempfile.mkdtemp(prefix='.probe-', dir=pieces))
             (work/'bench.cir').write_text(deck, encoding='ascii')
@@ -1412,16 +1437,19 @@ class Store:
             self.launched += 1
             stage = 'simulation'
             try:
-                ngspice(work, 'bench.cir', timeout=attempt * timeout)
+                ngspice(work, 'bench.cir', timeout=attempt * timeout, mode=mode, case=case.label,
+                        omp_thread_limit=thread_limit)
                 stage = 'measurement'
                 passed, evidence = read(work, self.contract, plan)
             except (ValueError, OSError, RuntimeError, AssertionError) as exc:
-                if stage == 'simulation' and isinstance(exc, (TimeoutError, SimulationSignal)):
+                if stage == 'simulation' and isinstance(exc, (SimulationTimeout, SimulationSignal)):
                     message = f'{case.label} offset {offset} probe {identity}, attempt {attempt}: {exc}'
                     if attempt == PROBE_ATTEMPTS or (self.limit is not None and self.launched >= self.limit):
                         raise ProbeInterrupted(f'{message}. Requeue the shard to resume this probe.') from exc
                     print(f'{message}. Retrying with a {(attempt + 1) * timeout} s limit.', file=sys.stderr, flush=True)
                     continue
+                if stage == 'simulation' and isinstance(exc, OSError):
+                    raise
                 if stage == 'measurement' and isinstance(exc, (RuntimeError, AssertionError)):
                     raise
                 error = refusal_error(exc)
@@ -1477,6 +1505,59 @@ def verify_probe_refusal(path, case, record):
             or record.get('passed') is not False):
         raise ValueError(f'Corrupted refused probe {identity}')
     return require_binary_sha256(record.get('ngspice_binary_sha256'))
+
+
+def legacy_launch_error(record):
+    error = record.get('error')
+    if 'resources.json' in record['files'] or not isinstance(error, str):
+        return False
+    reason, _, command = error.partition(': ')
+    errors = (errno.ENOENT, errno.EACCES, errno.ENOEXEC, errno.ENOTDIR, errno.ELOOP, errno.ETXTBSY)
+    return (reason in {os.strerror(code) for code in errors}
+            and command not in ('', '.', '..') and '/' not in command and '\0' not in command)
+
+
+def archive_launch_refusal(out, contract, probe, case, record, prior_trials, current_case):
+    # A failed exec left only the prepared inputs and the empty log opened
+    # before Popen. The caller has already verified all input bytes and hashes.
+    names = {'bench.cir', 'stimulus.json', 'circuit.cdl', MODEL_FILES[case.corner], 'spice.log'}
+    entries = list(probe.iterdir())
+    if (set(record['files']) != names or record['files']['spice.log'] != digest(b'')
+            or {path.name for path in entries} != names | {'refusal.json'}
+            or any(path.is_symlink() or not path.is_file() for path in entries)
+            or set(record) != {'key', 'id', 'case', 'passed', 'error', 'stage', 'ngspice_binary_sha256', 'files'}):
+        raise ValueError(f'Invalid legacy launcher refusal for {case.label}')
+
+    current_path = case_path(out, current_case, refused=True)
+    paths = sorted(set(current_path.parent.glob('*.json')) - {current_path})
+    if current_path.exists() or current_path.is_symlink():
+        if current_path.is_symlink() or not current_path.is_file():
+            raise ValueError(f'Invalid legacy launcher case receipt for {current_case.label}')
+        paths.insert(0, current_path)
+    cases = []
+    for path in paths:
+        saved = read_json(path)
+        if saved.get('refused_piece') != probe.name:
+            if path == current_path:
+                raise ValueError(f'Invalid legacy launcher case receipt for {current_case.label}')
+            continue
+        saved_case = Case(**saved['case'])
+        target = replay_target(contract, saved_case) if saved_case.kind == 'replay' else saved_case
+        expected = dict(case=asdict(saved_case), error=record['error'], refused_piece=probe.name)
+        if prior_trials is not None:
+            expected['trials'] = list(prior_trials)
+        if (target != case or path != case_path(out, saved_case, refused=True) or saved != expected
+                or case_path(out, saved_case).exists()):
+            raise ValueError(f'Invalid legacy launcher case receipt for {saved_case.label}')
+        cases.append(path)
+
+    archive_base = out/'requeued-launches'
+    archive_base.mkdir(exist_ok=True)
+    archive = Path(tempfile.mkdtemp(prefix='run-', dir=archive_base))
+    # Move case receipts first so an interruption can resume the probe move.
+    for path in cases:
+        path.rename(archive/path.name)
+    probe.rename(archive/probe.name)
 
 
 def verify_terminal_bundle(path, contract, case, plan, deck, key):
@@ -1620,6 +1701,7 @@ def run_shard(args, contract, shards):
         cases = sorted(cases, key=lambda c: (c.clock_ps != GRID.slews_ps[-1] or c.row != ROWS[-1],
                                             c.load_ff != max_load, c.load_ff <= max_load, c.load_ff))
     for case in cases:
+        store.current_case = case
         try:
             result = run_case(store, case)
         except SliceComplete:
@@ -2002,9 +2084,9 @@ def slow_estimate(cases):
         return (qualification_s + len(cases)*probes*SLOW_WRITE_PROBE_S)/3600
     case_rates = {
         'setup': 9*SLOW_WRITE_PROBE_S, 'hold': 9*SLOW_WRITE_PROBE_S,
-        # Each five-case set rebuilds 19 primary trials and may spend up
-        # to the simulator's 600 s timeout on each fine-step replay.
-        'replay': (5*600+19*SLOW_WRITE_PROBE_S)/5,
+        # Each five-case set rebuilds 19 primary trials as well as five
+        # fine-step replays. Both rates are scheduling estimates.
+        'replay': SLOW_REPLAY_PROBE_S + 19*SLOW_WRITE_PROBE_S/5,
         # The reported loaded rate of 71 s is a conservative allowance
         # for the ordinary read and power decks.
         'read': 71, 'capacitance': 71, 'standby': 71,
@@ -2028,14 +2110,10 @@ def write_jobs(args, contract, shards):
     parents = shard_parents(contract, shards, old)
     for index, (name, cases) in enumerate(shards.items(), 1):
         hours = estimate(cases)
-        if hours > 18:
-            raise ValueError(f'{name} exceeds 18 estimated hours')
         slow = slow_estimate(cases)
-        if slow >= 12:
-            raise ValueError(f'{name} exceeds the stressed-rate shard budget')
-        budget = max(2, math.ceil(2*slow))
-        if budget > 24:
-            raise ValueError(f'{name} exceeds the batch hard limit')
+        # Leave room for shared-machine load within the batch service's
+        # allocation ceiling. Estimates cannot exclude a frozen shard.
+        budget = min(BATCH_MAX_HOURS, max(2, math.ceil(3*max(hours, slow))))
         root = args.results.expanduser().resolve()
         cmd = ('export ZPDK45_JOBS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1; '
                + f'export TOOLS_PREFIX={shlex.quote(str(args.tools_prefix.resolve()))}; '

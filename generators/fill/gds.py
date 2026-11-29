@@ -21,7 +21,6 @@ from generators.klayout.manifest import check_python, check_version, validate_ma
 MAX_SIDE_NM = 100_000
 MAX_FILE_BYTES = 16 * 1024 * 1024
 MAX_SHAPES = 100_000
-TIMEOUT_SECONDS = 60
 
 # Only these fixed tokens cross the isolated reader's diagnostic boundary.
 REFUSALS = {

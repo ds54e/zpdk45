@@ -50,14 +50,14 @@ class GateBiasTests(unittest.TestCase):
         for gate in (-.1, 1.2, math.nan):
             with self.assertRaises(ValueError): cap.deck(cap.points()[0], gate, 'd', 'lib')
 
-    def test_sweep_summary_comes_from_record_and_has_no_ratio_bound(self):
-        rows = [dict(point=decks.point_id(p), gate_magnitude_v=g, gate_drain_f=2.,
+    def test_sweep_summary_comes_from_record(self):
+        rows = [dict(point=decks.point_id(p), gate_magnitude_v=g, gate_drain_f=1+g,
                      gate_source_f=1., gate_ratio=1+g, terminal_total_ratio=1+2*g)
                 for p in cap.points() for g in gate_bias.GATES]
         record = dict(gate_sweep=rows)
         self.assertEqual(facts.gate_sweep_summary(record)['growing_intervals_v'], [[0, 1.1]])
         row = next(r for r in rows if r['gate_magnitude_v'] == .5)
-        row.update(gate_ratio=-3., gate_source_f=-1., terminal_total_ratio=123.)
+        row.update(gate_ratio=-3., gate_drain_f=3., gate_source_f=-1., terminal_total_ratio=123.)
         result = facts.gate_sweep_summary(record)
         self.assertTrue(result['opposite_signs'])
         self.assertEqual(result['maxima']['n']['ratio'], 123.)
@@ -72,6 +72,41 @@ class GateBiasTests(unittest.TestCase):
         self.assertEqual(len(record['gate_sweep']), 120)
         self.assertTrue(gate_bias.equal_currents(record['common_excitation'])['passed'])
         self.assertEqual(facts.gate_sweep_summary(record)['growing_intervals_v'], [[.6, 1.1]])
+
+    def test_impossible_ratios_rejected_by_validator_and_summary(self):
+        shipped = json.loads(facts.PATH.read_text())
+        for point, gate, ratio in (('n-w0.09-l0.05-tt-t27', .8, -17),
+                                   ('n-w0.09-l20-tt-t27', .3, 2),
+                                   ('n-w0.09-l0.05-tt-t27', .8, .5)):
+            record = copy.deepcopy(shipped)
+            rows = record['gate_sweep']
+            row = next(r for r in rows if (r['point'], r['gate_magnitude_v']) == (point, gate))
+            row['gate_ratio'] = ratio
+            for check, data in ((gate_bias.validate_sweep, rows), (facts.gate_sweep_summary, record)):
+                with self.subTest(check=check.__name__, point=point, gate=gate, ratio=ratio):
+                    with self.assertRaises(ValueError) as error:
+                        check(data)
+                    self.assertIn(f'invalid gate_ratio {ratio} for {point} at {gate:g} V',
+                                  str(error.exception))
+
+    def test_signed_ratio_boundaries(self):
+        rows = json.loads(facts.PATH.read_text())['gate_sweep']
+        share = abs(rows[0]['gate_drain_f'])
+        cases = ((1, 1, 1, True), (-1, 1, -1, True), (-1, 1, 0, False),
+                 (-2, -1, .5, True), (-1, -1, 1, True),
+                 (-2, -1, 1.01, False), (-2, -1, -1, False), (-2, -1, 0, False),
+                 (-1, 0, 0, True), (-1, 0, .5, False),
+                 (0, 1, 1, False), (0, 0, 0, False))
+        for a, b, ratio, valid in cases:
+            for drain, source in ((a, b), (b, a)):
+                row = dict(rows[0], gate_drain_f=drain*share, gate_source_f=source*share, gate_ratio=ratio)
+                sweep = [row, *rows[1:]]
+                with self.subTest(drain=drain, source=source, ratio=ratio):
+                    if valid:
+                        gate_bias.validate_sweep(sweep)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'invalid gate_ratio'):
+                            gate_bias.validate_sweep(sweep)
 
     def test_growth_requires_positive_gate_shares_at_both_ends(self):
         for left, right in ((-5., -1.), (-1.4, 1.8)):

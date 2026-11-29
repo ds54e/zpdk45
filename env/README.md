@@ -230,11 +230,15 @@ podman run --pull=never --rm zpdk45-tools make tools-check
 ```
 
 Run `make check-in-container` from a Git working tree to run `make pdk` and
-`make check` without a native tool installation. The runner archives the current
-contents of tracked files only, streams them into the container without a bind
-mount, and runs as an unprivileged user with networking disabled and the image's
-tool prefix. Reports are copied to `build/container/checks/`,
-`build/container/status.md` and `build/container/limits.md`, including after a
+`make check` without a native tool installation. Supply the ngspice source
+archive in `TOOLS_CACHE` (default `build/cache`). The runner verifies its
+filename and SHA-256 against the tool lock in the snapshot. It streams the
+current tracked files and that one archive into the container. The checks
+and the final version switch use the archive from the container's own
+`build/cache`. The run uses the image's tool prefix, an unprivileged user
+and disabled networking. Reports are copied to `build/container/checks/`,
+`build/container/status.md`, `build/container/status.inputs.toml` and
+`build/container/limits.md`, including after a
 check failure; that directory is cleared before each attempt, including a
 refusal. The script `python3 env/check_in_container.py` returns 0 for passing
 checks, 1 when the build or checks ran and failed, and 2 when it could not run

@@ -8,7 +8,6 @@ import io
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +17,7 @@ from unittest.mock import Mock, patch
 
 from generators.symbols import schematic
 from generators.symbols import generate as symbols
+from checks.schematic.installed import validate_kit
 from checks.schematic.oracle import check_netlist, device_expected, swap_ds, check_ranges
 from tests.test_symbols import points, connections, validate, parse, reuse_specifications
 
@@ -182,16 +182,87 @@ class SchematicTests(unittest.TestCase):
         self.assertEqual(set(passive), {'res_poly', 'cap_mom', 'dio_np', 'dio_pn', 'var_nmos'} | ({'ind_spiral'} if coil else set()))
         self.assertEqual(passive.pop('var_nmos'), {'tt','ff','ss','fs','sf'})
         self.assertTrue(all(s == {'typ', 'high', 'low'} for s in passive.values()))
-        out = self.root/'pdk'
-        installed = install(out)
+        if coil:
+            build = ROOT/'build'
+            build.mkdir(exist_ok=True)
+            checkout = Path(self.enterContext(tempfile.TemporaryDirectory(dir=build, prefix='schematic-package-')))
+            for name in ('tech', 'devices', 'models'):
+                (checkout/name).symlink_to(ROOT/name, target_is_directory=True)
+            out = checkout/'build/pdk'
+            installed = install(out, checkout)
+        else:
+            out = self.root/'pdk'
+            installed = install(out)
         self.assertTrue((installed/'selector.tcl').is_file())
         benches = out/'libs.tech/ngspice/testbench/zpdk45'
-        self.assertEqual(len(list(benches.glob('*.sch'))), benches_expected)
-        self.assertEqual(len(list(benches.glob('*.cir'))), benches_expected)
-        for path in benches.glob('*.cir'):
-            self.assertNotIn(str(ROOT), path.read_text())
-            library = re.search(r'^\.lib (\S+)', path.read_text(), re.M)[1]
-            self.assertTrue((out/library).is_file())
+
+        def assert_packaged_benches():
+            self.assertEqual(len(list(benches.glob('*.sch'))), benches_expected)
+            self.assertEqual(len(list(benches.glob('*.cir'))), benches_expected)
+            for path in benches.glob('*.cir'):
+                text = path.read_text()
+                self.assertNotIn(str(ROOT), text)
+                if coil:
+                    self.assertNotIn(str(checkout), text)
+                library = re.search(r'^\.lib (\S+)', text, re.M)[1]
+                self.assertTrue((out/library).is_file())
+
+        assert_packaged_benches()
+        if not coil:
+            return
+
+        def validate():
+            with tempfile.TemporaryDirectory(dir=out.parent, prefix='validate-') as folder:
+                work = Path(folder)
+                validate_kit(checkout, work, copy_to=work/'staged')
+
+        def refuse(*paths):
+            with self.assertRaises(AssertionError) as error:
+                validate()
+            diagnoses = ['Installed kit file differs from source: build/pdk/' + path.relative_to(out).as_posix()
+                         for path in paths]
+            self.assertIn(str(error.exception), diagnoses)
+
+        validate()
+
+        default = benches/'ind_spiral__typ__default__dc_current.cir'
+        maximum = benches/'ind_spiral__typ__maximum_span_turns__dc_current.cir'
+        original_default, original_maximum = default.read_bytes(), maximum.read_bytes()
+        self.assertNotEqual(original_default, original_maximum)
+        try:
+            default.write_bytes(original_maximum)
+            maximum.write_bytes(original_default)
+            assert_packaged_benches()
+            refuse(default, maximum)
+            default.write_bytes(original_default)
+            refuse(maximum)
+            maximum.write_bytes(original_maximum)
+            default.write_bytes(original_maximum)
+            refuse(default)
+        finally:
+            default.write_bytes(original_default)
+            maximum.write_bytes(original_maximum)
+        validate()
+
+        instance = next(line for line in original_default.splitlines() if line.startswith(b'X1 '))
+        turns = re.search(rb'\bN=[0-9]+\b', instance)[0]
+        high = benches/'ind_spiral__high__default__dc_current.cir'
+        original_high = high.read_bytes()
+        high_instance = next(line for line in original_high.splitlines() if line.startswith(b'X1 '))
+        high_turns = re.search(r'\bN=[0-9]+\b', high_instance.decode('ascii'))[0]
+        unicode_turns = high_turns.translate(str.maketrans('0123456789', '٠١٢٣٤٥٦٧٨٩'))
+        unicode_instance = high_instance.replace(high_turns.encode('ascii'), unicode_turns.encode('utf-8'))
+        for path, clean, damaged in (
+                (default, original_default, original_default.replace(instance, instance + b' ' + turns)),
+                (high, original_high, original_high.replace(high_instance, unicode_instance))):
+            with self.subTest(deck=path.name):
+                self.assertNotEqual(damaged, clean)
+                try:
+                    path.write_bytes(damaged)
+                    refuse(path)
+                finally:
+                    path.write_bytes(clean)
+        validate()
 
     def test_mixed_tt_selector_with_inductor_selector(self):
         case = dict(selector=symbols.MIXED_SYMBOL, instances=[])

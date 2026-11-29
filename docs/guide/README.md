@@ -17,9 +17,12 @@ are fitted to 45 nm-generation targets. Of the 72 standard-threshold target rows
 textbook, preprint or peer-reviewed paper classification. The other 41 are
 project values, with their reasons recorded where known. The high-threshold
 pair has 46 nominal project target rows, 16 paired comparison rows and 26
-deferred rows. See the
-[model targets](../../models/targets/README.md) for source counts and the
-reasons for project values.
+deferred rows.
+The thick-oxide pair has 13 rows per polarity with four fitted and one
+fixed project value, three roadmap entries, three project checks and two
+shape comparisons with a preprint.
+See the [model targets](../../models/targets/README.md) for source counts
+and the reasons for project values.
 Contamination from training data cannot be excluded. The
 [fit logs](../../models/fit/README.md) record what the transistor model authors read.
 
@@ -35,6 +38,8 @@ technology files. See [NOTICE](../../NOTICE) for attribution.
 - [Compare standard- and high-threshold inverters](hvt-inverter.md)
 - [Simulate corners, temperature and Monte Carlo mismatch](corners-and-monte-carlo.md)
 - [Lay out and check your own analog cell](own-layout.md)
+- [Place and check thick-oxide IO transistors](thick-oxide.md)
+- [Place and simulate a spiral inductor](spiral-inductor.md)
 - [Simulate a synthesized counter and read its routed timing](digital-flow.md)
 - [Route and check your own digital design](own-digital-design.md)
 - [Work with the installed SRAM views](sram-views.md)

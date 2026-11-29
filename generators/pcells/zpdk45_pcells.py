@@ -11,6 +11,7 @@ produce_impl errors and leaves an empty raw variant.
 MOS drawn_m/dummies are layout-only off/on choices declared in mos.py;
 they default to off and are never added to electrical device contracts.
 """
+from fractions import Fraction
 import json
 from pathlib import Path
 
@@ -173,10 +174,16 @@ def create(layout, device, params):
         raise ValueError('Unknown device')
     check_dbu(layout, root)
     contract = documents[device]
-    if set(params) - set(parameter_specs(device, contract)):
+    specifications = parameter_specs(device, contract)
+    if set(params) - set(specifications):
         raise ValueError('Unknown parameter')
     parameters = dict(defaults(root, device, contract), **params)
     geometry(root, device, parameters)
+    # KLayout treats Fraction as a string. Convert only after exact validation,
+    # keeping the declared units for the native production callback.
+    for key, value in parameters.items():
+        if isinstance(value, Fraction):
+            parameters[key] = int(value) if specifications[key]['type'] == 'integer' else float(value)
     cell = layout.create_cell(device, 'ZPDK45', parameters)
     if cell is None:
         raise ValueError('KLayout did not create the requested PCell')

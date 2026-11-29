@@ -5,12 +5,16 @@ from pathlib import Path
 import json
 import os
 import re
-import subprocess
+from env.check_tools import guarded_run
 
 from checks.common import ROOT
 from checks.lvs.netlist.guarded_cases import baselines
 from generators.klayout.manifest import executable
 from generators.symbols import generate as symbols, schematic
+
+
+# Xschem version and guarded netlist fixtures took up to 0.028 s per call.
+XSCHEM_HANG_SECONDS = 60
 
 
 def schematic_text(case, symbol_dir):
@@ -46,9 +50,9 @@ def command_cases(out):
     rc.write_text('set XSCHEM_TMP_DIR $env(XSCHEM_TMP_DIR)\n'
                   'set XSCHEM_LIBRARY_PATH {'+str(symbol_dir)+':'+str(installed)+'}\n'
                   'set top_is_subckt 1\n')
-    def invoke(args, log):
-        proc = subprocess.run([executable('xschem'), *map(str, args)], cwd=out,
-                              env=env, capture_output=True, text=True, timeout=30)
+    def invoke(args, log, *, fresh=()):
+        proc = guarded_run([executable('xschem'), *args], cwd=out, operation=f'Xschem {log}',
+                           env=env, capture_output=True, text=True, timeout=XSCHEM_HANG_SECONDS, fresh=fresh)
         (out/log).write_text(proc.stdout+'\n'+proc.stderr)
         assert proc.returncode == 0, 'Xschem failed; see '+log
         return proc.stdout+proc.stderr
@@ -59,8 +63,8 @@ def command_cases(out):
     case = baselines()[0]
     path = out/(case['name']+'.sch')
     path.write_text(schematic_text(case, installed))
-    netlist = path.with_suffix('.spice'); netlist.unlink(missing_ok=True)
-    invoke(['--rcfile', rc, '-r', '-n', '-s', '-q', '-x', '-o', out, path], 'xschem.log')
+    netlist = path.with_suffix('.spice')
+    invoke(['--rcfile', rc, '-r', '-n', '-s', '-q', '-x', '-o', out, path], 'xschem.log', fresh=(netlist,))
     text = netlist.read_text()
     # Keep the native netlist intact, including its comments and selector cards.
     body = text.lower().split('.subckt '+case['name'].lower(), 1)[1].split('.ends', 1)[0]

@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import CheckFailure, command, main
+from checks.common import CheckFailure, main
+from checks.mixed.execution import timed_command
 from env.lock import load_lock
 from generators.digital.stdcells.junction import decimal
 from generators.digital.techlef.generate import generate as technology_lef
@@ -637,8 +638,8 @@ def _route(work, abstract, inputs, app, clock):
         (directory/'route.tcl').write_text(script)
         drc = directory/'route.drc'
         drc.unlink(missing_ok=True)
-        result = command([app, '-exit', 'route.tcl'], directory/'openroad.log',
-                         cwd=directory, timeout=OPENROAD_TIMEOUT)
+        result = timed_command([app, '-exit', 'route.tcl'], directory/'openroad.log',
+                               case=directory.name, mode='abstract-route', cwd=directory, timeout=OPENROAD_TIMEOUT)
         routed_def = (directory/'routed.def').read_text()
         _check_route_outputs(result.stdout, drc.read_text(), routed_def, fixture, view)
         return routed_def, _check_route_readback(result.stdout, fixture, view, omitted=omitted)
@@ -676,8 +677,8 @@ def _route(work, abstract, inputs, app, clock):
 
     (work/'split-clock.def').write_text(_split_clock(routed_def, fixture, clock))
     (work/'split-clock.tcl').write_text(setup + 'read_def split-clock.def\n' + READBACK_SCRIPT)
-    split = command([app, '-exit', 'split-clock.tcl'], work/'split-clock.log', cwd=work,
-                    timeout=OPENROAD_TIMEOUT)
+    split = timed_command([app, '-exit', 'split-clock.tcl'], work/'split-clock.log',
+                          mode='abstract-route-control', cwd=work, timeout=OPENROAD_TIMEOUT)
     try:
         _check_route_readback(split.stdout, fixture, abstract)
     except AssertionError as error:
@@ -716,7 +717,8 @@ def run(work):
     result = run_synthetic(work)
     counts, versions = result['counts'], result['tool_versions']
     app = executable('openroad')
-    version = command([app, '-version'], work/'openroad-version.log').stdout.strip()
+    version = timed_command([app, '-version'], work/'openroad-version.log',
+                            mode='version', timeout=OPENROAD_TIMEOUT).stdout.strip()
     pin = next(item for item in load_lock() if item['name'] == 'openroad')
     check_version(version, pin['components']['openroad']['version'])
     versions['openroad'] = version

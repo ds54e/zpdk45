@@ -8,14 +8,27 @@ SPDX-License-Identifier: Apache-2.0
 The global corners use a threshold band defined by the typical transistor
 model's own target tolerances. No third-party model card was used.
 
-The five global corners are tt, ss, ff, fs and sf. Regenerate the four shifted
-sections with `python3 -m models.corner.generate`. Each section embeds a private
-copy of the project tt model inside its subcircuit, preserving every parameter.
+The five global corners are tt, ss, ff, fs and sf. Each shifted section embeds
+a private copy of the project tt model inside its subcircuit, preserving every
+parameter.
 Use `.lib models/lib/zpdk45_corner.lib ff` and
 `X1 d g s b nfet_core_x w=1u l=50n nf=1 m=1`, or `pfet_core_x`.
 A direct core transistor instance has no public model in a shifted section
 alone and fails. Loading the base library as well makes it use the typical
 corner, as described below.
+
+To check that the four shifted sections can be regenerated, run these commands
+from the checkout root with the selected kit Python as `python`.
+
+```sh
+mkdir -p build &&
+python -m models.corner.generate --output build/zpdk45_corner.lib &&
+cmp build/zpdk45_corner.lib models/lib/zpdk45_corner.lib
+```
+
+If the files match, `cmp` prints nothing. If they differ, it reports the
+difference and exits with an error. To replace the shipped library, run
+`python -m models.corner.generate` without `--output`.
 
 The typical-corner transistor subcircuits are in `zpdk45_mc.lib`, section
 `tt`. It also embeds private models, so a stale `zpdk45.lib` in the run

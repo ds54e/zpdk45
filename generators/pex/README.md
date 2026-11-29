@@ -12,8 +12,8 @@ KLayout application. See [the user limits](../../docs/limits.md#parasitic-extrac
 From the repository root, with `TOOLS_PREFIX` selecting the pinned tools:
 
 ```sh
-make pdk
-"$TOOLS_PREFIX/bin/python" -m examples.analog.layout.build inv build/pex/inv.gds
+make pdk &&
+"$TOOLS_PREFIX/bin/python" -m examples.analog.layout.build inv build/pex/inv.gds &&
 "$TOOLS_PREFIX/bin/python" tools/zpdk45_pex.py \
   --layout build/pex/inv.gds \
   --design examples/analog/design/inv.json \

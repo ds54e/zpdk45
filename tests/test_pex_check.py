@@ -273,7 +273,7 @@ class PexCheckTests(unittest.TestCase):
             with patch.object(cli.subprocess,'run',side_effect=invoke):
                 self.assertEqual(cli.run(layout,ROOT/'examples/analog/design/inv.json',output,app,17),0)
                 self.assertEqual(cli.run(layout,ROOT/'examples/analog/design/inv.json',output,app,5000),0)
-            self.assertEqual(limits,[(17,230),(5000,50060)])
+            self.assertEqual(limits,[(17,None),(5000,None)])
             self.assertEqual(output.read_text(),'netlist')
 
     def test_cli_native_failure_reports_layout_cause_without_creating_output_parents(self):
@@ -435,7 +435,7 @@ class PexCheckTests(unittest.TestCase):
                 error, stdout = io.StringIO(), io.StringIO()
                 with contextlib.ExitStack() as stack:
                     stack.enter_context(contextlib.chdir(folder))
-                    stack.enter_context(patch.object(cli.subprocess, 'run', side_effect=invoke))
+                    stack.enter_context(patch.object(cli, 'run_tool', side_effect=invoke))
                     if case == 'staging OS error':
                         temporary_directory = tempfile.TemporaryDirectory
                         def refuse_staging(*args, **kwargs):
@@ -453,8 +453,9 @@ class PexCheckTests(unittest.TestCase):
                         stack.enter_context(patch.object(Path, 'replace', refuse_replace))
                     stack.enter_context(contextlib.redirect_stderr(error))
                     stack.enter_context(contextlib.redirect_stdout(stdout))
+                    limit = ['--timeout', '1'] if case.endswith('timeout') else []
                     status = cli.main(['--layout', './input.gds', '--design', './design.json',
-                        '--output', './new/nested/out.spice', '--klayout', './klayout'])
+                                       '--output', './new/nested/out.spice', '--klayout', './klayout', *limit])
                 self.assertEqual(status, 2)
                 message = error.getvalue()+stdout.getvalue()
                 self.assertIn(path, message)

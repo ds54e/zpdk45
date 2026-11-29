@@ -19,26 +19,31 @@ MODEL = r'(?m)^\.model (\S+) [^\n]+\n(?:\+[^\n]*\n)+'
 
 
 def section(text, name):
-    body, = re.findall(r'(?ms)^\.lib '+re.escape(name)+r'\n(.*?)^\.endl '+re.escape(name)+r'$', text)
+    body, = re.findall(r'(?ims)^\.lib '+re.escape(name)+r'\n(.*?)^\.endl '+re.escape(name)+r'$', text)
     return body
 
 
 def bindings(body):
-    """Resolve nested scopes; only a literal .0 name can bind a placeholder.
+    """Collect resolved model links by outer wrapper, including nested devices.
 
-    No kit device uses that name; its private base name has no matching bin.
+    Only a literal .0 name can bind a global placeholder in SPICE. The kit
+    devices reference the private base names, which need local bins.
     """
     scopes = [{}]
-    wrappers, links = set(), []
+    links = {}
     for line in body.splitlines():
-        words = line.lower().split()
+        line = line.lower()
+        words = line.split()
         if not words:
             continue
         if words[0] == '.lib':
             raise ValueError('section includes public models')
         if words[0] == '.subckt':
             if len(scopes) == 1:
-                wrappers.add(words[1])
+                wrapper = words[1]
+                if wrapper in links:
+                    raise ValueError(f'duplicate wrapper {wrapper}')
+                links[wrapper] = []
             scopes.append({})
         elif words[0] == '.ends':
             scopes.pop()
@@ -57,23 +62,31 @@ def bindings(body):
             actual = next((s[name] for s in reversed(scopes) if name in s), None)
             if actual is None:
                 raise ValueError('unbound inner model')
-            links.append((name, actual))
+            links[wrapper].append((name, actual))
     if len(scopes) != 1 or scopes[0]:
         raise ValueError('unbalanced or public scope')
-    return wrappers, links
+    return links
 
 
 class FailClosed(unittest.TestCase):
+    def assert_private_bindings(self, body):
+        links = bindings(body)
+        self.assertEqual(links.keys(), {'nfet_core_x', 'pfet_core_x'})
+        for polarity in 'np':
+            wrapper = f'{polarity}fet_core_x'
+            base = f'zpdk45_{polarity}fet_core'
+            self.assertEqual(len(links[wrapper]), 1, f'{wrapper} must have one model link')
+            reference, resolved = links[wrapper][0]
+            self.assertEqual((reference, resolved), (base, f'{base}.1'),
+                             f'{wrapper} references {reference} and resolves to {resolved}')
+
     def test_all_sections_refuse_public_m_and_bind_private_x_models(self):
         for filename, sections in LIBS.items():
             text = (ROOT/'models/lib'/filename).read_text()
             for name in sections:
                 with self.subTest(library=filename, section=name):
                     body = section(text, name)
-                    wrappers, links = bindings(body)
-                    self.assertEqual(wrappers, {'nfet_core_x', 'pfet_core_x'})
-                    self.assertEqual(links, [('zpdk45_nfet_core', 'zpdk45_nfet_core.1'),
-                                             ('zpdk45_pfet_core', 'zpdk45_pfet_core.1')])
+                    self.assert_private_bindings(body)
                     self.assertIn('.options wnflag=1\n', body)
                     # A global M-form binding, a missing private model, and a
                     # fallback inside a wrapper must all be detected.
@@ -87,6 +100,18 @@ class FailClosed(unittest.TestCase):
                     for bad in mutations:
                         with self.assertRaises(ValueError):
                             bindings(bad)
+                    if name in ('tt', 'tt_mc'):
+                        # Swap only the names on the two wrapper declarations and ends.
+                        swapped, count = re.subn(
+                            r'(?im)^(\.(?:subckt|ends)[ \t]+)([np])(fet_core_x)(?=\s|$)',
+                            lambda m: m[1] + {'n': 'p', 'p': 'n'}[m[2].lower()] + m[3],
+                            body)
+                        self.assertEqual(count, 4)
+                        with self.assertRaisesRegex(
+                            AssertionError,
+                            r'nfet_core_x references zpdk45_pfet_core and resolves to zpdk45_pfet_core\.1',
+                        ):
+                            self.assert_private_bindings(swapped)
 
     def test_embedded_parameters_byte_equal_and_tt_m_form_unchanged(self):
         base = (ROOT/'models/lib/zpdk45.lib').read_bytes()

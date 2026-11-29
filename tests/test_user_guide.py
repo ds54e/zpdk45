@@ -4,18 +4,20 @@
 import ast
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from generators.klayout import netlist_ref, release
 from unittest.mock import Mock, patch
 from urllib.parse import unquote, urlsplit
 
-from checks import common
+from checks import common, run_all
 from checks.guide import check, pages
 from checks.guide.check import (
     COUNTER_OUT, PHASE_BUDGETS, converter_code_control, converter_done_edge_control,
@@ -32,6 +34,7 @@ from generators.io.views import install as install_io
 from generators.pcells.contracts import load_contracts
 from models.fit.limits import selected_loaded_range
 from tests.text_privacy import DNS_LABEL, HOST_CONTEXT, INTERNAL_HOST, IPV4_ADDRESS, ipv6_addresses
+from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree
 from tools.zpdk45_lvs import mixed_reference
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -393,17 +396,20 @@ class UserGuideTests(unittest.TestCase):
 
     def test_thick_oxide_overviews_follow_the_selected_device_reference(self):
         overview = ROOT/'devices/README.md'
+        pages = [(overview, overview.read_text(encoding='utf-8'),
+                  ('The thick-oxide pair has', 'The KLayout layout cells'))]
+        notes = RELEASE_NOTES.read_text(encoding='utf-8')
         release_12 = re.search(
             r'^##[ \t]+1\.2(?=[ \t]|$)[^\n]*\n(.*?)(?=^##[ \t]+|\Z)',
-            RELEASE_NOTES.read_text(encoding='utf-8'), re.M | re.S)
+            notes, re.M | re.S)
         if release.kit_version(ROOT/'tech') == (1, 1):
             self.assertIsNone(release_12)
-            notes = RELEASE_NOTES.read_text(encoding='utf-8')
             for target in ('guide/thick-oxide.md', '../devices/thkox/loaded_range.json',
                            'guide/reference/devices.md#nfet_thkox', 'guide/reference/devices.md#pfet_thkox'):
                 self.assertNotIn(f']({target})', notes)
-            return
-        self.assertIsNotNone(release_12, 'Missing 1.2 release notes')
+        else:
+            self.assertIsNotNone(release_12, 'Missing 1.2 release notes')
+            pages.append((RELEASE_NOTES, release_12[1], ('The kit adds two guarded thick-oxide transistor models',)))
         conditional = ('If the device reference lists separate-body placement, '
                        'you can wire the source and body independently.')
         allowed_sentences = {
@@ -432,10 +438,7 @@ class UserGuideTests(unittest.TestCase):
             return [sentence for sentence in sentences(paragraph)
                     if wiring_terms.search(sentence) and sentence not in allowed_sentences]
 
-        for path, text, starts in (
-                (overview, overview.read_text(encoding='utf-8'),
-                 ('The thick-oxide pair has', 'The KLayout layout cells')),
-                (RELEASE_NOTES, release_12[1], ('The kit adds two guarded thick-oxide transistor models',))):
+        for path, text, starts in pages:
             with self.subTest(page=path.relative_to(ROOT)):
                 links = set()
                 for url in re.findall(r'(?<![\\!])\[[^\[\]\n]+\]\(([^\s()]+)\)', text):
@@ -1578,17 +1581,77 @@ openroad() {
         self.assertLess(commands.index('make tools-check'), commands.index('make pdk'))
 
     def test_each_guide_phase_rejects_a_block_over_budget(self):
+        handoffs = (len(PHASE_BUDGETS) + 1) * check.HANDOFF_SECONDS
+        self.assertGreater(run_all.section_timeout('guide', 2), sum(PHASE_BUDGETS.values()) + handoffs)
+        self.assertGreaterEqual(run_all.SECTION_SECONDS['guide'], 339.6)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for phase in PHASE_BUDGETS:
                 with self.subTest(phase=phase), patch.dict(PHASE_BUDGETS, {phase: 0.05}):
                     deadline = start_phase(phase)
-                    message = rf'^Guide phase {phase} exceeded 0\.05 seconds\b'
+                    message = rf'^Guide phase {phase} hung after 0\.05 seconds in slow-block'
                     with self.assertRaisesRegex(AssertionError, message):
                         shell_blocks([('slow-block', 'sleep 1\n')], root, root/f'{phase}-logs',
                                      root, deadline, phase=phase)
-                    with self.assertRaisesRegex(AssertionError, message):
-                        finish_phase(deadline, phase, {})
+                    phases = {}
+                    finish_phase(deadline, phase, phases)
+                    self.assertGreaterEqual(phases[phase]['wall_seconds'], 0.05)
+                    self.assertNotIn('failed', phases[phase])
+
+    def test_resolved_guide_limits_are_sent_to_the_live_supervisor(self):
+        updates = Mock()
+        expected = {'main': 365, 'own_design': 120, 'pad_ring': 35, 'converter': 45,
+                    'own_layout': 60, 'inverter-corners': 5, 'inverter-mismatch': 8,
+                    'hvt-inverter': 32, 'relocated': 480}
+        self.assertEqual(PHASE_BUDGETS, expected)
+        for phase, seconds in expected.items():
+            with (self.subTest(phase=phase), patch.object(check, 'phase_updates', updates),
+                  patch.object(check, 'time') as clock):
+                clock.monotonic.side_effect = [10, 11]
+                with check.timed_phase(phase, {}) as deadline:
+                    self.assertEqual(deadline, 10 + seconds)
+                updates.send.assert_any_call(('start', phase, 10 + seconds, seconds))
+
+    def test_live_guide_watchdog_stops_shell_and_python_work(self):
+        import shlex
+
+        for hang in ('shell', 'python'):
+            with self.subTest(hang=hang), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                marker = root/'tree'
+                command = detached_sleeping_tree(marker)
+
+                def replay(work, phases):
+                    (work/'child-pid').write_text(str(os.getpid()))
+                    with check.timed_phase('main', phases):
+                        pass
+                    with check.timed_phase('converter', phases) as deadline:
+                        commands = [('before-hang', 'echo early output\n')]
+                        if hang == 'shell':
+                            commands.append(('waiting-block', 'echo partial output\n' + shlex.join(command)))
+                        shell_blocks(commands, work, work/'logs', work, deadline, phase='converter')
+                        with subprocess.Popen(command):
+                            time.sleep(60)
+
+                with (patch.object(check, 'run_pages', replay),
+                      patch.dict(PHASE_BUDGETS, converter=1),
+                      self.assertRaisesRegex(common.CheckFailure, 'Guide phase converter hung after 1 seconds')
+                      as caught):
+                    check.run(root)
+                phases = caught.exception.measurements['phases']
+                self.assertEqual(tuple(phases), ('main', 'converter'))
+                record = phases['converter']
+                self.assertTrue(record['failed'])
+                self.assertGreaterEqual(record['wall_seconds'], 1)
+                action = 'waiting-block' if hang == 'shell' else 'Python verification after before-hang'
+                self.assertEqual(record['current_block'], action)
+                self.assertIn(action, str(caught.exception))
+                self.assertEqual(json.loads((root/'measurements.json').read_text())['phases'], phases)
+                self.assertIn('early output', (root/'logs/before-hang.log').read_text())
+                if hang == 'shell':
+                    self.assertIn('partial output', (root/'logs/waiting-block.log').read_text())
+                assert_reaped(self, int((root/'child-pid').read_text()))
+                assert_detached_tree_reaped(self, marker)
 
     def test_guide_run_assigns_each_page_its_phase_deadline(self):
         budgets = {'main': 0.01, 'own_design': 0.02, 'pad_ring': 0.03, 'converter': 0.04,
@@ -1674,7 +1737,8 @@ openroad() {
                 phase_seconds = {'main': 0.005, 'own_design': 0.01, 'pad_ring': 0.015,
                                  'converter': converter_seconds}
                 times = [10, 10.005, 20, 20.01, 30, 30.015, 40, 40+converter_seconds]
-                if failure is None:
+                completed = failure in (None, 'overrun')
+                if completed:
                     phase_seconds.update({
                         'own_layout': 0.025, 'inverter-corners': 0.03, 'inverter-mismatch': 0.035,
                         'hvt-inverter': 0.04, 'relocated': 0.045})
@@ -1684,32 +1748,39 @@ openroad() {
                       patch.object(check, 'time') as clock,
                       patch.dict(PHASE_BUDGETS, budgets, clear=True)):
                     clock.monotonic.side_effect = times
-                    if failure is None:
-                        result = check.run(work)
+                    if completed:
+                        result = check.run_pages(work, {})
                     else:
                         out = work/'result.json'
                         crashed = failure == 'key_error'
                         with (patch.object(common, 'BUILD', work/'checks'),
                               patch.object(sys, 'argv', ['guide', '--out', str(out)]),
                               patch('builtins.print')):
-                            self.assertEqual(common.main('guide', check.run), 2 if crashed else 1)
+                            def run_pages(work):
+                                phases = {}
+                                try:
+                                    return check.run_pages(work, phases)
+                                except Exception as exc:
+                                    check.guide_failure(work, phases, str(exc),
+                                                        assertion=isinstance(exc, AssertionError))
+
+                            self.assertEqual(common.main('guide', run_pages), 2 if crashed else 1)
                         work = work/'checks/guide'
                         result = json.loads(out.read_text())
                         self.assertEqual(result['status'], 'could not run' if crashed else 'fail')
-                        reason = str(error) if error is not None else 'Guide phase converter exceeded 0.04 seconds'
-                        self.assertEqual(result['error'].split(';', 1)[0], reason)
+                        self.assertEqual(result['error'].split(';', 1)[0], str(error))
 
                 expected_phases = {
                     phase: {'wall_seconds': seconds, 'budget_seconds': budgets[phase]}
                     for phase, seconds in phase_seconds.items()
                 }
-                if failure is not None:
+                if not completed:
                     expected_phases['converter']['failed'] = True
                 if failure != 'key_error':
                     self.assertEqual(result['measurements']['phases'], expected_phases)
                 measurements = json.loads((work/'measurements.json').read_text())
                 self.assertEqual(measurements['phases'], expected_phases)
-                if failure is None:
+                if completed:
                     run_dir, = work.glob('run-*')
                     digital_flow = (guide/pages.DIGITAL_FLOW).read_text(encoding='utf-8')
                     verifiers['verify_digital_timing'].assert_called_once_with(
@@ -1730,7 +1801,7 @@ openroad() {
                     self.assertEqual(measurements['relocated'], verifier_results['run_relocated_pages'][0])
                     for control, reason in verifier_results['run_relocated_pages'][1].items():
                         self.assertEqual(measurements['controls'][control], reason)
-                self.assertEqual(calls, expected_calls if failure is None else expected_calls[:5])
+                self.assertEqual(calls, expected_calls if completed else expected_calls[:5])
 
     def test_public_vocabulary(self):
         readmes = [ROOT/'README.md', ROOT/'CONTRIBUTING.md', RELEASE_NOTES, *GUIDE.rglob('*.md')]

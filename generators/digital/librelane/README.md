@@ -7,11 +7,13 @@ SPDX-License-Identifier: Apache-2.0
 
 Build the kit with `make pdk` in the [pinned tool environment](../../../env/README.md).
 With `TOOLS_PREFIX` set and its `bin` directory on `PATH`, run this from the
-checkout root.
+checkout root. To use two routing threads, run `export ZPDK45_JOBS=2` first.
+Choose a whole number from 1 to 64. The example uses four routing threads
+when `ZPDK45_JOBS` is unset.
 
 ```sh
 "$TOOLS_PREFIX/bin/python" -m generators.digital.librelane.install build/librelane-venv
-ZPDK45_JOBS=4 build/librelane-venv/bin/python -m generators.digital.librelane.flow \
+ZPDK45_JOBS="${ZPDK45_JOBS-4}" build/librelane-venv/bin/python -m generators.digital.librelane.flow \
   examples/digital/counter4/librelane.yaml --pdk build/pdk --out build/librelane-counter
 ```
 

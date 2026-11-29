@@ -14,7 +14,6 @@ import copy
 import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 import traceback
@@ -22,14 +21,67 @@ import traceback
 ROOT = Path(__file__).resolve().parents[2]
 from generators.klayout import release
 from checks.common import error_summary, write_json, job_budget
+from env.check_tools import NativeHang, guarded_run
 from checks.schematic.installed import BENCHES, LIBRARIES, SYMBOLS, validate_kit
 from checks.schematic.oracle import check_netlist, check_ranges, swap_ds
-from checks.schematic.waveforms import assess, UNKNOWN
+from checks.schematic.waveforms import assess, close, parse_sweep, UNKNOWN
 from generators.symbols import generate as symbols, schematic
+
+
+# Native Xschem and ngspice calls across schematic, analog, tank and
+# matched-inverter checks took up to 1.3126 s with two processes allocated.
+SCHEMATIC_HANG_SECONDS = 60
 
 
 class Unavailable(RuntimeError):
     """The pinned native tools cannot execute this check."""
+
+
+def spiral_current_diagnosis(meta, index, voltage, expected, observed):
+    return (f'ind_spiral {meta["section"]} {meta["geometry_label"]} sample {index} '
+            f'at {voltage:.12g} V: expected {expected:.12g} A, observed {observed:.12g} A')
+
+
+def assess_bench(code, output, directory, meta):
+    paths = [directory/spec['file'] for spec in meta['sweeps']]
+    texts = [path.read_text() if path.exists() else '' for path in paths]
+    reasons = assess(code, output, texts, meta)
+    if reasons or meta['contract'] != 'ind_spiral':
+        return reasons
+
+    nominal = meta['response_bound']['nominal']  # PCell DC resistance at 1 V.
+    rows = parse_sweep(texts[0], meta['sweeps'][0], passive=True)
+    for index, (voltage, observed) in enumerate(rows):
+        expected = voltage * nominal  # Voltage in volts, nominal current in amperes.
+        if not close(observed, expected):
+            reasons.append(spiral_current_diagnosis(meta, index, voltage, expected, observed))
+    return reasons
+
+
+def spiral_current_control(directory, source, output, meta):
+    directory.mkdir()
+    name = meta['sweeps'][0]['file']
+    measured = (source/name).read_bytes()
+    trace = directory/name
+    lines = measured.splitlines(keepends=True)
+    index = 50
+    line_index = [i for i, line in enumerate(lines) if line.strip()][index+1]
+    line = lines[line_index]
+    voltage, current = line.split()
+    offset = line.rindex(current)
+    fault = float(current) / 2
+    lines[line_index] = line[:offset] + repr(fault).encode() + line[offset+len(current):]
+    expected = float(voltage) * meta['response_bound']['nominal']
+    diagnosis = spiral_current_diagnosis(meta, index, 0.5, expected, fault)
+    try:
+        trace.write_bytes(b''.join(lines))
+        reasons = assess_bench(0, output, directory, meta)
+        assert reasons == [diagnosis], (diagnosis, reasons)
+    finally:
+        trace.write_bytes(measured)
+    reasons = assess_bench(0, output, directory, meta)
+    assert not reasons, ('restored spiral trace', reasons)
+    print(f'{diagnosis}; restored {float(current):.12g} A')
 
 
 class Native:
@@ -63,9 +115,11 @@ class Native:
 
     def invoke(self, tool, args, directory, label):
         try:
-            proc = subprocess.run([str(self.executables[tool]), *map(str, args)], cwd=directory,
-                                  env=self.env, capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            proc = guarded_run([self.executables[tool], *args], cwd=directory, operation=f'{tool} {label}',
+                               env=self.env, capture_output=True, text=True, timeout=SCHEMATIC_HANG_SECONDS)
+        except NativeHang as exc:
+            raise Unavailable(str(exc)) from exc
+        except OSError as exc:
             raise Unavailable(tool + ' could not execute') from exc
         (Path(directory)/(label+'.log')).write_text(proc.stdout+'\n'+proc.stderr)
         return proc
@@ -105,9 +159,8 @@ class Native:
         directory.mkdir()
         (directory/'bench.cir').write_text(text)
         proc = self.invoke('ngspice', ['-b', 'bench.cir'], directory, 'ngspice')
-        texts = [(directory/s['file']).read_text() if (directory/s['file']).exists() else '' for s in meta['sweeps']]
         output = proc.stdout+'\n'+proc.stderr
-        return assess(proc.returncode, output, texts, meta), output
+        return assess_bench(proc.returncode, output, directory, meta), output
 
     def selector_conflict(self, text, label, group):
         message = 'ZPDK45 selector conflict: select only one '+group+' section'
@@ -215,17 +268,38 @@ def run(native, counts):
             counts['selector_refusals'] += 1
 
     baselines = {}
+    spiral_sweeps = {}
     for index, (case, meta, command) in enumerate(native.benches):
         text = native.netlist_file(native.pdk/BENCHES/case['file'], 'bench-'+str(index))
         # Verify bench netlists too, allowing exactly their stimulus commands.
         cmd = (native.symbol_dir/command).read_text().split('format="', 1)[1].split('"', 1)[0].splitlines()
         assert check_netlist(text, case, native.library_dir, commands=cmd), case['file']
-        reasons, _ = native.simulate(text, meta, 'simulation-'+str(index))
+        label = 'simulation-'+str(index)
+        reasons, output = native.simulate(text, meta, label)
         assert not reasons, (case['file'], reasons)
         counts['benches'] += 1
         counts['passive_benches' if meta['flavor']=='passive' else 'transistor_benches'] += 1
         if meta['flavor']=='X' or meta['contract']=='res_poly':
             baselines.setdefault(meta['flavor'], (text, meta))
+        if meta['contract']=='ind_spiral':
+            key = meta['section'], meta['geometry_label']
+            assert key not in spiral_sweeps, ('duplicate spiral DC case', key)
+            spiral_sweeps[key] = (native.work/label, output, meta)
+
+    expected_spirals = set()
+    if release.includes('devices/ind_spiral.json'):
+        expected_spirals = {(section, geometry) for section in ('typ', 'high', 'low')
+                            for geometry in ('default', 'maximum_span_turns')}
+    assert spiral_sweeps.keys() == expected_spirals, (
+        'spiral DC cases', sorted(expected_spirals - spiral_sweeps.keys()),
+        sorted(spiral_sweeps.keys() - expected_spirals))
+    if spiral_sweeps:
+        counts['spiral_dc_cases'] = len(spiral_sweeps)
+        counts['spiral_dc_samples'] = sum(meta['sweeps'][0]['points']
+                                          for _, _, meta in spiral_sweeps.values())
+        spiral_current_control(native.work/'spiral-current-control', *spiral_sweeps['typ', 'default'])
+        counts['negative_controls'] += 1
+
     text, meta = baselines['X']
     original = ' '+meta['model']+' '
     assert text.count(original)==1
@@ -270,7 +344,7 @@ def main(argv=None):
     result = dict(name='schematic', status='fail', tool_versions={}, counts=dict(
         sections=0, device_lines=0, selectors=0, benches=0, transistor_benches=0,
         passive_benches=0, negative_controls=0, dead_device_controls=0,
-        selector_refusals=0, mixed_selections=0))
+        selector_refusals=0, mixed_selections=0, spiral_dc_cases=0, spiral_dc_samples=0))
     code = 1
     try:
         native = Native(Path(tempfile.mkdtemp(prefix='run-', dir=work)))

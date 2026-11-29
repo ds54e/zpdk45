@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from env.python_requirement import require_python
 require_python()
 
+from env.check_tools import NativeHang
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 from functools import partial
@@ -303,7 +304,7 @@ def main():
         code = 0 if result['status'] == 'pass' else 1
         if code:
             result['error'] = 'Field verification failed; see measurements beside result'
-    except (ValueError, ArithmeticError, OSError, ImportError, RuntimeError) as error:
+    except (ValueError, ArithmeticError, OSError, ImportError, RuntimeError, NativeHang) as error:
         result['error'] = str(error)
     result['wall_seconds'] = time.monotonic()-start
     write_json(args.out,result)

@@ -7,6 +7,40 @@ SPDX-License-Identifier: Apache-2.0
 
 `spice_writer.write(design, gds, destination)` runs in the pinned KLayout
 application. Use [the extraction command](README.md) from ordinary Python.
+
+## Inverter example
+
+From the checkout root, with `TOOLS_PREFIX` exported, build `build/pex/inv.gds`
+using the layout command in the [extraction instructions](README.md).
+Save this script as `build/pex/write_inv.py`.
+
+```python
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path.cwd()))
+from generators.pex import spice_writer
+
+design_path = Path("examples/analog/design/inv.json")
+design = json.loads(design_path.read_text(encoding="utf-8"))
+gds = Path("build/pex/inv.gds")
+destination = Path("build/pex/inv.spice")
+result = spice_writer.write(design, gds, destination)
+print(result["capacitance_report"])
+```
+
+Run the script from the checkout root with the pinned KLayout application.
+
+```sh
+"$TOOLS_PREFIX/bin/klayout" -b -r build/pex/write_inv.py
+```
+
+The script writes `build/pex/inv.spice` with the header
+`.subckt INV VDD VSS IN OUT` and prints its capacitance report.
+
+## Writer options and conventions
+
 The optional Python argument `wire_model="complete"` selects finite parallel sections.
 The default is `"present"`. See [complete parallel sections](README.md#experimental-complete-parallel-sections).
 The matching design JSON supplies device identities and parameters; the

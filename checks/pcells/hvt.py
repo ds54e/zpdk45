@@ -22,10 +22,21 @@ def samples(root, core):
         yield dict(zip(bounds, map(number, point)), drawn_m=drawn_m, dummies=dummies)
 
 
-def write_gds(db, layout, path):
+def write_gds(db, layout, path, *, write_context_info=False):
     options = db.SaveLayoutOptions()
     options.gds2_write_timestamps = False
+    options.write_context_info = write_context_info
     layout.write(str(path), options)
+
+
+def read_gds(db, path):
+    layout = db.Layout()
+    layout.read(str(path))
+    for cell in layout.each_cell():
+        assert not (cell.is_pcell_variant() or cell.is_library_cell()), (
+            f"{path}: GDS restored live cell {cell.name!r}"
+        )
+    return layout
 
 
 def region(db, layout, cell, pair):
@@ -101,12 +112,12 @@ def place_variant(db, layout, device, parameters):
     assert variant is not None, f"Could not create {device}"
     top = layout.create_cell("VARIANT")
     top.insert(db.CellInstArray(variant.cell_index(), db.Trans()))
+    return variant
 
 
 def load_gds(db, layout, path):
     write_gds(db, layout, path)
-    loaded = db.Layout()
-    loaded.read(str(path))
+    loaded = read_gds(db, path)
     assert loaded.dbu == layout.dbu
     return loaded
 
@@ -136,6 +147,35 @@ def expect_failure(diagnostic, check, *args):
         assert str(exc) == diagnostic, f"Expected {diagnostic!r}, got {str(exc)!r}"
         return 1
     raise AssertionError(f"Control passed without reporting {diagnostic!r}")
+
+
+def check_stored_oxide(db, layout, inputs, tech, contract, p, oxide, path, altered_path):
+    clean = load_gds(db, layout, path)
+    _, marker, _ = inspect(db, clean, inputs, tech, contract, p)
+    clean_area = marker.area()
+    marker_pair = tech.drawings[contract["marker"]]
+    oxide_pair = tech.drawings[oxide]
+
+    instance, = clean.top_cell().each_inst()
+    child = instance.cell
+    marker_index = clean.find_layer(*marker_pair)
+    shape, = child.shapes(marker_index).each()
+    assert shape.is_box() or shape.is_polygon(), "Expected one stored HVT marker polygon"
+    polygon = shape.polygon
+    child.move(child, marker_index, clean.layer(*oxide_pair))
+
+    altered = load_gds(db, clean, altered_path)
+    expect_failure("Thick oxide in thin-oxide variant", inspect, db, altered, inputs, tech, contract, p)
+    hvt = region(db, altered, altered.top_cell(), marker_pair)
+    thick = region(db, altered, altered.top_cell(), oxide_pair)
+    assert hvt.is_empty(), "HVT marker remains after the stored substitution"
+    assert (thick ^ db.Region(polygon)).is_empty(), "Stored oxide marker changed coordinates"
+
+    restored = read_gds(db, path)
+    _, marker, _ = inspect(db, restored, inputs, tech, contract, p)
+    assert restored.dbu == layout.dbu and marker.area() == clean_area, "Original GDS changed"
+    return dict(clean_hvt_area_dbu2=clean_area, substituted_hvt_area_dbu2=hvt.area(),
+                substituted_oxide_area_dbu2=thick.area(), restored_hvt_area_dbu2=marker.area())
 
 
 def with_layers(layout, tech, changes):
@@ -340,10 +380,25 @@ def run(out, pdk):
     lib = api.register(db, pdk)
     assert DEVICES.keys() <= set(lib.layout().pcell_names())
     counts = dict(samples=0, copies=0, fingers=0, field_dummies=0,
-                  body_coupons=0, refusals=0, geometry_controls=0)
+                  body_coupons=0, refusals=0, geometry_controls=0,
+                  live_child_refusals=0, stored_oxide_controls={})
+    coverage = tech.rules["PRJ.VT.1"]
+    oxide = coverage.get("io_policy", {}).get("marker")
     for device, core in DEVICES.items():
         contract = contracts[device]
         assert contract["core"] == core
+        p = dict(W=1000, L=180, NF=1, M=1, drawn_m="off", dummies="off")
+        layout = new_layout(db, inputs)
+        variant = place_variant(db, layout, device, p)
+        live_path = out / f"{device}_live.gds"
+        write_gds(db, layout, live_path, write_context_info=True)
+        counts["live_child_refusals"] += expect_failure(
+            f"{live_path}: GDS restored live cell {variant.name!r}", read_gds, db, live_path)
+        if oxide in coverage["excluded_layers"]:
+            counts["stored_oxide_controls"][device] = check_stored_oxide(
+                db, layout, inputs, tech, contract, p, oxide,
+                out / f"{device}_stored.gds", out / f"{device}_stored_oxide.gds")
+            counts["geometry_controls"] += 1
         minimum = api.defaults(pdk, device, api.contracts(pdk)[device])
         coupon = dict(minimum, NF=2, M=2, drawn_m="on", dummies="on")
         counts["geometry_controls"] += check_body(db, api, inputs, tech, contract, coupon,

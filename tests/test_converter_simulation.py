@@ -157,11 +157,14 @@ class ConverterTests(unittest.TestCase):
             probe = CompletedProcess([], 0, stdout=f'** ngspice-{version} : Circuit level simulation program',
                                      stderr='')
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
-                with patch.object(check, 'command', return_value=probe) as command:
+                with (patch.object(check, 'timed_command', return_value=probe) as command,
+                      patch.object(check, 'command') as synthesis):
                     with self.assertRaisesRegex(ValueError, 'Tool version mismatch'):
                         check.run(Path(temporary))
                     command.assert_called_once()
+                    synthesis.assert_not_called()
                     self.assertEqual(command.call_args.args[0][1:], ['--version'])
+                    self.assertEqual(command.call_args.kwargs['timeout'], check.VERSION_HANG_GUARD_S)
 
     def test_unidentifiable_ngspice_versions_refused_before_synthesis(self):
         for stdout, stderr in (('Circuit level simulation program\n', ''),
@@ -169,11 +172,14 @@ class ConverterTests(unittest.TestCase):
                                 '** ngspice-43 : Circuit level simulation program\n')):
             probe = CompletedProcess([], 0, stdout=stdout, stderr=stderr)
             with self.subTest(stdout=stdout, stderr=stderr), tempfile.TemporaryDirectory() as temporary:
-                with patch.object(check, 'command', return_value=probe) as command:
+                with (patch.object(check, 'timed_command', return_value=probe) as command,
+                      patch.object(check, 'command') as synthesis):
                     with self.assertRaisesRegex(ValueError, 'Could not identify the ngspice version'):
                         check.run(Path(temporary))
                     command.assert_called_once()
+                    synthesis.assert_not_called()
                     self.assertEqual(command.call_args.args[0][1:], ['--version'])
+                    self.assertEqual(command.call_args.kwargs['timeout'], check.VERSION_HANG_GUARD_S)
 
     def test_limits_read_bench_constants(self):
         with patch.multiple(converter, LO=.51, HI=.98, SUPPLY_V=1.03, TEMPERATURE_C=31, PAD_LOAD_PF=3.2):

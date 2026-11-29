@@ -17,18 +17,25 @@ from generators.pcells.tapvia import Inputs, ROOT
 
 
 def assert_device_structure(case, cell, *, inputs=None):
-    """Check paired gate columns and implant enclosure independently of emission."""
+    """Check paired gate columns, drawn gate length and implant enclosure."""
     if not cell.devices:
         return
     i = Inputs() if inputs is None else inputs
     active = [r for r in cell.rectangles if r.layer == i.layers['active']['gds_layer']]
     poly = [r for r in cell.rectangles if r.layer == i.layers['poly']['gds_layer']]
-    columns = [{p.x1 for a in active if a.y1 == y for p in poly
-                if a.x1 < p.x1 < p.x2 < a.x2 and p.y1 < a.y1 < a.y2 < p.y2}
-               for y in sorted({a.y1 for a in active})]
+    expected_length = i.rule('POLY.1')
+    columns = {y: set() for y in sorted({a.y1 for a in active})}
+    for a, p in itertools.product(active, poly):
+        if a.x1 < p.x1 < p.x2 < a.x2 and p.y1 < a.y1 < a.y2 < p.y2:
+            length = p.x2 - p.x1
+            case.assertEqual(length, expected_length,
+                             f'{cell.name} drawn gate length is {length} dbu, '
+                             f'expected {expected_length} dbu')
+            columns[a.y1].add(p.x1)
     case.assertEqual(len(columns), 2)
-    case.assertEqual(columns[0], columns[1])
-    case.assertEqual(len(columns[0]), len(cell.devices)//2)
+    lower, upper = columns.values()
+    case.assertEqual(lower, upper)
+    case.assertEqual(len(lower), len(cell.devices)//2)
     margin = i.rule('IMPLANT.1')
     for a in active:
         layer = 'nimplant' if a.y1 < cell.height/2 else 'pimplant'
@@ -140,6 +147,24 @@ class StdCells(unittest.TestCase):
             if name=='NAND2_X1':
                 a,b=sorted(columns[0])
                 self.assertEqual((b-a)*i.dbu_nm,architecture.load()['gate_pitch_nm'])
+
+    def test_drawn_gate_length_controls(self):
+        i = Inputs()
+        cell = build('INV_X1')
+        assert_device_structure(self, cell, inputs=i)
+        active = [r for r in cell.rectangles if r.layer == i.layers['active']['gds_layer']]
+        gate = next(r for r in cell.rectangles if r.layer == i.layers['poly']['gds_layer']
+                    and all(a.x1 < r.x1 < r.x2 < a.x2 and r.y1 < a.y1 < a.y2 < r.y2
+                            for a in active))
+        expected = i.rule('POLY.1')
+        for delta in (int(i.grid), -int(i.grid)):
+            with self.subTest(delta=delta):
+                broken = replace(cell, rectangles=tuple(
+                    replace(r, x2=r.x2 + delta) if r is gate else r for r in cell.rectangles))
+                measured = gate.x2 - gate.x1 + delta
+                diagnostic = f'{cell.name} drawn gate length is {measured} dbu, expected {expected} dbu'
+                with self.assertRaisesRegex(AssertionError, diagnostic):
+                    assert_device_structure(self, broken, inputs=i)
 
     def test_architecture_and_stale_data(self):
         a=architecture.load()

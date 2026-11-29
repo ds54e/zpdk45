@@ -118,6 +118,14 @@ def _ports(data):
     terminals = tuple(bit for bits in port_bits.values() for bit in bits)
     if len(set(terminals)) != len(terminals):
         raise ValueError('Duplicate scalar terminal name after bus expansion')
+    # CDL readers compare port names case-insensitively.
+    seen = {}
+    for terminal in terminals:
+        key = terminal.lower()
+        if key in seen:
+            raise ValueError(f'Scalar terminal names {seen[key]!r} and {terminal!r} '
+                             'collide case-insensitively after bus expansion')
+        seen[key] = terminal
     return by_role, port_bits, terminals
 
 

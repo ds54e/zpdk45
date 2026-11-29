@@ -5,7 +5,7 @@ from bisect import bisect_left
 from math import isfinite
 import re
 
-from checks.common import command
+from env.check_tools import guarded_command
 from generators.io.views import LIBRARY
 from generators.klayout.manifest import executable
 
@@ -55,6 +55,11 @@ def _read_wrdata(data, name, analysis, signals):
     return vectors
 
 
+# The ngspice logic-pad enable transient took 0.691 s in an earlier run,
+# including launcher startup.
+PAD_SPICE_HANG_SECONDS = 60
+
+
 class Spice:
     def __init__(self, work, pdk, corner, cdl):
         self.work = work
@@ -69,15 +74,14 @@ class Spice:
 
     def run(self, name, circuit, analysis, signals, *, save=()):
         data = self.work/f'{name}.dat'
-        data.unlink(missing_ok=True)
         deck = self.work/f'{name}.cir'
         saved = 'save all ' + ' '.join(save) + '\n' if save else ''
         deck.write_text(self.header + circuit + '\n.control\nset noaskquit\n'
                         'set wr_singlescale\nset wr_vecnames\nset numdgt=15\n'
                         f'{saved}{analysis}\nwrdata {data.name} ' + ' '.join(signals) +
                         '\nquit\n.endc\n.end\n')
-        result = command([executable('ngspice'), '-n', '-b', deck.name],
-                         self.work/f'{name}.log', cwd=self.work, timeout=180)
+        result = guarded_command([executable('ngspice'), '-n', '-b', deck.name], self.work/f'{name}.log',
+                                 cwd=self.work, timeout=PAD_SPICE_HANG_SECONDS, fresh=(data,))
         log = result.stdout + result.stderr
         assert not re.search(r'error|failed|aborted|timestep too small', log, re.I), (
             f'{name}: ngspice reported a failed analysis')

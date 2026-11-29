@@ -206,10 +206,11 @@ were 14.1 fF, 127.0 ps and 133.0 ps.
 
 Routing violations, unwired signal nets and remaining OpenROAD antenna
 violations stop the flow. Each stage starts a fresh process, writes logs, and
-stops subsequent work on failure. The project time limits are 240 s per
-stage and 600 s for detailed routing to allow more time for route search
-and rerouting in larger cores. The example checks allow another 120 s for
-the other stages when running the whole flow command, also a project value.
+stops subsequent work on failure. With two jobs and the pinned tools, the
+counter took about 8.1–9.1 seconds, the ramp controller 19–20 seconds, the
+programmable divider 45.4–48.0 seconds and the fractional-N controller 4–5
+minutes. The flow lets each stage finish by default. Add
+`--timeout SECONDS` to set a time limit for each stage.
 Exit 0 means the stages completed. Post-routing electrical violations and
 negative setup or hold slack are reported without failing the command.
 Exit 2 means an input or stage failure. The example checks apply timing,
@@ -238,7 +239,7 @@ The output directory contains these files.
   record cell and pin counts, commands, input SHA-256 identities, imported
   module and executable identities, output identities, exit statuses and
   durations. The output directory also contains temporary tool state.
-  A timeout stops the whole stage process group and retains its diagnostics.
+  A requested timeout stops the stage and its child processes and keeps its log.
 
 See the [counter](../../examples/digital/counter4/README.md),
 [programmable divider](../../examples/digital/divider/README.md),

@@ -148,7 +148,7 @@ class ExactReference(unittest.TestCase):
             return subprocess.CompletedProcess(command,0,'ZPDK45_LVS_COMPARE MATCH\nZPDK45_LVS_PORTS COMPLETE\nZPDK45_LVS_MATCH\n','')
         args=['--layout',str(layout),'--reference',str(self.path),'--report',str(report),'--klayout',str(app)]
         self.path.write_text(json.dumps(reference()))
-        with patch.object(cli,'invoke',side_effect=invoke) as spy,patch.object(cli,'prepare_reference',side_effect=lambda h,s,d,t:d.write_text('spy native')),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(cli,'invoke',side_effect=invoke) as spy,patch.object(cli,'prepare_reference',side_effect=lambda h,s,d,t,*,timeout=None:d.write_text('spy native')),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
             for m in (1,2,100):
                 spec=reference();spec['devices'][0]['parameters']['M']=m
                 self.path.write_text(json.dumps(spec));spy.reset_mock()
@@ -407,7 +407,7 @@ class ResistorReference(unittest.TestCase):
             report.write_text('fresh spy report')
             return subprocess.CompletedProcess(command,0,'ZPDK45_LVS_COMPARE MATCH\nZPDK45_LVS_PORTS COMPLETE\nZPDK45_LVS_MATCH\n','')
         args=['--layout',str(layout),'--reference',str(self.path),'--report',str(report),'--klayout',str(app)]
-        with patch.object(cli,'invoke',side_effect=invoke) as spy,patch.object(cli,'prepare_reference',side_effect=lambda h,s,d,t:d.write_text('spy native')),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(cli,'invoke',side_effect=invoke) as spy,patch.object(cli,'prepare_reference',side_effect=lambda h,s,d,t,*,timeout=None:d.write_text('spy native')),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
             self.path.write_text(json.dumps(resistor_reference()))
             self.assertEqual(cli.main(args),0);self.assertEqual(spy.call_count,2)
             for cause,text in resistor_rejected():
@@ -618,7 +618,7 @@ class DiodeReference(ResistorReference):
             report.write_text('fresh spy report')
             return subprocess.CompletedProcess(command,0,'ZPDK45_LVS_COMPARE MATCH\nZPDK45_LVS_PORTS COMPLETE\nZPDK45_LVS_MATCH\n','')
         args=['--layout',str(layout),'--reference',str(self.path),'--report',str(report),'--klayout',str(app)]
-        with patch.object(cli,'invoke',side_effect=invoke) as spy,patch.object(cli,'prepare_reference',side_effect=lambda h,s,d,t:d.write_text('spy native')),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(cli,'invoke',side_effect=invoke) as spy,patch.object(cli,'prepare_reference',side_effect=lambda h,s,d,t,*,timeout=None:d.write_text('spy native')),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
             self.path.write_text(json.dumps(diode_reference()));self.assertEqual(cli.main(args),0);self.assertEqual(spy.call_count,2)
             for cause,text in diode_rejected():
                 spy.reset_mock();self.path.write_text(text)

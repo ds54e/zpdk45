@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 import traceback
@@ -45,12 +46,27 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2, allow_nan=False)+'\n')
 
 
+def checkout_path(path):
+    """Describe an output without exposing the checkout or scratch directory."""
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(ROOT).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return path.name
+
+
 def error_summary(error):
     """Keep the first error and the count of further nonempty error lines."""
     lines = [' '.join(line.split()) for line in error.splitlines() if line.strip()]
     if not lines:
         return ''
-    return lines[0] + (f'; {len(lines)-1} further errors' if len(lines)>1 else '')
+    # Omit command lines with absolute paths from plain subprocess timeouts.
+    # Older results can include checkout-relative arguments in their rows.
+    first = lines[0]
+    timeout = re.search(r"\bCommand '(.*)' (timed out after [0-9.eE+-]+ seconds)\b", first)
+    if timeout and re.search(r"""(?:^|[\s'"=])(?:/|[A-Za-z]:[/\\]|\\\\)""", timeout[1]):
+        first = first[:timeout.start()] + f'Command {timeout[2]}' + first[timeout.end():]
+    return first + (f'; {len(lines)-1} further errors' if len(lines)>1 else '')
 
 
 def command(argv, log, **kwargs):
@@ -58,7 +74,7 @@ def command(argv, log, **kwargs):
                             env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, **kwargs)
     Path(log).write_text(result.stdout+'\n'+result.stderr)
     if result.returncode:
-        raise RuntimeError('Native command failed; see '+str(Path(log).relative_to(ROOT)))
+        raise RuntimeError('Native command failed; see '+checkout_path(log))
     return result
 
 

@@ -13,13 +13,18 @@ text = '''
 '''
 
 [[blocks]]
-when = "candidate"
+when = "release_11"
 text = '''
-| 1.1 | High-threshold transistors, LibreLane configuration and a four-word SRAM with installed views | [Compare inverter leakage and delay](guide/hvt-inverter.md), [route a digital core](guide/librelane.md) and [simulate the SRAM](guide/sram-views.md) |
+| 1.1 candidate | High-threshold transistors, LibreLane configuration and a four-word SRAM with installed views | [Compare inverter leakage and delay](guide/hvt-inverter.md), [route a digital core](guide/librelane.md) and [simulate the SRAM](guide/sram-views.md) |
 | Later | Thick-oxide IO transistors and a spiral inductor | See the [limits of this kit](limits.md#thick-oxide-transistors) |
 '''
-otherwise = '''
-| Later | SRAM macros, LibreLane configuration, multiple threshold voltages, thick-oxide IO devices, inductors | — |
+
+[[blocks]]
+when = "release_12"
+text = '''
+| 1.1 | High-threshold transistors, LibreLane configuration and a four-word SRAM with installed views | [Compare inverter leakage and delay](guide/hvt-inverter.md), [route a digital core](guide/librelane.md) and [simulate the SRAM](guide/sram-views.md) |
+| 1.2 | Thick-oxide IO transistors, a spiral inductor and tool commands with no time limit by default | [Place and check the transistor pair](guide/thick-oxide.md) and [simulate an LC tank](guide/spiral-inductor.md) |
+| Later | Thick-oxide AC, transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |
 '''
 
 [[blocks]]

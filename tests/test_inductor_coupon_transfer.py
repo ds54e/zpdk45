@@ -6,13 +6,17 @@ from copy import deepcopy
 import unittest
 from unittest.mock import patch
 
-from generators.klayout.release import includes
+from generators.klayout import release
 
 
-def load_tests(loader, tests, pattern):
-    return tests if includes('devices/ind_spiral.json') else loader.suiteClass()
+# Ownership scans device files. Check the owning layer before those reads.
+SPIRAL_SELECTED = release.reached(
+    next(row['release'] for row in release.read(release.ROOT / 'tech/layers.json')['layers']
+         if row['name'] == 'inductor'), release.kit_version())
 
 
+@unittest.skipUnless(SPIRAL_SELECTED and release.includes('devices/ind_spiral.json'),
+                     'Spiral inductor is absent in this release')
 class CouponTransferTests(unittest.TestCase):
     def setUp(self):
         from examples.inductor.coupon.generate import compare_elbow_transfer

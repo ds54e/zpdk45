@@ -110,6 +110,7 @@ class FlowTests(unittest.TestCase):
                 process.communicate.return_value = ('',None)
                 process.returncode = 0
                 runner.stage('environment',['tool'])
+                self.assertIsNone(process.communicate.call_args.kwargs.get('timeout'))
                 self.assertEqual(popen.call_args.kwargs['env'],runner.env)
                 self.assertEqual(popen.call_args.kwargs['cwd'],out)
 
@@ -154,15 +155,12 @@ class FlowTests(unittest.TestCase):
 
     def test_stage_timeout_is_not_success(self):
         with tempfile.TemporaryDirectory() as directory:
-            runner = Runner(Path(directory),[],1)
-            with patch('subprocess.Popen') as popen, patch('os.killpg') as kill:
-                process = popen.return_value.__enter__.return_value
-                process.communicate.side_effect = [subprocess.TimeoutExpired('tool',1),('partial output',None)]
-                process.returncode = -9
-                with self.assertRaises(StageFailure):
+            runner = Runner(Path(directory),[],1,timeout=1)
+            error = subprocess.TimeoutExpired('tool', 1, output=b'partial output')
+            with patch('generators.digital.flow.run.run_tool', side_effect=error) as launch:
+                with self.assertRaisesRegex(StageFailure, 'route failed:.*\\nStage timed out'):
                     runner.stage('route',['tool'])
-                kill.assert_called_once_with(process.pid,9)
-                self.assertTrue(popen.call_args.kwargs['start_new_session'])
+                self.assertEqual(launch.call_args.kwargs['timeout'], 1)
             self.assertEqual(runner.receipt['stages'][0]['exit_status'],-9)
             self.assertIn('partial output',(Path(directory)/'route.log').read_text())
 
@@ -529,8 +527,6 @@ RECORDED_CHOICES = dict(CLOCK_BUFFERS=('CLKBUF_X1','CLKBUF_X2'), CLOCK_ROOT='CLK
     TAPPED_UTILIZATION=0.55,
     ELECTRICAL_MARGIN_PERCENT=15, SCALED_STRAP_PITCH_MULTIPLIER=4, CRITICAL_NETS_PERCENTAGE=0,
     WIRE_REPAIR_LENGTH_UM=75, CLOCK_WIRE_REPAIR_LENGTH_UM=60,
-    STAGE_TIMEOUT_SECONDS=240, ROUTING_TIMEOUT_SECONDS=600,
-    FLOW_CHECK_GRACE_SECONDS=120,
     FRACN_SETUP_SLACK_FRACTION=0.10, FRACN_PEAK_RSS_LIMIT_BYTES=3_000_000_000,
     FRACN_ADDRESS_SPACE_BYTES=4 * 1024**3)
 

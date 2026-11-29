@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Select the kit version and regenerate the pages for that selection."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import ctypes
+import errno
 import fcntl
+from functools import partial
 from hashlib import sha256
 from importlib import reload
 import json
@@ -11,6 +14,10 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
+import stat
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -25,14 +32,67 @@ from generators.klayout import release
 from generators.sram.liberty_release import _unique_fields
 
 ROOT = release.ROOT
+STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM}
+
+
+def checkout_files(source):
+    source = source.resolve()
+    metadata = source/'.git'
+    if metadata.is_symlink():
+        raise ValueError('Unexpected symlink at checkout metadata')
+    if metadata.is_file():
+        # An exported worktree can retain a pointer to unavailable metadata.
+        pointer = metadata.read_text(encoding='utf-8').strip()
+        metadata = source/pointer.removeprefix('gitdir: ')
+    if metadata.is_dir() and shutil.which('git'):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        index = subprocess.check_output(['git', 'ls-files', '--cached', '-z'], cwd=source, env=env)
+        yield from (Path(os.fsdecode(name)) for name in index.split(b'\0') if name)
+        return
+
+    # The repository's ignore rules are basename globs, with a trailing slash
+    # for directory-only matches. Prune directories before visiting children.
+    ignore = source/'.gitignore'
+    if not ignore.resolve().is_relative_to(source.resolve()):
+        raise ValueError('Link leaves checkout: .gitignore')
+    patterns = [line for line in ignore.read_text(encoding='utf-8').splitlines()
+                if line and not line.startswith('#')]
+    cache = source/os.environ.get('TOOLS_CACHE', 'build/cache')
+    cache_directory = cache.resolve()
+    # Path.walk lists symlinks to directories in files when links are not
+    # followed, so copy_checkout checks and copies the link itself.
+    for directory, dirs, files in source.walk(follow_symlinks=False):
+        dirs[:] = [name for name in dirs if name not in ('.git', 'build', '__pycache__')
+                   and directory/name != cache_directory
+                   and not any(Path(name).match(rule.rstrip('/')) for rule in patterns)]
+        for name in files:
+            path = directory/name
+            if (name == '.git' or path == cache or name.endswith('.pyc')
+                    or any(Path(name).match(rule) for rule in patterns if not rule.endswith('/'))):
+                continue
+            yield path.relative_to(source)
+
+
+def copy_checkout(source, destination, *, copy_function=shutil.copy2):
+    root = source.resolve()
+    for name in checkout_files(source):
+        path = source/name
+        target = destination/name
+        if not path.resolve().is_relative_to(root):
+            raise ValueError(f'Link leaves checkout: {name}')
+        if path.is_symlink() and not (target.parent/path.readlink()).resolve().is_relative_to(destination.resolve()):
+            raise ValueError(f'Link leaves checkout: {name}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copy_function(path, target, follow_symlinks=False)
+    return destination
 
 
 def generated_pages():
     from docs.guide.generate_reference import render as guide
     from models.fit.limits import render as limits
 
-    pages = {ROOT/name: text.encode() for name, text in guide(include_user_pages=True).items()}
-    pages[ROOT/'docs/limits.md'] = limits().encode()
+    pages = {ROOT/name: text.encode('utf-8') for name, text in guide(ROOT, include_user_pages=True).items()}
+    pages[ROOT/'docs/limits.md'] = limits(ROOT).encode('utf-8')
     return pages
 
 
@@ -48,7 +108,12 @@ def bind_inputs(table, inputs):
             for name, digest in inputs.items() if isinstance(digest, str)}
 
 
-def result_inputs(table, runner, *, runner_exit=None):
+def valid_seconds(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def result_inputs(table, runner, *, runner_exit=None, require_current=False, staged=False,
+                  publishing=False):
     """Authenticate the results against the registry and the runner's own renderer."""
     record = json.loads((ROOT/'build/checks/results.json').read_bytes(), object_pairs_hook=_unique_fields)
     try:
@@ -71,13 +136,33 @@ def result_inputs(table, runner, *, runner_exit=None):
         if not exits or any(type(code) is not int or code != expected_exit for code in exits):
             raise ValueError('A recorded runner exit matching the row statuses is required')
         seconds, budget = record['wall_seconds'], record['process_budget']
-        if (type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds < 0
-                or type(budget) is not int or budget < 1
-                or record['budget_seconds'] != 1800 or record['over_budget'] is not (seconds > 1800)):
-            raise ValueError('Invalid run timing or budget')
-        if (record['status_sha256'] != sha256(table).hexdigest()
-                or runner.render(rows, seconds, budget).encode() != table):
-            raise ValueError('Rendered results differ from docs/status.md')
+        if not valid_seconds(seconds) or type(budget) is not int or budget < 1:
+            raise ValueError('Invalid run timing or process budget')
+        if 'schema_version' in record:
+            version = record['schema_version']
+            if type(version) is not int or version != runner.RESULTS_SCHEMA_VERSION:
+                raise ValueError('Unknown check results format')
+            if 'budget_seconds' in record or 'over_budget' in record:
+                raise ValueError('Unexpected time classification in check results')
+            if any(not valid_seconds(row.get('wall_seconds'))
+                   for row in rows if 'wall_seconds' in row or row['status'] in ('pass', 'fail')):
+                raise ValueError('Invalid check wall time')
+            rendered = runner.render(rows, seconds, budget)
+        else:
+            if require_current:
+                raise ValueError('Expected the current check results format')
+            limit = record['budget_seconds']
+            if (type(limit) is not int or limit not in (1800, 3600)
+                    or (staged and limit != 3600)
+                    or record['over_budget'] is not (seconds > limit)):
+                raise ValueError('Invalid run timing or budget')
+            rendered = runner.render_legacy(rows, seconds, budget, limit)
+        if record['status_sha256'] != sha256(table).hexdigest() or rendered.encode() != table:
+            raise ValueError('Rendered results differ from the status page')
+        # A new publication must describe the current inputs. Release
+        # switching checks saved bindings against current inputs per row.
+        if publishing and 'schema_version' in record and digests != input_digests(ROOT, runner.CHECKS):
+            raise ValueError('Check result digests do not match the checkout inputs')
     except (AttributeError, IndexError, KeyError, TypeError, OverflowError) as exc:
         raise ValueError('Malformed check results') from exc
     return bind_inputs(table, digests)
@@ -134,19 +219,147 @@ def archived_inputs(path, table, checks, publication):
     return inputs
 
 
-def publish_status(runner_exit=None):
+def publish_status(runner_exit=None, *, require_staged=False, verify=None):
     """Publish the validated report and refresh the selected release's archive."""
     archive = ROOT/'build/release-status'
-    with release_update(archive) as replace:
+    with release_update(archive, verify=verify) as (replace, config, _):
+        tag = config['version']
         from checks import run_all as runner
 
-        table = (ROOT/'docs/status.md').read_bytes()
-        inputs = result_inputs(table, runner, runner_exit=runner_exit)
+        page = ROOT/'build/checks/status.md'
+        staged = page.exists() or require_staged
+        if not staged:
+            # Earlier runners left their candidate in docs.
+            page = ROOT/'docs/status.md'
+        table = page.read_bytes()
+        inputs = result_inputs(table, runner, runner_exit=runner_exit,
+                               require_current=require_staged, staged=staged, publishing=True)
         companion = publication_text(sha256(table).hexdigest(), inputs).encode()
-        tag = release.checked_release(release.read(ROOT/'tech/kit.json')['version'], 'kit version')
         replace(archive/f'{tag}.md', table)
         replace(archive/f'{tag}.toml', companion)
+        replace(ROOT/'docs/status.md', table)
         replace(ROOT/STATUS_INPUTS, companion)
+    return table, companion
+
+
+def check_pinned_archive():
+    from env.lock import load_lock, verify_input
+
+    cache = Path(os.environ['TOOLS_CACHE'])
+    pins = load_lock(ROOT/'env/tools.lock.json')
+    pin = next((item for item in pins if item['name'] == 'ngspice' and item['kind'] == 'file'), None)
+    if pin is None:
+        raise ValueError('Expected a pinned ngspice file in the tool lock')
+    archive = cache/pin['filename']
+    if not archive.is_file():
+        raise ValueError(f'Missing pinned archive {archive.name} in TOOLS_CACHE')
+    verify_input(pin, archive)
+
+
+def verify_status(table, companion, *, run=None):
+    """Rebuild a clean checkout and require the restored publication to match."""
+    from checks.run_all import CHECKS
+
+    if run is None:
+        run = subprocess.run
+    check_pinned_archive()
+    env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
+    build = ROOT/'build'
+    build.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=build) as folder:
+        checkout = copy_checkout(ROOT, Path(folder))
+        config = release.read(checkout/'tech/kit.json')
+        version = config['version']
+        other, = (tag for tag in release.selectable_versions(config) if tag != version)
+        for module, args in (('pdk', []), ('set_version', [other]), ('set_version', [version])):
+            run([sys.executable, '-m', f'generators.klayout.{module}', *args],
+                cwd=checkout, env=env, check=True)
+
+        restored = (checkout/'docs/status.md').read_bytes()
+        if restored != table:
+            raise ValueError(f'Restored docs/status.md differs from the {version} publication')
+        evidence = checkout/STATUS_INPUTS
+        if evidence.read_bytes() != companion:
+            raise ValueError('Status companion changed during the version switch')
+        bindings = matching_inputs(read_companion(evidence), restored, CHECKS)
+        if bindings != bind_inputs(restored, input_digests(checkout, CHECKS)):
+            raise ValueError('Status companion does not match the restored page and rebuilt inputs')
+    print(f'Verified the published page and companion after switching {version} -> {other} -> {version}.')
+
+
+def run_under_lock(lock, argv, *, cwd, env=None, check=False):
+    """Hold the inherited checkout lock until all descendants have exited."""
+    group = os.getpgrp()
+    guard = os.fork()
+    if guard == 0:
+        code = 125
+        try:
+            # Only the guard leaves the foreground group. The command and its
+            # children still receive terminal interrupts in the ordinary way.
+            os.setpgid(0, 0)
+            libc = ctypes.CDLL(None, use_errno=True)
+            if libc.prctl(36, 1, 0, 0, 0) != 0:  # Linux PR_SET_CHILD_SUBREAPER
+                raise OSError(ctypes.get_errno(), 'Cannot adopt orphaned check processes')
+            # A stop directed at every process must spare the lock holder.
+            # Only the guard keeps this mask. Its command inherits the
+            # caller's mask and can still be stopped during exec or later.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+            child = subprocess.Popen(argv, cwd=cwd, env=env, process_group=group,
+                                     preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, previous))
+            # The guard has no output of its own while waiting. Let readers
+            # see EOF when the command exits, even if a descendant lives on.
+            for fd in (0, 1, 2):
+                if fd != lock.fileno():
+                    os.closerange(fd, fd + 1)
+            status = child.wait()
+            while True:
+                try:
+                    os.wait()
+                except ChildProcessError:
+                    break
+            code = status if status >= 0 else 128 - status
+        except OSError as exc:
+            print(exc, file=sys.stderr, flush=True)
+        finally:
+            os._exit(code)
+
+    _, status = os.waitpid(guard, 0)
+    code = os.waitstatus_to_exitcode(status)
+    if check and code:
+        raise subprocess.CalledProcessError(code, argv)
+    return subprocess.CompletedProcess(argv, code)
+
+
+def check_and_publish():
+    release.selectable_versions(release.read(ROOT/'tech/kit.json'))
+    build = ROOT/'build'
+    build.mkdir(exist_ok=True)
+    with (build/'complete-check.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('A complete check is already running in this checkout') from None
+        check_pinned_archive()
+        run = partial(run_under_lock, lock)
+        run([sys.executable, '-m', 'generators.klayout.pdk'], cwd=ROOT, check=True)
+        # An interrupted runner must never publish an older failed run's results.
+        (build/'checks/results.json').unlink(missing_ok=True)
+        (build/'checks/status.md').unlink(missing_ok=True)
+        result = run([sys.executable, 'checks/run_all.py'], cwd=ROOT)
+        signum = result.returncode - 128
+        if signum in signal.valid_signals():
+            try:
+                name = signal.Signals(signum).name
+            except ValueError:
+                name = f'SIGRTMIN+{signum - signal.SIGRTMIN}'
+            print(f'Check runner stopped by {name}', file=sys.stderr)
+            return result.returncode
+        publish_status(result.returncode, require_staged=True, verify=partial(verify_publication, run=run))
+        return result.returncode
+
+
+def verify_publication(*, run=None):
+    verify_status((ROOT/'docs/status.md').read_bytes(), (ROOT/STATUS_INPUTS).read_bytes(), run=run)
 
 
 def select_rows(table, inputs, current, checks, render):
@@ -179,51 +392,143 @@ def select_rows(table, inputs, current, checks, render):
     return ('\n'.join(lines) + '\n').encode(), True
 
 
-@contextmanager
-def release_update(archive):
-    """Serialize publication and selection, and roll back partial updates."""
-    archive.mkdir(parents=True, exist_ok=True)
-    with (archive/'lock').open('a') as lock, tempfile.TemporaryDirectory(dir=archive) as staging:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        originals = {}
-        stage = Path(staging)
+def report_completed_switch(signum, frame):
+    message = f'{signal.Signals(signum).name} received after the switch completed\n'.encode()
+    try:
+        # Use the inherited offset and leave other writers' flags alone.
+        os.pwritev(2, [message], -1, os.RWF_NOWAIT)
+        return
+    except (AttributeError, NotImplementedError):
+        pass
+    except OSError as exc:
+        if exc.errno not in (errno.EOPNOTSUPP, errno.ENOSYS):
+            return
 
-        def replace(path, contents):
-            old = path.read_bytes() if path.exists() else None
-            if old != contents:
-                pending = stage / 'pending'
-                pending.write_bytes(contents)
-                if old is not None:
-                    pending.chmod(path.stat().st_mode)
-                path.parent.mkdir(parents=True, exist_ok=True)
+    # Reopening a pipe or a PTY slave gives this write its own status flags.
+    # Other descriptors may have a shared file offset or open a new device
+    # (e.g. a PTY master), so drop the diagnostic if NOWAIT is unavailable.
+    try:
+        # A signal handler can rebind fd 2 between classification and open.
+        original = os.dup(2)
+        try:
+            stderr = f'/proc/self/fd/{original}'
+            if (not stat.S_ISFIFO(os.fstat(original).st_mode)
+                    and not re.fullmatch(r'/dev/pts/[0-9]+', os.readlink(stderr))):
+                return
+            fd = os.open(stderr, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY)
+        finally:
+            os.close(original)
+        try:
+            os.write(fd, message)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass  # A lost diagnostic cannot change a committed switch's outcome.
+
+
+@contextmanager
+def defer_interrupts(*, exiting):
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    handlers = {}
+
+    def commit_switch():
+        watched = STOP_SIGNALS - previous
+        # This pending-signal check is the last rollback point. From here
+        # staging cleanup can discard originals, so later signals only report.
+        if signal.sigpending() & watched:
+            raise InterruptedError('Kit version switch interrupted')
+        for sig in watched:
+            handlers[sig] = signal.signal(sig, report_completed_switch)
+
+    try:
+        yield previous, commit_switch
+    finally:
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        finally:
+            # The command keeps the reporting handlers through process exit.
+            # In-process callers regain their handlers when the switch returns.
+            if not exiting:
+                for sig, handler in handlers.items():
+                    signal.signal(sig, handler)
+
+
+@contextmanager
+def release_update(archive, *, requested=None, verify=None, exiting=False):
+    """Serialize publication and selection, and roll back partial updates."""
+    marker = ROOT/'tech/kit.json'
+    # Refuse an invalid request before creating the archive or its lock, then
+    # use the current marker once any concurrent switch has finished.
+    release.selectable_versions(release.read(marker), requested=requested)
+    archive.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as after_unlock, ExitStack() as locked:
+        lock = locked.enter_context((archive/'lock').open('a'))
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        config = release.read(marker)
+        pair = release.selectable_versions(config, requested=requested)
+        # Publication delivers pending signals under the lock. A committed
+        # version switch reports them only after cleanup and lock release.
+        signals = locked if requested is None else after_unlock
+        previous, commit_switch = signals.enter_context(defer_interrupts(exiting=exiting))
+        with tempfile.TemporaryDirectory(dir=archive) as staging:
+            stage = Path(staging)
+            originals = {}
+
+            def replace(path, contents):
+                # None removes the directory entry while retaining its original for rollback.
+                if contents is not None:
+                    old = path.read_bytes() if path.exists() else None
+                    if old == contents:
+                        return
+                    pending = stage / 'pending'
+                    pending.write_bytes(contents)
+                    if old is not None:
+                        pending.chmod(path.stat().st_mode)
+                    path.parent.mkdir(parents=True, exist_ok=True)
                 if path not in originals:
                     original = None
-                    if old is not None or path.is_symlink():
+                    if os.path.lexists(path):
                         original = stage / f'original-{len(originals)}'
                         os.link(path, original, follow_symlinks=False)
                     originals[path] = original
-                pending.replace(path)
+                if contents is None:
+                    path.unlink()
+                else:
+                    pending.replace(path)
 
-        try:
-            yield replace
-        except BaseException:
-            for path, original in reversed(originals.items()):
-                if original is None:
-                    path.unlink(missing_ok=True)
-                # A refused replacement still has its original directory entry.
-                elif not os.path.samestat(path.lstat(), original.lstat()):
-                    original.replace(path)
-            raise
+            try:
+                yield replace, config, pair
+                if verify is not None:
+                    # Keep the originals through comparison. Turn termination
+                    # into an exception so it takes the same rollback path.
+                    def terminate(signum, frame):
+                        raise SystemExit(128 + signum)
+
+                    handler = signal.signal(signal.SIGTERM, terminate)
+                    try:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+                        verify()
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+                        signal.signal(signal.SIGTERM, handler)
+                if requested is not None:
+                    commit_switch()
+            except BaseException:
+                for path, original in reversed(originals.items()):
+                    if original is None:
+                        path.unlink(missing_ok=True)
+                    # A refused replacement still has its original directory entry.
+                    elif not os.path.lexists(path) or not os.path.samestat(path.lstat(), original.lstat()):
+                        original.replace(path)
+                raise
 
 
-def _set_version(tag):
-    if release.version(tag) is None or tag.startswith('v'):
-        raise ValueError('Expected a numeric major.minor kit version')
+def _set_version(tag, *, exiting=False):
+    if not isinstance(tag, str):
+        raise ValueError('Expected a kit version string')
     archive = ROOT / 'build/release-status'
-    with release_update(archive) as replace:
+    with release_update(archive, requested=tag, exiting=exiting) as (replace, config, pair):
         marker = ROOT / 'tech/kit.json'
-        original = marker.read_bytes()
-        config = json.loads(original)
         previous = release.checked_release(config['version'], 'kit version')
         config['version'] = tag
         new_marker = (json.dumps(config, indent=2, ensure_ascii=False) + '\n').encode()
@@ -231,11 +536,15 @@ def _set_version(tag):
         target = archive / f'{tag}.md'
         status = ROOT/'docs/status.md'
         table = status.read_bytes() if status.is_file() else b''
+        # An obsolete marker has no selectable check registry. Read the
+        # incoming registry when recovering a checkout from that version.
+        if previous not in pair:
+            replace(marker, new_marker)
         from checks import run_all as runner
 
         publication = read_companion(ROOT/STATUS_INPUTS)
         inputs = matching_inputs(publication, table, runner.CHECKS)
-        archived_page = prior.is_file() and prior.read_bytes() == table
+        archived_page = previous in pair and prior.is_file() and prior.read_bytes() == table
         if archived_page:
             inputs = archived_inputs(prior, table, runner.CHECKS, publication)
         elif publication and publication['status_sha256'] != sha256(table).hexdigest():
@@ -250,9 +559,10 @@ def _set_version(tag):
             contents = publication_text(sha256(report).hexdigest(), evidence).encode() if evidence is not None else b''
             replace(path.with_suffix('.toml'), contents)
 
-        if previous != tag and table:
-            save(prior, table, inputs)
-        replace(marker, new_marker)
+        if previous in pair:
+            if previous != tag and table:
+                save(prior, table, inputs)
+            replace(marker, new_marker)
         if previous != tag:
             # The runner filters its registrations when its module is loaded.
             reload(runner)
@@ -278,6 +588,10 @@ def _set_version(tag):
         if pending:
             evidence = bind_inputs(table, {name: current.get(name, 'unavailable') for name in checks})
         save(target, table, evidence)
+        for path in archive.iterdir():
+            if (path.suffix in ('.md', '.toml', '.kit-sha256') and path.stem not in pair
+                    and release.version(path.stem) is not None and (path.is_symlink() or path.is_file())):
+                replace(path, None)
 
 
 if __name__ == '__main__':
@@ -286,15 +600,27 @@ if __name__ == '__main__':
     action.add_argument('version', nargs='?', metavar='MAJOR.MINOR')
     action.add_argument('--publish-status', action='store_true',
                         help='record the inputs for the report produced by make check')
+    action.add_argument('--check-and-publish', action='store_true',
+                        help='run all checks, publish their results and verify the version switch')
+    action.add_argument('--verify-status', action='store_true',
+                        help='verify the published page and companion in a fresh build')
     parser.add_argument('--runner-exit', type=int, choices=(0, 1),
                         help='exit status captured from checks/run_all.py for publication')
     args = parser.parse_args()
     if args.runner_exit is not None and not args.publish_status:
         parser.error('--runner-exit requires --publish-status')
-    if args.publish_status:
-        try:
+    if args.check_and_publish or args.verify_status:
+        # Keep the same cache when subprocesses enter disposable checkouts.
+        os.environ['TOOLS_CACHE'] = str(Path(os.environ.get('TOOLS_CACHE', ROOT/'build/cache')).resolve())
+    try:
+        if args.version is not None:
+            _set_version(args.version, exiting=True)
+            sys.exit(0)
+        if args.check_and_publish:
+            raise SystemExit(check_and_publish())
+        if args.verify_status:
+            verify_publication()
+        else:
             publish_status(args.runner_exit)
-        except (OSError, ValueError) as exc:
-            parser.error(str(exc))
-    else:
-        _set_version(args.version)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.error(str(exc))

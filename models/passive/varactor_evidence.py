@@ -14,22 +14,29 @@ if __name__ == '__main__':
     require_python()
 
 import argparse
+from contextlib import ExitStack
 import csv
+import fcntl
 import hashlib
 import json
 import math
 import os
 import re
-import subprocess
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import time
 
+from checks.mixed.execution import timed_run
 from models.passive.moscap import ROOT, cards, from_cards
 
 CORNERS = ('tt', 'ff', 'ss')
+DECK_HANG_GUARD_S = 60
+VERSION_HANG_GUARD_S = 60
 # Project measurement settings, not a validated operating envelope.
 FREQUENCY = 1e6
 BIASES = tuple(i/100 for i in range(-100, 101))
 AC_BIASES = (-1., -.5, -.3, 0., .25, .5, .75, 1.)
+DC_VECTORS = ('v-sweep', 'v(g)', '@m.x1.m1[cgg]', '@m.x1.m1[vth]', '@m.x1.m1[cgso]', '@m.x1.m1[cgdo]')
+AC_VECTORS = ('frequency', 'imag(i(Vg))')
 TOLERANCE = .10  # Task's fixed stop threshold, not a model acceptance tolerance.
 
 
@@ -78,10 +85,12 @@ def deck(corner):
     return '\n'.join(lines)
 
 
-def table(path, columns, count):
+def table(path, vectors, count):
     lines = path.read_text().splitlines()
+    if not lines or tuple(lines[0].split()) != vectors:
+        raise ValueError('unexpected simulator table columns in '+path.name)
     result = [list(map(float, line.split())) for line in lines[1:]]
-    if (len(result) != count or any(len(row) != columns or
+    if (len(result) != count or any(len(row) != len(vectors) or
             not all(math.isfinite(v) for v in row) for row in result)):
         raise ValueError('malformed or incomplete simulator table')
     return result
@@ -95,10 +104,84 @@ def csv_file(path, rows):
 
 
 def run(out):
+    return _publish(out, _measure)
+
+
+def _publish(out, generate):
+    """Validate the full attempt before replacing its own output files."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f'.{out.name}-attempt-', dir=out.parent) as directory:
+        work = Path(directory)
+        try:
+            result = generate(work)
+        except Exception as exc:
+            receipts = sorted(work.rglob('*.execution.json'))
+            if receipts:
+                try:
+                    with NamedTemporaryFile(mode='w', prefix=f'.{out.name}-timings-', suffix='.jsonl',
+                                            dir=out.parent, delete=False) as log:
+                        for receipt in receipts:
+                            log.write(json.dumps(json.loads(receipt.read_text()))+'\n')
+                    exc.add_note(f'Execution timings: {log.name}')
+                except (OSError, ValueError) as error:
+                    exc.add_note(f'Could not save execution timings: {error}')
+            raise
+        out.mkdir(exist_ok=True)
+        directory_fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX)
+            _replace_evidence_files(out, work)
+        finally:
+            os.close(directory_fd)
+    return result
+
+
+def _replace_evidence_files(out, work):
+    paths = sorted((path.relative_to(work) for path in work.rglob('*') if path.is_file()),
+                   key=lambda path: (path.name.endswith('summary.json'), -len(path.parts), path))
+    missing_dirs = set()
+    backups = {}
+    backup_dir = work/'.previous'
+    for path in paths:
+        target = out/path
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise ValueError(f'Invalid evidence file destination: {target}')
+        for parent in target.parents:
+            if parent == out:
+                break
+            if parent.is_symlink() or (parent.exists() and not parent.is_dir()):
+                raise ValueError(f'Invalid evidence directory destination: {parent}')
+            if not parent.exists():
+                missing_dirs.add(parent)
+        if target.exists():
+            backup = backup_dir/path
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.hardlink_to(target)
+            backups[path] = backup
+
+    # Keep the old files until every replacement succeeds. Undo new files
+    # and directories too, leaving user files and their directories in place.
+    with ExitStack() as rollback:
+        for parent in sorted(missing_dirs, key=lambda path: (len(path.parts), path)):
+            parent.mkdir()
+            rollback.callback(parent.rmdir)
+        for path in paths:
+            target = out/path
+            (work/path).replace(target)
+            if path in backups:
+                rollback.callback(backups[path].replace, target)
+            else:
+                rollback.callback(target.unlink)
+        rollback.pop_all()
+
+
+def _measure(out):
     start = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
     executable = os.environ.get('NGSPICE') or str(Path(os.environ['TOOLS_PREFIX'])/'bin/ngspice')
-    version = subprocess.run([executable, '-n', '--version'], capture_output=True, text=True, check=True).stdout
+    version = timed_run([executable, '-n', '--version'], out/'ngspice-version.log',
+                        mode='version', tool='ngspice', timeout=VERSION_HANG_GUARD_S,
+                        capture_output=True, text=True, check=True).stdout
     if not re.search(r'ngspice[-\s]+44\.2\b', version, re.I):
         raise ValueError('requires pinned ngspice 44.2')
     cap = from_cards()
@@ -109,13 +192,14 @@ def run(out):
         work = out/corner
         work.mkdir(exist_ok=True)
         (work/'bench.cir').write_text(deck(corner))
-        proc = subprocess.run([executable, '-n', '-b', 'bench.cir'], cwd=work,
-                              capture_output=True, text=True, timeout=60)
+        proc = timed_run([executable, '-n', '-b', 'bench.cir'], work/'ngspice.log',
+                         case=corner, mode='varactor-evidence', tool='ngspice', cwd=work,
+                         capture_output=True, text=True, timeout=DECK_HANG_GUARD_S)
         log = proc.stdout+'\n'+proc.stderr
         (work/'ngspice.log').write_text(log)
         if proc.returncode or re.search(r'(?im)^\s*(error|fatal)|no such|unknown parameter|not converg', log):
             raise ValueError('native pMOS measurement failed: '+corner)
-        dc = table(work/'dc.dat', 6, len(BIASES))
+        dc = table(work/'dc.dat', DC_VECTORS, len(BIASES))
         rows = []
         for expected, (axis, voltage, cgg, threshold, cgso, cgdo) in zip(BIASES, dc):
             if max(abs(axis-expected), abs(voltage-expected)) > 1e-10:
@@ -132,7 +216,7 @@ def run(out):
                 charge_c_m2=point['gate_charge_c_m2']))
         ac_rows = []
         for i, bias in enumerate(AC_BIASES):
-            frequency, current = table(work/f'ac-{i}.dat', 2, 1)[0]
+            frequency, current = table(work/f'ac-{i}.dat', AC_VECTORS, 1)[0]
             if frequency != FREQUENCY:
                 raise ValueError('unexpected AC frequency')
             measured = -current/(2*math.pi*frequency)/area
@@ -193,9 +277,13 @@ def main():
 
 
 def run_aligned(out):
+    return _publish(out, _measure_aligned)
+
+
+def _measure_aligned(out):
     from models.passive.moscap_alignment import NI_27_M3, align, candidate, monotone_error_bound
     start = time.monotonic()
-    raw = run(out/'unshifted')
+    raw = _measure(out/'unshifted')
     with (out/'unshifted/curves.csv').open() as handle:
         rows = [{key: value if key == 'corner' else float(value)
                  for key, value in row.items()} for row in csv.DictReader(handle)]

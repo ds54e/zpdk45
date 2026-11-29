@@ -13,10 +13,13 @@ require_python()
 
 import argparse
 from collections import Counter
+import math
 import os
 import re
+import signal
 import subprocess
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +29,120 @@ from generators.klayout.manifest import check_version, validate_manifest, execut
 
 class CLIError(Exception):
     """A public diagnostic containing no user-provided paths or tool output."""
+
+
+def add_timeout_argument(parser, unit='tool invocation'):
+    def positive_seconds(value):
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = 0
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise argparse.ArgumentTypeError('expected positive, finite seconds')
+        return seconds
+
+    parser.add_argument('--timeout', type=positive_seconds, metavar='SECONDS',
+                        help=f'Stop each {unit} after this many seconds (default: no time limit)')
+
+
+def _stop_children():
+    # Linux re-parents orphaned descendants to the supervisor, including
+    # descendants that started a new session. Repeat as each parent exits.
+    children = Path(f'/proc/self/task/{os.getpid()}/children')
+    while True:
+        pids = children.read_text().split()
+        for pid in pids:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            os.waitpid(-1, 0 if pids else os.WNOHANG)
+        except ChildProcessError:
+            return
+
+
+def _supervise(command, result_fd):
+    """Run in an isolated subprocess so adoption never affects the caller."""
+    import ctypes
+
+    def stop(*_):
+        raise SystemExit(1)
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:  # Linux PR_SET_CHILD_SUBREAPER
+            raise OSError(ctypes.get_errno(), 'Cannot adopt tool descendants')
+        status = subprocess.Popen(command).wait()
+        try:
+            while True:
+                os.wait()
+        except ChildProcessError:
+            pass
+    except OSError as error:
+        if error.errno is None:
+            raise
+        os.write(result_fd, f'errno {error.errno}'.encode('ascii'))
+        return
+    finally:
+        _stop_children()
+    os.write(result_fd, f'status {status}'.encode('ascii'))
+
+
+def run_tool(command, *, timeout=None, **options):
+    """Run a tool and, when requested, stop and reap its tree at the deadline."""
+    if timeout is None:
+        return subprocess.run(command, timeout=None, **options)
+    check = options.pop('check', False)
+    input_data = options.pop('input', None)
+    if options.pop('capture_output', False):
+        options.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if input_data is not None:
+        options['stdin'] = subprocess.PIPE
+    # Relay the native exit status or launch error separately from tool output.
+    with tempfile.TemporaryFile() as native_result:
+        fd = native_result.fileno()
+        supervisor = [sys.executable, '-IB', '-c',
+                      'import runpy, sys; supervise = runpy.run_path(sys.argv[1])["_supervise"]; '
+                      'supervise(sys.argv[3:], int(sys.argv[2]))',
+                      str(Path(__file__).resolve()), str(fd), *command]
+        options['start_new_session'] = True
+        with subprocess.Popen(supervisor, pass_fds=(fd,), **options) as process:
+            deadline = time.monotonic() + timeout
+            pending_input = input_data
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    try:
+                        # Keep long requests within the kernel poll range.
+                        stdout, stderr = process.communicate(pending_input, timeout=min(remaining, 86400))
+                        break
+                    except subprocess.TimeoutExpired as error:
+                        if time.monotonic() < deadline:
+                            pending_input = None
+                            continue
+                        process.terminate()
+                        try:
+                            error.output, error.stderr = process.communicate()
+                        except UnicodeDecodeError:
+                            pass  # Retain the original bytes and timeout diagnostic.
+                        raise subprocess.TimeoutExpired(command, timeout, error.output, error.stderr) from None
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.wait()
+            status = process.returncode
+        native_result.seek(0)
+        if record := native_result.read():
+            kind, value = record.split()
+            status = int(value)
+            if kind == b'errno':
+                raise OSError(status, os.strerror(status))
+    result = subprocess.CompletedProcess(command, status, stdout, stderr)
+    if check:
+        result.check_returncode()
+    return result
 
 
 def deck(cache, tech=ROOT / 'tech'):
@@ -95,10 +212,10 @@ def report_complete(path, generated, doc):
         raise CLIError('Incomplete DRC report; missing categories: ' + ', '.join(sorted(missing)))
 
 
-def invoke(command, timeout=300, *, stream_rule=None):
+def invoke(command, timeout=None, *, stream_rule=None):
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                                env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
+        result = run_tool(command, capture_output=True, text=True, timeout=timeout,
+                          env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
     except (OSError, subprocess.SubprocessError):
         raise CLIError('KLayout application could not run') from None
     if result.returncode:
@@ -112,7 +229,7 @@ def invoke(command, timeout=300, *, stream_rule=None):
     return result
 
 
-def run(layout, report, application, top=None):
+def run(layout, report, application, top=None, *, timeout=None):
     layout, report = Path(layout).resolve(), Path(report).resolve()
     if not layout.is_file():
         raise CLIError('Layout is missing or is not a file')
@@ -135,7 +252,7 @@ def run(layout, report, application, top=None):
     pin = data['tools']['klayout']['application']
     if pin is None:
         raise CLIError('No pinned KLayout application is available')
-    version = invoke([app, '-b', '-v'], 30)
+    version = invoke([app, '-b', '-v'], timeout)
     match = re.fullmatch(r'KLayout\s+(\d+\.\d+\.\d+)\s*', version.stdout)
     if not match:
         raise CLIError('Unrecognized KLayout application version')
@@ -177,14 +294,14 @@ options.select_cell(cell.cell_index)
 layout.write($selected, options)
 ''')
             invoke([app, '-b', '-r', str(selector), '-rd', f'input={layout}',
-                    '-rd', f'top={top}', '-rd', f'selected={selected}'], stream_rule=stream_rule)
+                    '-rd', f'top={top}', '-rd', f'selected={selected}'], timeout, stream_rule=stream_rule)
             if not selected.is_file():
                 raise CLIError('Top cell selection failed')
             # Limit the native checks to this cell. Keep the original GDS for
             # the drawing-form check, which needs the unrevised STRANS and AREF.
             selected_args = ['-rd', f'selected_layout={selected}']
         invoke([app, '-b', '-r', str(generated), '-rd', f'input={layout}', '-rd', f'report={report}', *selected_args],
-               stream_rule=stream_rule)
+               timeout, stream_rule=stream_rule)
         if not report.is_file():
             raise CLIError('KLayout did not write a report')
         counts, warnings = report_counts(report, doc)
@@ -208,9 +325,10 @@ def main(argv=None):
     parser.add_argument('--top')
     parser.add_argument('--report', required=True)
     parser.add_argument('--klayout', default=executable('klayout'))
+    add_timeout_argument(parser)
     try:
         args = parser.parse_args(argv)
-        return run(args.layout, args.report, args.klayout, args.top)
+        return run(args.layout, args.report, args.klayout, args.top, timeout=args.timeout)
     except CLIError as error:
         print(f'Error: {error}', file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError):

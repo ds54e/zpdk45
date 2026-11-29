@@ -1,11 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check installed schematic inputs against their source views."""
+"""Check installed schematic and spiral DC bench inputs against their source views."""
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
 
 from generators.klayout import release
-from generators.symbols import generate as symbols, schematic
+from generators.symbols import generate as symbols, schematic, testbench
 from models.fit.hvt import library
 
 LIBRARIES = Path('libs.tech/ngspice')
@@ -59,6 +59,52 @@ def validate_file(kit, relative, source, *, copy_to=None):
         destination.write_bytes(data)
 
 
+def check_spiral_deck_exchange(kit, control, expected, default, maximum):
+    for relative in (default, maximum):
+        validate_file(kit, relative, expected/relative, copy_to=control)
+    path = control/default
+    original = path.read_bytes()
+    diagnosis = 'Installed kit file differs from source: build/pdk/' + default.as_posix()
+    try:
+        path.write_bytes((control/maximum).read_bytes())
+        try:
+            validate_file(control, default, expected/default)
+        except AssertionError as exc:
+            if str(exc) != diagnosis:
+                raise
+        else:
+            raise AssertionError('Spiral deck exchange escaped detection: ' + default.as_posix())
+    finally:
+        path.write_bytes(original)
+    validate_file(control, default, expected/default)
+    print(f'{diagnosis} (exchange control), restored and verified')
+
+
+def validate_spiral_decks(root, kit, expected, benches, *, copy_to=None):
+    cases = [(case['section'], meta['geometry_label'], case)
+             for case, meta, _ in benches if meta['contract'] == 'ind_spiral']
+    required = {(section, geometry) for section in ('typ', 'high', 'low')
+                for geometry in ('default', 'maximum_span_turns')}
+    identities = [(section, geometry) for section, geometry, _ in cases]
+    if len(identities) != len(required) or set(identities) != required:
+        raise AssertionError(f'Expected one spiral DC case per section and geometry, got {identities}')
+
+    contract = symbols.all_contracts(root)['ind_spiral']
+    library_path = (LIBRARIES/'zpdk45_inductor.lib').as_posix()
+    paths = {}
+    for section, geometry, case in cases:
+        # Render the standalone deck directly for its installed name and library operand.
+        relative = BENCHES/f'ind_spiral__{section}__{geometry}__dc_current.cir'
+        values = case['instances'][0]['values']
+        deck, _ = testbench.passive_deck(contract, values, library_path, section, root)
+        source = expected/relative
+        source.write_bytes(deck.encode('ascii'))
+        validate_file(kit, relative, source, copy_to=copy_to)
+        paths[section, geometry] = relative
+    check_spiral_deck_exchange(kit, expected.parent/'spiral-deck-control', expected,
+                               paths['typ', 'default'], paths['typ', 'maximum_span_turns'])
+
+
 def validate_kit(root, work, *, copy_to=None):
     kit = installed_kit(root)
 
@@ -83,4 +129,6 @@ def validate_kit(root, work, *, copy_to=None):
         source = expected_benches/case['file']
         source.write_text(schematic.schematic(case, expected_symbols, root, command))
         validate_file(kit, BENCHES/source.name, source, copy_to=copy_to)
+    if release.includes('devices/ind_spiral.json', selected):
+        validate_spiral_decks(root, kit, expected, benches, copy_to=copy_to)
     return benches

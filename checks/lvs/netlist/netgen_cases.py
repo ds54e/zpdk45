@@ -4,11 +4,15 @@
 from fractions import Fraction
 from pathlib import Path
 import re
-import subprocess
+from env.check_tools import guarded_run
 
 from generators.klayout import lvs
 from generators.klayout.manifest import executable
 from generators.klayout.pdk import netgen_setup
+
+
+# The three Netgen model and tolerance controls took up to 0.012 s per call.
+NETGEN_SETUP_HANG_SECONDS = 60
 
 
 def setup_controls(out):
@@ -44,10 +48,11 @@ def setup_controls(out):
             ('wrong_files', broken, False, None),
             ('integer_tolerances', integers, True, False)]:
         (out/(label+'.tcl')).write_text(candidate+queries)
-        report = out/(label+'.report'); report.unlink(missing_ok=True)
-        proc = subprocess.run([executable('netgen'), '-batch', 'lvs', 'layout.spice TOP',
-            'reference.spice TOP', label+'.tcl', report.name], cwd=out,
-            capture_output=True, text=True, timeout=30)
+        report = out/(label+'.report')
+        proc = guarded_run([executable('netgen'), '-batch', 'lvs', 'layout.spice TOP',
+            'reference.spice TOP', label+'.tcl', report.name], cwd=out, operation=f'Netgen setup {label}',
+            capture_output=True, text=True, timeout=NETGEN_SETUP_HANG_SECONDS, fresh=(report,),
+            require_outputs=tolerance_pass is not None)
         log = proc.stdout+'\n'+proc.stderr
         (out/(label+'.log')).write_text(log)
         observed = {(int(n), name): kind for n, name, kind in

@@ -4,6 +4,7 @@
 import json
 import re
 import subprocess
+from env.check_tools import guarded_run
 
 from checks.cells.oracle import parse_lef
 from checks.common import write_json
@@ -76,12 +77,16 @@ def scan_bench():
                       '  end',
                       'endmodule', ''])
 
-def yosys(out, name, script):
+# The longest Yosys cell fixture, including executable startup, took 0.040 s.
+YOSYS_HANG_SECONDS = 60
+
+
+def yosys(out, name, script, *, fresh=()):
     path = out/(name+'.ys')
     path.write_text(script)
-    result = subprocess.run([executable('yosys'), '-Q', '-T', '-s', path.name], cwd=out,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            timeout=60)
+    result = guarded_run([executable('yosys'), '-Q', '-T', '-s', path.name], cwd=out,
+                         operation=f'Yosys {name}', stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, timeout=YOSYS_HANG_SECONDS, fresh=fresh)
     (out/(name+'.log')).write_text(result.stdout)
     assert result.returncode == 0, f'Yosys failed in {name}.ys'
     return result.stdout
@@ -149,7 +154,7 @@ def simulate_storage(out, label, load, *, bench='storage'):
     vcd = label+'.vcd'
     yosys(out, label, load + f'read_verilog {bench}.v\n'
           f'hierarchy -check -top {bench}\nproc\nflatten\n'
-          f'sim -q -clock step -n {len(steps)} -vcd {vcd} {bench}\n')
+          f'sim -q -clock step -n {len(steps)} -vcd {vcd} {bench}\n', fresh=(out/vcd,))
     return rising_samples(out/vcd, 'step', signals)
 
 
@@ -197,7 +202,7 @@ def run(out, library):
     (out/'scan.v').write_text(scan_bench())
     for label, flag in (('signal', ''), ('powered', '-DUSE_POWER_PINS ')):
         load = f'read_verilog {flag}"{verilog}"\n'
-        yosys(out, label, load + f'proc\nwrite_json {label}.json\n' + truth)
+        yosys(out, label, load + f'proc\nwrite_json {label}.json\n' + truth, fresh=(out/f'{label}.json',))
         report = json.loads((out/(label+'.json')).read_text())
         ports_agree(report['modules'], cdl, lef, powered=bool(flag))
         observed = read_truth((out/(label+'.log')).read_text(), tables)
@@ -211,7 +216,8 @@ def run(out, library):
     expect_mismatch(lambda: compare_truth(actual, expected), 'NOR2_X1: functional truth table differs')
     swapped = mutate_module(out, text, 'swapped-ports', 'NOR2_X1',
                             'input A,\n  input B,', 'input B,\n  input A,')
-    yosys(out, 'swapped-ports', f'read_verilog {swapped.name}\nproc\nwrite_json swapped-ports.json\n')
+    yosys(out, 'swapped-ports', f'read_verilog {swapped.name}\nproc\nwrite_json swapped-ports.json\n',
+          fresh=(out/'swapped-ports.json',))
     modules = json.loads((out/'swapped-ports.json').read_text())['modules']
     expect_mismatch(lambda: ports_agree(modules, cdl, lef), 'NOR2_X1: Verilog port order differs')
     wrong_edge = mutate_module(out, text, 'wrong-edge', 'DFF_X1', 'posedge CLK', 'negedge CLK')

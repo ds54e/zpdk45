@@ -177,7 +177,7 @@ class CLILVS(unittest.TestCase):
         self.source.write_text(json.dumps(self.spec))
         self.report = self.base / 'out.lvsdb'
         self.app = self.base / 'klayout'
-        self.helper = patch.object(cli, 'prepare_reference', side_effect=lambda h,s,d,t: d.write_text('stub native'))
+        self.helper = patch.object(cli, 'prepare_reference', side_effect=lambda h,s,d,t,*,timeout=None: d.write_text('stub native'))
         self.prepared = self.helper.start()
         self.addCleanup(self.helper.stop)
 
@@ -416,7 +416,7 @@ sys.exit({code})
         self.stub()
         source = self.base/'passive.spice'
         prepared = []
-        def prepare(helper, source, destination, tools):
+        def prepare(helper, source, destination, tools, *, timeout=None):
             prepared.append(netlist_ref.namespace()['load_reference'](source))
             destination.write_text('stub native')
         self.prepared.side_effect = prepare
@@ -625,7 +625,7 @@ class HierarchicalCLI(unittest.TestCase):
             source.write_text(baseline)
             args = ['--layout','unused','--netlist',str(source),'--cell','TOP','--report',str(Path(directory)/'out')]
             observed = []
-            def run(layout, path, report, app):
+            def run(layout, path, report, app, *, timeout=None):
                 observed.append(n.namespace()['load_reference'](path))
                 return 0
             with patch.object(cli,'run',side_effect=run) as native, contextlib.redirect_stderr(io.StringIO()) as errors:

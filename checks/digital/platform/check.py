@@ -13,12 +13,17 @@ import os
 import re
 import shutil
 import subprocess
+from env.check_tools import guarded_command
 from checks.common import ROOT, main, command, job_budget, CheckFailure, write_json
 from checks.digital.tools.check import diagnostics, clean, DIAGNOSTIC
 from checks.digital.platform import fixture, rc, physical
 from generators.klayout.manifest import executable, validate_manifest, check_python, check_version
 from generators.digital.library import LIBERTY_PATH, read
 from generators.pcells.tapvia import Inputs
+
+
+# The KLayout application version probe took 0.130 s.
+KLAYOUT_VERSION_HANG_SECONDS = 60
 
 
 def route_diagnostics(result):
@@ -85,6 +90,7 @@ def routing_coverage(counts):
 def native(out, name, text, *, allow_failure=False):
     script = out/(name+'.tcl')
     script.write_text(f'set_thread_count {job_budget()}\n'+text+'\nexit\n')
+    # The entire platform fixture took 70.473 s, including both OpenROAD cases.
     if allow_failure:
         result = subprocess.run([executable('openroad'), '-exit', script.name],
                                 cwd=out, timeout=240, capture_output=True, text=True)
@@ -210,7 +216,8 @@ def run(out):
     check_python(manifest)
     versions['klayout'] = importlib.metadata.version('klayout')
     check_version(versions['klayout'], manifest['tools']['klayout']['version'])
-    klayout_version = command([executable('klayout'), '-b', '-v'],out/'klayout-version.log',timeout=30)
+    klayout_version = guarded_command([executable('klayout'), '-b', '-v'], out/'klayout-version.log',
+                                      timeout=KLAYOUT_VERSION_HANG_SECONDS)
     assert klayout_version.stdout.strip() == 'KLayout '+versions['klayout'], 'KLayout application identity mismatch'
     counts = run_fixture(out, pdk, platform, typical, fixture.BATCHES[0], versions)
     counts['extended_fixture'] = run_fixture(

@@ -12,8 +12,13 @@ import sys
 import tempfile
 import unittest
 
+from tests.hvt_fit_fixture import guarded_run
+
 from env.python_requirement import require_python
 from tests.test_klayout_python import APPLICATION_SCRIPTS
+
+# The longest path or module invocation took 0.389 s.
+REFUSAL_SECONDS = 1.25
 
 ROOT = Path(__file__).resolve().parents[1]
 HVT_NMOS_REPLAY = ROOT / 'models/fit/log/hvt/n/replay.py'
@@ -26,6 +31,13 @@ sys.stderr.write(f'Python {found} was found; Python 3.12 or later is required; '
                  'select the pinned interpreter with TOOLS_PREFIX.\n')
 raise SystemExit(2)
 """))
+
+
+def run_old_entry_point(relative, launch):
+    return guarded_run([sys.executable, '-c',
+                        'import runpy, sys; sys.version_info = (3, 9, 25); ' + launch],
+                       cwd=ROOT, text=True, capture_output=True, timeout=REFUSAL_SECONDS,
+                       operation=f'Python entry point refusal {relative}')
 
 
 def entry_point_candidates(root=ROOT):
@@ -195,9 +207,7 @@ class PythonRequirementTests(unittest.TestCase):
                                 ", run_name='__main__')")
             for launch in launches:
                 with self.subTest(path=relative, launch=launch):
-                    result = subprocess.run([sys.executable, '-c',
-                        'import runpy, sys; sys.version_info = (3, 9, 25); ' + launch],
-                        cwd=ROOT, text=True, capture_output=True, timeout=10)
+                    result = run_old_entry_point(relative, launch)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertEqual(result.stdout, '')
                     self.assertTrue(result.stderr.startswith('Python 3.9.25 was found;'))

@@ -23,6 +23,7 @@ from generators.klayout.manifest import executable
 from generators.pex.extract import application_version
 from generators.pex.rules import NETLIST_BYTE_LIMIT
 from examples.analog.sim.netlist import specification
+from tools.zpdk45_drc import add_timeout_argument, run_tool
 
 
 def os_reason(exc):
@@ -34,14 +35,6 @@ def os_reason(exc):
 
 def _reject_report_constant(constant):
     raise ValueError(f'Invalid JSON report constant {constant}')
-
-
-def native_timeout(section_limit):
-    # Reserve startup time and a serial budget even when only one process is
-    # allocated. Each pair section can require three field solves.
-    seconds = 60 + 10 * section_limit
-    # The subprocess poll timeout is limited by a signed millisecond count.
-    return seconds if seconds < (2**31-1)//1000 else None
 
 
 def io_mask_check(folder, tech):
@@ -79,7 +72,7 @@ except Exception as error:
     return ['-rm', str(script)]
 
 
-def run(layout, design, output, application, section_limit=5000, section_store=None):
+def run(layout, design, output, application, section_limit=5000, section_store=None, *, timeout=None):
     if type(section_limit) is not int or section_limit<1:
         raise ValueError("--section-limit must be a positive integer")
     typed = dict(zip(('Layout input', 'Design input', 'Output', 'Application'),
@@ -129,15 +122,15 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
     env = {**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}
     command = [str(app)]
 
-    def invoke(arguments, timeout):
+    def invoke(arguments):
         try:
-            return subprocess.run([*command, *arguments], env=env,
-                                  capture_output=True, text=True, timeout=timeout, check=True)
+            return run_tool([*command, *arguments], env=env,
+                            capture_output=True, text=True, timeout=timeout, check=True)
         except OSError as exc:
             raise ValueError(f'Application {typed["Application"]}: {os_reason(exc)}') from exc
 
     try:
-        version = invoke(['-b', '-v'], 30)
+        version = invoke(['-b', '-v'])
         application_version(version.stdout.strip())
         # All native validation finishes before replacing the requested output.
         ancestor = output.parent
@@ -158,10 +151,13 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
                                               section_store=str(Path(section_store).resolve()) if section_store else None)))
             try:
                 invoke(['-b', '-r', str(ROOT/'generators/pex/command.py'),
-                        '-rd', 'request='+str(request)], native_timeout(section_limit))
+                        '-rd', 'request='+str(request)])
             except subprocess.TimeoutExpired as exc:
-                raise ValueError(f'Layout input {typed["Layout input"]}: native extraction timed out after '
-                                 f'{exc.timeout} seconds with --section-limit {section_limit}') from exc
+                layout_name = typed['Layout input']
+                if Path(layout_name).is_absolute():
+                    layout_name = Path(layout_name).name
+                raise ValueError(f'Layout input {layout_name}: native extraction timed out after '
+                                 f'{exc.timeout:g} seconds with --section-limit {section_limit}') from exc
             except subprocess.CalledProcessError as exc:
                 if error.is_file():
                     cause = json.loads(error.read_text())['error']
@@ -215,15 +211,18 @@ def main(argv=None):
     parser.add_argument('--section-store', default=os.environ.get('ZPDK45_PEX_SECTION_STORE'),
                         help='Reuse solved sections in this directory (or name it with '
                              'ZPDK45_PEX_SECTION_STORE; default: no persistent store)')
+    add_timeout_argument(parser)
     args = parser.parse_args(argv)
     try:
-        return run(args.layout, args.design, args.output, args.klayout, args.section_limit, args.section_store)
+        return run(args.layout, args.design, args.output, args.klayout, args.section_limit,
+                   args.section_store, timeout=args.timeout)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         cause = str(exc)
         if isinstance(exc, subprocess.CalledProcessError):
             cause = f'Application {args.klayout}: failed with exit code {exc.returncode}'
         elif isinstance(exc, subprocess.TimeoutExpired):
-            cause = f'Application {args.klayout}: timed out after {exc.timeout} seconds'
+            app_name = Path(args.klayout).name if Path(args.klayout).is_absolute() else args.klayout
+            cause = f'Application {app_name}: timed out after {exc.timeout:g} seconds'
         elif isinstance(exc, OSError):
             cause = os_reason(exc)
         print('Extraction failed: '+cause, file=sys.stderr)

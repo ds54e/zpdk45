@@ -22,6 +22,7 @@ from env.python_requirement import require_python
 require_python()
 
 from checks.common import CheckFailure, ROOT, command, main, write_json
+from checks.mixed.execution import timed_command
 from env.lock import DEFAULT_LOCK, load_lock
 from generators.digital.liberty.bench import bisect_constraint
 from generators.digital.liberty.config import CORNERS, GRIDS, corner_conditions
@@ -41,6 +42,13 @@ NOMINAL = Point(max_step_ps=1.)
 FULL_SEARCH_PS = (-64., 64.)
 # Repeat the fail/pass endpoints of the measured low-bit rising write at TT.
 REGISTERED_BOUNDS_PS = {'setup': (18., 19.), 'hold': (-11., -10.)}
+TOOL_HANG_GUARD_S = 60
+# A primary write setup deck was still running at 35 s in the loaded full run.
+PRIMARY_HANG_GUARD_S = 300
+# Independent decks took 58.55 s standalone and up to 78 s in the two-process
+# pilot. Allow at least three times the estimate at a four- to fivefold slowdown.
+INDEPENDENT_HANG_GUARD_S = 1200
+EXTENDED_HANG_GUARD_S = 1200
 
 
 def refused_read(contract, plan, wave, error):
@@ -69,14 +77,23 @@ def refused_read(contract, plan, wave, error):
 
 
 def native(tool, argv, directory, log):
-    return command([executable(tool), *argv], directory / log, cwd=directory, timeout=60)
+    mode = 'version' if argv in (('--version',), ('-version',)) else 'pilot-sta'
+    return timed_command([executable(tool), *argv], directory/log,
+                         mode=mode, cwd=directory, timeout=TOOL_HANG_GUARD_S)
 
 
-def ngspice(directory, name):
+def ngspice(directory, name, *, extended=False):
     from checks.mixed.check import simulate
 
     path = directory / 'spice.log'
-    simulate([executable('ngspice'), '-n', '-b', name], directory, path)
+    independent = name == 'independent.cir'
+    timeout = INDEPENDENT_HANG_GUARD_S if independent else PRIMARY_HANG_GUARD_S
+    kind = 'independent' if independent else 'primary'
+    mode = f'pilot-{kind}'
+    if extended:
+        timeout = EXTENDED_HANG_GUARD_S
+        mode = f'pilot-extended-{kind}'
+    simulate([executable('ngspice'), '-n', '-b', name], directory, path, mode=mode, timeout=timeout)
     log = path.read_text()
     assert not re.search(r'(?im)^\s*(?:error|fatal|doAnalyses\b|run simulation\(s\) aborted)', log), (
         f'Failed ngspice transient in {directory.name}')
@@ -86,9 +103,10 @@ def ngspice(directory, name):
 class TransientRuns:
     """Account for each launch, including repeats of the same prepared deck."""
 
-    def __init__(self):
+    def __init__(self, *, extended=False):
         self.seconds_by_type = defaultdict(list)
         self._attempts = Counter()
+        self.extended = extended
 
     @property
     def retries(self):
@@ -105,7 +123,7 @@ class TransientRuns:
         self._attempts[kind, directory / name] += 1
         start = time.perf_counter()
         try:
-            return ngspice(directory, name)
+            return ngspice(directory, name, extended=self.extended)
         finally:
             self.seconds_by_type[kind].append(time.perf_counter() - start)
 
@@ -545,7 +563,7 @@ write_json(work / 'qualification-result.json', result)
                                        grid=grid, tool=tool.encode('ascii'))
     inputs = corner_inputs['tt']
     qualification_seconds = time.perf_counter() - start
-    transients = TransientRuns()
+    transients = TransientRuns(extended=heavy)
     durations = transients.seconds_by_type
     receipts, brackets, reads = [], [], []
 

@@ -17,31 +17,52 @@ from examples.analog.layout.build import build, load, negative
 from examples.analog.sim.netlist import DESIGN_NAMES
 from generators.pcells.tapvia import Inputs
 from generators.pcells import mos
-from test_pcell_mos import components, intersection
+from test_pcell_mos import components, intersection, subtract
+from test_pcell_tapvia import covered_box
+
+
+def drawing_rectangles(layout, inputs):
+    return {name: [r for r in layout.rectangles if (r.layer, r.datatype) ==
+                   (spec['gds_layer'], spec['purposes']['drawing'])]
+            for name, spec in inputs.layers.items()}
+
+
+def channels_in_well(layers, well):
+    """Find channels in a single well rectangle of an unmodified example."""
+    return {gate for active in layers['active'] for poly in layers['poly']
+            if (gate := intersection(active, poly))
+            and any(intersection(gate, r) == gate for r in layers[well])}
 
 
 def measured_devices(layout):
-    """Recover active islands, channels and class from physical intersections."""
-    i=Inputs()
-    by_layer={name:[r for r in layout.rectangles if (r.layer,r.datatype)==(spec['gds_layer'],spec['purposes']['drawing'])]
-              for name,spec in i.layers.items()}
-    measured=[]
+    """Recover active islands and measure channels with the required body well."""
+    inputs = Inputs()
+    by_layer = drawing_rectangles(layout, inputs)
+    ntap, ptap = (inputs.tap_layers(kind) for kind in ('ntap', 'ptap'))
+    measured = []
     for island in components(by_layer['active']):
-        gates=set(g for a in island for p in by_layer['poly'] if (g:=intersection(a,p)))
+        gates = {g for a in island for p in by_layer['poly'] if (g := intersection(a, p))}
         if not gates:
             continue  # Actual taps have no gate intersections.
-        dimensions={(g.x2-g.x1,g.y2-g.y1) for g in gates}
-        if len(dimensions)!=1:
+        dimensions = {(g.x2 - g.x1, g.y2 - g.y1) for g in gates}
+        if len(dimensions) != 1:
             raise ValueError('Nonuniform finger dimensions')
-        length,width=dimensions.pop()
-        classes=[]
-        for device,kind in (('nfet_core','ntap'),('pfet_core','ptap')):
-            implant=i.tap_layers(kind)['implant']
-            if all(any(intersection(g,p)==g for p in by_layer[implant]) for g in gates):
-                classes.append(device)
-        if len(classes)!=1:
+        length, width = dimensions.pop()
+        classes = []
+        for device, implant_tap, body_tap in (('nfet_core', ntap, ptap), ('pfet_core', ptap, ntap)):
+            implant = implant_tap['implant']
+            if all(any(intersection(g, r) == g for r in by_layer[implant]) for g in gates):
+                classes.append((device, body_tap['well'], implant_tap['well']))
+        if len(classes) != 1:
             raise ValueError('Unclassified or ambiguous channel')
-        measured.append((classes[0],width*i.dbu_nm,length*i.dbu_nm,len(gates)))
+        device, well, opposite_well = classes[0]
+        for gate in gates:
+            box = (gate.x1, gate.y1, gate.x2, gate.y2)
+            if not covered_box(box, by_layer[well]):
+                raise ValueError(f'{device} channel {box} has incomplete coverage by required well {well}')
+            if any(intersection(gate, r) for r in by_layer[opposite_well]):
+                raise ValueError(f'{device} channel {box} overlaps opposite well {opposite_well}')
+        measured.append((device, width * inputs.dbu_nm, length * inputs.dbu_nm, len(gates)))
     return Counter(measured)
 
 
@@ -148,6 +169,44 @@ class AnalogLayoutTest(unittest.TestCase):
         rs[j]=replace(rs[j],x2=rs[j].x2+int(i.grid))
         self.assertNotEqual(measured_devices(l),measured_devices(replace(l,rectangles=tuple(rs))))
 
+    def test_measurement_rejects_opposite_well_overlap(self):
+        design = load('inv')
+        layout = build(design)
+        inputs = Inputs()
+        well = inputs.tap_layers('ptap')['well']
+        opposite_well = inputs.tap_layers('ntap')['well']
+        gate, = channels_in_well(drawing_rectangles(layout, inputs), well)
+        overlap = inputs.rectangle(opposite_well, (gate.x1, gate.y1, gate.x2, gate.y2))
+        bad = replace(layout, rectangles=layout.rectangles + (overlap,))
+        with self.assertRaisesRegex(ValueError, rf'nfet_core .* overlaps opposite well {opposite_well}'):
+            measured_devices(bad)
+        self.assertEqual(measured_connections(bad, design), measured_connections(layout, design))
+
+        edge = replace(overlap, x1=gate.x2, x2=gate.x2 + int(inputs.grid))
+        touching = replace(layout, rectangles=layout.rectangles + (edge,))
+        self.assertEqual(measured_devices(touching), measured_devices(layout))
+
+    def test_measurement_requires_complete_well_coverage(self):
+        layout = build(load('inv'))
+        inputs = Inputs()
+        well = inputs.tap_layers('ntap')['well']
+        layers = drawing_rectangles(layout, inputs)
+        gate, = channels_in_well(layers, well)
+        # Keep the original well outside the channel, then cover the channel with two pieces.
+        outside = tuple(piece for r in layout.rectangles
+                        for piece in (subtract(r, gate) if r in layers[well] else (r,)))
+        grid = int(inputs.grid)
+        split_x = gate.x1 + grid
+        left = inputs.rectangle(well, (gate.x1, gate.y1, split_x, gate.y2))
+        right = inputs.rectangle(well, (split_x, gate.y1, gate.x2, gate.y2))
+        covered = replace(layout, rectangles=outside + (left, right))
+        self.assertEqual(measured_devices(covered), measured_devices(layout))
+
+        shortened = replace(right, x1=split_x + grid)
+        gap = replace(layout, rectangles=outside + (left, shortened))
+        with self.assertRaisesRegex(ValueError, rf'pfet_core .* has incomplete coverage by required well {well}'):
+            measured_devices(gap)
+
     def test_validation_precedes_geometry(self):
         for key,values in {'W':(87.5,20002.5,91),'L':(47.5,20002.5,51),'NF':(0,65,1.5),'M':(0,2)}.items():
             for value in values:
@@ -159,7 +218,18 @@ class AnalogLayoutTest(unittest.TestCase):
     def test_multifinger_measurement(self):
         d=deepcopy(load('mirror'))
         for v in d['devices']: v['parameters']['NF']=3
-        self.assertEqual(measured_devices(build(d)),Counter({('nfet_core',1000,500,3):2}))
+        layout = build(d)
+        self.assertEqual(measured_devices(layout), Counter({('nfet_core', 1000, 500, 3): 2}))
+        inputs = Inputs()
+        well = inputs.tap_layers('ptap')['well']
+        opposite_well = inputs.tap_layers('ntap')['well']
+        gates = channels_in_well(drawing_rectangles(layout, inputs), well)
+        self.assertEqual(len(gates), 6)
+        for gate in gates:
+            overlap = inputs.rectangle(opposite_well, (gate.x1, gate.y1, gate.x2, gate.y2))
+            bad = replace(layout, rectangles=layout.rectangles + (overlap,))
+            with self.subTest(gate=gate), self.assertRaisesRegex(ValueError, 'overlaps opposite well'):
+                measured_devices(bad)
 
     def test_frozen_controls(self):
         l=build(load('ota5t')); i=Inputs()

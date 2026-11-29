@@ -4,8 +4,11 @@
 
 from itertools import product
 import json
+from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 
+from env.check_tools import NativeHang
 from generators.digital.liberty.config import function, logic_value
 from generators.klayout.manifest import executable
 from .vector import NoStableSensitization, Vector, find_block, side_pins
@@ -108,33 +111,69 @@ def logical_slice(design, path):
 
 
 def decode_bits(raw, names, key):
-    entries = [entry['data'][0] for entry in raw['signal'] if entry['name'] == key]
-    if len(entries) != 1 or len(entries[0]) != len(names) or set(entries[0]) - {'0', '1'}:
-        raise ValueError(f'Incomplete combinational SAT witness for {key}')
-    return dict(zip(names, map(int, reversed(entries[0]))))
+    """Read one assignment from the single-model Yosys SAT dump."""
+    witness = f'Combinational SAT witness for {key}'
+    signals = raw.get('signal') if isinstance(raw, dict) else None
+    if not isinstance(signals, list):
+        raise ValueError(f'{witness} has no signal list')
+    entries = [entry for entry in signals if isinstance(entry, dict) and entry.get('name') == key]
+    if len(entries) != 1:
+        raise ValueError(f'{witness} must have exactly one signal entry')
+
+    entry = entries[0]
+    wave = entry.get('wave')
+    if wave in ('04', '14') and 'data' not in entry:
+        bits = wave[0]
+    elif wave == '=4':
+        data = entry.get('data')
+        if not isinstance(data, list) or len(data) != 2 or data[1] != '':
+            raise ValueError(f'{witness} must have exactly one vector value and an empty terminator')
+        bits = data[0]
+    else:
+        raise ValueError(f'{witness} has an invalid waveform')
+
+    if not isinstance(bits, str) or not re.fullmatch(r'[01]+', bits):
+        raise ValueError(f'{witness} is not a binary assignment')
+    if len(bits) != len(names):
+        raise ValueError(f'{witness} must have width {len(names)}')
+    return dict(zip(names, map(int, reversed(bits))))
+
+
+# The routed fractional-N SAT proof took at most 0.666 s, including Yosys
+# startup, cone elaboration and teardown. Give the outer command room to
+# launch the tool and finish cleanup after the inner solver's deadline.
+SAT_SOLVER_HANG_SECONDS = 60
+SAT_PROCESS_HANG_SECONDS = 120
 
 
 def combinational_vector(out, native, design, path):
     before, sides = requirements(design, path)
     source, boundary = cone_source(design, path, before, sides)
     (out/'cone.v').write_text(source)
-    commands = ['read_verilog cone.v', 'hierarchy -top cone', 'proc', 'opt',
-                'sat -timeout 60 -set matches 1 -show side_bits '
-                + ('-show held ' if boundary else '') + '-dump_json witness.json']
-    (out/'cone.ys').write_text('\n'.join(commands)+'\n')
-    native([executable('yosys'), '-Q', '-s', 'cone.ys'], out, out/'cone.log', timeout=90)
-    evidence = (out/'cone.log').read_text()
-    if 'SAT solving finished - model found:' in evidence:
-        raw = json.loads((out/'witness.json').read_text())
-        fixed = decode_bits(raw, sides, 'side_bits')
-        witness = decode_bits(raw, boundary, 'held') if boundary else {}
-        proof = dict(combinational_cone='satisfiable with one launch bit changed',
-                     held_inputs_and_registers=witness)
-    elif 'SAT solving finished - no model found' in evidence:
-        fixed = logical_slice(design, path)
-        proof = dict(combinational_cone='unsatisfiable with one launch bit changed',
-                     scope='forced slice with one consistent value per cut side net')
-    else:
-        raise ValueError('No satisfiability result from the routed combinational cone')
+    with TemporaryDirectory(prefix='sat-', dir=out) as scratch:
+        pending = Path(scratch).resolve()/'witness.json'
+        script = (f'sat -timeout {SAT_SOLVER_HANG_SECONDS} -set matches 1 -show side_bits '
+                  + ('-show held ' if boundary else '')
+                  + f'-dump_json {pending.relative_to(out.resolve())}')
+        commands = ['read_verilog cone.v', 'hierarchy -top cone', 'proc', 'opt', script]
+        (out/'cone.ys').write_text('\n'.join(commands)+'\n')
+        argv = [executable('yosys'), '-Q', '-s', 'cone.ys']
+        native(argv, out, out/'cone.log', timeout=SAT_PROCESS_HANG_SECONDS)
+        evidence = (out/'cone.log').read_text()
+        if 'Interrupted SAT solver: TIMEOUT!' in evidence:
+            raise NativeHang('Yosys combinational SAT solver', argv, SAT_SOLVER_HANG_SECONDS)
+        if 'SAT solving finished - model found:' in evidence:
+            raw = json.loads(pending.read_text())
+            fixed = decode_bits(raw, sides, 'side_bits')
+            witness = decode_bits(raw, boundary, 'held') if boundary else {}
+            pending.replace(out/'witness.json')
+            proof = dict(combinational_cone='satisfiable with one launch bit changed',
+                         held_inputs_and_registers=witness)
+        elif 'SAT solving finished - no model found' in evidence:
+            fixed = logical_slice(design, path)
+            proof = dict(combinational_cone='unsatisfiable with one launch bit changed',
+                         scope='forced slice with one consistent value per cut side net')
+        else:
+            raise ValueError('No satisfiability result from the routed combinational cone')
     proof.update(sequential_reachability='not established', stable_side_nets=fixed)
     return Vector(fixed, proof, *find_block(design, path, fixed))

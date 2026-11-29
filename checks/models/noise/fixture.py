@@ -5,8 +5,10 @@ import math
 import re
 import subprocess
 
+from checks.mixed.execution import timed_run
 from .equations import PROBE_OHM
 
+DECK_HANG_GUARD_S = 60
 OP = ('id', 'gm', 'gds', 'vth', 'vgsteff', 'leff', 'qinv', 'igs', 'igd', 'igcs', 'igcd', 'igb')
 INACTIVE = ('rd', 'rs', 'rg', 'rbps', 'rbpd', 'rbpb', 'rbsb', 'rbdb', 'igs', 'igb', 'corl')
 SOURCES = ('1overf', 'id', 'igd', *INACTIVE)
@@ -46,9 +48,11 @@ set numdgt=16
 """
     deck = directory/(name + '.cir')
     deck.write_text(text + '\n'.join(commands) + '\nquit\n.endc\n.end\n')
-    result = subprocess.run([exe, '-n', '-b', deck.name], cwd=directory, text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=30)
-    (directory/(name + '.log')).write_text(result.stdout)
+    log = deck.with_suffix('.log')
+    result = timed_run([exe, '-n', '-b', deck.name], log, case='/'.join((*directory.parts[-2:], name)),
+                       mode='noise', tool='ngspice', cwd=directory, text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=DECK_HANG_GUARD_S)
+    log.write_text(result.stdout)
     if result.returncode or re.search(r'(?im)\berror\b|\bfatal\b|aborted|no such vector|unknown parameter|'
                                       r'unrecognized parameter|redefinition of', result.stdout):
         raise RuntimeError(f'ngspice failed at {directory.name}/{deck.name}')

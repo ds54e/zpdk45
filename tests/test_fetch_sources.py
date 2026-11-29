@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline checks of the source re-acquisition helper."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
+import os
+import select
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,6 +97,7 @@ class SourceSelectionTest(unittest.TestCase):
     def assert_capture_fetched(self):
         self.urlopen.assert_called_once()
         self.assertEqual(self.urlopen.call_args.args[0].full_url, self.URL)
+        self.assertEqual(self.urlopen.call_args.kwargs, {"timeout": 120})
         self.assertEqual(list(self.dest.iterdir()), [self.capture_path])
         self.assertEqual(self.capture_path.read_bytes(), self.CAPTURE)
         self.assertIn("sample: OK (sha256 match)", self.stdout.getvalue())
@@ -154,4 +158,35 @@ class SourceSelectionTest(unittest.TestCase):
         self.assertIn("sample: FAIL", self.stdout.getvalue())
         self.urlopen.assert_not_called()
         self.assertEqual(list(self.dest.iterdir()), [self.capture_path])
+        self.assertEqual(self.capture_path.read_bytes(), original)
+
+    def test_inactive_capture_socket_cannot_publish(self):
+        self.assertEqual(fetch_sources.SOCKET_INACTIVITY_SECONDS, 120)
+
+        @contextmanager
+        def open_local(request, *, timeout):
+            self.assertEqual(timeout, .05)
+
+            def read():
+                client.read(8)
+                if not select.select([client], [], [], timeout)[0]:
+                    raise TimeoutError("no more response bytes")
+                self.fail("The fixture unexpectedly supplied more response bytes")
+
+            yield SimpleNamespace(read=read)
+
+        self.dest.mkdir()
+        original = b"Existing capture\n"
+        self.capture_path.write_bytes(original)
+        # The response stub delivers a prefix over a pipe and holds its writer open.
+        read_fd, write_fd = os.pipe()
+        with (os.fdopen(read_fd, "rb") as client, os.fdopen(write_fd, "wb") as server,
+              patch.object(fetch_sources, "SOCKET_INACTIVITY_SECONDS", .05)):
+            self.urlopen.side_effect = open_local
+            server.write(self.CAPTURE[:8])
+            server.flush()
+            self.assertEqual(self.run_fetch("sample"), 1)
+        self.assertIn("sample: FAIL (download timed out after 0.05 seconds of socket inactivity)",
+                      self.stdout.getvalue())
+        self.assertNotIn("sample: OK", self.stdout.getvalue())
         self.assertEqual(self.capture_path.read_bytes(), original)

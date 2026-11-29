@@ -33,7 +33,8 @@ cannot be detected.
 
 Across the whole top, more than 100 identical transistors in parallel on the
 same four nets give OUT_OF_RANGE: M (exit 2) in the mixed CDL reference.
-KLayout has a 300 s time limit. A timeout gives
+Comparing the inverter example took about four seconds with the pinned tools.
+Use --timeout SECONDS to limit each tool invocation. A KLayout timeout gives
 "KLayout application could not run" (exit 2).
 In all modes LVS does not model the p-substrate as a net.
 Separately drawn p-wells in two ground domains stay separate unless wired
@@ -58,7 +59,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-from tools.zpdk45_drc import CLIError, Parser, invoke
+from tools.zpdk45_drc import CLIError, Parser, add_timeout_argument, invoke, run_tool
 from generators.klayout.manifest import check_version, validate_manifest, executable as tool_executable
 
 
@@ -205,7 +206,7 @@ def tool_interruption(stage, returncode, stderr):
     return f'{stage} {" and ".join(reasons)}{cap}'
 
 
-def lvs_invoke(stage, command, timeout=300):
+def lvs_invoke(stage, command, timeout=None):
     try:
         return invoke(command, timeout)
     except CLIError as error:
@@ -217,13 +218,12 @@ def lvs_invoke(stage, command, timeout=300):
         raise
 
 
-def prepare_reference(helper, source, destination, tools, public=None):
+def prepare_reference(helper, source, destination, tools, public=None, *, timeout=None):
     command = [tool_executable('python'), '-I', str(helper), str(source)]
     if public is not None:
         command.append(str(public))
     try:
-        result = subprocess.run(command,
-                                capture_output=True, text=True, timeout=120 if public else 30)
+        result = run_tool(command, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         raise CLIError('Reference helper could not run') from None
     if result.returncode:
@@ -244,11 +244,20 @@ def prepare_reference(helper, source, destination, tools, public=None):
     destination.write_text(result.stdout)
 
 
-def run(layout, source, report, application, public=None):
+def report_aliases_input(report, source):
+    try:
+        return report == source or report.samefile(source)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        raise CLIError('Report is not writable') from None
+
+
+def run(layout, source, report, application, public=None, *, timeout=None):
     layout, source, report = (Path(p).resolve() for p in (layout, source, report))
     if not layout.is_file():
         raise CLIError('Layout is missing or is not a file')
-    if report in (layout, source):
+    if report_aliases_input(report, layout) or report_aliases_input(report, source):
         raise CLIError('Report must differ from layout and reference')
     reference(source)
     if not application or application == 'wheel':
@@ -261,7 +270,7 @@ def run(layout, source, report, application, public=None):
     pin = tools['klayout']['application']
     if pin is None:
         raise CLIError('No pinned KLayout application is available')
-    version = lvs_invoke('LVS KLayout version probe', [app, '-b', '-v'], 30)
+    version = lvs_invoke('LVS KLayout version probe', [app, '-b', '-v'], timeout)
     match = re.fullmatch(r'KLayout\s+(\d+\.\d+\.\d+)\s*', version.stdout)
     if not match:
         raise CLIError('Unrecognized KLayout application version')
@@ -284,11 +293,11 @@ def run(layout, source, report, application, public=None):
                    '-rd', f'reference_native={native}', '-rd', f'report={report}']
         helper = script.with_name('zpdk45_reference.py')
         if public is None:
-            prepare_reference(helper, source, native, tools)
+            prepare_reference(helper, source, native, tools, timeout=timeout)
         else:
-            prepare_reference(helper, source, native, tools, public)
+            prepare_reference(helper, source, native, tools, public, timeout=timeout)
             command.extend(['-rd', 'mixed=true'])
-        result = lvs_invoke('LVS KLayout device extraction', command)
+        result = lvs_invoke('LVS KLayout device extraction', command, timeout)
     if not report.is_file() or not report.stat().st_size:
         raise CLIError('KLayout did not write a nonempty fresh report')
     code = outcome(result.stdout, mixed=public is not None)
@@ -640,13 +649,13 @@ flat.write(target,options)
 '''
 
 
-def run_mixed(layout, source, report, application, cell, *, kit=None):
-    netlist_ref = netlist_parser()
+def run_mixed(layout, source, report, application, cell, *, kit=None, timeout=None):
     layout, source, report = (Path(p).resolve() for p in (layout, source, report))
-    if report in (layout, source):
+    if report_aliases_input(report, layout) or report_aliases_input(report, source):
         raise CLIError('Report must differ from layout and reference')
     if not layout.is_file() or not source.is_file():
         raise CLIError('Mixed layout or netlist is missing')
+    netlist_ref = netlist_parser()
     try:
         if kit is None:
             kit = selected_kit()
@@ -665,13 +674,14 @@ def run_mixed(layout, source, report, application, cell, *, kit=None):
         tools = validate_manifest()['tools']
         identity = json.dumps(dict(python=tools['python']['version'], klayout=tools['klayout']['version']))
         lvs_invoke('LVS layout normalization', [tool_executable('python'), '-I', '-c', ROUTED_NORMALIZER,
-                   str(layout), str(normalized), identity, str(names)])
+                   str(layout), str(normalized), identity, str(names)], timeout)
         reference_json = work/'reference.json'
         reference_json.write_text(netlist_ref.dumps(spec))
-        return run(normalized, reference_json, report, application, public=names)
+        return run(normalized, reference_json, report, application, public=names, timeout=timeout)
 
 
-def run_netgen(layout, source, report, application, cell, binary=None, setup=None, *, kit=None):
+def run_netgen(layout, source, report, application, cell, binary=None, setup=None, *, kit=None,
+               timeout=None):
     """Compare flat layout extraction against hierarchical CDL through netgen."""
     import contextlib
     import hashlib
@@ -708,7 +718,8 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
     pin = tools['netgen']
     executable = Path(binary or pin['binary']).expanduser().resolve()
     try:
-        probe = subprocess.run([str(executable), '-batch'], input='', capture_output=True, text=True, timeout=30)
+        probe = run_tool([str(executable), '-batch'], input='', capture_output=True, text=True,
+                         timeout=timeout)
         if probe.returncode:
             detail = tool_interruption('LVS Netgen version probe', probe.returncode, probe.stderr)
             if detail:
@@ -732,14 +743,15 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
         normalized = directory/'layout.gds'
         identity = json.dumps(dict(python=tools['python']['version'],klayout=tools['klayout']['version']))
         lvs_invoke('LVS layout normalization',
-                   [tool_executable('python'),'-I','-c',ROUTED_NORMALIZER,str(layout),str(normalized),identity],30)
+                   [tool_executable('python'),'-I','-c',ROUTED_NORMALIZER,str(layout),str(normalized),identity],
+                   timeout)
         reference_json = directory/'ports.json'
         reference_json.write_text(json.dumps(dict(schema_version=1,circuit=cell,expected_nets=[[p] for p in ports])))
         database = directory/'layout.lvsdb'
         # The original comparison is extraction transport only; its ports-only
         # reference intentionally has no devices. Its result is not reported.
         with contextlib.redirect_stdout(io.StringIO()):
-            run(normalized,reference_json,database,application)
+            run(normalized,reference_json,database,application,timeout=timeout)
         try:
             extracted = extracted_spice(database,cell)
         except ValueError as error:
@@ -752,9 +764,9 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
         # paths or external netlist text are echoed in user diagnostics.
         report.unlink(missing_ok=True)
         try:
-            result = subprocess.run([str(executable),'-batch','lvs','layout.spice '+cell,
+            result = run_tool([str(executable),'-batch','lvs','layout.spice '+cell,
                 'reference.spice '+cell,str(setup),str(report)],cwd=directory,
-                capture_output=True,text=True,timeout=30)
+                capture_output=True,text=True,timeout=timeout)
         except (OSError,subprocess.SubprocessError):
             raise CLIError('Netgen comparison could not run') from None
         if result.returncode:
@@ -787,6 +799,7 @@ def main(argv=None):
     parser.add_argument('--cell')
     parser.add_argument('--report', required=True)
     parser.add_argument('--klayout', default=tool_executable('klayout'))
+    add_timeout_argument(parser)
     try:
         args = parser.parse_args(argv)
         try:
@@ -794,14 +807,15 @@ def main(argv=None):
         except ValueError as error:
             raise CLIError(str(error)) from None
         if args.mixed_netlist:
-            return run_mixed(args.layout, args.mixed_netlist, args.report, args.klayout, args.cell, kit=kit)
+            return run_mixed(args.layout, args.mixed_netlist, args.report, args.klayout, args.cell,
+                             kit=kit, timeout=args.timeout)
         if args.routed_netlist:
             return run_netgen(args.layout,args.routed_netlist,args.report,args.klayout,
-                              args.cell,args.netgen,args.netgen_setup,kit=kit)
+                              args.cell,args.netgen,args.netgen_setup,kit=kit,timeout=args.timeout)
         if args.netlist:
-            netlist_ref = netlist_parser()
-            if Path(args.report).resolve() == Path(args.netlist).resolve():
+            if report_aliases_input(Path(args.report).resolve(), Path(args.netlist).resolve()):
                 raise CLIError('Report must differ from netlist')
+            netlist_ref = netlist_parser()
             try:
                 text = Path(args.netlist).read_text()
                 with technology_diagnostic(ROOT):
@@ -814,8 +828,8 @@ def main(argv=None):
             with tempfile.TemporaryDirectory(prefix='zpdk45-spice-') as directory:
                 source = Path(directory)/'reference.json'
                 source.write_text(netlist_ref.dumps(spec))
-                return run(args.layout, source, args.report, args.klayout)
-        return run(args.layout, args.reference, args.report, args.klayout)
+                return run(args.layout, source, args.report, args.klayout, timeout=args.timeout)
+        return run(args.layout, args.reference, args.report, args.klayout, timeout=args.timeout)
     except CLIError as error:
         print(f'Error: {error}', file=sys.stderr)
     except (OSError, ValueError, KeyError, TypeError, ImportError):

@@ -7,7 +7,6 @@ from hashlib import sha256
 from pathlib import Path
 import json
 import re
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -16,7 +15,8 @@ from env.python_requirement import require_python
 require_python()
 
 from checks.cells.junction_geometry import written_totals
-from checks.common import CheckFailure, ROOT, command, main, write_json
+from checks.common import CheckFailure, ROOT, main, write_json
+from checks.mixed.execution import timed_command, timed_run
 from checks.pex.netlist_oracle import shorted
 from checks.sram.abstract.check import _check_cdl
 from checks.sram.core import bench
@@ -33,6 +33,9 @@ REFERENCE = Path(__file__).with_name('reference.cdl')
 TWO_PORT_TOLERANCE = .01  # project value: allow the finite grid-square ports of the multiport solver.
 MOMENT_TOLERANCE = .05  # project value: bound the effect of the nominal capacitance partition.
 STRIP_CAP_TOLERANCE = .15  # project value: use the existing PEX band for total wire capacitance.
+# Nominal extraction took 3.426 s under concurrent load.
+EXTRACTION_HANG_GUARD_S = 60
+VERSION_HANG_GUARD_S = 60
 JUNCTION_AREA_STEP_M2 = Fraction(1, 10**18)  # project value: perturb AS by one square nanometre.
 
 
@@ -201,9 +204,10 @@ Path(output_path).write_text(json.dumps(native_loads(job, lvs_path)))
     output = work/(name+'-rc.json')
     write_json(job, request)
     output.unlink(missing_ok=True)
-    command([executable('klayout'), '-b', '-r', script, '-rd', f'project_root={ROOT}', '-rd', f'request_path={job}',
-             '-rd', f'lvs_path={work/"core.lvsdb"}', '-rd', f'output_path={output}'],
-            work/(name+'-extract.log'), cwd=work, timeout=600)
+    timed_command([executable('klayout'), '-b', '-r', script, '-rd', f'project_root={ROOT}',
+                   '-rd', f'request_path={job}', '-rd', f'lvs_path={work/"core.lvsdb"}',
+                   '-rd', f'output_path={output}'],
+                  work/(name+'-extract.log'), mode='rc-extraction', cwd=work, timeout=EXTRACTION_HANG_GUARD_S)
     return json.loads(output.read_text())
 
 
@@ -386,6 +390,8 @@ def traces_with_digests(work, contract, aliases):
 def run(work):
     import klayout.db as db
 
+    version = timed_run([executable('ngspice'), '--version'], work/'ngspice-version.log', mode='version',
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     core = Core()
     circuit = loads.Circuit(core)
     database, density, controls = physical(core, work)
@@ -431,7 +437,6 @@ def run(work):
                   corner_traces=len(corners))
     measurements = dict(contract_sha256=core.contract.sha256, density=density, controls=controls,
                         route_comparison=qualification, lumped_wire_checks=local, corner_traces=corners)
-    version = subprocess.check_output([executable('ngspice'), '--version'], text=True)
     versions = dict(klayout=db.__version__, ngspice=re.search(r'ngspice-([\d.]+)', version)[1])
     if errors:
         raise CheckFailure(errors, counts, versions, measurements=measurements)

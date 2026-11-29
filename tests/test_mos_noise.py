@@ -7,11 +7,13 @@ import io
 import math
 import os
 from pathlib import Path
+from subprocess import CompletedProcess
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from checks.mixed import execution
 from checks.models.noise import check, fixture, report, verify_source
 from checks.models.noise.equations import (
     BOLTZMANN, CHARGE, Case, Reference, canonical_cards, cases, measured_corner, psd, reference,
@@ -21,6 +23,10 @@ from models.corner.loader import tt_section
 
 
 class NoiseTests(unittest.TestCase):
+    def test_live_ngspice_guards_allow_for_loaded_startup(self):
+        self.assertGreaterEqual(check.VERSION_HANG_GUARD_S, 60)
+        self.assertGreaterEqual(fixture.DECK_HANG_GUARD_S, 60)
+
     def test_case_inventory_and_frequency_coverage(self):
         matrix = list(cases())
         self.assertEqual(len(matrix), len(set(matrix)))
@@ -108,7 +114,7 @@ class NoiseTests(unittest.TestCase):
                     fixture.table(path, columns, 2)
             path = Path(tmp)/'target.dat'
             path.write_text('frequency onoise_spectrum\n1 2\n1 2\n')
-            with patch.object(fixture.subprocess, 'run') as run:
+            with patch.object(execution, 'run_process') as run:
                 run.return_value.returncode = 0
                 run.return_value.stdout = 'ok'
                 with self.assertRaisesRegex(ValueError, 'coordinate'):
@@ -266,7 +272,8 @@ class NoiseRunTests(unittest.TestCase):
         self.destination = self.root/'docs/mos-noise.md'
         self.enterContext(patch.dict(os.environ, TOOLS_CACHE=str(self.root)))
         self.enterContext(patch.object(check, 'ROOT', self.root))
-        self.enterContext(patch.object(check.subprocess, 'check_output', return_value='ngspice-44.2 :'))
+        self.enterContext(patch.object(execution, 'run_process',
+            return_value=CompletedProcess(['ngspice', '--version'], 0, stdout='ngspice-44.2 :')))
         self.matrix = [Case('pair', p, 90, 0.6, 0.6, 27) for p in 'np']
         self.matrix.append(Case('tail', 'n', 1000, 0.55, 0.15, 105))
         self.enterContext(patch.object(check, 'cases', return_value=self.matrix))

@@ -50,7 +50,12 @@ def setup(pdk, liberty, sdc, database=None):
         text += f'read_sdc {quote(sdc)}\n'
     text += f'source {quote(platform/"rc.tcl")}\n'
     config = (platform/'config.mk').read_text()
-    layer = re.search(r'^export MIN_ROUTING_LAYER = (\w+)$',config,re.M)[1]
+    assignments = re.findall(r'^[ \t]*export[ \t]+MIN_ROUTING_LAYER[ \t]*=(.*)$', config, re.M)
+    if len(assignments) != 1:
+        raise ValueError('Expected exactly one MIN_ROUTING_LAYER assignment in config.mk')
+    layer = assignments[0].strip()
+    if not re.fullmatch(r'\w+', layer):
+        raise ValueError('MIN_ROUTING_LAYER in config.mk must contain one layer token')
     if database:
         text += f'set_wire_rc -signal -layer {layer}\nset_wire_rc -clock -layer {layer}\n'
     return text

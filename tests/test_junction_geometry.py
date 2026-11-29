@@ -101,6 +101,55 @@ class JunctionGeometryTests(unittest.TestCase):
             changed = check.expected(layout.measure(p+'fet_core',1000,1,lengthen=True),card)
             self.assertFalse(check.agrees(original,changed))
 
+    def test_ac_sample_requires_named_current_pairs_at_one_megahertz(self):
+        header = ['frequency', 'imag(i(vs0))', 'imag(i(vd0))',
+                  'imag(i(vs1))', 'imag(i(vd1))']
+        values = '1.000E+06  3e-9\t8e-9 1e-9 2.5e-9'
+
+        def sample(work, table):
+            def replay(args, *, cwd, **kwargs):
+                (cwd/'ac.dat').write_text('  ' + '\n '.join(table) + '\n')
+                return subprocess.CompletedProcess(args, 0, '', '')
+
+            with patch.object(check.subprocess, 'run', side_effect=replay):
+                return check.sample('ngspice', work, layout.measure('nfet_core', 1000, 1), 'direct')
+
+        (ROOT/'build').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT/'build') as directory:
+            work = Path(directory)
+            (work/'normal').mkdir()
+            (work/'normal/zpdk45.lib').write_bytes((ROOT/'models/lib/zpdk45.lib').read_bytes())
+            clean = ['\t'.join(header), values]
+            measured = sample(work, clean)
+            self.assertEqual(set(measured), {'S', 'D'})
+            self.assertAlmostEqual(measured['S'], (3e-9-1e-9)/(2*math.pi*1e6)*1e15, places=12)
+            self.assertAlmostEqual(measured['D'], (8e-9-2.5e-9)/(2*math.pi*1e6)*1e15, places=12)
+
+            swapped = header.copy()
+            swapped[3], swapped[4] = swapped[4], swapped[3]
+            for name, table, reason in (
+                    ('swapped references', [' '.join(swapped), values],
+                     r"header column 4, expected 'imag\(i\(vs1\)\)', got 'imag\(i\(vd1\)\)'"),
+                    ('wrong first current', [clean[0].replace('vs0', 'vs9'), values],
+                     r"header column 2, expected 'imag\(i\(vs0\)\)', got 'imag\(i\(vs9\)\)'"),
+                    ('extra header field', [clean[0] + ' extra', values], 'header column 6'),
+                    ('wrong axis label', [clean[0].replace('frequency', 'time'), values], 'header column 1'),
+                    ('extra sample', [*clean, values], 'expected 1 AC sample row, got 2'),
+                    ('missing sample', clean[:1], 'expected 1 AC sample row, got 0'),
+                    ('wrong frequency', [clean[0], values.replace('1.000E+06', '1e3')],
+                     r'expected frequency 1000000 Hz, got 1000\.0 Hz'),
+                    ('nonfinite frequency', [clean[0], values.replace('1.000E+06', 'inf')],
+                     'nonfinite value for frequency'),
+                    ('nonfinite current', [clean[0], values.replace('2.5e-9', 'nan')],
+                     r'nonfinite value for imag\(i\(vd1\)\)'),
+                    ('nonnumeric current', [clean[0], values.replace('8e-9', 'invalid')],
+                     r'invalid numeric value for imag\(i\(vd0\)\)'),
+                    ('short sample', [clean[0], values.rsplit(maxsplit=1)[0]],
+                     'expected 5 fields in AC sample, got 4'),
+                    ('long sample', [clean[0], values + ' 0'], 'expected 5 fields in AC sample, got 6')):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, r'ac\.dat: ' + reason):
+                    sample(work, table)
+
     def test_dc_comparison_requires_terminal_labels_and_signed_bias_grid(self):
         header = ['v-sweep'] + [f'i({terminal}0{variant})'
                                 for variant in ('old', 'new', 'oldzero', 'newzero')

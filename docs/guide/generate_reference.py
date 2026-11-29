@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Render the ZPDK45 guide tables from the installed interfaces and source data."""
+"""Render ZPDK45 user pages and reference tables for the selected kit."""
 import argparse
 import json
 from pathlib import Path
@@ -33,9 +33,12 @@ from models.passive.varactor import TEMPERATURES as VARACTOR_TEMPERATURES
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = 'docs/guide/reference'
 IO_MEASUREMENTS = 'docs/guide/io-measurements.md'
-USER_PAGES = ('README.md', 'docs/roadmap.md', 'docs/release-notes.md', 'docs/guide/README.md',
-              'docs/guide/versions.md', 'docs/guide/io-ring.md', 'docs/guide/spiral-inductor.md',
-              'docs/guide/thick-oxide.md')
+TEMPLATE_DIRECTORY = Path('docs/guide/templates')
+USER_PAGES = (
+    'README.md', 'docs/roadmap.md', 'docs/release-notes.md', 'docs/guide/README.md',
+    'docs/guide/versions.md', 'docs/guide/io-ring.md', 'docs/guide/spiral-inductor.md',
+    'docs/guide/thick-oxide.md',
+)
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -112,9 +115,9 @@ def device_page(root, libraries, declarations, loaded, layout, loaded_scope):
     subckts = set().union(*(info['subckts'] for info in sections))
     direct = set().union(*(info['models'] for info in sections))
     lines = [
-        ('Terminal order and geometry come from the definitions in `devices/` in the installed kit.'
-         if not {'zpdk45_inductor.lib', 'zpdk45_thkox.lib'} <= libraries.keys() else
-         'Terminal order and geometry come from [the device definitions](../../../devices/).'),
+        ('Terminal order and geometry come from [the device definitions](../../../devices/).'
+         if {'zpdk45_inductor.lib', 'zpdk45_thkox.lib'} <= libraries.keys() else
+         'Terminal order and geometry come from the definitions in `devices/` in the installed kit.'),
         'The ranges below are inclusive. Device size and count bounds are project values.',
         'Use whole numbers for counts and metal indices.', '',
         ('For the core and thick-oxide MOS devices' if 'zpdk45_thkox.lib' in libraries else 'For the core MOS devices')
@@ -302,21 +305,17 @@ def rule_page(data, source_titles, *, extensions=(), oxide=True, ownership=None)
             return f"Superseded by `{replacements[rule['id']]}`"
         return rule['kind'].replace('_', ' ') + (' (warning)' if rule.get('severity') == 'warning' else '')
 
-    if oxide:
-        introduction = [
-            'These values come from [the rule definitions](../../../tech/rules.json).',
-            'See [technology notes](../../../tech/README.md) and the [model and flow limits](../../limits.md)',
-            f'for rule coverage. {origin_note}', '',
-            'Design rule checking also applies the [high-threshold marker rules](../../../tech/hvt.json)',
-            '(`PRJ.VTH.*`) and the [thick-oxide marker rules](../../../tech/thkox.json) (`PRJ.THKOX.*`).', '',
-        ]
-    else:
-        introduction = [
-            'The installed kit lists the base rules in `tech/rules.json` and the',
-            'high-threshold marker rules (`PRJ.VTH.*`) in `tech/hvt.json`.',
-            f'See the [model and flow limits](../../limits.md) for coverage. {origin_note}', '',
-        ]
-
+    introduction = [
+        'These values come from [the rule definitions](../../../tech/rules.json).',
+        'See [technology notes](../../../tech/README.md) and the [model and flow limits](../../limits.md)',
+        f'for rule coverage. {origin_note}', '',
+        'Design rule checking also applies the [high-threshold marker rules](../../../tech/hvt.json)',
+        '(`PRJ.VTH.*`) and the [thick-oxide marker rules](../../../tech/thkox.json) (`PRJ.THKOX.*`).', '',
+    ] if oxide else [
+        'The installed kit lists the base rules in `tech/rules.json` and the',
+        'high-threshold marker rules (`PRJ.VTH.*`) in `tech/hvt.json`.',
+        f'See the [model and flow limits](../../limits.md) for coverage. {origin_note}', '',
+    ]
     return page('Design rules', [
         *introduction,
         *table(('Rule', 'Layers', 'Relative to', 'Requirement', 'Value', 'Conditions', 'Applies from', 'Origin'),
@@ -333,16 +332,22 @@ def rule_page(data, source_titles, *, extensions=(), oxide=True, ownership=None)
     ])
 
 
-def layer_page(data, *, ownership=None):
+def layer_page(data, *, ownership, link_source):
     def role(row):
         description = row['role'].replace(', docs/decisions.md', '').replace(' (docs/decisions.md)', '')
-        if ownership is not None:
-            description = description.removesuffix(' (multi-Vt is v1.x)')
+        for suffix in (' (multi-Vt is v1.x)', ' (IO devices are v1.x)'):
+            description = description.removesuffix(suffix)
         return description.replace('; ', ', ')
+
+    def applies_from(row):
+        tag = ownership.row_release('layers', row)
+        if link_source and row.get('release') == 'v1.x':
+            return 'v' + tag.removeprefix('v')
+        return tag
 
     return page('GDS layers', [
         f"The GDS database unit is {display_value(data['database_unit_nm'], 'nm')}.",
-        ('The mapping comes from the [layer definitions](../../../tech/layers.json).' if ownership is None else
+        ('The mapping comes from the [layer definitions](../../../tech/layers.json).' if link_source else
          'The installed kit lists the layer definitions in `tech/layers.json`.'),
         SOURCE_ATTRIBUTION, '',
         *table(('Datatype', 'Purpose', 'Origin'),
@@ -350,7 +355,7 @@ def layer_page(data, *, ownership=None):
                 for number, d in data['datatypes'].items())),
         *table(('Layer', 'GDS layer', 'Purpose / datatype', 'Use', 'Applies from', 'Origin'),
                ((f"`{r['name']}`", r['gds_layer'], ', '.join(f'{p} / {n}' for p, n in r['purposes'].items()),
-                 role(r), r['release'] if ownership is None else ownership.row_release('layers', r),
+                 role(r), applies_from(r),
                  r['provenance']['class'].lower().replace('_', ' '))
                 for r in data['layers'])),
         '## Derived layers', '',
@@ -630,9 +635,9 @@ def rail_joins(cell):
 
 
 def io_page(root, measurements, selection=None):
-    frame = Frame(root)
     if selection is None:
         selection = Projection(root/'tech')
+    frame = Frame(root)
 
     def um(value):
         return f'{float(value * frame.inputs.dbu_nm / 1_000):g}'
@@ -662,11 +667,10 @@ def io_page(root, measurements, selection=None):
 
     output_sizes = ', '.join(f'{count} fingers, each {width/1_000:.2f} µm wide'
                              for count, width in sorted(sizes))
-    supply_notes = ('[Supply and analog pad notes](../../../generators/io/README.md) ·'
-                    if selection.includes('devices/ind_spiral.json') else
-                    f'Supply and analog pad notes are installed at `libs.ref/{IO_LIBRARY}/README.md`.')
     return page('IO cells', [
-        supply_notes,
+        ('[Supply and analog pad notes](../../../generators/io/README.md) ·'
+         if selection.includes('devices/ind_spiral.json') else
+         f'Supply and analog pad notes are installed at `libs.ref/{IO_LIBRARY}/README.md`.'),
         '[Signal pad notes](../../../generators/io/README.logic.md) ·',
         '[Build a pad ring](../io-ring.md)', '',
         f'The cells are for a {measurements["conditions"]["vdd_v"]:.1f} V core. The pitch and height are {um(frame.pitch)} µm.',
@@ -702,18 +706,46 @@ def read_io_measurements(root):
 
 
 def user_pages(root, selection):
-    """Render the narrative pages from the same selection as the reference tables."""
-    templates = root/'docs/guide/templates'
-    spiral = selection.includes('devices/ind_spiral.json')
-    available = {'spiral': spiral, 'oxide': selection.oxide,
-                 'later_devices': spiral or selection.oxide, 'candidate': selection.version == (1, 1)}
+    """Render Markdown blocks in order for the selected release."""
+    available = {
+        'spiral': selection.includes('devices/ind_spiral.json'),
+        'oxide': selection.oxide,
+        'release_11': selection.version == (1, 1),
+        'release_12': selection.version >= (1, 2),
+    }
     pages = {}
     for name in USER_PAGES:
-        with (templates/name).with_suffix('.toml').open('rb') as source:
-            blocks = tomllib.load(source)['blocks']
-        text = ''.join(block['text'] if 'when' not in block or available[block['when']]
-                       else block.get('otherwise', '') for block in blocks)
-        pages[Path(name)] = SPDX_HEADER + '\n\n' + text
+        path = Path(name)
+        template = TEMPLATE_DIRECTORY/path.with_suffix('.toml')
+        with (root/template).open('rb') as source:
+            blocks = tomllib.load(source).get('blocks')
+        if not isinstance(blocks, list):
+            raise ValueError(f'{template}: blocks must be a list')
+        body = []
+        for number, block in enumerate(blocks, 1):
+            location = f'{template}: block {number}'
+            if not isinstance(block, dict):
+                raise ValueError(f'{location}: expected a table')
+            unknown = block.keys() - {'text', 'when', 'otherwise'}
+            if unknown:
+                keys = ', '.join(repr(key) for key in sorted(unknown))
+                raise ValueError(f'{location}: unknown key(s) {keys}')
+            if not isinstance(block.get('text'), str):
+                raise ValueError(f'{location}: text must be a string')
+            if 'otherwise' in block:
+                if 'when' not in block:
+                    raise ValueError(f'{location}: otherwise requires when')
+                if not isinstance(block['otherwise'], str):
+                    raise ValueError(f'{location}: otherwise must be a string')
+            if 'when' in block:
+                condition = block['when']
+                if not isinstance(condition, str) or condition not in available:
+                    raise ValueError(f'{location}: unknown when condition {condition!r}')
+                if not available[condition]:
+                    body.append(block.get('otherwise', ''))
+                    continue
+            body.append(block['text'])
+        pages[path] = SPDX_HEADER + '\n\n' + ''.join(body)
     return pages
 
 
@@ -735,9 +767,8 @@ def render(root=ROOT, *, io_measurements=None, include_user_pages=False):
         'models.md': model_page(libraries, declarations, loaded, layout, loaded_scope),
         'rules.md': rule_page(tech['rules'], source_titles, extensions=tech['hvt']['rules'],
                               oxide=selection.oxide, ownership=selection.ownership),
-        'layers.md': layer_page(tech['layers'], ownership=None if selection.oxide else selection.ownership),
-        'stack.md': stack_page(tech['stack']),
-        'standard-cells.md': cell_page(root),
+        'layers.md': layer_page(tech['layers'], ownership=selection.ownership, link_source=selection.oxide),
+        'stack.md': stack_page(tech['stack']), 'standard-cells.md': cell_page(root),
         'io-cells.md': io_page(root, io_measurements, selection),
     }
     if include_user_pages:

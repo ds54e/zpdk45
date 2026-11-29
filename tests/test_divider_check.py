@@ -211,9 +211,17 @@ class DividerResetTests(unittest.TestCase):
                     controls.assert_not_called()
 
     def test_routed_drc_and_lvs_use_the_shared_timeout(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(routed.subprocess, 'run') as run:
+        with tempfile.TemporaryDirectory() as directory, patch.object(routed, 'guarded_run') as run:
             run.return_value = subprocess.CompletedProcess([], 0, '', '')
             for stage in ('drc', 'lvs', 'fault-lvs'):
                 with self.subTest(stage=stage):
                     routed.command(['fixture'], Path(directory), stage)
-                    self.assertEqual(run.call_args.kwargs['timeout'], 300)
+                    self.assertEqual(run.call_args.kwargs['timeout'], routed.DEFAULT_CHECK_TIMEOUT_SECONDS)
+                    self.assertGreaterEqual(run.call_args.kwargs['timeout'], 3 * 116.7)
+
+    def test_whole_flow_keeps_its_own_hang_guard(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(routed, 'guarded_run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, '', '')
+            routed.command(['fixture'], Path(directory), 'flow')
+            self.assertEqual(run.call_args.kwargs['timeout'], routed.FLOW_CHECK_TIMEOUT_SECONDS)
+            self.assertGreaterEqual(routed.FLOW_CHECK_TIMEOUT_SECONDS, 3 * 285.968)

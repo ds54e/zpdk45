@@ -21,7 +21,7 @@ from generators.sram.timing.pieces import piece_key, piece_key_from_hashes
 from generators.sram.timing.replay_evidence import constraint_neighbors, grid_cases, read_points as _read_points
 from generators.sram.timing.stimulus import validate_evidence
 from generators.sram.timing.sweep import (
-    Case, CORNERS_ORDER, GRID, MODEL_FILES, REPLAY_TIMEOUT_S, Store,
+    Case, CORNERS_ORDER, GRID, MODEL_FILES, REPLAY_OMP_THREAD_LIMIT, REPLAY_TIMEOUT_S, Store,
     atomic_json, canonical, case_path, compare_replay, digest, freeze as freeze_inputs,
     handoff, inventory, ngspice, probe_plan, probe_verdict, qualification_paths, qualified_numbering,
     qualify, read_json, receipt, replay_target, require_binary_sha256, run_case, settled_word,
@@ -408,7 +408,9 @@ def _run_fresh(work, contract, inputs, binary, item):
     (directory/MODEL_FILES[target.corner]).write_bytes(inp.model)
     write_json(directory/'stimulus.json', asdict(plan))
     try:
-        ngspice(directory, 'bench.cir', timeout=REPLAY_TIMEOUT_S)
+        # ngspice can request a larger team during setup despite OMP_NUM_THREADS.
+        ngspice(directory, 'bench.cir', timeout=REPLAY_TIMEOUT_S, mode='installed-replay',
+                case=item.case.label, omp_thread_limit=REPLAY_OMP_THREAD_LIMIT)
     except (OSError, RuntimeError, AssertionError) as exc:
         log = (directory/'spice.log').relative_to(ROOT) if directory.is_relative_to(ROOT) else Path('spice.log')
         reason = str(exc).replace(str(directory/'spice.log'), str(log))

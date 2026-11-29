@@ -23,6 +23,7 @@ from generators.klayout import release
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENT = re.compile(r'[A-Za-z_][A-Za-z_0-9]*\Z')
+SPICE_DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 
 
 def number(value):
@@ -68,9 +69,11 @@ def library_interfaces(path):
             elif tag in ('.model', '.subckt'):
                 if current is None or len(words) < 3:
                     raise ValueError('model or subckt outside section')
-                name = re.sub(r'\.[0-9]+$', '', words[1]).lower()
+                token = words[1]
+                name = re.sub(r'\.[0-9]+$', '', token) if tag == '.model' else token
                 if not IDENT.fullmatch(name):
-                    raise ValueError('invalid model or subckt name')
+                    raise ValueError(f'invalid {tag[1:]} name: {token!r}')
+                name = name.lower()
                 if subckt_stack:
                     # Local cells/models are private to their enclosing wrapper.
                     if tag == '.subckt':
@@ -82,12 +85,14 @@ def library_interfaces(path):
                 pins, parameters = [], []
                 in_parameters = False
                 for word in words[2:]:
-                    if word.lower() == 'params:':
+                    if word.lower() == 'params:' and not in_parameters:
                         in_parameters = True
                         continue
                     if '=' in word:
                         in_parameters = True
-                        word = word.split('=', 1)[0]
+                        word, default = word.split('=', 1)
+                        if not SPICE_DECIMAL.fullmatch(default):
+                            raise ValueError(f'invalid subckt parameter default: {default!r}')
                         parameters.append(word.lower())
                     elif not in_parameters:
                         pins.append(word.lower())

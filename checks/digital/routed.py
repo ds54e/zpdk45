@@ -12,9 +12,9 @@ import sys
 import tempfile
 import time
 from checks.common import ROOT, job_budget, write_json, CheckFailure
+from env.check_tools import guarded_run
 from generators.klayout.manifest import executable
 from generators.digital.library import LIBERTY_PATH, read
-from generators.digital.flow.choices import FLOW_CHECK_GRACE_SECONDS, ROUTING_TIMEOUT_SECONDS
 from generators.digital.flow.run import Runner, StageFailure, sha
 from generators.digital.flow.validate import timing, timing_met
 from tools.zpdk45_drc import report_counts
@@ -22,10 +22,13 @@ from tools.zpdk45_lvs import read_netgen_report, tool_interruption
 from generators.klayout.generate import load_tech, output_rules
 
 
-# The public DRC and LVS commands each give KLayout 300 s. The routed
-# fractional-N layout took 116.7 s for DRC and 45.7 s for routed LVS
-# with the complete commands at two jobs.
-DEFAULT_CHECK_TIMEOUT_SECONDS = 300
+# Fractional-N merged-layout DRC took 116.7 s in an earlier run with two
+# processes. Routed LVS took up to 20.274 s, and LibreLane counter LVS controls
+# took up to 1.883 s.
+DEFAULT_CHECK_TIMEOUT_SECONDS = 420
+# The whole fractional-N flow took 177.115 s at two processes and up to
+# 285.968 s previously. This includes startup, routing and the completed handoff.
+FLOW_CHECK_TIMEOUT_SECONDS = 900
 
 
 def reset_paths(log):
@@ -69,11 +72,10 @@ def reset_paths(log):
 
 
 def command(argv, out, name, environment=None):
-    timeout = (ROUTING_TIMEOUT_SECONDS + FLOW_CHECK_GRACE_SECONDS
-               if name == 'flow' else DEFAULT_CHECK_TIMEOUT_SECONDS)
-    result = subprocess.run(list(map(str,argv)),cwd=out,capture_output=True,text=True,
+    timeout = FLOW_CHECK_TIMEOUT_SECONDS if name == 'flow' else DEFAULT_CHECK_TIMEOUT_SECONDS
+    result = guarded_run(argv, operation=f'Routed {name}', cwd=out, capture_output=True, text=True,
         env={**os.environ,'TMPDIR':str(out),'PYTHONDONTWRITEBYTECODE':'1','QT_QPA_PLATFORM':'offscreen',
-             **(environment or {})},timeout=timeout)
+             **(environment or {})}, timeout=timeout)
     (out/(name+'.log')).write_text(result.stdout+result.stderr)
     return result
 

@@ -30,25 +30,40 @@ STEERING = {
 RELTOL, VNTOL, ABSTOL = 1e-3, 1e-6, 1e-12
 
 
+def netlist_cards(text):
+    """Read the circuit of a complete Xschem netlist past its physical title."""
+    _, _, circuit = text.partition('\n')
+    return [line for raw in circuit.split('\n')
+            if (line := raw.strip(' \t\r')) and not line.startswith('*')]
+
+
 def check_call(call, device, width, length):
-    fields = normalize_device_line(call).split()
+    if not call.isascii():
+        raise ValueError('requires an ASCII instance card')
+    if any(token in call for token in ('@', '{', '}', 'tcleval')):
+        raise ValueError('unexpanded native expression')
+    fields = re.split(r'[ \t]+', call)
     wrapper = device + '_x'
-    if len(fields) != 10:
+    if len(fields) < 10:
         raise ValueError('requires four ordered D/G/S/B pins and four parameters')
     if fields[5] != wrapper:
         raise ValueError(f'requires guarded wrapper {wrapper}')
     try:
-        params = []
+        params = {}
         for field in fields[6:]:
             name, value = field.split('=')
+            if name in params:
+                raise ValueError(f'repeated instance parameter {name}')
+            if re.fullmatch(r"'[^']*'", value):
+                value = normalize_device_line(value)
             if not SPICE_NUMBER.fullmatch(value):
                 raise ValueError(f'invalid SPICE number {value!r}')
-            params.append((name, Decimal(value)))
+            params[name] = Decimal(value)
     except (ValueError, InvalidOperation) as exc:
         raise ValueError(f'invalid w/l/nf/m arguments: {exc}') from exc
     nm = Decimal('1e-9')
     expected = dict(w=Decimal(str(width)) * nm, l=Decimal(str(length)) * nm, nf=1, m=1)
-    if len(dict(params)) != len(params) or dict(params) != expected:
+    if params != expected:
         raise ValueError('w/l/nf/m mismatch')
     return fields[1:5]
 
@@ -60,16 +75,44 @@ def check_selectors(lines, library_dir):
 
 
 def check_wiring(text, device, width, length, library_dir, pins=('d', 'g', 's', 'b')):
-    """Judge the native call and selectors independently of symbol generation."""
-    lines = active_lines(text)
+    """Judge title-free cards independently of symbol generation."""
+    lines = active_lines(text) if isinstance(text, str) else text
     calls = [line for line in lines if line[0] in 'mMxX']
+    if not calls:
+        raise ValueError(f'missing Xdut for {device}')
     if len(calls) != 1 or calls[0].split()[0] != 'Xdut':
         raise ValueError('requires one guarded Xdut call')
     observed = check_call(calls[0], device, width, length)
     if observed != list(pins):
         raise ValueError(f'ordered D/G/S/B mismatch: {observed}')
-    lines.remove(calls[0])
-    check_selectors(lines, library_dir)
+    check_selectors([line for line in lines if line != calls[0]], library_dir)
+
+
+def prepare_unloaded(text, *wiring, pins=('d', 'g', 's', 'b')):
+    """Validate the native circuit and return its cards for the unloaded deck."""
+    cards = netlist_cards(text)
+    check_wiring(cards, *wiring, pins=pins)
+    return [line for line in cards if line != '.end']
+
+
+def check_title_fault(text, name, clean, prepare, *args):
+    """Move one required call to the title in a copy of a passing netlist."""
+    _, _, circuit = text.partition('\n')
+    lines = circuit.split('\n')
+    index, = (i for i, line in enumerate(lines) if line.split()[:1] == [name])
+    card = lines.pop(index)
+    changed = '\n'.join([card, *lines])
+    try:
+        prepare(changed, *args)
+    except ValueError as exc:
+        refusal = str(exc)
+        if not refusal.startswith(f'missing {name} '):
+            raise AssertionError(f'{name} on the title line: unexpected refusal {refusal!r}') from exc
+    else:
+        raise AssertionError(f'accepted {name} on the title line')
+    if prepare(text, *args) != clean:
+        raise AssertionError(f'{name}: restored netlist changed the circuit cards')
+    return refusal
 
 
 def check_symbol_faults(native, path, label, symbol, *wiring):
@@ -105,22 +148,25 @@ def check_symbol_faults(native, path, label, symbol, *wiring):
         finally:
             symbol.write_text(original)
         try:
-            check_wiring(text, *wiring)
+            prepare_unloaded(text, *wiring)
         except ValueError as exc:
             assert str(exc).startswith(reason), (fault, str(exc))
             diagnostics[fault] = str(exc)
         else:
             raise AssertionError(f'{label}: accepted {fault}')
         if swapped:
-            check_wiring(text, *wiring, pins=swapped)
+            prepare_unloaded(text, *wiring, pins=swapped)
     return diagnostics
 
 
 def check_loaded_wiring(text, library_dir, sizes):
-    lines = active_lines(text)
+    lines = active_lines(text) if isinstance(text, str) else text
     calls = [line for line in lines if line[0] in 'mMxX']
     by_name = {line.split()[0]: line for line in calls}
-    if len(calls) != len(STEERING) or by_name.keys() != {'X' + name for name in STEERING}:
+    expected = {'X' + name for name in STEERING}
+    if missing := expected - by_name.keys():
+        raise ValueError(f'missing {", ".join(sorted(missing))} in loaded schematic')
+    if len(calls) != len(expected):
         raise ValueError('loaded schematic requires one guarded X call per steering bank')
     for name, (polarity, pins) in STEERING.items():
         observed = check_call(by_name['X' + name], polarity + 'fet_thkox', *sizes[polarity])
@@ -131,6 +177,11 @@ def check_loaded_wiring(text, library_dir, sizes):
     selectors = [line for line in lines if line[0] not in 'mMxX']
     check_selectors(selectors, library_dir)
     return by_name, [line for line in selectors if line != '.end']
+
+
+def prepare_loaded(text, library_dir, sizes):
+    """Validate the native circuit and return its calls and library selectors."""
+    return check_loaded_wiring(netlist_cards(text), library_dir, sizes)
 
 
 def use_symbol_calls(circuit, calls, selectors):
@@ -196,7 +247,7 @@ def check_steering_voltages(circuit, point, state):
 
 def expect_wiring_fault(text, library_dir, sizes, reason):
     try:
-        check_loaded_wiring(text, library_dir, sizes)
+        prepare_loaded(text, library_dir, sizes)
     except ValueError as exc:
         if str(exc).startswith(reason):
             return str(exc)
@@ -248,7 +299,9 @@ def run_loaded(native, base):
     extra = f'C {{{symbols.MIXED_SYMBOL}}} 850 0 0 0 {{name=CORE}}\n'
     case = dict(base, instances=records, section='tt')
     text = native.netlist(case, label, extra=extra)
-    calls, selectors = check_loaded_wiring(text, native.library_dir, sizes)
+    calls, selectors = prepare_loaded(text, native.library_dir, sizes)
+    title_fault = check_title_fault(text, 'Xsteer_n_plus', (calls, selectors),
+                                    prepare_loaded, native.library_dir, sizes)
 
     audit = loaded.Audit()
     states, comparisons, operating_points = [], [], []
@@ -288,7 +341,8 @@ def run_loaded(native, base):
     p_fault = check_range_fault(native, declaration, contracts, operating_points, rows, 'p', -.40)
     return dict(states=states, **swing, limits=ranges, max_differences=comparisons,
                 solver_tolerance=dict(reltol=RELTOL, vntol_V=VNTOL, abstol_A=ABSTOL),
-                controls=dict(core_body=body, swap_sb=order, narrowed_vsb=n_fault, narrowed_p_vsb=p_fault))
+                controls=dict(core_body=body, swap_sb=order, narrowed_vsb=n_fault, narrowed_p_vsb=p_fault,
+                              title_only_call=title_fault))
 
 
 def run(native):
@@ -309,9 +363,7 @@ def run(native):
         text = native.netlist_file(path, label)
         width, length = (record['values'][k] for k in ('W', 'L'))
         wiring = (p + 'fet_thkox', width, length, native.library_dir)
-        check_wiring(text, *wiring)
-        # Preserve Xschem's instance and library lines verbatim for ngspice.
-        cards = [line for line in active_lines(text) if line != '.end']
+        cards = prepare_unloaded(text, *wiring)
         unloaded = bench.deck(contract, cards, oxide)
         currents, _, observed = bench.measure(
             native.executables['ngspice'], native.work / (label + '-sim'), contract,
@@ -330,11 +382,18 @@ def run(native):
         if record['symbol'] not in faults:
             diagnostics = check_symbol_faults(
                 native, path, label, native.symbol_dir / record['symbol'], *wiring)
+            if index == 0:
+                diagnostics['title_only_call'] = check_title_fault(text, 'Xdut', cards, prepare_unloaded, *wiring)
             assert width == 1000
-            changed, count = re.subn(r"\bw='[^']+'", 'w=0.00000_1', text)
+            dut, = (card for card in cards if card.split()[0] == 'Xdut')
+            # Exercise a DUT-shaped title while changing only the circuit call.
+            assert prepare_unloaded('\n'.join([dut, *cards, '.end']), *wiring) == cards
+            changed_dut, count = re.subn(r"(?<!\S)w='[^']+'(?=[ \t]|$)", 'w=0.00000_1', dut)
             assert count == 1, 'Expected one native width expression'
+            changed_cards = [changed_dut if card == dut else card for card in cards]
+            changed = '\n'.join([dut, *changed_cards, '.end'])
             try:
-                check_wiring(changed, *wiring)
+                prepare_unloaded(changed, *wiring)
             except ValueError as exc:
                 assert str(exc) == "invalid w/l/nf/m arguments: invalid SPICE number '0.00000_1'", str(exc)
                 diagnostics['invalid_width_token'] = str(exc)

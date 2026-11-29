@@ -22,6 +22,7 @@ ABSOLUTE_NS = .5e-9
 VALUE_CONTROL = 'sta_changed_value'
 INTERIOR_VALUE_CONTROL = 'sta_changed_interior_value'
 SYNTAX_CONTROL = 'sta_syntax'
+COMMAND_TIMEOUT = 30
 
 
 def program():
@@ -140,18 +141,44 @@ def path_queries(directional):
             for input_edge in (('rise', 'fall') if directional else ('any',))]
 
 
-def path_reports(text, name, source, arcs, values, point, *, directional, early_values=None):
-    blocks = re.findall(r'^PATH (min|max) (rise|fall) (rise|fall|any)\n(.*?)(?=^PATH |\Z)',
-                        text, re.M | re.S)
+def path_report_script(source, directional):
+    lines = []
+    for mode, edge, input_edge in path_queries(directional):
+        from_option = '-from' if input_edge == 'any' else f'-{input_edge}_from'
+        lines.append(f'puts "PATH {mode} {edge} {input_edge}"\n'
+                     f'report_checks {from_option} {source} -{edge}_to Y -path_delay {mode} -digits 9\n')
+    return ''.join(lines)
+
+
+def probe_reports(text, labels):
+    sections = re.split(r'^((?:BEGIN_PROBE|END_PROBE)\b.*)\n?', text, flags=re.M)
+    expected = [f'{marker} {label}' for label in labels for marker in ('BEGIN_PROBE', 'END_PROBE')]
+    if sections[1::2] != expected:
+        raise AssertionError('Unexpected OpenSTA conditional probe labels')
+    # OpenSTA prints its startup banner before the first probe. The gaps
+    # after each probe should have no output other than whitespace.
+    report_line = r'^[ \t]*(?:PATH\b|Startpoint:|Endpoint:|Path (?:Group|Type):|No paths found\.)'
+    if re.search(report_line, sections[0], re.M) or any(gap.strip() for gap in sections[4::4]):
+        raise AssertionError('Unexpected OpenSTA report content outside conditional probes')
+    return sections[2::4]
+
+
+def path_reports(text, name, source, arcs, values, point, *, directional, early_values=None, grouped=False):
+    sections = re.split(r'^(PATH\b.*)\n?', text, flags=re.M)
     queries = path_queries(directional)
-    if [block[:3] for block in blocks] != queries:
+    if sections[1::2] != [f'PATH {mode} {edge} {input_edge}' for mode, edge, input_edge in queries]:
         raise AssertionError('Missing OpenSTA conditional path reports')
+    if grouped and sections[0].strip():
+        raise AssertionError('Unexpected OpenSTA content before the first conditional path report')
     rows = []
-    for mode, edge, input_edge, body in blocks:
+    for (mode, edge, input_edge), body in zip(queries, sections[2::2], strict=True):
         conditions = [a['when'] for a in arcs
                       if not directional or (input_edge == edge) == a['positive']]
         expected_path = bool(conditions)
-        found = body.strip() != 'No paths found.'
+        no_path = 'No paths found.'
+        found = body.strip() != no_path
+        if grouped and found and no_path in body:
+            raise AssertionError('OpenSTA no-path response must stand alone')
         row = dict(cell=name, source=source, mode=mode, edge=edge, input_edge=input_edge,
                    conditions=[a['when'] for a in arcs], expected_conditions=conditions,
                    expected_path=expected_path, path_found=found)
@@ -162,6 +189,8 @@ def path_reports(text, name, source, arcs, values, point, *, directional, early_
         if (len(re.findall(r'^Startpoint: '+source+r'\b', body, re.M)) != 1 or
                 len(re.findall(r'^Endpoint: Y\b', body, re.M)) != 1):
             raise AssertionError('Unexpected OpenSTA conditional endpoints')
+        if grouped and [kind.strip() for kind in re.findall(r'^[ \t]*Path Type:(.*)$', body, re.M)] != [mode]:
+            raise AssertionError('Unexpected OpenSTA conditional path type for '+mode+' query')
         markers = {'rise': '^', 'fall': 'v'}
         starts = re.findall(r'^\s*\S+\s+\S+\s+([\^v]) '+source+r' \(in\)$', body, re.M)
         delays = re.findall(r'^\s*(\S+)\s+\S+\s+([\^v]) dut/Y \('+name+r'\)$', body, re.M)
@@ -236,41 +265,69 @@ def conditional_paths(folder, text, specs, values, execute, grid, pilot, *, earl
             cases.append(('free', None))
             if mixed_senses(arcs):
                 cases.append(('free_edges', None))
+        labels = [f'path-{name}-{source}-{index}' for index in range(len(cases))]
+        groups = {}
+        # Library loads and base constraints are fixed for this pin. Group
+        # only probes with identical Verilog, including any physical ties.
         for index, (mode, arc) in enumerate(cases):
-            label = f'path-{name}-{source}-{index}'
             inputs = [source] if mode == 'tie' else spec['inputs']
             net = 'module probe(input '+', '.join(inputs)+', output Y);\n'
             if mode == 'tie':
                 for pin, bit in arc['side'].items():
                     net += f'wire {pin};\n'+('TIEHI' if bit else 'TIELO')+f' tie_{pin}(.Y({pin}));\n'
             net += name+' dut('+', '.join('.'+p+'('+p+')' for p in [*spec['inputs'], 'Y'])+');\nendmodule\n'
+            groups.setdefault(net, []).append(index)
+
+        pin_rows = {}
+        control_script = None
+        for net, indices in groups.items():
+            label = labels[indices[0]]
             (folder/(label+'.v')).write_text(net)
-            script = (load + f'read_verilog {label}.v\nlink_design probe\n'
+            setup = (load + f'read_verilog {label}.v\nlink_design probe\n'
                 'create_clock -name virtual -period 2\n'
                 'set_input_delay 0 -clock virtual [all_inputs]\n'
                 'set_output_delay 0 -clock virtual [all_outputs]\n'
                 f'set_input_transition {point[0]/1000:.9g} [all_inputs]\n'
                 f'set_load {point[1]/1000:.9g} [all_outputs]\n')
-            if mode == 'case':
-                script += ''.join(f'set_case_analysis {bit} [get_ports {pin}]\n' for pin, bit in arc['side'].items())
-            directional = mode != 'free'
-            for delay, edge, input_edge in path_queries(directional):
-                from_option = '-from' if input_edge == 'any' else f'-{input_edge}_from'
-                script += (f'puts "PATH {delay} {edge} {input_edge}"\n'
-                           f'report_checks {from_option} {source} -{edge}_to Y -path_delay {delay} -digits 9\n')
-            result = execute(folder, script, label)
+            script = [setup]
+            for index in indices:
+                mode, arc = cases[index]
+                script.append(f'puts "BEGIN_PROBE {labels[index]}"\n')
+                side = arc['side'] if mode == 'case' else {}
+                script.extend(f'set_case_analysis {bit} [get_ports {pin}]\n' for pin, bit in side.items())
+                reports = path_report_script(source, mode != 'free')
+                script.extend((reports, f'puts "END_PROBE {labels[index]}"\n'))
+                if side:
+                    ports = ' '.join(side)
+                    script.append(f'unset_case_analysis [get_ports {{{ports}}}]\n')
+                if mode == 'free_edges' and (name, source, arcs) == sense_pin:
+                    control_script = setup + reports
+            group_labels = [labels[index] for index in indices]
+            try:
+                result = execute(folder, ''.join(script), label, timeout=COMMAND_TIMEOUT*len(indices))
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f'OpenSTA conditional path timed out after {exc.timeout} s for '
+                                   + ', '.join(group_labels)) from exc
+            if result.returncode:
+                raise AssertionError(f'OpenSTA conditional path exit status {result.returncode} for '
+                                     + ', '.join(group_labels))
             assert clean(result, allow_readline=True), 'OpenSTA warning or error in conditional path'
-            rows.extend(dict(stimulus=mode, **r)
-                        for r in path_reports(result.stdout, name, source, [arc] if arc else arcs,
-                                              values, point, directional=directional,
-                                              early_values=early_values))
+            bodies = probe_reports(result.stdout, group_labels)
+            for index, body in zip(indices, bodies, strict=True):
+                mode, arc = cases[index]
+                pin_rows[index] = path_reports(body, name, source, [arc] if arc else arcs, values,
+                                               point, directional=mode != 'free', early_values=early_values,
+                                               grouped=True)
+        # The free-side probes run with the case probes, but follow ties in the report.
+        for index, (mode, _) in enumerate(cases):
+            rows.extend(dict(stimulus=mode, **r) for r in pin_rows[index])
+        if control_script is not None:
             # Constants let OpenSTA infer the physical sense from the function.
             # With free side pins it must select the table by the declared sense.
-            if mode == 'free_edges' and (name, source, arcs) == sense_pin:
-                # OpenSTA matches early and late arc groups by sense. Apply
-                # the same fault to both views to test the path itself.
-                controls = sense_controls(folder, text, script, execute, name, source, arcs, values,
-                                          point, early_text=early_text, early_values=early_values)
+            # OpenSTA matches early and late arc groups by sense. Apply
+            # the same fault to both views to test the path itself.
+            controls = sense_controls(folder, text, control_script, execute, name, source, arcs, values,
+                                      point, early_text=early_text, early_values=early_values)
     return rows, controls
 
 
@@ -302,10 +359,10 @@ def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, che
     specs = contracts() if names is None else contracts(tuple(names))
     pilot = set(specs) <= set(PILOT_CELLS)
     rows, path_rows, interior_rows, controls, inventories = [], [], [], [], {}
-    def execute(folder, script, label):
+    def execute(folder, script, label, *, timeout=COMMAND_TIMEOUT):
         (folder/(label+'.tcl')).write_text(script+'\nexit\n')
         result = subprocess.run([str(binary), '-exit', label+'.tcl'], cwd=folder,
-                                capture_output=True, text=True, timeout=30,
+                                capture_output=True, text=True, timeout=timeout,
                                 env={**os.environ, 'OMP_NUM_THREADS':'1'})
         (folder/(label+'.log')).write_text(result.stdout+result.stderr)
         return result
