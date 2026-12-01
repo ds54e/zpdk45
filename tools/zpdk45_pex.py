@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Write predictive metal/via R and area, fringe, lateral and substrate C for a flat analog example layout.
+"""Write predictive metal/via R and wire C for a flat analog layout.
 
-Supply the matching analog design JSON. Supported layout routing is metal1,
-metal2 and via1. Exit codes: 0 written, 2 invalid input or tool failure.
+Supply the matching analog design JSON or a user schematic and placements.
+Exit codes: 0 written, 2 invalid input or tool failure.
 """
 import sys
 from pathlib import Path
@@ -23,7 +23,8 @@ from generators.klayout.manifest import executable
 from generators.pex.extract import application_version
 from generators.pex.rules import NETLIST_BYTE_LIMIT
 from examples.analog.sim.netlist import specification
-from tools.zpdk45_drc import add_timeout_argument, run_tool
+from tools.zpdk45_drc import CLIError, add_timeout_argument, run_tool
+from tools.zpdk45_lvs import report_aliases_input
 
 
 def os_reason(exc):
@@ -40,10 +41,14 @@ def _reject_report_constant(constant):
 def io_mask_check(folder, tech):
     """Run a marker-only layout read in the pinned application before extraction."""
     markers = lvs.excluded_markers(tech)
-    if not markers:
-        return []
-    marker, = markers
-    layer = next(row for row in tech['layers.json']['layers'] if row['name'] == marker)
+    if markers:
+        marker, = markers
+        layers = tech['layers.json']
+    else:
+        # The earlier kit omits the IO layer, but core PEX must still refuse it.
+        marker = lvs.release.read(ROOT/'tech/thkox.json')['marker']
+        layers = lvs.release.read(ROOT/'tech/layers.json')
+    layer = next(row for row in layers['layers'] if row['name'] == marker)
     script = folder/'check_io_mask.py'
     script.write_text(f'''import json
 from pathlib import Path
@@ -101,7 +106,7 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
             raise ValueError(f'{label} {typed[label]}: {os_reason(exc)}') from exc
         if not present:
             raise ValueError(f'{label} {typed[label]}: file does not exist or is not a regular file')
-    if output in (layout, design):
+    if any(report_aliases_input(output, source) for source in (layout, design)):
         raise ValueError(f'Output {typed["Output"]}: must differ from both inputs')
     try:
         circuit = specification(json.loads(design.read_text()))
@@ -204,7 +209,12 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--layout', required=True)
-    parser.add_argument('--design', required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--design', help='Design JSON for a shipped analog layout')
+    mode.add_argument('--cell', help='Top cell and subcircuit name for a saved user layout')
+    parser.add_argument('--netlist', help='Flat guarded-X SPICE schematic for --cell')
+    parser.add_argument('--placements', help='MOS and tap placement JSON for core MOS with --cell')
+    parser.add_argument('--rc-corner', help='Wire corner for --cell (default: typ)')
     parser.add_argument('--output', required=True)
     parser.add_argument('--klayout', default=executable('klayout'))
     parser.add_argument('--section-limit',type=int,default=5000,help='Maximum distinct solved sections (default: 5000)')
@@ -213,10 +223,28 @@ def main(argv=None):
                              'ZPDK45_PEX_SECTION_STORE; default: no persistent store)')
     add_timeout_argument(parser)
     args = parser.parse_args(argv)
+    if args.design is not None and any(value is not None for value in
+                                      (args.netlist, args.placements, args.rc_corner)):
+        parser.error('--netlist, --placements and --rc-corner require --cell')
+    if args.cell is not None and args.netlist is None:
+        parser.error('--cell requires --netlist and --placements for core MOS')
     try:
+        if args.cell is not None:
+            selector = 'typ' if args.rc_corner is None else args.rc_corner
+            if args.placements is None:
+                from generators.pex import thkox
+                report = thkox.run(args.layout, args.cell, args.netlist, args.output, args.klayout,
+                                   args.section_limit, args.section_store, selector, timeout=args.timeout)
+            else:
+                from generators.pex import layout_rc
+                report = layout_rc.run(args.layout, args.cell, args.netlist, args.placements, args.output,
+                                       args.klayout, args.section_limit, args.section_store, selector,
+                                       timeout=args.timeout)
+            print(report, file=sys.stderr)
+            return 0
         return run(args.layout, args.design, args.output, args.klayout, args.section_limit,
                    args.section_store, timeout=args.timeout)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (CLIError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         cause = str(exc)
         if isinstance(exc, subprocess.CalledProcessError):
             cause = f'Application {args.klayout}: failed with exit code {exc.returncode}'

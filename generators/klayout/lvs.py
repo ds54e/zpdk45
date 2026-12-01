@@ -1558,7 +1558,77 @@ def mos_api_extract(doc):
             'end']
 
 
-def render_api(doc):
+ROUTED_IO_CLASS_ERROR = r'''
+def zpdk45_routed_io_class_error(oxide, gate, active, wells)
+  # Name isolation failures already rejected by the oxide classifier.
+  gates = gate.merged
+  marked = gates.overlapping(oxide)
+  shares_gates = lambda do |material|
+    material.merged.overlapping(marked).each.any? do |island|
+      gates.overlapping(RBA::Region.new(island)).count > 1
+    end
+  end
+  raise "IO_SHARED_ACTIVE" if shares_gates.call(active)
+  raise "IO_SHARED_WELL" if wells.any?(&shares_gates)
+  raise "IO_INVALID_MARKER_CLASS"
+end
+'''
+
+
+def routed_io_guards(doc, policy):
+    """Use the original GDS drawing checks and the selected oxide marker rules."""
+    from generators.klayout.generate import IO_DRAWING_FORMS, OXIDE_RUNTIME, oxide_expression
+
+    layers, *_ = specification(doc)
+    oxide = policy['marker']
+    names = {name: name for name in ('active', 'poly', 'pwell', 'nwell', 'nimplant', 'pimplant')}
+    names.update({name: role for role, name in {'oxide': oxide, **doc['hvt.json']['markers']}.items()})
+    forms = next(rule['drawing_forms'] for rule in policy['rules'] if rule['kind'] == 'supported_drawing')
+    dbu = doc['layers.json']['database_unit_nm']['value']
+    spacing = next(rule['value'] for rule in policy['rules'] if rule['kind'] == 'space')
+    spacing_dbu = int(Fraction(str(spacing)) / Fraction(str(dbu)))
+    drawing_layers = ', '.join(
+        f'[{layers[name]["gds_layer"]}, {layers[name]["purposes"]["drawing"]}] => :{names[name]}'
+        for name in forms['layers'])
+    materials = ', '.join(f':{role} => '+('mos_raw_active' if name == 'active' else name)
+                          for name, role in names.items())
+    checks = [
+        f'forms = Zpdk45DrawingForms.new({{{drawing_layers}}}, layout.dbu, {spacing_dbu}, '
+        f'{forms["magnification"]}, {forms["rotation_step_degrees"]})',
+        'raise "IO_UNVERIFIABLE_STREAM" unless forms.read($routed_input, top.name)',
+        'forms.check(top.name)',
+        'raise "IO_UNSUPPORTED_DRAWING_FORM" unless forms.region.is_empty?',
+        'mask_layer = Struct.new(:data)',
+        f'io_masks = {{{materials}}}.to_h do |name, mask|',
+        '  [name, Zpdk45Oxide::Mask.flat(mask_layer.new(mask), name == :oxide)]',
+        'end',
+        f'io_geometry = Zpdk45Oxide::Layout.new(io_masks, {oxide}.each.map(&:bbox), forms.region)',
+        'unless io_geometry.local_errors.is_empty?',
+        f'  zpdk45_routed_io_class_error({oxide}, mos_gate, mos_raw_active, [pwell, nwell])',
+        'end',
+        'io_check = io_geometry.method(:errors)',
+    ]
+    for rule in policy['rules']:
+        if rule['kind'] != 'supported_drawing':
+            check = oxide_expression(rule, names, dbu)
+            checks.append(f'raise "IO_INVALID_MARKER" unless {check}.is_empty?')
+    return [OXIDE_RUNTIME.rstrip(), IO_DRAWING_FORMS.rstrip(), ROUTED_IO_CLASS_ERROR.rstrip()], checks
+
+
+ROUTED_IO_TAP_GUARD = r'''
+  rectangular = [well, island, tap_island].all? { |mask| mask.count == 1 && mask.each.all?(&:is_box?) }
+  raise "IO_NONRECTANGULAR_UNIT" unless rectangular
+  raise "IO_TAP_IMPLANT" unless (tap_island & local.call(host[:implant], tap_island.bbox)).is_empty?
+  raise "IO_TAP_WELL" unless (well & local.call(spec.fetch("other_well"), well.bbox)).is_empty?
+'''
+
+ROUTED_IO_LANDING_GUARD = r'''
+  landing = local.call(spec.fetch("landing_layer"), cuts.bbox)
+  raise "IO_TAP_LANDING" unless (cuts - tap_island).is_empty? && (cuts - landing).is_empty?
+'''
+
+
+def render_api(doc, *, routed_policy=None):
     """Plain Ruby API product. Reference facts: admitted class-page captures."""
     layers, conductors, cuts, edges, taps = specification(doc)
     needed = set(conductors + cuts)
@@ -1581,7 +1651,22 @@ def render_api(doc):
         runtime = runtime.replace(SPIRAL_PARAMETERS, '').replace(SPIRAL_NETS, '')
     out += [LOOKUP_RUNTIME.rstrip(), runtime.rstrip()]
     if io:
-        out.append(IO_RUNTIME.rstrip())
+        io_runtime = IO_RUNTIME
+        if routed_policy is not None:
+            io_runtime = (io_runtime
+                          .replace('  cuts = local.call', ROUTED_IO_TAP_GUARD + '  cuts = local.call')
+                          .replace('  raise "IO_AMBIGUOUS_DIFFUSIONS"',
+                                   ROUTED_IO_LANDING_GUARD + '  raise "IO_AMBIGUOUS_DIFFUSIONS"'))
+        out.append(io_runtime.rstrip())
+    routed_checks = []
+    if routed_policy is not None:
+        if not io:
+            raise ValueError('Missing selected IO contracts for routed LVS')
+        guards, routed_checks = routed_io_guards(doc, routed_policy)
+        out.extend(guards)
+        # The mixed recognizer provides ordered IO devices. Only the saved
+        # layout side is used by the routed comparison.
+        out.append('$mixed = true')
     if spiral:
         out.append(INDUCTOR_RUNTIME.rstrip())
     out += [
@@ -1641,6 +1726,7 @@ def render_api(doc):
                 f'collections << {name}', f'owner.register({name}, "{name}")']
     out += res_api_setup(doc)
     out += mos_api_setup(doc)
+    out += routed_checks
     if spiral:
         out += ['if ind_markers',
             '  ind_bodies = zpdk45_ind_bodies(ind_markers, [metal10, metal9, via9, via8], mos_spec.fetch("ind_spiral"), mos_grid)',
@@ -1815,9 +1901,17 @@ def _mos_hosts_and_classes(doc, *, include_io=False):
     return result
 
 
-def mos_specification(doc):
+ROUTED_IO_SETUP = 'libs.tech/klayout/lvs/zpdk45_io_setup.tcl'
+
+
+def routed_io_enabled(kit):
+    return (kit is not None and (kit/'tech/kit.json').is_file()
+            and release.includes(ROUTED_IO_SETUP, release.kit_version(kit/'tech')))
+
+
+def mos_specification(doc, *, include_io=False):
     """The MOS-only netgen view needs the well polarity of every named class."""
-    result = _mos_hosts_and_classes(doc)
+    result = _mos_hosts_and_classes(doc, include_io=include_io)
     for host in result['devices'].values():
         for name in host.get('class_by_marker', {}).values():
             result['devices'][name]['well'] = host['well']
@@ -2234,13 +2328,13 @@ REFERENCE_BASE = REFERENCE_HELPER
 REFERENCE_HELPER = reference_helper(load_tech())
 
 
-def generate(out, tech=ROOT / 'tech'):
+def generate(out, tech=ROOT / 'tech', *, routed_policy=None):
     path = Path(out) / 'libs.tech/klayout/lvs/zpdk45.lvs'
     doc = load_tech(tech)
     text = render(doc)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
-    path.with_name('zpdk45_lvs.rb').write_text(render_api(doc))
+    path.with_name('zpdk45_lvs.rb').write_text(render_api(doc, routed_policy=routed_policy))
     from generators.klayout.manifest import validate_manifest
     tools = validate_manifest()['tools']
     identity = dict(python=tools['python'], klayout_version=tools['klayout']['version'],

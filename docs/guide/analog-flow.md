@@ -118,8 +118,8 @@ and NF. Both modes exclude diffusion areas and perimeters. See the
 For a top that wires a routed digital block to analog blocks or pad devices,
 give KLayout the assembled GDS and one CDL file containing the top and its
 block definitions. For a layout named `chip.gds`, run
-`python tools/zpdk45_lvs.py --layout chip.gds --mixed-netlist chip.cdl --cell TOP --report chip.lvsdb`. The block calls use positional pins.
-A bus bit such as `q[0]` keeps the spelling from the routed CDL.
+`python tools/zpdk45_lvs.py --layout chip.gds --mixed-netlist chip.cdl --cell TOP --report chip.lvsdb`.
+The block calls use positional pins. A bus bit such as `q[0]` keeps the spelling from the routed CDL.
 
 In the layout top, label each top port and each net wired directly in the top,
 including wires between blocks. Match the spelling and case in the top CDL.
@@ -201,3 +201,10 @@ these project measurements.
 For the inverter and current mirror, use `INV.sch` or `MIRROR.sch` and the
 `inv` or `mirror` layout. See the [analog examples](../../examples/analog/README.md)
 for their DC and transient benches.
+
+With kit 1.4, you can also compare an inverter schematic against wire RC
+extracted from your own saved layout. [Run the same transient bench before and after extraction][transient-bench].
+The [regulator example](ldo.md) compares the two circuit views at three
+transistor and temperature points and three wire corners.
+
+[transient-bench]: ../../generators/pex/layout_rc_USAGE.md#compare-the-schematic-and-extracted-waveforms

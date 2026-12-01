@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "basis": "project values",
+  "units": {
+    "voltage": "V",
+    "current": "A",
+    "capacitance": "F",
+    "resistance": "ohm",
+    "time": "s",
+    "frequency": "Hz",
+    "phase": "degree",
+    "temperature": "degree Celsius"
+  },
+  "bounds": "inclusive except low-frequency gain",
+  "interface": {
+    "devices": "core MOS",
+    "pass_device": "pMOS",
+    "error_amplifier": "transistor",
+    "pins": ["VIN", "VSS", "VREF", "IBIAS", "VOUT", "FB"],
+    "feedback": "unity via external VOUT to FB link",
+    "vss_v": 0,
+    "vref_v": 0.750,
+    "bias_a": 0.000005,
+    "bias_direction": "into IBIAS",
+    "load_direction": "out of VOUT",
+    "output_cap_f": 1e-10,
+    "output_series_ohm": 1
+  },
+  "dc": {
+    "vin_v": [0.90, 0.95, 1.00],
+    "load_a": [0.000005, 0.000025, 0.000050],
+    "accuracy_v": 0.015,
+    "line_span_v": 0.010,
+    "load_span_v": 0.015,
+    "iq_a": [0, 0.000030]
+  },
+  "dropout": {
+    "load_a": 0.000050,
+    "vin_start_v": 1.000,
+    "vin_stop_v": 0.750,
+    "vin_step_v": -0.005,
+    "threshold_v": 0.735,
+    "headroom_v": 0.150
+  },
+  "transient": {
+    "vin_v": 0.95,
+    "load_a": [0.000005, 0.000050, 0.000005],
+    "ramp_start_s": [5e-6, 15e-6],
+    "ramp_duration_s": 1e-7,
+    "stop_s": 25e-6,
+    "max_step_s": 1e-8,
+    "excursion_v": 0.075,
+    "recovery_v": 0.015,
+    "recovery_s": 5e-6
+  },
+  "ac": {
+    "vin_v": 0.95,
+    "load_a": [0.000005, 0.000050],
+    "frequency_hz": [1, 1e9],
+    "points_per_decade": 20,
+    "low_frequency_gain_v_v_exclusive_min": 1,
+    "descending_unity_crossings": 1,
+    "phase_margin_deg": 45
+  },
+  "cases": [
+    {"corner": "tt", "temperature_c": 27, "routed_rc": "typ"},
+    {"corner": "ss", "temperature_c": 125, "routed_rc": "high"},
+    {"corner": "ff", "temperature_c": -40, "routed_rc": "low"}
+  ],
+  "matched": {
+    "dc_v": 0.010,
+    "phase_margin_deg": 10
+  },
+  "rationale": {
+    "interface": "Use core MOS for operation at the core supply. The pMOS pass device can connect directly to the input rail. The transistor amplifier, external reference and bias, and unity feedback isolate the regulator's performance from reference generation and divider design. A 1.8 V IO design needs separate evidence covering the actual bias and dynamics of every device.",
+    "dc": "Sample both ends and the middle of the supply and load ranges. Separate absolute accuracy, change with supply, change with load, and current used by the regulator. The external series resistor and capacitor set a common output load for both circuit views.",
+    "dropout": "The heaviest load stresses the pass device. Measure headroom at the last regulated point during a downward supply sweep. An endpoint still in regulation gives a tested upper bound.",
+    "transient": "Load ramps exercise both directions of the full load change. The window and time step expose the initial excursion and any later departures from regulation.",
+    "ac": "Test both endpoint loads for sustained negative feedback. Keep the DC link and output load connected when injecting at the high-impedance feedback input.",
+    "cases": "Sample typical, slow hot and fast cold operation. Use the corresponding typical, high and low routed resistance and capacitance selections for the extracted circuit.",
+    "matched": "Apply the same absolute limits to both circuit views. Bound the change in regulated voltage and loop phase margin introduced by extraction."
+  }
+}

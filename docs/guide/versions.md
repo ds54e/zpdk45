@@ -24,6 +24,10 @@ The [check results for this kit](../status.md) show which checks have run.
 If the version field reads `1.3`, you are using Release 1.3. It adds settled
 loaded-AC checks for the thick-oxide transistors. See the [release notes](../release-notes.md#13).
 
+If the version field reads `1.4`, you are using Release 1.4. See the
+[release notes](../release-notes.md#14) for wire extraction, routed thick-oxide
+LVS and the regulator example.
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

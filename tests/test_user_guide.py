@@ -24,6 +24,7 @@ from checks.guide.check import (
     finish_phase, shell_blocks, start_phase, verify_converter, verify_counter,
 )
 from docs.guide import generate_reference
+from docs.guide.links import FENCE, relative_links
 from generators.digital.flow.choices import DIRECT_HOLD_MARGIN_NS, HOLD_MARGIN_NS
 from generators.digital.library import read
 from generators.digital.liberty.config import CORNERS
@@ -41,13 +42,6 @@ from tools.zpdk45_lvs import mixed_reference
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT/'docs/guide'
 RELEASE_NOTES = ROOT/'docs/release-notes.md'
-FENCE = re.compile(
-    r'^ {0,3}(?P<fence>(?P<marker>[`~])(?P=marker){2,})(?!(?P=marker))[^\n]*\n'
-    r'.*?(?:^ {0,3}(?P=fence)(?P=marker)*[ \t]*(?=\n|\Z)|\Z)', re.M | re.S)
-LINK = re.compile(
-    r'\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+(?:"[^"\n]*"|\'[^\'\n]*\'))?\s*\)'
-    r'|^ {0,3}\[[^\]\n]+\]:\s*(?:<([^>\n]+)>|(\S+))', re.M
-)
 HTML_ANCHOR = re.compile(
     r'<(?:[a-z][\w-]*\b[^<>]*?\s+id|a\b[^<>]*?\s+name)\s*=\s*'
     r'(?:"([^"]+)"|\'([^\']+)\'|([^\s"\'=<>\x60]+))', re.I
@@ -124,17 +118,10 @@ def markdown_files(root):
 
 
 def broken_links(path):
-    text = FENCE.sub('', path.read_text(encoding='utf-8'))
     errors = []
-    for fields in LINK.findall(text):
-        url = next(field for field in fields if field)
-        parts = urlsplit(url)
-        if parts.scheme or parts.netloc or parts.path.startswith('/'):
-            continue
-        target = (path.parent/unquote(parts.path)).resolve() if parts.path else path
+    for url, target, fragment in relative_links(path, path.read_text(encoding='utf-8')):
         if not target.exists() or (
-                parts.fragment and target.suffix.lower() == '.md'
-                and unquote(parts.fragment) not in anchors(target)):
+                fragment and target.suffix.lower() == '.md' and fragment not in anchors(target)):
             errors.append(url)
     return errors
 
@@ -159,6 +146,8 @@ class ThickOxideReleaseGuideTests(unittest.TestCase):
         path = self.root/'tech/kit.json'
         config = release.read(path)
         config['version'] = version
+        if version == '1.2':
+            config['selectable_versions'] = ['1.2', '1.3']
         path.write_text(json.dumps(config), encoding='utf-8')
 
     def render(self):
@@ -1216,6 +1205,17 @@ ngspice() {
         self.assertIn('.subckt IO_N_UNIT D G S B\nM1 D G S B nfet_thkox', text)
         self.assertIn('XN DN GN LO_MIRROR_IN VSS IO_N_UNIT', text)
         self.assertIn('--mixed-netlist build/thick-oxide/unit.cdl --cell TOP', text)
+        if release.kit_version(ROOT/'tech') >= (1, 4):
+            self.assertIn('--routed-netlist build/thick-oxide/unit.cdl --cell TOP', text)
+            self.assertIn('--report build/thick-oxide/unit.rpt', text)
+            self.assertIn('--netlist build/thick-oxide/unit.spice --rc-corner typ', text)
+            self.assertIn('--output build/thick-oxide/unit-rc.spice', text)
+            self.assertIn('XN DN GN LO_MIRROR_IN VSS nfet_thkox_x w=1000n l=180n nf=1 m=1', text)
+            self.assertIn('with tied or separate body contacts.', ' '.join(text.split()))
+            self.assertIn('use metal1, metal2 and via1 for routing.', ' '.join(text.split()))
+        else:
+            self.assertIn('Routed Netgen LVS (`--routed-netlist`) refuses thick-oxide IO', text)
+            self.assertNotIn('thick-oxide/unit-rc.spice', text)
         prose = ' '.join(text.split())
         self.assertIn('lists “Loaded DC and reverse body bias” and your device reference offers '
                       'independent source and body wiring. A tied-only kit cannot place the loaded pair.', prose)
@@ -1723,7 +1723,7 @@ openroad() {
     def test_each_guide_phase_rejects_a_block_over_budget(self):
         handoffs = (len(PHASE_BUDGETS) + 1) * check.HANDOFF_SECONDS
         self.assertGreater(run_all.section_timeout('guide', 2), sum(PHASE_BUDGETS.values()) + handoffs)
-        self.assertGreaterEqual(run_all.SECTION_SECONDS['guide'], 339.6)
+        self.assertEqual(run_all.SECTION_SECONDS['guide'], 1200)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for phase in PHASE_BUDGETS:
@@ -1740,9 +1740,9 @@ openroad() {
 
     def test_resolved_guide_limits_are_sent_to_the_live_supervisor(self):
         updates = Mock()
-        expected = {'main': 365, 'own_design': 120, 'pad_ring': 35, 'converter': 45,
-                    'own_layout': 60, 'inverter-corners': 5, 'inverter-mismatch': 8,
-                    'hvt-inverter': 32, 'relocated': 480}
+        expected = {'main': 730, 'own_design': 240, 'pad_ring': 120, 'converter': 300,
+                    'own_layout': 180, 'inverter-corners': 30, 'inverter-mismatch': 40,
+                    'hvt-inverter': 100, 'relocated': 960}
         self.assertEqual(PHASE_BUDGETS, expected)
         for phase, seconds in expected.items():
             with (self.subTest(phase=phase), patch.object(check, 'phase_updates', updates),

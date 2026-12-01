@@ -43,6 +43,7 @@ together.
 Exit codes: 0 match, 1 mismatch, 2 input/tool error.
 """
 import argparse
+from collections import Counter, defaultdict
 from contextlib import contextmanager
 import sys
 from pathlib import Path
@@ -133,7 +134,7 @@ def selected_kit():
     return (Path(parent)/name).absolute()
 
 
-def deck(cache, tech=ROOT / 'tech'):
+def deck(cache, tech=ROOT / 'tech', *, routed=False):
     """Audit every generated source, including the reference helper identity."""
     lvs = generator()
     with technology_diagnostic(Path(tech).absolute().parent):
@@ -141,7 +142,8 @@ def deck(cache, tech=ROOT / 'tech'):
     tools = validate_manifest()['tools']
     identity = dict(python=tools['python'], klayout_version=tools['klayout']['version'],
                     wheel=tools['klayout']['wheel'])
-    expected = {'zpdk45_lvs.rb': lvs.render_api(doc), 'zpdk45.lvs': lvs.render(doc),
+    policy = lvs.release.read(Path(tech)/'thkox.json') if routed else None
+    expected = {'zpdk45_lvs.rb': lvs.render_api(doc, routed_policy=policy), 'zpdk45.lvs': lvs.render(doc),
                 'zpdk45_reference.py': lvs.reference_helper(doc).replace('__EXPECTED_TOOLS__', repr(identity))}
     target = Path(cache) / 'libs.tech/klayout/lvs'
     try:
@@ -149,7 +151,7 @@ def deck(cache, tech=ROOT / 'tech'):
     except OSError:
         equal = False
     if not equal:
-        lvs.generate(cache, tech)
+        lvs.generate(cache, tech, routed_policy=policy)
     if not all((target / name).read_text() == value for name, value in expected.items()):
         raise CLIError('Generated LVS source audit failed')
     return target / 'zpdk45_lvs.rb'
@@ -253,11 +255,11 @@ def report_aliases_input(report, source):
         raise CLIError('Report is not writable') from None
 
 
-def run(layout, source, report, application, public=None, *, timeout=None):
+def run(layout, source, report, application, public=None, *, kit=None, routed_input=None, timeout=None):
     layout, source, report = (Path(p).resolve() for p in (layout, source, report))
     if not layout.is_file():
         raise CLIError('Layout is missing or is not a file')
-    if report_aliases_input(report, layout) or report_aliases_input(report, source):
+    if any(report_aliases_input(report, path) for path in (layout, source, routed_input) if path is not None):
         raise CLIError('Report must differ from layout and reference')
     reference(source)
     if not application or application == 'wheel':
@@ -287,7 +289,8 @@ def run(layout, source, report, application, public=None, *, timeout=None):
     # Never execute from a shared report-directory cache: source audit and
     # application reads must occur inside one private, invocation-owned tree.
     with tempfile.TemporaryDirectory(prefix='zpdk45-lvs-') as directory:
-        script = deck(Path(directory))
+        script = (deck(Path(directory), kit/'tech', routed=routed_input is not None)
+                  if kit is not None else deck(Path(directory)))
         native = Path(directory) / 'reference.native'
         command = [app, '-b', '-r', str(script), '-rd', f'input={layout}',
                    '-rd', f'reference_native={native}', '-rd', f'report={report}']
@@ -297,10 +300,12 @@ def run(layout, source, report, application, public=None, *, timeout=None):
         else:
             prepare_reference(helper, source, native, tools, public, timeout=timeout)
             command.extend(['-rd', 'mixed=true'])
+        if routed_input is not None:
+            command.extend(['-rd', f'routed_input={routed_input}'])
         result = lvs_invoke('LVS KLayout device extraction', command, timeout)
     if not report.is_file() or not report.stat().st_size:
         raise CLIError('KLayout did not write a nonempty fresh report')
-    code = outcome(result.stdout, mixed=public is not None)
+    code = outcome(result.stdout, mixed=public is not None or routed_input is not None)
     print('LVS: ' + ('match' if code == 0 else 'mismatch') + ' (connectivity and drawn device parameters)')
     return code
 
@@ -339,7 +344,7 @@ def _extraction_nodes(text):
     return group()
 
 
-def extracted_spice(path, cell):
+def extracted_spice(path, cell, *, kit=None, include_io=False):
     """Write only layout-side MOS, retaining DBU lengths, NF, M and terminal roles.
 
     This is independent of the database comparison verdict and reference side.
@@ -355,17 +360,17 @@ def extracted_spice(path, cell):
         if len(found) != 1:
             raise ValueError('MISSING_OR_DUPLICATE_EXTRACTION_'+tag.upper())
         return found[0]
+    root = kit or ROOT
     nodes = _extraction_nodes(Path(path).read_text())
     layout = one(nodes, 'layout')
     if one(layout, 'top') != [cell] or not netlist_ref.IDENT.fullmatch(cell):
         raise ValueError('EXTRACTION_TOP_DIFFERS')
     lvs = generator()
-    with technology_diagnostic(ROOT):
-        spec = lvs.mos_specification(lvs.load_tech())
-    if one(layout, 'unit') != [str(Fraction(spec['dbu_nm'])/1000)]:
-        # KLayout writes decimal microns, not a rational fraction string.
-        if Fraction(one(layout, 'unit')[0])*1000 != Fraction(spec['dbu_nm']):
-            raise ValueError('EXTRACTION_DBU_DIFFERS')
+    with technology_diagnostic(root):
+        spec = lvs.mos_specification(lvs.load_tech(root/'tech'), include_io=include_io)
+    unit, = one(layout, 'unit')
+    if not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', unit) or Fraction(unit)*1000 != Fraction(spec['dbu_nm']):
+        raise ValueError('EXTRACTION_DBU_DIFFERS')
     circuit = one(layout, 'circuit')
     if not circuit or circuit[0] != cell:
         raise ValueError('EXTRACTION_CIRCUIT_DIFFERS')
@@ -373,7 +378,7 @@ def extracted_spice(path, cell):
         raise ValueError('NONFLAT_EXTRACTION')
     nets = {}
     for net in rows(circuit, 'net'):
-        if not net or not net[0].isdigit() or net[0] in nets:
+        if not net or not re.fullmatch(r'[1-9][0-9]*', net[0]) or net[0] in nets:
             raise ValueError('DUPLICATE_OR_INVALID_EXTRACTION_NET')
         nets[net[0]] = 'N'+net[0]
     pins = []
@@ -387,9 +392,9 @@ def extracted_spice(path, cell):
         pin_nets.add(pin[0])
         nets[pin[0]] = name
         pins.append(name)
-    if not pins or len(set(nets.values())) != len(nets):
+    if not pins or len({n.lower() for n in nets.values()}) != len(nets):
         raise ValueError('EMPTY_OR_COLLIDING_EXTRACTION_PORTS')
-    helper = netlist_ref.namespace()
+    helper = netlist_ref.namespace(root)
     exact_nm = helper['exact_nm']
     declarations = []
     supported = spec['devices']
@@ -400,9 +405,26 @@ def extracted_spice(path, cell):
     devices = rows(circuit, 'device')
     if not devices:
         raise ValueError('EMPTY_EXTRACTION')
+    if include_io:
+        classes = set()
+        for record in rows(layout, 'class'):
+            model = record[0]
+            if model not in supported or model in classes:
+                raise ValueError('DUPLICATE_OR_UNSUPPORTED_EXTRACTION_CLASS')
+            contract = supported[model]
+            if ([p[0] for p in rows(record, 'param')] != contract['class_parameters'] or
+                    rows(record, 'terminal') != [[role] for role in contract['terminals']]):
+                raise ValueError('EXTRACTION_CLASS_FIELDS')
+            classes.add(model)
+        if classes != {device[1] for device in devices}:
+            raise ValueError('EXTRACTION_CLASS_INVENTORY')
+        names = [tuple(one(device, 'name')) for device in devices]
+        if len(set(names)) != len(names) or any(len(name) != 1 or not netlist_ref.IDENT.fullmatch(name[0])
+                                               for name in names):
+            raise ValueError('DUPLICATE_OR_INVALID_EXTRACTED_DEVICE_NAME')
     for device in devices:
         identifier, model = device[:2]
-        if not identifier.isdigit() or identifier in seen or model not in supported:
+        if not re.fullmatch(r'[1-9][0-9]*', identifier) or identifier in seen or model not in supported:
             raise ValueError('DUPLICATE_OR_UNSUPPORTED_EXTRACTED_DEVICE')
         seen.add(identifier)
         contract = supported[model]
@@ -412,10 +434,17 @@ def extracted_spice(path, cell):
                 len(terminals) != len(contract['terminals']) or
                 {t[0] for t in terminals} != set(contract['terminals'])):
             raise ValueError('EXTRACTION_DEVICE_FIELDS')
-        values = {k:Fraction(v) for k,v in params}
+        if any(not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?', value, re.I)
+               for _, value in params):
+            raise ValueError('EXTRACTION_PARAMETER_FORMAT')
+        values = {key: Fraction(value) for key, value in params}
         for key, value in values.items():
             bounds = contract['parameters'][key]
-            if value.denominator != 1 or value % bounds['grid'] or not bounds['min'] <= value <= bounds['max']:
+            if (value.denominator != 1 or value % bounds['grid'] or
+                    not bounds['min'] <= value <= bounds['max'] or
+                    ('values' in bounds and value not in bounds['values'])):
+                if 'body_tap' in contract and key in ('NF', 'M'):
+                    raise ValueError('EXTRACTION_PARAMETER_RANGE: '+key)
                 raise ValueError('EXTRACTION_PARAMETER_RANGE')
         terminal_nets = {k:nets[v] for k,v in terminals}
         lines.append(' '.join(['M'+identifier, *(terminal_nets[t] for t in contract['terminals']), model,
@@ -423,8 +452,8 @@ def extracted_spice(path, cell):
             'NF='+str(values['NF']), 'M='+str(values['M'])]))
     lines += ['.ends '+cell, '']
     body = '\n'.join(lines)
-    with technology_diagnostic(ROOT):
-        parsed, _ = netlist_ref.parse(body, cell)
+    with technology_diagnostic(root):
+        parsed, _ = netlist_ref.parse(body, cell, root)
     if len(parsed['devices']) != len(devices):
         raise ValueError('EXTRACTION_WRITER_COUNT')
     return '\n'.join(declarations)+'\n'+body
@@ -498,16 +527,42 @@ def routed_reference(verilog, cell_cdls, cell):
 
 # The reader body is the validated implementation; the check harness
 # imports it too, so checks and the public command use the same parser.
-def read_netgen_report(raw, cell):
-    """Read a single flat comparison, never stdout or the tool's exit status."""
+ORDERED_RECORD = 'ZPDK45 ordered MOS: '
+
+
+def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
+    """Read one pinned comparison and the ordered verdict, when published."""
     text=raw.decode('utf-8',errors='strict')
+    ordered = None
+    if ORDERED_RECORD in text:
+        if native or text.count(ORDERED_RECORD) != 1:
+            raise ValueError('INVALID_ORDERED_RECORD')
+        text, record = text.split(ORDERED_RECORD)
+        if not text.endswith('\n') or record not in ('MATCH\n', 'MISMATCH\n'):
+            raise ValueError('INVALID_ORDERED_RECORD')
+        ordered = record == 'MATCH\n'
+    ordered_comparison = ordered is not None or (native and expect_ordered)
     marker='Final result: '
-    if text.count(marker)!=1 or text.count('Subcircuit summary:\n')!=1:
+    summaries = (len(re.findall(r'^Subcircuit summary:$', text, re.M)) if ordered_comparison
+                 else text.count('Subcircuit summary:\n'))
+    if text.count(marker)!=1 or summaries != 1:
         raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
     prefix,final=text.split(marker)
-    pairs=re.findall(r'^Circuit 1: (\S+)\s*\|Circuit 2: (\S+)\s*$',prefix,re.M)
-    if not pairs or any(pair!=(cell,cell) for pair in pairs):
-        raise ValueError('COMPARISON_TOP_DIFFERS')
+    if ordered_comparison:
+        headings = (r'^((?:NET mismatches: Class fragments follow \(with fanout counts\):|'
+                    r'DEVICE mismatches: Class fragments follow \(with node fanout counts\):|'
+                    r'Subcircuit pins:)\n)')
+        sections = re.split(headings, prefix, flags=re.M)
+        if len(sections[1::2]) != len(set(sections[1::2])):
+            raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
+        for section in sections[::2]:
+            pairs = re.findall(r'^Circuit 1: (\S+)[ \t]*\|Circuit 2: (\S+)[ \t\r]*$', section, re.M)
+            if pairs != [(cell, cell)] or len(re.findall(r'^Circuit 1:', section, re.M)) != 1:
+                raise ValueError('COMPARISON_TOP_DIFFERS')
+    else:
+        pairs = re.findall(r'^Circuit 1: (\S+)\s*\|Circuit 2: (\S+)\s*$', prefix, re.M)
+        if not pairs or any(pair != (cell, cell) for pair in pairs):
+            raise ValueError('COMPARISON_TOP_DIFFERS')
     lines=re.findall(r'^Number of devices:.*$',prefix,re.M)
     counts=re.findall(r'^Number of devices: (\d+)( \*\*Mismatch\*\*)?[ \t\r]*'
                       r'\|Number of devices: (\d+)( \*\*Mismatch\*\*)?[ \t\r]*$',prefix,re.M)
@@ -520,10 +575,19 @@ def read_netgen_report(raw, cell):
     if not left or not right:
         raise ValueError('EMPTY_COMPARISON')
     if final=='Circuits match uniquely.\n.\n':
-        if (left!=right or prefix.count('Netlists match uniquely.\n')!=1 or
+        unique_or_ordered = prefix.count('Netlists match uniquely.\n') == 1
+        errors = r'property errors|do not match|failed pin|mismatches'
+        if ordered_comparison:
+            intermediate = re.findall(r'^Netlists match .*$', prefix, re.M)
+            unique_or_ordered = len(intermediate) == 1 and re.fullmatch(
+                r'Netlists match (?:uniquely|with 1 symmetry|with (?:[2-9]|[1-9][0-9]+) symmetries)\.',
+                intermediate[0],
+            )
+            errors += r'|\*\*Mismatch\*\*'
+        if (left!=right or not unique_or_ordered or
                 prefix.count('Cell pin lists are equivalent.\n')!=1 or
                 prefix.count(f'Device classes {cell} and {cell} are equivalent.\n')!=1 or
-                re.search(r'property errors|do not match|failed pin|mismatches',prefix,re.I)):
+                re.search(errors, prefix, re.I)):
             raise ValueError('CONTRADICTORY_MATCH')
         matched=True
     elif final in ('Top level cell failed pin matching.\n',
@@ -535,7 +599,85 @@ def read_netgen_report(raw, cell):
         raise ValueError('TRUNCATED_OR_UNKNOWN_FINAL_RECORD')
     if decoration_left and left==right:
         raise ValueError('CONTRADICTORY_MATCH' if matched else 'INVALID_DEVICE_COUNT_DECORATION')
-    return dict(matches=matched,layout_mos=left,reference_mos=right)
+    result = dict(matches=matched, layout_mos=left, reference_mos=right)
+    if ordered is not None:
+        result.update(matches=matched and ordered, ordered_matches=ordered)
+    return result
+
+
+def ordered_mos_match(layout, reference, ports, io_classes):
+    """Compare DBU device tuples under a single, port-anchored net bijection."""
+    def graph(rows, pins):
+        colors = {('net', name): ('port', name) for name in pins}
+        edges = defaultdict(list)
+        for index, (kind, w, length, nf, m, d, g, s, b) in enumerate(rows):
+            device = ('device', index)
+            colors[device] = (kind, w, length, nf, m)
+            roles = ('D', 'G', 'S', 'B') if kind in io_classes else ('DS', 'G', 'DS', 'B')
+            for name, role in zip((d, g, s, b), roles):
+                net = ('net', name)
+                colors.setdefault(net, ('internal',))
+                edges[device].append((role, net))
+                edges[net].append((role, device))
+        return colors, edges
+
+    if set(ports[0]) != set(ports[1]):
+        return False
+    left, left_edges = graph(layout, ports[0])
+    right, right_edges = graph(reference, ports[1])
+
+    def classify(left, right):
+        # Assign the same color to the same signature on both sides.
+        palette = {}
+        return tuple({node: palette.setdefault(sig, len(palette)) for node, sig in colors.items()}
+                     for colors in (left, right))
+
+    def refine(colors, edges):
+        return {node: (color, tuple(sorted((role, colors[neighbor]) for role, neighbor in edges[node])))
+                for node, color in colors.items()}
+
+    pending = [classify(left, right)]
+    while pending:
+        left, right = pending.pop()
+        while Counter(left.values()) == Counter(right.values()):
+            next_left, next_right = classify(refine(left, left_edges), refine(right, right_edges))
+            if Counter(next_left.values()) != Counter(next_right.values()):
+                break
+            if len(set(next_left.values())) != len(set(left.values())):
+                left, right = next_left, next_right
+                continue
+            # The partition is stable. Individualize one of the still
+            # interchangeable nets and explore its possible partners.
+            buckets = defaultdict(list)
+            for node, color in left.items():
+                if node[0] == 'net':
+                    buckets[color].append(node)
+            ambiguous = [nodes for nodes in buckets.values() if len(nodes) > 1]
+            if not ambiguous:
+                return True
+            node = min(ambiguous, key=len)[0]
+            unique = max(left.values()) + 1
+            for partner, color in right.items():
+                if color == left[node]:
+                    pending.append((left | {node: unique}, right | {partner: unique}))
+            break
+    return False
+
+
+def ordered_spice_devices(spice, cell, kit):
+    """Recover exact tuples from the validated MOS decks sent to Netgen."""
+    from generators.klayout import netlist_ref
+
+    body = '\n'.join(line for line in spice.splitlines() if not line.startswith('.model '))
+    spec, _ = netlist_ref.parse(body, cell, kit)
+    helper = netlist_ref.namespace(kit)
+    rows = []
+    for device in spec['devices']:
+        values = helper['canonical_parameters'](device)
+        rows.append((device['device'], *(values[key] for key in ('W', 'L', 'NF', 'M')),
+                     *(device['terminals'][key] for key in 'DGSB')))
+    ports = next(line.split()[2:] for line in body.splitlines() if line.startswith('.subckt '))
+    return rows, ports
 
 def scalar_cdl(text):
     """Encode scalar bus-bit tokens outside the unchanged reference parser."""
@@ -591,15 +733,23 @@ def netgen_reference_spice(text, cell, *, kit=None):
     ports = definitions[cell.lower()][1]
     helper = netlist_ref.namespace(root)
     devices = helper['combined_reference_devices'](spec)
-    tech = generator().load_tech(root/'tech')
+    lvs = generator()
+    tech = lvs.load_tech(root/'tech')
+    io_enabled = lvs.routed_io_enabled(kit)
     for device in spec['devices']:
         model = device['device']
-        if model in tech.get('io_devices', {}):
+        if model in tech.get('io_devices', {}) and not io_enabled:
             # Only a class from the selected contracts can reach the diagnostic.
             raise CLIError('ROUTED_UNSUPPORTED_THICK_OXIDE_IO: '+model)
-    models = generator().mos_specification(tech)['devices']
+    if not devices:
+        raise ValueError('EMPTY_ROUTED_REFERENCE')
+    models = lvs.mos_specification(tech, include_io=io_enabled)['devices']
+    if cell.lower() in models:
+        raise ValueError('AMBIGUOUS_ROUTED_TOP')
+    # Declare the additional classes in the written CDL only when used in it.
+    used = {device['device'] for device, _ in devices}
     lines = ['.model '+name+' '+('nmos' if contract['well']=='pwell' else 'pmos')
-             for name, contract in models.items()]
+             for name, contract in models.items() if 'body_tap' not in contract or name in used]
     lines.append('.subckt '+cell+' '+' '.join(ports))
     for index,(device,values) in enumerate(devices):
         model = device['device']
@@ -613,9 +763,10 @@ def netgen_reference_spice(text, cell, *, kit=None):
 
 ROUTED_NORMALIZER = r'''
 import importlib.metadata,json,sys
-source,target,identity,*public_file=sys.argv[1:]
+source,target,identity,*extra=sys.argv[1:]
 from pathlib import Path
-public = set(json.loads(Path(public_file[0]).read_text())) if public_file else None
+policy = json.loads(extra[1]) if extra and extra[0] == '--routed' else None
+public = set(json.loads(Path(extra[0]).read_text())) if extra and policy is None else None
 expected=json.loads(identity)
 if '.'.join(sys.version.split()[0].split('.')[:2])!=expected['python'] or importlib.metadata.version('klayout')!=expected['klayout']:
     raise ValueError('ROUTED_WHEEL_IDENTITY')
@@ -623,6 +774,38 @@ import klayout.db as db
 layout=db.Layout();layout.read(source)
 if len(layout.top_cells())!=1:raise ValueError('EXPECTED_ONE_LAYOUT_TOP')
 original=layout.top_cells()[0]
+if policy is not None:
+    marker = layout.find_layer(*policy['marker'])
+    marked = marker is not None and any(not cell.shapes(marker).is_empty() for cell in layout.each_cell())
+    if marked and not policy['enabled']:
+        print('ZPDK45_ROUTED_IO_UNAVAILABLE')
+        sys.exit(0)
+    if marked:
+        drawings = {tuple(pair) for pair in policy['drawings']}
+        labels = {tuple(pair) for pair in policy['labels']}
+        grid = policy['grid']
+        for cell in layout.each_cell():
+            for instance in cell.each_inst():
+                trans = instance.cplx_trans
+                if (trans.mag != 1 or trans.angle % 90 or trans.disp.x % grid or trans.disp.y % grid
+                        or (instance.is_regular_array() and
+                            any(value % grid for vector in (instance.a, instance.b)
+                                for value in (vector.x, vector.y)))):
+                    raise ValueError('UNSUPPORTED_ROUTED_IO_PLACEMENT')
+            for index in layout.layer_indexes():
+                layer = layout.get_info(index)
+                pair = layer.layer, layer.datatype
+                for shape in cell.shapes(index).each():
+                    if shape.is_text() and pair in labels:
+                        continue
+                    if pair not in drawings or not (shape.is_box() or shape.is_polygon() or shape.is_path()):
+                        raise ValueError('UNSUPPORTED_ROUTED_IO_LAYER_OR_SHAPE')
+                    polygon = shape.polygon
+                    contours = [polygon.each_point_hull(),
+                                *(polygon.each_point_hole(i) for i in range(polygon.holes()))]
+                    if (not polygon.is_rectilinear() or polygon.area() == 0 or
+                            any(p.x % grid or p.y % grid for contour in contours for p in contour)):
+                        raise ValueError('UNSUPPORTED_ROUTED_IO_GEOMETRY')
 flat=db.Layout();flat.dbu=layout.dbu
 top=flat.create_cell(original.name);top.copy_tree(original)
 # Public labels are drawn in the top cell. Subcell pin text is local to the
@@ -646,6 +829,8 @@ for layer in flat.layer_indexes():
                 shape.text=text
 options=db.SaveLayoutOptions();options.gds2_write_timestamps=False
 flat.write(target,options)
+if policy is not None:
+    print('ZPDK45_ROUTED_IO_MARKED' if marked else 'ZPDK45_ROUTED_IO_UNMARKED')
 '''
 
 
@@ -680,40 +865,109 @@ def run_mixed(layout, source, report, application, cell, *, kit=None, timeout=No
         return run(normalized, reference_json, report, application, public=names, timeout=timeout)
 
 
+def routed_layout_policy(tech, enabled):
+    lvs = generator()
+    layers, conductors, cuts, _edges, _taps = lvs.specification(tech)
+    selected = lvs.excluded_markers(tech)
+    if selected:
+        marker, = selected
+    else:
+        # Detect the known marker so an older installed kit can refuse it.
+        marker = lvs.release.read(ROOT/'tech/thkox.json')['marker']
+        layers[marker] = next(row for row in lvs.release.read(ROOT/'tech/layers.json')['layers']
+                              if row['name'] == marker)
+
+    def pair(name, purpose='drawing'):
+        return layers[name]['gds_layer'], layers[name]['purposes'][purpose]
+
+    wiring = set(conductors[:3] + cuts[:2])
+    materials = set(tech['hvt.json']['markers'].values())
+    for contract in (*tech['devices'].values(), *tech.get('io_devices', {}).values()):
+        materials.update(contract['layers'])
+    return dict(enabled=enabled, marker=pair(marker),
+                grid=lvs.mos_specification(tech)['grid_dbu'],
+                drawings=[pair(name) for name in sorted(wiring | materials)],
+                labels=[pair('text'), *(pair(name, 'label') for name in sorted(wiring)
+                                        if 'label' in layers[name]['purposes'])])
+
+
+def routed_comparison(raw, cell, *, layout=None, reference=None, io_classes=()):
+    """Return the complete report and the verdict to publish."""
+    result = read_netgen_report(raw, cell, native=True, expect_ordered=layout is not None)
+    if layout is not None:
+        left, left_ports = layout
+        right, right_ports = reference
+        for count, devices in [(result['layout_mos'], left), (result['reference_mos'], right)]:
+            if not sum(row[0] in io_classes for row in devices) <= count <= len(devices):
+                raise ValueError('COMPARISON_DEVICE_COUNTS_DIFFER_FROM_EXTRACTION')
+        ordered = ordered_mos_match(left, right, (left_ports, right_ports), io_classes)
+        raw += (ORDERED_RECORD + ('MATCH' if ordered else 'MISMATCH') + '\n').encode()
+        result.update(matches=result['matches'] and ordered, ordered_matches=ordered)
+    return raw, result
+
+
+def mos_classes(spice):
+    return set(re.findall(r'^M\S+\s+(?:\S+\s+){4}(\S+)', spice, re.M))
+
+
 def run_netgen(layout, source, report, application, cell, binary=None, setup=None, *, kit=None,
                timeout=None):
     """Compare flat layout extraction against hierarchical CDL through netgen."""
     import contextlib
-    import hashlib
     import io
+
     netlist_ref = netlist_parser()
-    layout,source,report = (Path(p).resolve() for p in (layout,source,report))
+    lvs = generator()
+    layout, source, report = (Path(p).resolve() for p in (layout, source, report))
     if not cell or not netlist_ref.IDENT.fullmatch(cell):
         raise CLIError('Specify a valid --cell for routed LVS')
+    default_kit = ROOT/'build/pdk'
+    base_setup = 'libs.tech/klayout/lvs/zpdk45_setup.tcl'
     if kit is None:
         kit = selected_kit()
-    setup_path = (kit or ROOT/'build/pdk')/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
-    if not setup and kit is not None and not setup_path.is_file():
+    explicit_setup = Path(setup).resolve() if setup else None
+    if kit is None and explicit_setup in (None, default_kit/base_setup, default_kit/lvs.ROUTED_IO_SETUP):
+        if (default_kit/'tech/kit.json').is_file():
+            kit = default_kit
+    root = kit or ROOT
+    setup_path = (kit or default_kit)/base_setup
+    installed_io_setup = (kit or default_kit)/lvs.ROUTED_IO_SETUP
+    inputs = [layout, source, setup_path, installed_io_setup]
+    if explicit_setup is not None:
+        inputs.append(explicit_setup)
+    if any(report_aliases_input(report, path) for path in inputs):
+        raise CLIError('Report must differ from routed inputs')
+    report.unlink(missing_ok=True)
+    if explicit_setup is None and kit is not None and not setup_path.is_file():
         raise CLIError(f'Netgen setup is missing from the selected kit: {setup_path}')
-    setup = Path(setup or setup_path).resolve()
+    setup = explicit_setup or setup_path
     if not layout.is_file() or not source.is_file() or not setup.is_file():
         raise CLIError('Routed layout, CDL or netgen setup is missing')
-    if report in (layout,source,setup):
-        raise CLIError('Report must differ from routed inputs')
     try:
         text = source.read_text()
-        with technology_diagnostic(kit or ROOT):
-            spice,ports = netgen_reference_spice(text, cell, kit=kit)
+        with technology_diagnostic(root):
+            spice, ports = netgen_reference_spice(text, cell, kit=kit)
     except netlist_ref.LibrarySelectorInventoryError as error:
         raise CLIError(str(error)) from None
     except ValueError as error:
         # Reader diagnostics are fixed tokens; never echo arbitrary CDL text.
         if (re.fullmatch(r'[A-Z_]+(?:: [A-Z_/]+)?', str(error)) or
-                str(error) in {'WRONG_NODE_COUNT: '+c['name'] for c in netlist_ref.contracts(kit or ROOT)}):
+                str(error) in {'WRONG_NODE_COUNT: '+c['name'] for c in netlist_ref.contracts(root)}):
             raise CLIError(str(error)) from None
         raise CLIError('Invalid routed CDL or device parameters') from None
     except (KeyError,TypeError):
         raise CLIError('Invalid routed CDL or device parameters') from None
+    with technology_diagnostic(root):
+        from generators.klayout import pdk
+
+        tech = lvs.load_tech(root/'tech')
+        io_enabled = lvs.routed_io_enabled(kit)
+        io_classes = tech.get('io_devices', {}).keys() if io_enabled else ()
+        core_setup = pdk.netgen_setup(tech)
+        io_setup = pdk.netgen_setup(tech, include_io=True) if io_enabled else None
+    setup_text = setup.read_text()
+    if setup_text != core_setup and setup_text != io_setup:
+        raise CLIError('Netgen setup differs from the contract-generated setup')
     tools = validate_manifest()['tools']
     pin = tools['netgen']
     executable = Path(binary or pin['binary']).expanduser().resolve()
@@ -729,32 +983,46 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
             raise ValueError('identity')
     except (OSError, ValueError, subprocess.SubprocessError):
         raise CLIError('Pinned netgen version differs or could not run') from None
-    # These defaults are the shipped setup, generated from the MOS contracts.
-    with technology_diagnostic(ROOT):
-        from generators.klayout.pdk import netgen_setup
-    setup_text = setup.read_text()
-    with technology_diagnostic(ROOT):
-        expected_setup = netgen_setup()
-    if setup_text != expected_setup:
-        raise CLIError('Netgen setup differs from the contract-generated setup')
-    report.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix='zpdk45-routed-') as directory:
         directory = Path(directory)
         normalized = directory/'layout.gds'
         identity = json.dumps(dict(python=tools['python']['version'],klayout=tools['klayout']['version']))
-        lvs_invoke('LVS layout normalization',
-                   [tool_executable('python'),'-I','-c',ROUTED_NORMALIZER,str(layout),str(normalized),identity],
-                   timeout)
+        command = [tool_executable('python'), '-I', '-c', ROUTED_NORMALIZER, str(layout), str(normalized), identity]
+        if kit is not None:
+            command.extend(['--routed', json.dumps(routed_layout_policy(tech, io_enabled))])
+        normalization = lvs_invoke('LVS layout normalization', command, timeout)
+        marked = False
+        if kit is not None:
+            token = normalization.stdout.strip()
+            if token == 'ZPDK45_ROUTED_IO_UNAVAILABLE':
+                raise CLIError('ROUTED_UNSUPPORTED_THICK_OXIDE_IO_MASK')
+            if token not in ('ZPDK45_ROUTED_IO_UNMARKED', 'ZPDK45_ROUTED_IO_MARKED'):
+                raise CLIError('Invalid routed layout normalization result')
+            marked = token == 'ZPDK45_ROUTED_IO_MARKED'
+        with_io = marked or bool(set(io_classes) & mos_classes(spice))
+        if with_io and explicit_setup is None:
+            setup = installed_io_setup
+        expected_setup = io_setup if with_io else core_setup
+        if not setup.is_file() or setup.read_text() != expected_setup:
+            raise CLIError('Netgen setup differs from the contract-generated setup for this layout and CDL')
+        # Only the audited bytes may be executed, even if the kit is rebuilt.
+        private_setup = directory/'setup.tcl'
+        private_setup.write_text(expected_setup)
         reference_json = directory/'ports.json'
         reference_json.write_text(json.dumps(dict(schema_version=1,circuit=cell,expected_nets=[[p] for p in ports])))
         database = directory/'layout.lvsdb'
         # The original comparison is extraction transport only; its ports-only
         # reference intentionally has no devices. Its result is not reported.
         with contextlib.redirect_stdout(io.StringIO()):
-            run(normalized,reference_json,database,application,timeout=timeout)
+            if kit is None:
+                run(normalized, reference_json, database, application, timeout=timeout)
+            else:
+                run(normalized, reference_json, database, application, kit=kit,
+                    routed_input=layout if marked else None, timeout=timeout)
         try:
-            extracted = extracted_spice(database,cell)
-        except ValueError as error:
+            extracted = (extracted_spice(database, cell) if kit is None else
+                         extracted_spice(database, cell, kit=kit, include_io=with_io))
+        except (ValueError, KeyError, TypeError, IndexError) as error:
             if str(error)=='ALIASED_EXTRACTION_PORT':
                 raise CLIError('ALIASED_EXTRACTION_PORT') from None
             raise CLIError('Invalid layout extraction for routed LVS') from None
@@ -762,10 +1030,10 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
         reference = directory/'reference.spice';reference.write_text(spice)
         # Use private relative names in netgen's written report. No private
         # paths or external netlist text are echoed in user diagnostics.
-        report.unlink(missing_ok=True)
+        native_report = directory/'netgen.rpt'
         try:
             result = run_tool([str(executable),'-batch','lvs','layout.spice '+cell,
-                'reference.spice '+cell,str(setup),str(report)],cwd=directory,
+                'reference.spice '+cell, private_setup.name, native_report.name], cwd=directory,
                 capture_output=True,text=True,timeout=timeout)
         except (OSError,subprocess.SubprocessError):
             raise CLIError('Netgen comparison could not run') from None
@@ -773,14 +1041,29 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
             detail = tool_interruption('LVS Netgen comparison', result.returncode, result.stderr)
             if detail:
                 raise CLIError(detail)
-        if result.returncode or not report.is_file() or not report.stat().st_size:
+        if with_io and (result.returncode or result.stderr.strip() or
+                        re.search(r'^Error(?:\s|:)', result.stdout, re.M)):
+            raise CLIError('Netgen comparison failed')
+        if result.returncode or not native_report.is_file() or not native_report.stat().st_size:
             raise CLIError('Netgen did not write a fresh comparison report')
         try:
-            parsed = read_netgen_report(report.read_bytes(),cell)
-        except ValueError:
+            evidence = dict(layout=ordered_spice_devices(extracted, cell, root),
+                            reference=ordered_spice_devices(spice, cell, root),
+                            io_classes=io_classes) if with_io else {}
+            published, parsed = routed_comparison(native_report.read_bytes(), cell, **evidence)
+        except (ValueError, KeyError, TypeError):
             raise CLIError('Invalid netgen comparison report') from None
+        with tempfile.NamedTemporaryFile(prefix='.zpdk45-report-', dir=report.parent, delete=False) as staged:
+            candidate = Path(staged.name)
+            try:
+                staged.write(published)
+                staged.close()
+                candidate.replace(report)
+            finally:
+                candidate.unlink(missing_ok=True)
     print('LVS: '+('match' if parsed['matches'] else 'mismatch')+
-          ' (netgen MOS connectivity and parameters; '+str(parsed['layout_mos'])+
+          (' (Netgen and ordered MOS connectivity and parameters; ' if with_io
+           else ' (netgen MOS connectivity and parameters; ') + str(parsed['layout_mos'])+
           ' / '+str(parsed['reference_mos'])+' devices)')
     return 0 if parsed['matches'] else 1
 
@@ -792,10 +1075,11 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--reference')
     group.add_argument('--netlist')
-    group.add_argument('--mixed-netlist', help='Hierarchical mixed CDL with labeled top wiring and unlabeled block internals')
+    group.add_argument('--mixed-netlist',
+                       help='Hierarchical mixed CDL with labeled top wiring and unlabeled block internals')
     group.add_argument('--routed-netlist', help='Hierarchical MOS CDL compared by netgen')
     parser.add_argument('--netgen', help='Pinned netgen executable for routed LVS')
-    parser.add_argument('--netgen-setup', help='Shipped zpdk45_setup.tcl for routed LVS')
+    parser.add_argument('--netgen-setup', help='Shipped setup for the selected routed MOS classes')
     parser.add_argument('--cell')
     parser.add_argument('--report', required=True)
     parser.add_argument('--klayout', default=tool_executable('klayout'))

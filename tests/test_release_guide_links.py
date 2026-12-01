@@ -9,12 +9,12 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from urllib.parse import unquote, urlsplit
 
 from docs.guide import generate_reference
+from docs.guide.links import unavailable_links
 from generators.klayout import release
 from generators.klayout.set_version import copy_checkout
-from tests.test_user_guide import FENCE, LINK, anchors, broken_links
+from tests.test_user_guide import anchors, broken_links
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = Path('docs/guide')
@@ -28,33 +28,6 @@ THICK_OXIDE_TARGETS = 'The thick-oxide pair has 13 rows per polarity'
 def guide_pages(root):
     return [root/'README.md', root/'docs/roadmap.md', root/'docs/release-notes.md', root/'docs/limits.md',
             *sorted((root/GUIDE).rglob('*.md'))]
-
-
-def unavailable_links(root, page, text, selection):
-    excluded = {fragment['path'] for group in selection.omitted for fragment in group.get('fragments', [])}
-    if not selection.oxide or not selection.includes('devices/ind_spiral.json'):
-        # These source files include material for later components.
-        excluded.update({'devices/README.md', 'generators/symbols/README.md', 'models/passive/README.md',
-                         'tech/layers.json', 'tech/rules.json', 'tech/hvt.json', 'tech/README.md'})
-    if not selection.oxide:
-        excluded.add('docs/guide/thick-oxide.md')
-
-    errors = []
-    for fields in LINK.findall(FENCE.sub('', text)):
-        url = next(value for value in fields if value)
-        parts = urlsplit(url)
-        if parts.scheme or parts.netloc or parts.path.startswith('/'):
-            continue
-        target = (page.parent/unquote(parts.path)).resolve() if parts.path else page
-        if target.is_dir():
-            target /= 'README.md'
-        if not target.is_relative_to(root):
-            errors.append(url)
-            continue
-        relative = target.relative_to(root).as_posix()
-        if relative in excluded or not selection.includes(relative):
-            errors.append(url)
-    return errors
 
 
 def stale_pages(root, rendered):
@@ -74,6 +47,8 @@ class ReleaseGuideLinks(unittest.TestCase):
     def assert_routes(self, root):
         selection = release.Projection(root/'tech')
         for page in guide_pages(root):
+            if not selection.includes(page.relative_to(root)):
+                continue
             with self.subTest(page=page.relative_to(root)):
                 self.assertEqual(broken_links(page), [])
                 self.assertEqual(unavailable_links(root, page, page.read_text(encoding='utf-8'), selection), [])
@@ -176,6 +151,21 @@ class ReleaseGuideLinks(unittest.TestCase):
         for page in (readme, summary, roadmap, index, versions):
             self.assertNotIn('in development', page)
 
+    def test_release_14_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(1, 4))
+        pages = generate_reference.user_pages(ROOT, selection)
+        self.assertIn('**Release 1.4, predictive only.**', pages[Path('README.md')])
+        notes = pages[Path('docs/release-notes.md')]
+        summary = notes.split('## 1.4\n', 1)[1].split('## 1.3\n', 1)[0]
+        self.assertIn('The 1.4 suite with the pinned tools covers 60 checks.', summary)
+        self.assertIn('57 passed and three passed with known failures', summary)
+        self.assertIn('| 1.4 |', pages[Path('docs/roadmap.md')])
+        self.assertIn('[release 1.4](../release-notes.md#14)', pages[GUIDE/'README.md'])
+        self.assertIn('If the version field reads `1.4`, you are using Release 1.4.', pages[GUIDE/'versions.md'])
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                self.assertNotRegex(page.lower(), r'in development|development kit')
+
     def test_invalid_template_blocks_refuse_the_switch_and_restore_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
@@ -219,7 +209,7 @@ class ReleaseGuideLinks(unittest.TestCase):
     def test_leaked_development_terms_and_links_refuse_the_published_selection(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
-            first = select_version(root, '1.3')
+            first = select_version(root, '1.4')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             paths = [root/'tech/kit.json', root/'docs/status.md', *guide_pages(root),
                      *(root/'build/release-status').glob('*.md'), *(root/'build/release-status').glob('*.toml')]
@@ -227,27 +217,52 @@ class ReleaseGuideLinks(unittest.TestCase):
             template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
             original = template.read_text()
             for token, line in (
-                    ('1.3', 'Release 1.3 appears outside its block.'),
-                    ('thick-oxide loaded AC', 'The thick-oxide loaded AC checks are planned.'),
-                    ('ac_range.json', 'See ac_range.json for the conditions.'),
-                    ('release-notes.md#13', '[Planned changes](docs/release-notes.md#13)')):
+                    ('1.4', 'Release 1.4 appears outside its block.'),
+                    ('spiral-rc.lib', 'See spiral-rc.lib for wire corners.'),
+                    ('extraction_corners.json', 'See extraction_corners.json for the wire factors.'),
+                    ('ldo.md', '[Regulator](docs/guide/ldo.md)')):
                 with self.subTest(line=line):
                     template.write_text(original + '\n[[blocks]]\ntext = ' + repr(line) + '\n')
-                    result = select_version(root, '1.2')
+                    result = select_version(root, '1.3')
                     self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                     self.assertIn(f"README.md: later release reference {token!r}", result.stderr)
                     self.assertEqual({path: path.read_bytes() for path in originals}, originals)
             template.write_text(original)
-            restored = select_version(root, '1.2')
+            restored = select_version(root, '1.3')
             self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+
+    def test_make_kit_version_rejects_routed_io_link_in_13(self):
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            link = '[Run the routed IO comparison](checks/lvs/io_routed/check.py)'
+            template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
+            template.write_text(template.read_text() + '\n[[blocks]]\ntext = ' + repr(link) + '\n')
+
+            def switch(version):
+                return subprocess.run(['make', 'kit-version', f'VERSION={version}', f'PYTHON={sys.executable}'],
+                                      cwd=root, capture_output=True, text=True)
+
+            newer = switch('1.4')
+            self.assertEqual(newer.returncode, 0, newer.stdout + newer.stderr)
+            self.assertIn(link, (root/'README.md').read_text())
+            pages = [root/'tech/kit.json', root/'docs/status.md', root/'docs/status.inputs.toml', *guide_pages(root)]
+            archive = root/'build/release-status'
+            entries = set(archive.iterdir())
+            pages.extend(entries - {archive/'lock'})
+            before = {path: path.read_bytes() for path in pages if path.is_file()}
+            older = switch('1.3')
+            self.assertEqual(older.returncode, 2, older.stdout + older.stderr)
+            self.assertIn("README.md: unavailable release link 'checks/lvs/io_routed/check.py'", older.stderr)
+            self.assertEqual({path: path.read_bytes() for path in before}, before)
+            self.assertEqual(set(archive.iterdir()), entries)
 
     def test_switching_releases_projects_and_restores_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
-            first = select_version(root, '1.3')
+            first = select_version(root, '1.4')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {page: page.read_bytes() for page in guide_pages(root)}
-            for version in ('1.2', '1.3'):
+            for version in ('1.3', '1.4'):
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -258,11 +273,14 @@ class ReleaseGuideLinks(unittest.TestCase):
 
             # The templates also serve previously published source snapshots.
             marker = root/'tech/kit.json'
-            marker.write_text(json.dumps(dict(release.read(marker), selectable_versions=['1.1', '1.3'])))
-            result = select_version(root, '1.1')
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assert_projected_pages(root, '1.1')
-            self.assert_11_paths(root)
+            for version in ('1.1', '1.2'):
+                marker.write_text(json.dumps(dict(release.read(marker), version='1.3',
+                                                  selectable_versions=[version, '1.3'])))
+                result = select_version(root, version)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assert_projected_pages(root, version)
+                if version == '1.1':
+                    self.assert_11_paths(root)
 
     def assert_projected_pages(self, root, version):
         selection = release.Projection(root/'tech')
@@ -272,10 +290,16 @@ class ReleaseGuideLinks(unittest.TestCase):
         index = (guide/'README.md').read_text(encoding='utf-8')
         notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
         models = (guide/'reference/models.md').read_text(encoding='utf-8')
-        development = version == '1.3'
-        self.assertEqual('## 1.3\n' in notes, development)
-        self.assertEqual('](../release-notes.md#13)' in index, development)
-        if not development:
+        development = selection.version >= (1, 4)
+        self.assertEqual('## 1.4\n' in notes, development)
+        self.assertEqual('](ldo.md)' in index, development)
+        self.assertEqual('## 1.3\n' in notes, selection.version >= (1, 3))
+        self.assertEqual('](../release-notes.md#13)' in index, version == '1.3')
+        for path, text in generate_reference.render(root, include_user_pages=True).items():
+            if not development:
+                self.assertNotRegex(text, r'(?i)(?<![\w.])v?1\.4(?![\w]|\.\d| µm)|ldo\.md|spiral-rc\.lib',
+                                    str(path))
+        if selection.version < (1, 3):
             for page in guide_pages(root):
                 with self.subTest(published_page=page.relative_to(root)):
                     self.assertNotRegex(page.read_text(), r'(?i)(?<![\w.])v?1\.3(?![\w]|\.\d)'

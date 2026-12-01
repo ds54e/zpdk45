@@ -667,7 +667,7 @@ class ReplayCommandTests(unittest.TestCase):
         # This fixture provides only the legacy DC replay inputs and simulator.
         marker = self.kit / 'tech/kit.json'
         config = json.loads(marker.read_bytes())
-        config['version'] = '1.2'
+        config.update(version='1.2', selectable_versions=['1.2', '1.3'])
         marker.write_text(json.dumps(config))
 
     def command(self, *args):

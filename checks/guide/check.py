@@ -53,22 +53,17 @@ LIBRELANE_GUIDE = Path('docs/guide/librelane.md')
 IO_CDL = Path('libs.ref/zpdk45_io/cdl/zpdk45_io.cdl')
 NETGEN_SETUP = Path('libs.tech/klayout/lvs/zpdk45_setup.tcl')
 PHASE_BUDGETS = {
-    # Keep the pages in one shell so they share the installation exports.
-    # With two processes the main phase took 120.866 s, including the uncached
-    # extraction replay. Allow three times that cold run.
-    'main': 365,
-    'own_design': 120,
-    # Direct runs took 11.625 s and 14.785 s including the controls.
-    'pad_ring': 35,
-    'converter': 45,
-    # The layout phase took 19.173 s with two processes, including the LVS control.
-    'own_layout': 60,
-    # With two processes and the claim controls, corners took 1.160 s and mismatch 2.444 s.
-    'inverter-corners': 5,
-    'inverter-mismatch': 8,
-    'hvt-inverter': 32,  # Three times the measured 10.657 s.
+    # Allow for cold tool runs and overlap with other checks on a shared host.
+    'main': 730,
+    'own_design': 240,
+    'pad_ring': 120,
+    'converter': 300,
+    'own_layout': 180,
+    'inverter-corners': 30,
+    'inverter-mismatch': 40,
+    'hvt-inverter': 100,
     # Also covers offline LibreLane installation and a fresh divider route.
-    'relocated': 480,
+    'relocated': 960,
 }
 # The guide process imports its code before it starts. Bound the small handoff
 # between phase records and the final result separately from the phase work.

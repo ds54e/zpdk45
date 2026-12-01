@@ -35,6 +35,56 @@ devices. If the deck loads only the passive library, ngspice reports
 Xcoil P 0 ind_spiral DOUT=80000 W=1600 S=1500 N=4
 ```
 
+'''
+otherwise = '''
+# Spiral inductor
+
+See [devices excluded from this kit](../limits.md#thick-oxide-transistors).
+'''
+
+[[blocks]]
+when = "release_14"
+text = '''
+## Select a wire corner after layout
+
+In kit 1.4, use `spiral-rc.lib` in place of the nominal coil library to
+select `low`, `typ` or `high` resistance at 27 °C. Load exactly one coil
+definition. Replace the nominal inductor selector if an Xschem netlist
+already loads it. Choose the same corner for the routing parasitics. For
+example, if you saved the low-corner routing netlist as `routes-low.spice`,
+connect its `coil_a` and `coil_b` nets to the coil in your bench.
+
+```spice
+.temp 27
+.lib "build/pdk/libs.tech/pex/spiral-rc.lib" low
+.include "build/postlayout/routes-low.spice"
+Xcoil coil_a coil_b ind_spiral DOUT=80000 W=1600 S=1500 N=4
+```
+
+Use the centres of the `A` and `B` pin squares as the boundary between
+the routing and the coil. The series card covers the metal10 winding,
+via9 and the metal9 underpass through those planes. Extract the routes
+outside those planes so their resistance and capacitance exclude the
+coil geometry. Apply the chosen row's sheet and per-cut factors to the
+routing resistance and its capacitance factor to mutual and
+field-to-substrate capacitance. Transistor model selection is independent.
+[Wire corner values](../decisions.md#wire-corners-and-spiral-bends)
+
+The card uses the same partial inductance in all three sections. It
+multiplies both metal paths by the sheet factor. The paths use the
+centreline lengths divided by trace width, with a project value of +0.386
+squares added per right-angle metal10 winding elbow. The via contribution
+is the scaled resistance per cut divided by the number of parallel cuts.
+On that same centreline basis, native extraction gives about +0.38629
+squares and a uniform-sheet field solution gives about −0.44 squares.
+The layout comparison reports raw resistance and applies the difference
+between the native formula and the project value once per winding elbow.
+
+'''
+
+[[blocks]]
+when = "spiral"
+text = '''
 ## Run the LC tank
 
 From the checkout root, use the shell from the [installation guide](install.md).
@@ -74,9 +124,4 @@ Open the GDS and DRC report together to inspect metal density warnings.
 Flat LVS checks the two drawn devices, their dimensions and connections.
 
 [Tank calculations and capacitance limits](../../examples/inductor/tank/README.md)
-'''
-otherwise = '''
-# Spiral inductor
-
-See [devices excluded from this kit](../limits.md#thick-oxide-transistors).
 '''

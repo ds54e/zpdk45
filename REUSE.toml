@@ -43,6 +43,7 @@ SPDX-License-Identifier = "Apache-2.0"
 [[annotations]]
 path = [
     "checks/examples/expected.json",
+    "checks/examples/ldo/spec.json",
     "checks/top/fixture.json",
     "checks/models/grid/*.json",
     "checks/models/junction/facts.json",
@@ -58,6 +59,7 @@ path = [
     "env/tools.lock.json",
     "env/librelane.lock.json",
     "examples/analog/design/*.json",
+    "examples/analog/ldo/design.json",
     "generators/digital/stdcells/architecture.json",
     "generators/pex/*.json",
     # complete_qualification.json.gz contains the run and stage start times, load averages, processor feature flags and Python build banner.

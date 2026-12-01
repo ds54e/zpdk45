@@ -120,6 +120,87 @@ python tools/zpdk45_lvs.py --layout build/thick-oxide/unit.gds \
 
 ## Routed LVS and parasitic extraction
 
+'''
+otherwise = '''
+# Thick-oxide IO transistors
+
+See [devices excluded from this kit](../limits.md#thick-oxide-transistors).
+'''
+
+[[blocks]]
+when = "release_14"
+text = '''
+In kit 1.4, routed LVS supports isolated nMOS and pMOS units with tied or
+separate body contacts. For this command, use metal1, metal2 and via1 for
+routing. Place each rectangular unit on the technology grid and keep its
+contacted body tap on the source side. A flat GDS or a hierarchy with
+quarter-turn rotations and mirrors can contain the units. Core MOS may
+share the layout.
+
+Label each top-level port with its CDL name. For the saved example, use the
+same positional MOS CDL as above. Keep the nMOS body on `VSS` and the pMOS
+body on `VDDIO` when a separate core rail is present.
+
+```sh
+python tools/zpdk45_lvs.py --layout build/thick-oxide/unit.gds \
+  --routed-netlist build/thick-oxide/unit.cdl --cell TOP \
+  --report build/thick-oxide/unit.rpt
+```
+
+The command selects the routed setup from the installed kit. A match
+requires exact IO device classes, drawn widths and lengths, and D, G, S
+and B connections. Write each parallel IO unit as one CDL device with
+`NF=1` and `M=1`. The report includes the ordered comparison after the
+Netgen result. Exit 1 means a mismatch. Exit 2 means refusal before a
+comparison report is written. Use mixed LVS for the higher-metal IO examples.
+
+### Extract wire resistance and capacitance
+
+Use kit 1.4 and write one flat SPICE subcircuit using the installed guarded
+IO wrappers. For the four-net example, save this reference as
+`build/thick-oxide/unit.spice`.
+
+```spice
+.subckt TOP DN GN LO_MIRROR_IN VSS
+XN DN GN LO_MIRROR_IN VSS nfet_thkox_x w=1000n l=180n nf=1 m=1
+.ends TOP
+```
+
+For the source-to-body strap, put `VSS` in both the S and B positions and
+remove `LO_MIRROR_IN` from the subcircuit pins. Label each net once at the
+top on `metal1.label` or `metal2.label`. The `VSS` wire is the field
+substrate reference, including when the nMOS well has a separate body net.
+Use rectangular masks, metal1 and metal2 routes, and via1 cuts. Flat
+placements and on-grid child placements with quarter turns or mirrors are
+supported. Each unit has its own well and one contacted tap on the source side.
+
+```sh
+python tools/zpdk45_pex.py --layout build/thick-oxide/unit.gds --cell TOP \
+  --netlist build/thick-oxide/unit.spice --rc-corner typ \
+  --output build/thick-oxide/unit-rc.spice
+```
+
+The command runs routed LVS on the same saved drawing, keeps the reference pin
+order, and writes the guarded units with metal and via resistance, wire coupling
+and field substrate capacitance. The installed model supplies channel and
+junction capacitance. The command refuses a junction shape whose area or
+perimeter differs from what the wrapper represents. It prints a JSON report
+with the wire corner and the identities of the GDS, reference and LVS result.
+Use `low`, `typ` or `high` for the wire corner. In the simulation bench,
+load `libs.tech/ngspice/zpdk45_thkox.lib` from the installed kit with section
+`tt`.
+
+The DC comparison covers the body-tied operating point at 1.8 V and 27 °C,
+with D driven independently to the source rail and G driven to the opposite
+rail. The legacy `--design` command refuses marked IO masks with exit 2,
+even when a core design JSON is supplied. Refused extraction preserves any
+previous output. See the [parasitic extraction limits](../limits.md#parasitic-extraction).
+See the [command exit codes](exit-codes.md) for the full table.
+'''
+
+[[blocks]]
+when = "oxide_before_14"
+text = '''
 Routed Netgen LVS (`--routed-netlist`) refuses thick-oxide IO in either body
 mode with exit 2 and writes no new report.
 `python tools/zpdk45_pex.py --layout GDS --design JSON --output SPICE` also
@@ -128,9 +209,4 @@ PEX detects the IO marker on the masks even if you supply a core design JSON.
 For a supported extraction example, see the [shipped core inverter](../../examples/analog/README.md)
 and the [parasitic extraction limits](../limits.md#parasitic-extraction).
 See the [command exit codes](exit-codes.md) for the full table.
-'''
-otherwise = '''
-# Thick-oxide IO transistors
-
-See [devices excluded from this kit](../limits.md#thick-oxide-transistors).
 '''

@@ -5,6 +5,94 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
+<a name="wire-corners-and-spiral-bends"></a>
+
+- **Wire corners and spiral bends for 1.4 (2026-11-28).** The project approved
+  these dimensionless multipliers as project values at 27 °C. They give
+  predictive low and high cases around the nominal metal stack for design
+  comparisons. Measured process variation and interconnect temperature
+  coefficients are unavailable.
+
+  | Wire corner | Metal sheet resistance | Via resistance per cut | Interconnect capacitance |
+  | --- | ---: | ---: | ---: |
+  | low | 0.90 | 0.85 | 0.95 |
+  | typ | 1 | 1 | 1 |
+  | high | 1.10 | 1.15 | 1.05 |
+
+  Use the same capacitance multiplier for mutual capacitance and
+  capacitance to the substrate in field regions. Select wire corners
+  independently of device models. See the separate decision on analog
+  bench conditions for the device model selectors and their temperature
+  bands.
+
+  For the isolated spiral winding, all three rows use the project value
+  +0.386 squares per metal10 right-angle elbow above the pin-centre length
+  divided by width. The bend coupon and isolated seven-elbow winding
+  support using the native square-counting convention for agreement with
+  layout extraction. A uniform-sheet field solution gives about −0.44
+  squares on the same baseline. The unadjusted native extractor already
+  adds about +0.38629 squares per elbow. The rounded project value makes
+  the winding model lower by about 0.00029 squares per elbow on the same
+  sheet resistance and geometry. Any change to these values or their
+  comparison bands requires a separate decision under rule 5.
+  [Wire corner declaration](../tech/extraction_corners.json) ·
+  [Bend comparison](limits.md#passive-and-multiplier-checks)
+
+- **Low-dropout regulator example (2026-11-28).** The project approved these
+  project values for the predictive example. Use core MOS devices, a pMOS
+  pass device and a transistor error amplifier. In pin order the interface is
+  VIN, VSS, VREF, IBIAS, VOUT and FB. The bench grounds VSS, drives VREF at
+  0.750 V, delivers 5 µA into IBIAS and links VOUT to FB for unity feedback.
+  A separate 1.8 V IO implementation requires evidence on the actual bias
+  and dynamics of every device. An external 100 pF capacitor with 1 Ω series
+  resistance gives both circuit views the same output load.
+
+  Sample 0.90, 0.95 and 1.00 V at 5, 25 and 50 µA drawn out of VOUT. Require
+  output within ±15 mV of the reference, a line span of at most 10 mV at
+  each load and a load span of at most 15 mV at each supply. Quiescent
+  current is all signed supply and external bias current delivered to the
+  regulator minus load current and must be between 0 and 30 µA. At 50 µA,
+  lower the input from 1.000 to 0.750 V in 5 mV steps. Start in regulation
+  and allow no return to regulation after output falls below 0.735 V.
+  Require at most 150 mV of input-to-output headroom at the last regulated
+  sample. If output stays regulated, report the endpoint headroom as a
+  tested upper bound.
+
+  At 0.95 V start settled at 5 µA. Ramp to 50 µA at 5 µs and back at
+  15 µs, taking 100 ns per ramp. Run through 25 µs with steps of at most
+  10 ns. Output must stay within ±75 mV of the reference and return to
+  ±15 mV within 5 µs of each ramp end, then stay within it until the next
+  edge or the end. The smaller band sets the recovery requirement while
+  the larger band limits the peak deviation in either direction.
+
+  Measure return ratio at 0.95 V and both endpoint loads by injecting at
+  the high-impedance FB link with the DC connection and load in place.
+  Sweep 1 Hz to 1 GHz at 20 points per decade. Require negative feedback,
+  low-frequency loop gain greater than one, one descending unity crossing
+  and at least 45° of phase margin. Interpolate the crossing in log frequency
+  using unwrapped phase.
+
+  From the 1.4 analog operating conditions, sample typical at 27 °C
+  (`tt`), slow at 125 °C (`ss`) and fast at −40 °C (`ff`). For the
+  extracted circuit select the corresponding routed resistance and
+  capacitance settings `typ`, `high` and `low`. Both views must pass
+  every absolute requirement. At matching points require output voltages
+  within 10 mV on the DC grid and phase margins within 10°. These bands
+  fix the comparison before sizing the circuit. The bounds include their
+  endpoints except where stated otherwise.
+  [Regulator specification](../checks/examples/ldo/spec.json)
+
+- **Routed thick-oxide LVS for 1.4 (2026-11-28).** The project approved the
+  isolated, rectangular nMOS and pMOS units with tied or separate body
+  contacts and routes on metal1, metal2 and via1. The body tap lands on
+  metal1 on the source side. The coupons trace nMOS bodies to VSS and
+  pMOS bodies to VDDIO with a separate core rail in the mixed layouts.
+  The approved criterion is exact agreement in device class, drawn width
+  and length, D/G/S/B connectivity under one net mapping, and the drawn
+  number of parallel IO units, each with NF = M = 1. These are project
+  values. The analog temperature and corner decision records the separate
+  simulation conditions and bands.
+
 - **Installed thick-oxide limits for 1.3 (2026-11-30).** The predictive
   models are qualified at 25 °C (loaded AC) and 27 °C (DC) only, with no
   temperature sweep, process corners or mismatch. The 27 °C AC data serve
@@ -633,6 +721,23 @@ SPDX-License-Identifier: Apache-2.0
   and combined their effects. The project kept the existing model.
   The Python SPICE writer also offers an experimental model that solves
   complete parallel sections when selected.
+
+## Predictive core check
+
+**2026-11-28.** A circuit check needs a fixed predictive matrix for
+comparison, so it uses the kit's own corner sections.
+
+The check covers guarded standard-threshold transistors at all 15 combinations
+of `tt`, `ss`, `ff`, `fs` and `sf` with −40, 27 and 125 °C. The supply is
+fixed at 1.0 V, and the poly resistor and MOM capacitor use the `typ` section
+at every point. In `fs`, nMOS is fast and pMOS is slow. In `sf`, nMOS is slow
+and pMOS is fast.
+
+The corner set, temperatures, supply, `typ` passive section and comparison bands
+are project values. The signed current must be within the larger of 1e−18 A
+and 1e−6 times the magnitude of the reference current. The temperature must be
+within 1e−6 °C of the requested value. The resistor comparison uses the existing
+0.1 % band. Later 1.4 sections refer to this decision for the points and bands.
 
 ## Technology interpretations
 

@@ -5,6 +5,20 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 release notes
 
+## 1.4
+
+The 1.4 suite with the pinned tools covers 60 checks. In the release check run,
+57 passed and three passed with known failures. See the [check results](status.md)
+for this checkout and the [limits](limits.md) for known failures.
+
+Release 1.4 includes the loaded AC checks from 1.3
+and adds predictive wire resistance and capacitance corners, extraction for
+saved analog layouts and routed LVS for isolated thick-oxide transistors.
+The [spiral inductor guide](guide/spiral-inductor.md#select-a-wire-corner-after-layout)
+shows how to select a matching winding resistance. The
+[regulator example](guide/ldo.md) compares schematic and extracted results
+across transistor, temperature and wire corners.
+
 ## 1.3
 
 Release 1.3 includes everything in 1.2. The 1.3 suite with the

@@ -462,6 +462,14 @@ With `--routed-netlist` (CDL), netgen compares MOS connectivity
 and the drawn W, L and NF exactly. It groups parallel devices and
 excludes diffusion areas and perimeters from the comparison.
 
+In kit 1.4, routed LVS also checks isolated, on-grid thick-oxide nMOS and
+pMOS units with tied or separate bodies. Use metal1, metal2 and via1.
+The saved masks must provide a contacted metal1 body landing on the
+source side. The ordered comparison checks class, drawn W and L, D/G/S/B
+connections and the number of units, each with NF = M = 1.
+Thin MOS can share the layout and keeps its usual terminal and parallel
+device rules. [Thick-oxide placement and LVS](guide/thick-oxide.md#routed-lvs-and-parasitic-extraction)
+
 The published fractional-N layout matched its CDL with 17,846 grouped
 MOS devices per side, or 20,132 transistors counting parallel copies.
 In the v0.5 preview, the controller matched at 18,058 grouped devices
@@ -517,6 +525,19 @@ peak near 79.7 Ω and a 355 ps ring-down period with a 195 ps amplitude decay
 time at 27 °C (numerical band 1%). This frequency is far above the DC and
 low-frequency range of the coil model and the winding capacitance has no
 established upper bound, so the resonance is a circuit-model demonstration only.
+
+The opt-in `spiral-rc.lib` uses the selected wire corner at 27 °C.
+The sheet factor multiplies both metal paths, including the signed
+metal10 elbow term. The via factor applies to the resistance per
+cut divided by the number of parallel cuts. The partial inductance
+uses the same rectangular bars in every section.
+The checks compare simulated DC resistance within 1e-10 relative
+and partial inductance within 2e-5 relative against the saved masks.
+The layout comparison reports raw native resistance and applies
+the difference between +0.386 and 2·ln(2) − 1 squares once per metal10
+winding elbow at the selected sheet resistance. The sampled coils
+must agree within 1%, and the one-bend measurement must transfer to
+the seven-bend coupon within 0.0000005 Ω.
 
 Monte Carlo multipliers instantiate independent random copies. Their
 individual currents need not be identical. The library check measures
@@ -1337,6 +1358,28 @@ The other corner and temperature runs recorded these cases.
 - slow-fast (sf), −40 °C, input 0.55 V had total trip error +26.9 mV, beyond
   the 25 mV bound.
 
+## Low-dropout regulator
+
+The [regulator example](guide/ldo.md) uses 0 V ground, 0.750 V at `VREF` and 5 µA of external bias.
+The output has one external 100 pF capacitor in series
+with 1 Ω. Model junction capacitance is included in
+both views. The extracted view also includes wire resistance and capacitance.
+
+The checked transistor and temperature points are TT at 27 °C, SS at 125 °C, FF at -40 °C. The corresponding
+wire selections in the bench specification are `typ`, `high`, `low`. The check also
+compares schematic and extracted results for all three wire selections at every point.
+
+| Measurement | Sampled conditions | Project acceptance |
+| --- | --- | --- |
+| DC output and quiescent current | VIN 0.9, 0.95, 1 V at 5, 25, 50 µA | Output within ±15 mV of the voltage at `VREF`, line and load spans ≤10 and ≤15 mV, quiescent current 0–30 µA |
+| Dropout | VIN from 1.00 to 0.75 V in 5 mV steps at 50 µA | Starts in the DC band and stays below 0.735 V once it drops out. Headroom at the last regulated point ≤150 mV |
+| Feedback loop | VIN 0.95 V, 5, 50 µA, 1 Hz to 1 GHz at 20 points per decade | Negative feedback, low-frequency gain >1 V/V, one downward unity-gain crossing, phase margin ≥45° |
+| Load steps | VIN 0.95 V with 5, 50, 5 µA load, 100 ns ramps starting at 5, 15 µs in a 25 µs trace with a maximum step of 10 ns | Starts within ±15 mV of `VREF`, excursion ≤75 mV, then back within ±15 mV within 5 µs after each ramp |
+| Paired change | Same bench drives, models and temperature | DC output change ≤10 mV and phase margin change ≤10° |
+
+Every absolute band applies to both views. These are predictive simulations
+at the listed points, with project values for the bench and its limits.
+
 ## Four-bit converter simulation
 
 The pre-layout transistor simulation connects the comparator, mapped ramp
@@ -1643,6 +1686,44 @@ The digital flow uses a separate per-length wire estimate described under
 [OpenROAD platform](#openroad-platform). There are no well/junction
 substrate coupling networks, inductance, frequency dependence or additional
 three-dimensional end/corner terms. Non-Manhattan geometry is refused.
+
+### Wire extraction for a saved user layout
+
+Kit 1.4 can extract wire resistance and capacitance for flat core MOS
+drawings with explicit one-finger device and tap landings, metal1 through
+metal3 routes, and via1 and via2 cuts. Supply a matching guarded SPICE
+subcircuit, placements and one label per net. Low, typical and high wire
+corners use project factors at 27 °C. Device capacitance stays in the
+guarded transistor models.
+
+The electrical checks compare an isolated 100 µm minimum-width metal1
+lead extension against sheet resistance within 1% and against the
+nominal per-length substrate capacitance within 15% (project values).
+The isolated lead is the scope of the 15% comparison. The dense and
+stacked routing limits above apply to saved user layouts too.
+The command refuses widths outside the wire model range.
+See the [inverter recipe](../generators/pex/layout_rc_USAGE.md).
+
+### Wire extraction for thick-oxide IO units
+
+Kit 1.4 also extracts on-grid rectangular thick-oxide units in isolated
+wells with metal1, metal2 and via1 routes. It checks the ordered terminal
+connections with routed LVS and keeps the drawn junction area and
+perimeter represented by the installed guarded wrapper.
+Wire coupling and capacitance to the field substrate (VSS) are included.
+The transistor models supply channel and junction capacitance.
+
+At all three wire corners, extensions 20 and 70 times the minimum metal1 width
+check the resistance increment within 1% of sheet resistance times
+the added squares and the positive capacitance increment within 5%
+of the same wire without devices. A single series via1 is checked
+within 1% of its selected cut resistance. These are project values.
+
+The body-tied DC comparison covers the zero drain-to-source voltage
+point at the typical model corner, 1.8 V and 27 °C, with the gate at
+the opposite rail. It checks local terminal voltages and drawn device
+geometry at that point. The wire-model limits above apply.
+See the [thick-oxide wiring guide](guide/thick-oxide.md#extract-wire-resistance-and-capacitance).
 
 ## Metal fill
 

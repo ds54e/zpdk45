@@ -22,14 +22,19 @@ from checks.common import CheckFailure, ROOT, command, main, write_json
 from checks.guide.pages import NUMBER
 from checks.pcells.inductor import samples
 from checks.schematic.check import Native
+from checks.schematic.installed import installed_kit
 from checks.schematic.oracle import check_netlist, device_expected
 from checks.schematic.waveforms import ERROR
+from examples.inductor.coupon.generate import ELBOW_TRANSFER_ABS_OHM
 from examples.inductor.tank import bench as tank_bench, design as tank_design
+from generators.inductor.geometry import NM_TO_M, Segment
+from generators.klayout import release
 from generators.pcells.inductor import ind_spiral
+from generators.pex import corners
 from generators.pex.rules import load_stack, number, positive
 from generators.symbols import schematic
-from generators.symbols.generate import discover
-from models.passive.generate import Inputs
+from generators.symbols.generate import discover, library_interfaces
+from models.passive.generate import Inputs, SPIRAL_RC
 from models.passive.inductor import resistance
 
 L_REL = 2e-5
@@ -40,6 +45,15 @@ LIBRARY = 'zpdk45_inductor.lib'
 GUIDE = 'docs/guide/spiral-inductor.md'
 GUIDE_LEAD_IN = 'In a SPICE deck, add this `.lib` line for the coil'
 GUIDE_CURRENT_A = 1
+RC_SECTIONS = ('low', 'typ', 'high')
+WIDE_NAME = 'held_out_wide'
+WIDE_COIL = dict(DOUT=120000, W=23000, S=1500, N=2)
+WIDE_EXPECTED = 1.367581739
+WIDE_FIELD_EXPECTED = 1.194121739
+FIELD_ELBOW = -0.44
+HELD_OUT_ABS = 1e-8
+NATIVE_ELBOW = 2 * math.log(2) - 1
+BODY_REFUSAL = re.compile(r'(?im)^\s*r\.\S+\.r_body\s+[^\n]*-?nan\s*$')
 
 
 def guide_cards(text):
@@ -154,16 +168,23 @@ def simulate(native, label, deck, count=1, reject=False):
         if label == 'invalid-expression':
             diagnostic = 'Undefined parameter [undefined_width]' in log
         else:
-            diagnostic = re.search(r'(?im)^\s*r\.\S+\.r_body\s+[^\n]*-?nan\s*$', log)
+            diagnostic = BODY_REFUSAL.search(log)
         assert result.returncode > 0 and diagnostic, label
         assert 'No. of Data Rows' not in log and not any(p.exists() for p in paths), label
         return label
     assert result.returncode == 0 and 'Error' not in log and log.count('No. of Data Rows : 1') == 2, label
-    vectors = [list(map(float, path.read_text().split()[1:])) for path in paths]
-    assert all(len(v) == count and all(math.isfinite(x) and x > 0 for x in v) for v in vectors), label
+    vectors = []
+    for path in paths:
+        line, = path.read_text().splitlines()
+        scale, *values = map(float, line.split())
+        assert math.isfinite(scale) and (path.name != 'l.dat' or scale == PROBE_HZ), (label, path.name, scale)
+        assert len(values) == count and all(math.isfinite(x) and x > 0 for x in values), (label, path.name)
+        vectors.append(values)
     timing = re.search(r'Subckt and Param expansion time\s*=\s*([\d.eE+-]+)', log)
     assert timing, label
-    return list(zip(*vectors)), float(timing[1]) / count
+    seconds = float(timing[1])
+    assert math.isfinite(seconds) and seconds >= 0, (label, seconds)
+    return list(zip(*vectors)), seconds / count
 
 
 def deck(library, section, parameters):
@@ -179,6 +200,101 @@ def compare(measured, reference, tolerances):
     for error, limit in zip(errors, tolerances, strict=True):
         assert math.isfinite(error) and error <= limit, (error, limit, measured, reference)
     return errors
+
+
+def rc_inputs(contract):
+    kit = installed_kit(ROOT)
+    library = (kit/SPIRAL_RC).resolve(strict=True)
+    assert library.is_relative_to(kit), f'{SPIRAL_RC}: installed library resolves outside the kit'
+    directives = re.findall(r'(?im)^[ \t]*\.(?:lib|inc|include)\b[^\n]*', library.read_text())
+    assert sorted(line.lower().split() for line in directives) == [['.lib', name] for name in sorted(RC_SECTIONS)], (
+        f'{SPIRAL_RC}: expected only the three section directives')
+    sections = library_interfaces(library)
+    interface = dict(pins=[row['name'].lower() for row in contract['terminals']],
+                     parameters=[name.lower() for name in contract['parameters']])
+    assert sections == {name: dict(models=set(), subckts={'ind_spiral': interface}) for name in RC_SECTIONS}, (
+        f'{SPIRAL_RC}: expected exactly low, typ and high with the declared ind_spiral interface')
+    selected = {name: corners.load_corner(name, kit_root=kit) for name in RC_SECTIONS}
+    stack = load_stack(kit/'tech/stack.json')['rows']
+    metals = {}
+    for name in ('metal10', 'metal9'):
+        row, = (row for row in stack if row['type'] == 'conductor' and row['layer'] == name)
+        metals[name] = row
+    via, = (row for row in stack if row['type'] == 'dielectric' and row.get('via_layer') == 'via9')
+    ohms = {name: number(row['sheet_res_ohm_sq'], name) for name, row in metals.items()}
+    ohms['via9'] = number(via['via_res_ohm'], 'via9')
+    return library, selected, metals, ohms
+
+
+def mask_reference(mask, metals):
+    from generators.inductor.segments import inductance_h
+
+    assert mask.keys() == {'width_nm', 'winding_nm', 'underpass_nm', 'elbows', 'cuts'}, mask
+    width = positive(mask['width_nm'], 'drawn trace width') * NM_TO_M
+    cuts, elbows = mask['cuts'], mask['elbows']
+    assert type(cuts) is int and cuts > 0 and type(elbows) is int and elbows > 0, mask
+    winding, underpass = mask['winding_nm'], mask['underpass_nm']
+    assert len(winding) == elbows + 2 and len(underpass) == 2 and winding[-1] == underpass[0], mask
+    segments, squares = [], dict(elbows=elbows, cuts=cuts)
+    for name, points in (('metal10', winding), ('metal9', underpass)):
+        row = metals[name]
+        thickness = number(row['thickness_nm'], name)
+        height = number(row['bottom_nm'], name) + thickness / 2
+        centres = [tuple(value * NM_TO_M for value in point) for point in points]
+        bars = [Segment(a, b, height * NM_TO_M, width, thickness * NM_TO_M)
+                for a, b in zip(centres, centres[1:])]
+        segments.extend(bars)
+        squares[name] = math.fsum(bar.length_m for bar in bars) / width
+    return squares, positive(inductance_h(segments), 'drawn partial inductance')
+
+
+def corner_resistance(squares, ohms, corner, *, elbow_excess=None):
+    bend = float(corner.metal10_elbow_excess_squares) if elbow_excess is None else elbow_excess
+    sheet = float(corner.metal_sheet_r_multiplier)
+    via = float(corner.via_r_per_cut_multiplier)
+    winding = ohms['metal10'] * (squares['metal10'] + squares['elbows'] * bend)
+    underpass = ohms['metal9'] * squares['metal9']
+    transition = via * ohms['via9'] / squares['cuts'] if squares['cuts'] else 0
+    return sheet * (winding + underpass) + transition
+
+
+def compare_corner(section, geometry, measured, reference):
+    label = f'{section}/{geometry}'
+    errors = []
+    for name, value, target, limit in zip(('DC resistance', 'partial inductance'), measured,
+                                          reference, (R_REL, L_REL), strict=True):
+        relative = abs(value / target - 1)
+        assert math.isfinite(relative) and relative <= limit, (
+            f'{label}: {name} mismatch, measured {value:.12g}, expected {target:.12g}, '
+            f'relative error {relative:.6g} exceeds {limit:g}')
+        errors.append(relative)
+    return errors
+
+
+def check_rc_sections(native, library, corners_by_section, layouts, parameters, metals, ohms):
+    references = {name: mask_reference(layouts[name]['mask'], metals) for name in parameters}
+    readings, errors, expansion = {}, {}, {}
+    for section, corner in corners_by_section.items():
+        measured, expansion[section] = simulate(native, 'rc-screen-' + section,
+            deck(library, section, parameters.values()), len(parameters))
+        readings[section] = dict(zip(parameters, measured, strict=True))
+        worst = [0., 0.]
+        for name, (squares, inductance) in references.items():
+            target = corner_resistance(squares, ohms, corner), inductance
+            compared = compare_corner(section, name, readings[section][name], target)
+            worst = list(map(max, worst, compared))
+        errors[section] = dict(max_relative_rdc=worst[0], max_relative_l=worst[1],
+                               expansion_seconds_per_instance=expansion[section])
+
+    squares, inductance = references[WIDE_NAME]
+    typical = corners_by_section['typ']
+    approved = corner_resistance(squares, ohms, typical)
+    field = corner_resistance(squares, ohms, typical, elbow_excess=FIELD_ELBOW)
+    for name, value, target in (('approved', approved, WIDE_EXPECTED), ('field', field, WIDE_FIELD_EXPECTED)):
+        assert math.isclose(value, target, rel_tol=0, abs_tol=HELD_OUT_ABS), (WIDE_NAME, name, value, target)
+    held_out = dict(parameters=WIDE_COIL, **squares, model_inductance_h=inductance,
+                    measured_ohm=readings['typ'][WIDE_NAME][0], approved_ohm=approved, field_ohm=field)
+    return readings, references, dict(sections=errors, held_out=held_out)
 
 
 def symbol_controls(native, sections, params, controls):
@@ -329,6 +445,65 @@ def inductance_controls(native, library, sections, default, reference_l):
             raise AssertionError(f'Inductance comparison accepted wrong {fault}')
 
 
+def mutate_rc_section(card, section, old, new, *, count=1):
+    prefix, start, tail = card.partition(f'.lib {section}\n')
+    body, end, suffix = tail.partition(f'.endl {section}\n')
+    assert start and end and body.count(old) == count, (section, old, count)
+    return prefix + start + body.replace(old, new) + end + suffix
+
+
+def rc_model_controls(native, library, nominal, readings, references, ohms, corners_by_section, default, turns):
+    original = library.read_text()
+    squares, inductance = references[WIDE_NAME]
+    typ, low = (corners_by_section[selector] for selector in ('typ', 'low'))
+    excess = typ.metal10_elbow_excess_squares
+    elbows = squares['elbows']
+    turn_branches = int(turns['max'] - turns['min']) + 1
+    faults = (
+        ('signed-bend', 'typ', f'.param rc_elbow={excess}\n', f'.param rc_elbow={-excess}\n', 1,
+         corner_resistance(squares, ohms, typ, elbow_excess=-float(excess))),
+        ('via-corner-scale', 'low', 'rc_via*(', '(', turn_branches,
+         corner_resistance(dict(squares, cuts=0), ohms, low) + ohms['via9'] / squares['cuts']),
+        ('underpass-elbow', 'typ', f'rc_elbow*{elbows})', f'rc_elbow*{elbows + 1})', 1,
+         corner_resistance(dict(squares, elbows=elbows + 1), ohms, typ)),
+    )
+    detected = {}
+    for fault, section, old, new, count, faulty_r in faults:
+        mutant = native.work / (fault + '.lib')
+        mutant.write_text(mutate_rc_section(original, section, old, new, count=count))
+        (measured,), _ = simulate(native, 'rc-' + fault, deck(mutant, section, [WIDE_COIL]))
+        reference = corner_resistance(squares, ohms, corners_by_section[section]), inductance
+        name = f'{WIDE_NAME}/{fault}'
+        compare_corner(section, name, measured, (faulty_r, inductance))
+        try:
+            compare_corner(section, name, measured, reference)
+        except AssertionError as error:
+            assert str(error).startswith(f'{section}/{name}: DC resistance mismatch'), str(error)
+            detected[fault] = dict(section=section, geometry=WIDE_NAME, measured_ohm=measured[0],
+                                   expected_fault_ohm=faulty_r, expected_ohm=reference[0], diagnostic=str(error))
+        else:
+            raise AssertionError(f'{section}/{name}: the faulty card passed the original DC prediction')
+
+    invalid = dict(default, N=1)
+    sample = [('nominal', nominal, 'typ'), *((name, library, name) for name in corners_by_section)]
+    refusals = {}
+    for name, card, section in sample:
+        label = 'rc-guard-' + name
+        simulate(native, label, deck(card, section, [invalid]), reject=True)
+        log = (native.work / label / 'ngspice.log').read_text()
+        refusals[name] = BODY_REFUSAL.search(log)[0].strip()
+    assert all(diagnostic == refusals['nominal'] for diagnostic in refusals.values()), refusals
+
+    assert library.read_text() == original
+    restored = {}
+    for section, corner in corners_by_section.items():
+        (measured,), _ = simulate(native, 'rc-restored-' + section, deck(library, section, [WIDE_COIL]))
+        compare_corner(section, WIDE_NAME, measured, (corner_resistance(squares, ohms, corner), inductance))
+        assert measured == readings[section][WIDE_NAME], (section, WIDE_NAME, measured)
+        restored[section] = dict(ohm=measured[0], inductance_h=measured[1])
+    return dict(faults=detected, guard_refusals=refusals, restored=restored)
+
+
 def validate_coupon_controls(result):
     reported = result.get('controls')
     if not isinstance(reported, dict):
@@ -427,37 +602,150 @@ def check_bend_coupon(result, limits, sheet, controls):
     return measured, []
 
 
-def check_published_bend(work, controls):
+def read_coupon_report(work):
     report = work / 'coupon/resistance.json'
     try:
         result = json.loads(report.read_text())
     except (OSError, ValueError) as error:
         raise AssertionError(f'Could not read coupon/resistance.json: {error}') from error
-    metals = [row for row in load_stack()['rows']
-              if row['type'] == 'conductor' and row['layer'] == 'metal10']
-    if len(metals) != 1:
-        raise AssertionError('Expected one metal10 conductor in tech/stack.json')
-    sheet = number(metals[0]['sheet_res_ohm_sq'], 'metal10.sheet_res_ohm_sq')
+    assert result.keys() == {'klayout', 'coupons', 'mismatch', 'controls', 'spiral_transfer', 'errors'}
+    assert result['coupons'].keys() == {'bend', 'spiral', 'straight_metal10', 'straight_metal9', 'via9'}
+    assert result['controls'].keys() == {'open', 'bridge'} and result['errors'] == []
+    assert result['spiral_transfer']['missing_elbow_control']['detected'] is True
+    for name, row in result['coupons'].items():
+        assert row.keys() == {'ports', 'native_ohm', 'squares_count', 'delta_ohm', 'relative_delta'}, name
+        positive(row['native_ohm'], name)
+        positive(row['squares_count']['total_ohm'], name)
+        assert all(math.isfinite(row[key]) for key in ('delta_ohm', 'relative_delta')), name
+    return result
+
+
+def check_published_bend(result, sheet, controls):
     limits = (ROOT / 'docs/limits.md').read_text()
     return check_bend_coupon(result, limits, sheet, controls)
 
 
-def extract_layouts(work, legal, nominal):
+def wire_rc_selected():
+    selected = release.kit_version(ROOT/'tech')
+    return SPIRAL_RC in release.checkout_ownership().required_installed(selected)
+
+
+def extract_layouts(work, legal, *, wire_rc):
     layout_rows = [row for row in legal if row.category == 'corner']
     layout_rows += [row for row in legal if row.category == 'random'][:4]
-    write_json(work / 'layout-input.json', [dict(name=r.name, parameters=r.parameters) for r in layout_rows])
+    extracted = {row.name for row in layout_rows}
+    if wire_rc:
+        parameters = {row.name: row.parameters for row in legal} | {WIDE_NAME: WIDE_COIL}
+        assert len(parameters) == len(legal) + 1
+    else:
+        parameters = {row.name: row.parameters for row in layout_rows}
+    write_json(work / 'layout-input.json', [dict(name=name, parameters=params, extract=name in extracted)
+                                           for name, params in parameters.items()])
     tool = Path(os.environ['TOOLS_PREFIX']).resolve() / 'bin/klayout'
-    command([tool, '-b', '-r', ROOT/'checks/models/inductor/layout.py', '-rd', 'spiral_output='+str(work)],
-            work / 'klayout.log', cwd=work)
+    command([tool, '-b', '-r', ROOT/'checks/models/inductor/layout.py',
+             '-rd', 'spiral_output='+str(work), '-rd', f'spiral_wire_rc={int(wire_rc)}'],
+            work/'klayout.log', cwd=work)
     result = json.loads((work / 'layout.json').read_text())
+    assert result.keys() == {'klayout', 'coils', 'controls', 'fixtures'}
+    assert result['coils'].keys() == parameters.keys()
+    assert result['fixtures'].keys() == ({'bend', 'spiral'} if wire_rc else set())
+    for name, reading in result['coils'].items():
+        expected = {'mask'}
+        if name in extracted:
+            expected.add('native_ohm')
+        if wire_rc and name in extracted:
+            expected.add('corner_ohm')
+        assert reading.keys() == expected, (name, reading.keys())
+        if 'corner_ohm' in expected:
+            validate_raw_corners(name, reading['corner_ohm'], reading['native_ohm'])
+    return result, layout_rows, parameters
+
+
+def validate_raw_corners(name, readings, nominal):
+    assert readings.keys() == set(RC_SECTIONS), name
+    for section, raw in readings.items():
+        positive(raw, f'{section}/{name}: raw native resistance')
+    positive(nominal, f'{name}: nominal native resistance')
+    # Use the existing native GDS reopening band for a second unit-factor solve.
+    assert math.isclose(readings['typ'], nominal, rel_tol=1e-12), (
+        name, 'typ raw reading differs from nominal', readings['typ'], nominal)
+
+
+def adjusted_layout(raw, squares, ohms, corner, model):
+    correction = (squares['elbows'] * float(corner.metal_sheet_r_multiplier) * ohms['metal10']
+                  * (float(corner.metal10_elbow_excess_squares) - NATIVE_ELBOW))
+    adjusted = positive(raw + correction, 'policy-adjusted resistance')
+    return dict(raw_native_ohm=raw, policy_adjustment_ohm=correction, policy_adjusted_ohm=adjusted,
+                model_ohm=model, relative=abs(adjusted / model - 1))
+
+
+def rc_layout(result, layout_rows, readings, references, ohms, corners_by_section):
+    measurements, errors = {}, []
+    for section, corner in corners_by_section.items():
+        coils = {}
+        for row in layout_rows:
+            name = row.name
+            raw = result['coils'][name]['corner_ohm'][section]
+            squares, _ = references[name]
+            comparison = adjusted_layout(raw, squares, ohms, corner, readings[section][name][0])
+            if comparison['relative'] > LAYOUT_REL:
+                errors.append(f'{section}/{name}: policy-adjusted layout resistance mismatch: {comparison}')
+            coils[name] = dict(parameters=row.parameters, **squares, **comparison)
+        measurements[section] = dict(coils=coils, worst_coil=max(coils, key=lambda name: coils[name]['relative']))
+    return measurements, errors
+
+
+def rc_coupons(fixtures, report, ohms, corners_by_section):
+    squares = {}
+    for name, elbows, layers in (('bend', 1, {'metal10'}), ('spiral', 7, {'metal10', 'metal9'})):
+        coupon = report['coupons'][name]
+        validate_raw_corners(name, fixtures[name], coupon['native_ohm'])
+        sizes = []
+        for port in ('A', 'B'):
+            x0, y0, x1, y1 = coupon['ports'][port]['box_nm']
+            assert x1 - x0 == y1 - y0, (name, port)
+            sizes.append(positive(x1 - x0, f'{name}/{port} pin width'))
+        assert sizes[0] == sizes[1], name
+        count = coupon['squares_count']
+        conductors = count['conductors']
+        assert conductors.keys() == layers and conductors['metal10']['corners'] == elbows, name
+        if 'metal9' in conductors:
+            assert conductors['metal9']['corners'] == 0, name
+        cuts = count['cuts']
+        assert type(cuts) is int and (cuts == 0 if name == 'bend' else cuts > 0), name
+        squares[name] = dict(metal10=0., metal9=0., cuts=cuts, elbows=elbows)
+        for layer in layers:
+            squares[name][layer] = positive(conductors[layer]['centreline_nm'], f'{name}/{layer}') / sizes[0]
+
+    measurements, errors = {}, []
+    for section, corner in corners_by_section.items():
+        rows = {}
+        for name, counts in squares.items():
+            model = corner_resistance(counts, ohms, corner)
+            centreline = corner_resistance(counts, ohms, corner, elbow_excess=0.)
+            rows[name] = dict(**counts, centreline_ohm=centreline,
+                              **adjusted_layout(fixtures[name][section], counts, ohms, corner, model))
+        bend, spiral = rows['bend'], rows['spiral']
+        transfer = {}
+        for key in ('raw_native_ohm', 'policy_adjusted_ohm'):
+            predicted = spiral['centreline_ohm'] + spiral['elbows'] * (bend[key] - bend['centreline_ohm'])
+            delta = spiral[key] - predicted
+            if abs(delta) > ELBOW_TRANSFER_ABS_OHM:
+                errors.append(f'{section}/spiral: {key} seven-elbow transfer differs by {delta:.12g} Ω')
+            transfer[key] = dict(predicted_ohm=predicted, delta_ohm=delta)
+        measurements[section] = dict(**rows, transfer=transfer)
+    return measurements, errors
+
+
+def nominal_layout_differences(result, layout_rows, nominal):
     differences = []
     for row in layout_rows:
         model = nominal[row.name]
-        value = result['ohms'][row.name]
+        value = result['coils'][row.name]['native_ohm']
         differences.append(dict(parameters=row.parameters, native_ohm=value, model_ohm=model,
                                 delta_ohm=value-model, relative=abs(value/model-1)))
     worst = max(differences, key=lambda row: row['relative'])
-    return result, differences, worst
+    return differences, worst
 
 
 def check_layout(result, differences, worst, controls):
@@ -491,8 +779,10 @@ def run(out):
     from generators.inductor.segments import inductance_h
     library = native.library_dir / LIBRARY
     sections = list(discover()[LIBRARY])
+    wire_rc = wire_rc_selected()
     rows = list(samples())
     legal = [row for row in rows if not row.reason]
+    result, layout_rows, parameters = extract_layouts(work, legal, wire_rc=wire_rc)
     expected = []
     for row in legal:
         geometry = ind_spiral(**row.parameters)
@@ -527,12 +817,15 @@ def run(out):
     refused.append(hierarchical_probe(native, library, default, expected[0]))
     controls.extend(inductance_controls(native, library, sections, default, expected[0][1]))
     controls.extend(exact_grid_controls(native, library, sections, pairs))
-    result, differences, worst = extract_layouts(work, legal, nominal)
+    differences, worst = nominal_layout_differences(result, layout_rows, nominal)
     versions['klayout'] = result['klayout']
     coupon_controls, errors = check_layout(result, differences, worst, controls)
     bend_coupon = None
+    nominal_coupons = None
     try:
-        bend_coupon, bend_errors = check_published_bend(work, controls)
+        nominal_coupons = read_coupon_report(work)
+        sheet = data.quantity('metal10', 'sheet_res_ohm_sq')
+        bend_coupon, bend_errors = check_published_bend(nominal_coupons, sheet, controls)
     except (AssertionError, OSError, ValueError) as error:
         errors.append(str(error))
     else:
@@ -543,9 +836,30 @@ def run(out):
                         tank_coil=dict(rdc_ohm=tank_coil[0], inductance_h=tank_coil[1]),
                         layout=differences, coupon_controls=coupon_controls, bend_coupon=bend_coupon,
                         refusals=refused, negative_controls=controls, rounding_pairs=list(pairs))
-    write_json(out / 'measurements.json', measurements)
     counts = dict(simulated_coils=len(legal)*len(sections), extracted_layouts=len(differences),
                   refused=len(refused), negative_controls=len(controls), rounding_pairs=len(pairs)*len(sections))
+    if wire_rc:
+        rc_library, wire_corners, metals, stack_ohms = rc_inputs(data.contracts['ind_spiral'])
+        readings, references, rc = check_rc_sections(
+            native, rc_library, wire_corners, result['coils'], parameters, metals, stack_ohms)
+        rc['controls'] = rc_model_controls(native, rc_library, library, readings, references,
+                                           stack_ohms, wire_corners, default, data.bounds('ind_spiral')['N'])
+        controls.extend(rc['controls']['faults'])
+        controls.append('wire-corner-guard')
+        rc['layout'], rc_errors = rc_layout(result, layout_rows, readings, references, stack_ohms, wire_corners)
+        errors.extend(rc_errors)
+        if nominal_coupons is not None:
+            try:
+                rc['coupons'], transfer_errors = rc_coupons(
+                    result['fixtures'], nominal_coupons, stack_ohms, wire_corners)
+            except (AssertionError, OSError, ValueError) as error:
+                errors.append(str(error))
+            else:
+                errors.extend(transfer_errors)
+        measurements['wire_rc'] = rc
+        counts.update(simulated_rc_coils=len(parameters)*len(wire_corners),
+                      extracted_rc_layouts=len(layout_rows)*len(wire_corners), negative_controls=len(controls))
+    write_json(out / 'measurements.json', measurements)
     if errors:
         raise CheckFailure(errors, counts, versions, measurements=measurements)
     return dict(tool_versions=versions, counts=counts, measurements=measurements)

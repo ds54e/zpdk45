@@ -183,11 +183,14 @@ See the [metal fill limits](../limits.md#metal-fill) for layout requirements.
 
 ## Extraction limits
 
-The parasitic extraction command does not extract a layout like this one
-and works only for the three shipped analog layouts. It needs matching
-design JSON and expects the device placements and metal2 ports of that
-layout flow. This command tries the shipped inverter's design JSON with
-this inverter and checks that extraction refuses it with exit 2.
+Kit 1.4 can [extract wire R and C from this inverter](../../generators/pex/layout_rc_USAGE.md)
+using its saved schematic and placement data.
+
+The legacy `--design` mode serves the three shipped analog layouts. It
+needs matching design JSON and expects the device placements and metal2
+ports of that layout flow. This command tries the shipped inverter's
+design JSON with this inverter and checks that the legacy mode refuses
+it with exit 2.
 
 <!-- guide: own-layout-extraction -->
 ```sh

@@ -22,20 +22,39 @@ ROOT = Path(__file__).resolve().parents[2]
 NETGEN_CIRCUIT_NUMBERS = (1, 2)
 
 
-def netgen_setup():
+def netgen_setup(tech=None, *, include_io=False):
     """Generate the shared MOS setup from the device contracts."""
-    models = lvs.mos_specification(lvs.load_tech())['devices']
-    setup = '# Generated from devices; predictive MOS-only netgen setup.\n'
+    models = lvs.mos_specification(tech if tech is not None else lvs.load_tech(),
+                                   include_io=include_io)['devices']
+    lines = ['# Generated from devices; predictive MOS-only netgen setup.']
+
+    def add(command, option, number, name):
+        line = f'{command} "-circuit{number} {name}" {option}'
+        # Netgen only creates classes instantiated in each input circuit.
+        if include_io:
+            line = f'if {{"{name}" in [cells list all -circuit{number}]}} {{ {line} }}'
+        lines.append(line)
+
     for name, contract in sorted(models.items()):
         for number in NETGEN_CIRCUIT_NUMBERS:
-            setup += 'model "-circuit'+str(number)+' '+name+'" '+('nmos' if contract['well']=='pwell' else 'pmos')+'\n'
-    setup += 'permute default\nproperty default\n'
+            add('model', 'nmos' if contract['well'] == 'pwell' else 'pmos', number, name)
+    lines.extend(('permute default', 'property default'))
     # Floating-point text initializes netgen's floating property tolerance.
     for name in sorted(models):
         for number in NETGEN_CIRCUIT_NUMBERS:
-            setup += ('property "-circuit'+str(number)+' '+name+
-                      '" tolerance {w 0.0} {l 0.0} {nf 0.0}\n')
-    return setup
+            add('property', 'tolerance {w 0.0} {l 0.0} {nf 0.0}', number, name)
+            if 'body_tap' in models[name]:
+                add('property', 'parallel disable', number, name)
+    return '\n'.join(lines) + '\n'
+
+
+def install_netgen_setups(out, directory=ROOT/'tech'):
+    tech = lvs.load_tech(directory)
+    target = out/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(netgen_setup(tech))
+    if release.includes(lvs.ROUTED_IO_SETUP, release.kit_version(directory)):
+        (out/lvs.ROUTED_IO_SETUP).write_text(netgen_setup(tech, include_io=True))
 
 
 def library_selectors(root=ROOT):
@@ -54,7 +73,7 @@ def install_inputs(out, projection=None):
         if not projection.includes(path) or not (projection.ownership.root/path).is_file():
             (out/path).unlink(missing_ok=True)
     non_mos_devices = []
-    omitted_contracts = bool(projection.omitted)
+    omitted_contracts = any('technology' in group for group in projection.omitted)
     for name in ('tech', 'devices', 'devices/hvt', 'devices/thkox', 'generators/pcells'):
         if not projection.includes(name):
             continue
@@ -190,7 +209,7 @@ register(pya, root)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(ET.tostring(macro, encoding='unicode')+'\n')
     # Optional routed LVS uses the same device contracts as the KLayout deck.
-    (out/'libs.tech/klayout/lvs/zpdk45_setup.tcl').write_text(netgen_setup())
+    install_netgen_setups(out)
     (out/'libs.tech/klayout/lvs/library_selectors.json').write_text(
         json.dumps(library_selectors(), indent=2)+'\n')
     schematic.install(out)
@@ -205,6 +224,7 @@ register(pya, root)
     from examples.analog.generate import install as analog_install
     analog_install(out)
     install_hvt_example(out)
+    install_ldo_bench(out)
     if release.includes('examples/inductor'):
         from examples.inductor.tank.generate import install as tank_install
         tank_install(out)
@@ -212,6 +232,7 @@ register(pya, root)
     first_exercise_install(out)
     from generators.pex.generate import install as pex_install
     pex_install(out)
+    install_post_sim_sources(out, selected=release.kit_version())
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(ROOT/name, out/name)
     shutil.copytree(ROOT/'LICENSES', out/'LICENSES', dirs_exist_ok=True)
@@ -227,6 +248,37 @@ register(pya, root)
             elif path.is_dir() and release.later_file(relative + '/', later) and not any(path.iterdir()):
                 path.rmdir()
     return out
+
+
+def install_post_sim_sources(out, *, selected):
+    paths = release.checkout_ownership().required_installed(
+        selected, source='checks/pex/post_sim/check.py')
+    for name in sorted(paths):
+        target = out/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT/name, target)
+
+
+def install_ldo_bench(out):
+    """Install the regulator views, bench and shared interpolation."""
+    paths = release.checkout_ownership().required_installed(
+        release.kit_version(), source='examples/analog/ldo/bench.py')
+    for name in sorted(paths):
+        target = out/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if name == 'checks/examples/waveforms.py':
+            from inspect import getsource
+            from checks.examples.waveforms import crossing
+            # Install the shared numerical routine without the OTA bench and
+            # its source-tree netlist generators.
+            header = (ROOT/name).read_text().splitlines()[:2]
+            target.write_text('\n'.join([*header, '"""Shared waveform interpolation."""',
+                                         '', '', getsource(crossing)]))
+        else:
+            shutil.copyfile(ROOT/name, target)
+    if release.includes('examples/analog/ldo/generate.py'):
+        from examples.analog.ldo.generate import install as ldo_install
+        ldo_install(out)
 
 
 if __name__ == '__main__':

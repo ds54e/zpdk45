@@ -15,11 +15,17 @@ def run(request):
     from generators.pex.spice_writer import write
     application_version(pya.Application.instance().version())
     job = json.loads(Path(request).read_text())
-    design = json.loads(Path(job['design']).read_text())
     try:
-        result=write(design, job['layout'], job['output'], section_limit=job.get('section_limit',5000),
-                     section_store=job.get('section_store'))
-        if job.get('report'):Path(job['report']).write_text(json.dumps(result['capacitance_report']))
+        if job.get('mode') == 'layout_rc':
+            from generators.pex.layout_rc import write_layout_rc
+            capacitance_report = write_layout_rc(job)
+        else:
+            design = json.loads(Path(job['design']).read_text())
+            result=write(design, job['layout'], job['output'], section_limit=job.get('section_limit',5000),
+                         section_store=job.get('section_store'))
+            capacitance_report = result['capacitance_report']
+        if job.get('report'):
+            Path(job['report']).write_text(json.dumps(capacitance_report, allow_nan=False))
     except Exception as exc:
         Path(job['error']).write_text(json.dumps({'error': str(exc)}))
         raise

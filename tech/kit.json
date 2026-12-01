@@ -1,10 +1,138 @@
 {
-  "version": "1.3",
+  "version": "1.4",
   "selectable_versions": [
-    "1.2",
-    "1.3"
+    "1.3",
+    "1.4"
   ],
   "components": [
+    {
+      "release": "1.4",
+      "files": [
+        "checks/pex/io/check.py",
+        "checks/pex/io/fixtures.py",
+        "checks/pex/io/oracle.py",
+        "checks/pex/io/simulation.py",
+        "generators/pex/thkox.py",
+        "tests/test_io_pex.py"
+      ],
+      "installed": [
+        "checks/pex/io/check.py",
+        "checks/pex/io/fixtures.py",
+        "checks/pex/io/oracle.py",
+        "checks/pex/io/simulation.py",
+        "generators/pex/thkox.py",
+        "tests/test_io_pex.py"
+      ],
+      "required": true,
+      "guide_terms": [
+        "Wire extraction for thick-oxide IO units"
+      ],
+      "label": "routed thick-oxide extraction"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "checks/pex/layout_rc/check.py",
+        "generators/pex/layout_rc.py",
+        "generators/pex/layout_rc_USAGE.md",
+        "tests/test_layout_rc.py"
+      ],
+      "installed": [
+        "checks/pex/layout_rc/check.py",
+        "generators/pex/layout_rc.py",
+        "generators/pex/layout_rc_USAGE.md",
+        "tests/test_layout_rc.py"
+      ],
+      "required": true,
+      "guide_terms": [
+        "layout_rc_USAGE.md",
+        "Wire extraction for a saved user layout"
+      ],
+      "label": "saved layout wire extraction"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "generators/pex/layout_ports.py",
+        "checks/pex/layout_ports/check.py",
+        "checks/pex/layout_ports/fixtures.py",
+        "tests/test_layout_ports.py"
+      ],
+      "installed": [
+        "generators/pex/layout_ports.py",
+        "checks/pex/layout_ports/check.py",
+        "checks/pex/layout_ports/fixtures.py",
+        "tests/test_layout_ports.py"
+      ],
+      "required": true,
+      "guide_terms": [
+        "layout_ports.py"
+      ],
+      "label": "saved layout terminal locations"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "checks/pex/post_sim/check.py",
+        "tests/test_post_sim.py"
+      ],
+      "installed": [
+        "checks/pex/post_sim/check.py",
+        "tests/test_post_sim.py"
+      ],
+      "required": true,
+      "guide_terms": [
+        "checks/pex/post_sim"
+      ],
+      "label": "inverter post-layout simulation"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "generators/pex/corners.py",
+        "tech/extraction_corners.json",
+        "tests/test_extraction_corners.py"
+      ],
+      "installed": [
+        "generators/pex/corners.py",
+        "libs.tech/pex/extraction_corners.json"
+      ],
+      "required": true,
+      "guide_terms": [
+        "extraction_corners.json"
+      ],
+      "label": "wire extraction corners"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "libs.tech/pex/spiral-rc.lib"
+      ],
+      "installed": [
+        "libs.tech/pex/spiral-rc.lib"
+      ],
+      "required": true,
+      "guide_terms": [
+        "spiral-rc.lib"
+      ],
+      "label": "spiral wire corners"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "checks/lvs/io_routed/check.py",
+        "tests/test_io_routed_lvs.py",
+        "libs.tech/klayout/lvs/zpdk45_io_setup.tcl"
+      ],
+      "installed": [
+        "libs.tech/klayout/lvs/zpdk45_io_setup.tcl"
+      ],
+      "required": true,
+      "guide_terms": [
+        "zpdk45_io_setup.tcl"
+      ],
+      "label": "routed thick-oxide LVS"
+    },
     {
       "files": [
         "checks/examples/tank",
@@ -208,6 +336,77 @@
       "label": "thick-oxide transistors"
     },
     {
+      "release": "1.4",
+      "files": [
+        "checks/examples/ldo/conditions/check.py",
+        "checks/examples/ldo/measure.py",
+        "checks/examples/ldo/spec.json",
+        "examples/analog/ldo/bench.py",
+        "tests/test_ldo_bench.py",
+        "tests/test_ldo_conditions.py"
+      ],
+      "installed": [
+        "checks/examples/ldo/conditions/check.py",
+        "checks/examples/ldo/measure.py",
+        "checks/examples/ldo/spec.json",
+        "checks/examples/waveforms.py",
+        "env/lock.py",
+        "env/tools.lock.json",
+        "examples/analog/ldo/bench.py",
+        "generators/klayout/manifest.py",
+        "tests/test_ldo_conditions.py"
+      ],
+      "required": true,
+      "guide_terms": [
+        "examples/analog/ldo/bench.py"
+      ],
+      "label": "Low-dropout regulator bench"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "checks/examples/ldo/views/check.py",
+        "examples/analog/ldo/README.md",
+        "examples/analog/ldo/design.json",
+        "examples/analog/ldo/generate.py",
+        "examples/analog/ldo/layout.py",
+        "tests/test_ldo_views.py"
+      ],
+      "installed": [
+        "examples/analog/ldo/README.md",
+        "examples/analog/ldo/design.json",
+        "examples/analog/ldo/layout/ldo.gds",
+        "examples/analog/ldo/netlist/ldo.json",
+        "examples/analog/ldo/netlist/ldo.spice",
+        "examples/analog/ldo/schematic/analog_port.sym",
+        "examples/analog/ldo/schematic/ff/LDO.sch",
+        "examples/analog/ldo/schematic/ss/LDO.sch",
+        "examples/analog/ldo/schematic/tt/LDO.sch",
+        "examples/analog/ldo/schematic/xschemrc"
+      ],
+      "required": true,
+      "guide_terms": [
+        "examples/analog/ldo/"
+      ],
+      "label": "Low-dropout regulator views"
+    },
+    {
+      "release": "1.4",
+      "files": [
+        "checks/examples/ldo/post_layout/check.py",
+        "checks/examples/ldo/post_layout/extraction.py",
+        "docs/guide/ldo.md",
+        "tests/test_ldo_post_layout.py"
+      ],
+      "installed": [],
+      "guide_terms": [
+        "ldo.md",
+        "Low-dropout regulator",
+        "release-notes.md#14"
+      ],
+      "label": "Low-dropout regulator post-layout performance"
+    },
+    {
       "release": "1.1",
       "files": [
         "sram/liberty"
@@ -250,6 +449,23 @@
         "loaded AC checks for thick-oxide transistors",
         "release-notes.md#13"
       ]
+    },
+    {
+      "release": "1.4",
+      "label": "analog conditions",
+      "guide_terms": [
+        "checks/examples/conditions"
+      ],
+      "files": [
+        "checks/examples/conditions/check.py",
+        "checks/examples/conditions/circuit.py",
+        "checks/examples/conditions/probe.py",
+        "checks/examples/conditions/selection.py",
+        "tests/test_analog_condition_matrix.py",
+        "tests/test_analog_condition_probe.py",
+        "tests/test_analog_condition_selection.py"
+      ],
+      "installed": []
     }
   ],
   "inherited": [

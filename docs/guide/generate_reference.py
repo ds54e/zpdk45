@@ -37,7 +37,8 @@ TEMPLATE_DIRECTORY = Path('docs/guide/templates')
 USER_PAGES = (
     'README.md', 'docs/roadmap.md', 'docs/release-notes.md', 'docs/guide/README.md',
     'docs/guide/versions.md', 'docs/guide/io-ring.md', 'docs/guide/spiral-inductor.md',
-    'docs/guide/thick-oxide.md',
+    'docs/guide/thick-oxide.md', 'docs/guide/analog-flow.md',
+    'docs/guide/corners-and-monte-carlo.md', 'docs/guide/own-layout.md',
 )
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
@@ -716,10 +717,13 @@ def user_pages(root, selection):
     available = {
         'spiral': selection.includes('devices/ind_spiral.json'),
         'oxide': selection.oxide,
+        'oxide_before_14': selection.oxide and selection.version < (1, 4),
         'release_11': selection.version == (1, 1),
         'release_12': selection.version >= (1, 2),
         'release_12_only': selection.version == (1, 2),
         'release_13': selection.version >= (1, 3),
+        'release_13_only': selection.version == (1, 3),
+        'release_14': selection.version >= (1, 4),
     }
     pages = {}
     for name in USER_PAGES:

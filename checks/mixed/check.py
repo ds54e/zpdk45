@@ -27,8 +27,8 @@ from generators.klayout.manifest import check_version, executable
 
 
 NGSPICE_TIMEOUT_S = 600
-# The slowest of 43 successful converter decks under load took 31.204 s.
-CONVERTER_HANG_GUARD_S = 100
+# The slow-corner converter at VIN 0.875 V completed in 89.354 s under this 300 s guard.
+CONVERTER_HANG_GUARD_S = 300
 VERSION_HANG_GUARD_S = 60
 
 

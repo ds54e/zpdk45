@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "release": "1.4",
+  "reference_temperature_c": 27,
+  "units": {
+    "reference_temperature_c": "degC",
+    "metal_sheet_r_multiplier": "dimensionless",
+    "via_r_per_cut_multiplier": "dimensionless",
+    "interconnect_c_multiplier": "dimensionless",
+    "metal10_elbow_excess_squares": "squares per elbow"
+  },
+  "capacitance_terms": ["mutual", "field_substrate"],
+  "elbow_scope": {
+    "layer": "metal10",
+    "angle_deg": 90,
+    "geometry": "isolated winding",
+    "reference": "pin-centre length divided by width"
+  },
+  "provenance": {
+    "class": "PROJECT_VALUE",
+    "approved_on": "2026-11-28",
+    "decision": "docs/decisions.md#wire-corners-and-spiral-bends"
+  },
+  "corners": {
+    "low": {
+      "metal_sheet_r_multiplier": 0.90,
+      "via_r_per_cut_multiplier": 0.85,
+      "interconnect_c_multiplier": 0.95,
+      "metal10_elbow_excess_squares": 0.386
+    },
+    "typ": {
+      "metal_sheet_r_multiplier": 1,
+      "via_r_per_cut_multiplier": 1,
+      "interconnect_c_multiplier": 1,
+      "metal10_elbow_excess_squares": 0.386
+    },
+    "high": {
+      "metal_sheet_r_multiplier": 1.10,
+      "via_r_per_cut_multiplier": 1.15,
+      "interconnect_c_multiplier": 1.05,
+      "metal10_elbow_excess_squares": 0.386
+    }
+  }
+}

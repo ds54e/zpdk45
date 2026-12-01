@@ -44,6 +44,7 @@ LAUNCHES = {
     'checks/pex/complete_cost.py': {'runner': ('runner', 'observed'), 'macro': ()},
     'checks/pex/complete_proof.py': {'runner': ('runner',)},
     'checks/pex/field.py': {'runner': ('runner',)},
+    'checks/pex/layout_rc/check.py': {'script_path': ('script_path',)},
     'checks/pex/qualification.py': {'runner': ('runner',)},
     'checks/sram/core/check.py': {'script': ('script',)},
     'tools/zpdk45_drc.py': {'selector': (), 'generated': ()},
@@ -238,6 +239,10 @@ class KLayoutPythonTests(unittest.TestCase):
             sources = application_sources(ROOT, installed)
             self.assertIn('installed/libs.tech/klayout/lvs/zpdk45_reference.py', sources)
             self.assertIn('installed/libs.tech/klayout/pymacros/zpdk45.lym', sources)
+            from generators.klayout import release
+            selected = release.kit_version()
+            self.assertEqual((installed/release.AC_RANGE).is_file(), selected >= (1, 3))
+            self.assertEqual('installed/examples/analog/ldo/bench.py' in sources, selected >= (1, 4))
             (scratch/'sources.json').write_text(json.dumps(sources))
             probe.write_text(PROBE)
             result = compile_sources(command, scratch)

@@ -287,13 +287,15 @@ class SelectionTests(unittest.TestCase):
 
     def test_ac_range_requires_registration_and_is_not_a_device(self):
         path = self.root/release.AC_RANGE
-        fixture = {'schema_version': 1, 'release': NEWER}
+        self.change('tech/kit.json', lambda doc: doc.update(
+            version='1.2', selectable_versions=['1.2', '1.3']))
+        fixture = {'schema_version': 1, 'release': '1.3'}
         path.write_text(json.dumps(fixture))
         older = self.projection()
         self.assertFalse(older.includes(release.AC_RANGE, fixture))
         for name in ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py'):
             self.assertFalse(older.includes(name))
-        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        self.change('tech/kit.json', lambda doc: doc.update(version='1.3'))
         newer = self.projection()
         self.assertTrue(newer.includes(release.AC_RANGE, fixture))
         for name in ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py'):
@@ -301,7 +303,7 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(release.device_name(path, fixture))
         self.assertNotIn('ac_range', release.device_contracts(self.root))
 
-        for edit, error in (({'release': OLDER}, 'release must match'),
+        for edit, error in (({'release': '1.2'}, 'release must match'),
                             ({'name': 'ac_range'}, 'expected AC range data'),
                             ({'schema_version': True}, 'supported schema')):
             with self.subTest(edit=edit):
@@ -1455,8 +1457,8 @@ with patch.object(runner, 'run_checks', return_value=rows):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['1.2', '1.3'])
-        self.assertIn('1.1', REFUSED_VERSIONS)
+        self.assertEqual(pair, ['1.3', '1.4'])
+        self.assertIn('1.2', REFUSED_VERSIONS)
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)
         for tag in pair:
@@ -1484,7 +1486,7 @@ with patch.object(runner, 'run_checks', return_value=rows):
             self.assertEqual(selected_config['selectable_versions'], pair)
             self.assertEqual(selected_config['version'], tag)
             self.assertEqual(release.read(kit/'tech/kit.json')['version'], tag)
-            self.assertEqual((kit/release.AC_RANGE).exists(), tag == NEWER)
+            self.assertEqual((kit/release.AC_RANGE).exists(), release.reached('1.3', release.version(tag)))
             for device in ('ind_spiral.json', 'thkox/nfet_thkox.json', 'thkox/pfet_thkox.json'):
                 self.assertEqual((kit/'devices'/device).exists(), release.reached('1.2', release.version(tag)),
                                  device)

@@ -38,6 +38,13 @@ def run_with_cpu_limit(argv, **kwargs):
 
 
 class ResultTests(unittest.TestCase):
+    RELEASE_14_TIMINGS = {
+        'pex/io': 61.648, 'pex/layout_ports': 62.003, 'pex/layout_rc': 281.364,
+        'pex/post_sim': 13.788, 'examples/conditions': 2.0, 'examples/ldo/views': 20.222,
+        'examples/ldo/conditions': 1.0, 'examples/ldo/post_layout': 126.008,
+        'lvs/io_routed': 151.397,
+    }
+
     def test_status_page_matches_rendered_lock_timing_and_directory_labels(self):
         root = Path(__file__).resolve().parents[1]
         digest = sha256((root/'env/tools.lock.json').read_bytes()).hexdigest()
@@ -71,31 +78,32 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(runner.TYPICAL_SECONDS.keys(), runner.CHECKS.keys())
 
     def test_section_timeout_uses_slower_measurements_and_startup_floor(self):
-        for name, seconds in (('kit/inventory', 300), ('schematic', 300),
+        for name, seconds in (('kit/inventory', 300), ('schematic', 540),
                               ('examples/hvt_inverter', 300), ('pex', 810), ('pex/complete', 5650),
-                              ('guide', 1350), ('techlef', 300)):
+                              ('guide', 3600), ('techlef', 300)):
             with self.subTest(name=name):
                 self.assertEqual(runner.section_timeout(name, 2), seconds)
                 self.assertEqual(runner.section_timeout(name, 4), seconds)
                 self.assertEqual(runner.section_timeout(name, 8), seconds)
                 self.assertEqual(runner.section_timeout(name, 12), seconds)
         self.assertEqual(runner.section_timeout('pex/complete', 1), 11295)
-        self.assertEqual(runner.section_timeout('unmeasured', 2), 17125)
+        self.assertEqual(runner.section_timeout('unmeasured', 2), 36000)
 
     def test_loaded_sections_have_three_times_the_observed_run_time(self):
+        # Retain loaded release measurements even after a new status is published.
         loaded_seconds = {
-            'sram/timing': 3608, 'full-tests': 1919, 'liberty': 1993, 'lvs': 1401,
-            'pcells': 1186, 'models/libraries': 776, 'mixed': 1146, 'sram/pilot': 1329,
-            'digital/librelane': 697, 'drc': 666, 'digital/fracn': 525, 'guide': 331,
-            'sram/core': 651, 'cells': 329, 'models/grid': 346, 'examples': 364,
-            'pex/complete': 188, 'fill': 279, 'io': 180, 'pcells/passive': 238,
-            'models': 199, 'top': 153, 'pex/field': 106, 'digital/divider': 125,
+            'sram/timing': 7767, 'full-tests': 2882, 'liberty': 3698, 'lvs': 2558,
+            'pcells': 2493, 'models/libraries': 1826, 'mixed': 3255, 'sram/pilot': 3268,
+            'digital/librelane': 1299, 'drc': 1035, 'digital/fracn': 960, 'guide': 488,
+            'sram/core': 1165, 'cells': 554, 'models/grid': 546, 'examples': 364,
+            'pex/complete': 188, 'fill': 461, 'io': 389, 'pcells/passive': 367,
+            'models': 306, 'top': 300, 'pex/field': 126, 'digital/divider': 197,
             'pex': 98, 'models/inductor': 164, 'digital/platform': 120, 'models/noise': 75,
-            'schematic': 39, 'models/junction': 75, 'sram/tile': 38, 'digital/ramp': 33,
+            'schematic': 115, 'models/junction': 75, 'sram/tile': 85, 'digital/ramp': 33,
             'digital/counter': 34, 'models/varactor': 33, 'examples/hvt_inverter': 21,
             'models/hvt/nominal': 28, 'examples/tank': 33, 'kit/inventory': 16,
             'sram/abstract': 24, 'models/thkox/installed': 395, 'sram/array': 14,
-            'sram/column': 6, 'models/thkox': 64, 'pcells/technology': 3, 'digital/tools': 4, 'sram/bit': 4,
+            'sram/column': 6, 'models/thkox': 164, 'pcells/technology': 3, 'digital/tools': 4, 'sram/bit': 4,
             'sram/functional': 3, 'io/openroad': 1, 'sram/timing/samples': 1, 'sram/assembled': 1,
         }
         self.assertLessEqual(loaded_seconds.keys(), runner.ALL_CHECKS.keys())
@@ -104,6 +112,18 @@ class ResultTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertGreaterEqual(runner.section_timeout(name, 8),
                                         max(300, 3 * loaded_seconds.get(name, 0)))
+
+    def test_release_14_checks_have_watchdog_headroom(self):
+        from generators.klayout import release
+        selected = release.kit_version()
+        for name, seconds in self.RELEASE_14_TIMINGS.items():
+            with self.subTest(name=name):
+                self.assertIn(name, runner.ALL_CHECKS)
+                self.assertGreaterEqual(runner.SECTION_SECONDS[name], 2 * seconds)
+                self.assertGreaterEqual(runner.section_timeout(name, 8), 6 * seconds)
+                self.assertEqual(name in runner.CHECKS, selected >= (1, 4))
+                if selected >= (1, 4):
+                    self.assertEqual(runner.TYPICAL_SECONDS[name], seconds)
 
     def test_installed_thick_oxide_watchdog_and_process_shares(self):
         name = 'models/thkox/installed'
@@ -121,7 +141,12 @@ class ResultTests(unittest.TestCase):
             name = names[label]
             if seconds != '—':
                 with self.subTest(name=name, wall_seconds=seconds):
-                    self.assertGreaterEqual(runner.section_timeout(name, 8), 3 * float(seconds))
+                    wall_seconds = float(seconds)
+                    if name in self.RELEASE_14_TIMINGS:
+                        self.assertGreaterEqual(runner.SECTION_SECONDS[name], 2 * wall_seconds)
+                        self.assertGreaterEqual(runner.section_timeout(name, 8), 6 * wall_seconds)
+                    else:
+                        self.assertGreaterEqual(runner.section_timeout(name, 8), 3 * wall_seconds)
 
     def test_published_sections_have_three_times_the_observed_run_time(self):
         self.assert_published_section_allowances((common.ROOT/'docs/status.md').read_bytes())

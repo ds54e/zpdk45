@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 from checks.lvs.thkox_body import CDL
 from checks.pex import check as pex_check
 from generators.klayout import lvs
-from tests.release_support import NEWER, NEWER_NUMBER, THIN_NUMBER, THIN_RELEASE
+from tests.release_support import NEWER, OLDER_NUMBER, THIN_NUMBER, THIN_RELEASE
 from tools import zpdk45_lvs, zpdk45_pex
 
 
@@ -71,7 +71,7 @@ class RoutedRefusals(unittest.TestCase):
         config = dict(release.read(marker), selectable_versions=[THIN_RELEASE, NEWER])
         report = self.folder/'comparison.rpt'
         for version, selected, expected in (
-                (THIN_RELEASE, NEWER_NUMBER, 'ROUTED_UNSUPPORTED_THICK_OXIDE_IO: nfet_thkox'),
+                (THIN_RELEASE, OLDER_NUMBER, 'ROUTED_UNSUPPORTED_THICK_OXIDE_IO: nfet_thkox'),
                 (NEWER, THIN_NUMBER, 'NO_SPICE_MODEL_IN_CONTRACT')):
             with self.subTest(checkout=version, selected=selected):
                 marker.write_text(json.dumps(dict(config, version=version)))
@@ -244,3 +244,23 @@ class RoutedRefusals(unittest.TestCase):
                 else:
                     self.assertFalse(error.exists())
                     stop.assert_not_called()
+
+    def test_pex_early_kit_preflight_still_checks_the_io_marker(self):
+        from generators.klayout import release
+
+        early = release.Projection(selected=(1, 1)).data
+        self.assertFalse(lvs.excluded_markers(early))
+        flag, script = zpdk45_pex.io_mask_check(self.folder, early)
+        self.assertEqual(flag, '-rm')
+        job, error = self.folder/'request.json', self.folder/'error.json'
+        job.write_text(json.dumps(dict(layout=str(self.layout), error=str(error))))
+        api = Mock()
+        layout = api.Layout.return_value
+        top, child = Mock(), Mock()
+        layout.each_cell.return_value = [top, child]
+        top.shapes.return_value.is_empty.return_value = True
+        child.shapes.return_value.is_empty.return_value = False
+        with patch.dict(sys.modules, pya=api):
+            exec(compile(Path(script).read_text(), script, 'exec'), {'request': str(job)})
+        self.assertEqual(json.loads(error.read_text())['error'], 'PEX_UNSUPPORTED_THICK_OXIDE_IO_MASK: thkox')
+        api.Application.instance.return_value.exit.assert_called_once_with(2)

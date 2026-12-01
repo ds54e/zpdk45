@@ -1,0 +1,140 @@
+{
+  "schema_version": 1,
+  "name": "ldo",
+  "units": "nm",
+  "pins": [
+    "VIN",
+    "VSS",
+    "VREF",
+    "IBIAS",
+    "VOUT",
+    "FB"
+  ],
+  "nets": [
+    "LOAD",
+    "FB",
+    "TAIL",
+    "VSS",
+    "PASS_GATE",
+    "VREF",
+    "VIN",
+    "IBIAS",
+    "VOUT"
+  ],
+  "devices": [
+    {
+      "name": "MPASS",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 5000,
+        "L": 50,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "VOUT",
+        "G": "PASS_GATE",
+        "S": "VIN",
+        "B": "VIN"
+      }
+    },
+    {
+      "name": "MFB",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 500,
+        "L": 200,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "LOAD",
+        "G": "FB",
+        "S": "TAIL",
+        "B": "VSS"
+      }
+    },
+    {
+      "name": "MREF",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 500,
+        "L": 200,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "PASS_GATE",
+        "G": "VREF",
+        "S": "TAIL",
+        "B": "VSS"
+      }
+    },
+    {
+      "name": "MLOAD1",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 200,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "LOAD",
+        "G": "LOAD",
+        "S": "VIN",
+        "B": "VIN"
+      }
+    },
+    {
+      "name": "MLOAD2",
+      "device": "pfet_core",
+      "parameters": {
+        "W": 1000,
+        "L": 200,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "PASS_GATE",
+        "G": "LOAD",
+        "S": "VIN",
+        "B": "VIN"
+      }
+    },
+    {
+      "name": "MTAIL",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 500,
+        "L": 200,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "TAIL",
+        "G": "IBIAS",
+        "S": "VSS",
+        "B": "VSS"
+      }
+    },
+    {
+      "name": "MBIAS",
+      "device": "nfet_core",
+      "parameters": {
+        "W": 500,
+        "L": 200,
+        "NF": 1,
+        "M": 1
+      },
+      "terminals": {
+        "D": "IBIAS",
+        "G": "IBIAS",
+        "S": "VSS",
+        "B": "VSS"
+      }
+    }
+  ],
+  "scope": "Project topology and dimensions for a predictive unity-feedback regulator.",
+  "count_note": "Seven devices, each with one finger and one drawn copy."
+}

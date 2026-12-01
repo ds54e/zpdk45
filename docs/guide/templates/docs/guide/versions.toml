@@ -56,6 +56,15 @@ loaded-AC checks for the thick-oxide transistors. See the [release notes](../rel
 '''
 
 [[blocks]]
+when = "release_14"
+text = '''
+
+If the version field reads `1.4`, you are using Release 1.4. See the
+[release notes](../release-notes.md#14) for wire extraction, routed thick-oxide
+LVS and the regulator example.
+'''
+
+[[blocks]]
 text = '''
 
 The kit includes 53 standard cells and six Liberty files, a minimum and

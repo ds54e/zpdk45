@@ -21,6 +21,58 @@ IMPLICATIONS={
     'P-L-06':'The pMOS subthreshold current changes more slowly with gate voltage than the accepted band allows; weak-inversion gain and leakage estimates inherit this limitation.'}
 
 
+def ldo_lines(root):
+    from examples.analog.ldo.bench import SPEC_PATH, load_spec
+
+    spec = load_spec(root/SPEC_PATH.relative_to(ROOT))
+    interface, dc = spec['interface'], spec['dc']
+    drop, ac, step, paired = (spec[name] for name in ('dropout', 'ac', 'transient', 'matched'))
+
+    def samples(values, scale=1):
+        return ', '.join(f'{value*scale:g}' for value in values)
+
+    points = ', '.join(f"{row['corner'].upper()} at {row['temperature_c']} °C"
+                       for row in spec['cases'])
+    selected = ', '.join(f"`{row['routed_rc']}`" for row in spec['cases'])
+    return [
+        '## Low-dropout regulator', '',
+        f"The [regulator example](guide/ldo.md) uses {interface['vss_v']:g} V ground, "
+        f"{interface['vref_v']:.3f} V at `VREF` and {interface['bias_a']*1e6:g} µA of external bias.",
+        f"The output has one external {interface['output_cap_f']*1e12:g} pF capacitor in series",
+        f"with {interface['output_series_ohm']:g} Ω. Model junction capacitance is included in",
+        'both views. The extracted view also includes wire resistance and capacitance.', '',
+        f"The checked transistor and temperature points are {points}. The corresponding",
+        f"wire selections in the bench specification are {selected}. The check also",
+        'compares schematic and extracted results for all three wire selections at every point.', '',
+        '| Measurement | Sampled conditions | Project acceptance |',
+        '| --- | --- | --- |',
+        f"| DC output and quiescent current | VIN {samples(dc['vin_v'])} V at "
+        f"{samples(dc['load_a'], 1e6)} µA | Output within ±{dc['accuracy_v']*1e3:g} mV of the "
+        f"voltage at `VREF`, line and load spans ≤{dc['line_span_v']*1e3:g} and ≤{dc['load_span_v']*1e3:g} mV, "
+        f"quiescent current {dc['iq_a'][0]*1e6:g}–{dc['iq_a'][1]*1e6:g} µA |",
+        f"| Dropout | VIN from {drop['vin_start_v']:.2f} to {drop['vin_stop_v']:.2f} V in "
+        f"{abs(drop['vin_step_v'])*1e3:g} mV steps at {drop['load_a']*1e6:g} µA | Starts in "
+        f"the DC band and stays below {drop['threshold_v']:.3f} V once it drops out. Headroom "
+        f"at the last regulated point ≤{drop['headroom_v']*1e3:g} mV |",
+        f"| Feedback loop | VIN {ac['vin_v']:.2f} V, {samples(ac['load_a'], 1e6)} µA, "
+        f"{ac['frequency_hz'][0]:g} Hz to {ac['frequency_hz'][1]/1e9:g} GHz at "
+        f"{ac['points_per_decade']} points per decade | Negative feedback, low-frequency gain "
+        f">{ac['low_frequency_gain_v_v_exclusive_min']:g} V/V, one downward unity-gain crossing, "
+        f"phase margin ≥{ac['phase_margin_deg']:g}° |",
+        f"| Load steps | VIN {step['vin_v']:.2f} V with {samples(step['load_a'], 1e6)} µA "
+        f"load, {step['ramp_duration_s']*1e9:g} ns ramps starting at {samples(step['ramp_start_s'], 1e6)} µs "
+        f"in a {step['stop_s']*1e6:g} µs trace with a maximum step of {step['max_step_s']*1e9:g} ns | "
+        f"Starts within ±{step['recovery_v']*1e3:g} mV "
+        f"of `VREF`, excursion ≤{step['excursion_v']*1e3:g} mV, then back within "
+        f"±{step['recovery_v']*1e3:g} mV within {step['recovery_s']*1e6:g} µs after each ramp |",
+        f"| Paired change | Same bench drives, models and temperature | DC output change "
+        f"≤{paired['dc_v']*1e3:g} mV and phase margin change ≤{paired['phase_margin_deg']:g}° |",
+        '',
+        'Every absolute band applies to both views. These are predictive simulations',
+        'at the listed points, with project values for the bench and its limits.', '',
+    ]
+
+
 def analog_lines(root=ROOT):
     from examples.analog.report import comparator_lines
 
@@ -168,6 +220,43 @@ def pex_lines(root=ROOT):
             'active or well resistance. Same-net capacitances are omitted.',
             'These results are predictive only, with no silicon validation,',
             'manufacturing or sign-off use.', ''] + wire_capacitance_lines(root)
+
+
+def layout_rc_lines():
+    return ['### Wire extraction for a saved user layout', '',
+            'Kit 1.4 can extract wire resistance and capacitance for flat core MOS',
+            'drawings with explicit one-finger device and tap landings, metal1 through',
+            'metal3 routes, and via1 and via2 cuts. Supply a matching guarded SPICE',
+            'subcircuit, placements and one label per net. Low, typical and high wire',
+            'corners use project factors at 27 °C. Device capacitance stays in the',
+            'guarded transistor models.', '',
+            'The electrical checks compare an isolated 100 µm minimum-width metal1',
+            'lead extension against sheet resistance within 1% and against the',
+            'nominal per-length substrate capacitance within 15% (project values).',
+            'The isolated lead is the scope of the 15% comparison. The dense and',
+            'stacked routing limits above apply to saved user layouts too.',
+            'The command refuses widths outside the wire model range.',
+            'See the [inverter recipe](../generators/pex/layout_rc_USAGE.md).', '']
+
+
+def thkox_rc_lines():
+    return ['### Wire extraction for thick-oxide IO units', '',
+            'Kit 1.4 also extracts on-grid rectangular thick-oxide units in isolated',
+            'wells with metal1, metal2 and via1 routes. It checks the ordered terminal',
+            'connections with routed LVS and keeps the drawn junction area and',
+            'perimeter represented by the installed guarded wrapper.',
+            'Wire coupling and capacitance to the field substrate (VSS) are included.',
+            'The transistor models supply channel and junction capacitance.', '',
+            'At all three wire corners, extensions 20 and 70 times the minimum metal1 width',
+            'check the resistance increment within 1% of sheet resistance times',
+            'the added squares and the positive capacitance increment within 5%',
+            'of the same wire without devices. A single series via1 is checked',
+            'within 1% of its selected cut resistance. These are project values.', '',
+            'The body-tied DC comparison covers the zero drain-to-source voltage',
+            'point at the typical model corner, 1.8 V and 27 °C, with the gate at',
+            'the opposite rail. It checks local terminal voltages and drawn device',
+            'geometry at that point. The wire-model limits above apply.',
+            'See the [thick-oxide wiring guide](guide/thick-oxide.md#extract-wire-resistance-and-capacitance).', '']
 
 
 def wire_capacitance_lines(root=ROOT):
@@ -1620,9 +1709,11 @@ def sram_timing_lines(root, collection=None):
 
 
 def render(root=ROOT, *, sram_timing=None):
+    from generators.klayout.lvs import ROUTED_IO_SETUP
     from generators.klayout.release import Projection, device_contracts
     root=Path(root)
     selection = Projection(root/'tech')
+    release_14 = selection.version >= (1, 4)
     capacitance, leakage = grid_lines(root)
     expected=json.loads((root/'checks/models/tt_targets.expected.json').read_text())
     measurements={r['id']:r for r in expected['rows']}
@@ -1841,6 +1932,17 @@ def render(root=ROOT, *, sram_timing=None):
             'With `--routed-netlist` (CDL), netgen compares MOS connectivity',
             'and the drawn W, L and NF exactly. It groups parallel devices and',
             'excludes diffusion areas and perimeters from the comparison.', '',
+            *([
+                'In kit 1.4, routed LVS also checks isolated, on-grid thick-oxide nMOS and',
+                'pMOS units with tied or separate bodies. Use metal1, metal2 and via1.',
+                'The saved masks must provide a contacted metal1 body landing on the',
+                'source side. The ordered comparison checks class, drawn W and L, D/G/S/B',
+                'connections and the number of units, each with NF = M = 1.',
+                'Thin MOS can share the layout and keeps its usual terminal and parallel',
+                'device rules. [Thick-oxide placement and LVS]'
+                '(guide/thick-oxide.md#routed-lvs-and-parasitic-extraction)',
+                '',
+            ] if release_14 and selection.includes(ROUTED_IO_SETUP) else []),
             'The published fractional-N layout matched its CDL with 17,846 grouped',
             'MOS devices per side, or 20,132 transistors counting parallel copies.',
             'In the v0.5 preview, the controller matched at 18,058 grouped devices',
@@ -1893,6 +1995,21 @@ def render(root=ROOT, *, sram_timing=None):
             'time at 27 °C (numerical band 1%). This frequency is far above the DC and',
             'low-frequency range of the coil model and the winding capacitance has no',
             'established upper bound, so the resonance is a circuit-model demonstration only.', '',
+            ]
+        if release_14 and selection.includes('libs.tech/pex/spiral-rc.lib'):
+            lines += [
+                'The opt-in `spiral-rc.lib` uses the selected wire corner at 27 °C.',
+                'The sheet factor multiplies both metal paths, including the signed',
+                'metal10 elbow term. The via factor applies to the resistance per',
+                'cut divided by the number of parallel cuts. The partial inductance',
+                'uses the same rectangular bars in every section.',
+                'The checks compare simulated DC resistance within 1e-10 relative',
+                'and partial inductance within 2e-5 relative against the saved masks.',
+                'The layout comparison reports raw native resistance and applies',
+                'the difference between +0.386 and 2·ln(2) − 1 squares once per metal10',
+                'winding elbow at the selected sheet resistance. The sampled coils',
+                'must agree within 1%, and the one-bend measurement must transfer to',
+                'the seven-bend coupon within 0.0000005 Ω.', '',
             ]
     lines += [
             'Monte Carlo multipliers instantiate independent random copies. Their',
@@ -1971,8 +2088,14 @@ def render(root=ROOT, *, sram_timing=None):
     lines += liberty_lines(root)
     lines += leakage
     lines += analog_lines(root)
+    if release_14 and selection.includes('docs/guide/ldo.md'):
+        lines += ldo_lines(root)
     lines += converter_lines(root)
     lines += pex_lines(root)
+    if release_14 and selection.includes('generators/pex/layout_rc.py'):
+        lines += layout_rc_lines()
+    if release_14 and selection.includes('generators/pex/thkox.py'):
+        lines += thkox_rc_lines()
     lines += fill_lines()
     lines += ['## Mixed-signal top assembly', '',
               'The [top assembler](../generators/top/README.md) places blocks in an IO ring',
@@ -2043,11 +2166,12 @@ def render(root=ROOT, *, sram_timing=None):
         forms = next(rule['drawing_forms'] for rule in oxide_rules if rule['kind'] == 'supported_drawing')
         dbu_nm = selection.data['layers.json']['database_unit_nm']['value']
         lines += ['## Thick-oxide layout', '', forms['user_text'].format(database_unit_nm=dbu_nm), '']
-    if selection.omitted:
+    omitted_technologies = [group for group in selection.omitted if 'technology' in group]
+    if omitted_technologies:
         if not selection.oxide:
             lines.append('<a name="thick-oxide-transistors"></a>')
         items = ' and '.join(f"the {group['label']} (release {group['release'].removeprefix('v')})"
-                             for group in selection.omitted)
+                             for group in omitted_technologies)
         selected = '.'.join(map(str, selection.version))
         lines += [f'The source tree includes {items}, which release {selected} omits '
                   'and which cannot be used with it.', '']

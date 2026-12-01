@@ -89,21 +89,28 @@ def copy_checkout(source, destination, *, copy_function=shutil.copy2):
 
 def generated_pages():
     from docs.guide.generate_reference import render as guide
+    from docs.guide.links import unavailable_links
     from models.fit.limits import render as limits
 
     pages = {ROOT/name: text.encode('utf-8') for name, text in guide(ROOT, include_user_pages=True).items()}
     pages[ROOT/'docs/limits.md'] = limits(ROOT).encode('utf-8')
-    for group in release.later_components(release.kit_version(ROOT/'tech')):
+    selection = release.Projection(ROOT/'tech')
+    for group in release.later_components(selection.version):
         terms = group.get('guide_terms')
         if not terms:
             continue
         tag = re.escape(group['release'])
-        version = rf'(?<![\w.])v?{tag}(?![\w]|\.\d)'
+        # A bare version number can also be a physical dimension.
+        version = rf'(?<![\w.])(?:v{tag}|{tag}(?![ \t]+[µμ]m\b))(?![\w]|\.\d)'
         pattern = re.compile('|'.join([version, *map(re.escape, terms)]), re.IGNORECASE)
         for path, contents in pages.items():
             match = pattern.search(contents.decode('utf-8'))
             if match:
                 raise ValueError(f'{path.relative_to(ROOT)}: later release reference {match[0]!r}')
+    for path, contents in pages.items():
+        unavailable = unavailable_links(ROOT, path, contents.decode('utf-8'), selection)
+        if unavailable:
+            raise ValueError(f'{path.relative_to(ROOT)}: unavailable release link {unavailable[0]!r}')
     return pages
 
 

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for [release 1.3](../release-notes.md#13).
+This checkout is for [release 1.4](../release-notes.md#14).
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout
@@ -37,6 +37,7 @@ technology files. See [NOTICE](../../NOTICE) for attribution.
 - [Install ZPDK45](install.md)
 - [Plot an nMOS drain-current curve](first-exercise.md)
 - [Take the OTA from schematic to post-layout simulation](analog-flow.md)
+- [Compare the regulator schematic and extracted waveforms](ldo.md)
 - [Compare standard- and high-threshold inverters](hvt-inverter.md)
 - [Simulate corners, temperature and Monte Carlo mismatch](corners-and-monte-carlo.md)
 - [Lay out and check your own analog cell](own-layout.md)

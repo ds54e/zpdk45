@@ -263,21 +263,26 @@ def predicate(data, layout, bounds):
     return ' && '.join(f'({term})' for term in terms)
 
 
-def resistance(data, geometry):
+def resistance(data, geometry, corner=None):
     """Count squares between the drawn pin planes and cuts at the landing."""
     winding, underpass = geometry.segments[:-1], geometry.segments[-1]
     via = LayoutInputs(data.root).layers['via9']
     cuts = sum((r.layer, r.datatype) == (via['gds_layer'], via['purposes']['drawing'])
                for r in geometry.rectangles)
     via_row, = (row['name'] for row in data.stack.values() if row.get('via_layer') == 'via9')
-    return (data.quantity('metal10', 'sheet_res_ohm_sq')
-            * (math.fsum(run.length_m / run.width_m for run in winding)
-               + ELBOW_EXCESS * (len(winding) - 1))
-            + data.quantity('metal9', 'sheet_res_ohm_sq') * underpass.length_m / underpass.width_m
-            + data.quantity(via_row, 'via_res_ohm') / cuts)
+    if corner is None:
+        sheet_scale, via_scale, excess = 1, 1, ELBOW_EXCESS
+    else:
+        sheet_scale = float(corner.metal_sheet_r_multiplier)
+        via_scale = float(corner.via_r_per_cut_multiplier)
+        excess = float(corner.metal10_elbow_excess_squares)
+    metal10 = data.quantity('metal10', 'sheet_res_ohm_sq') * (
+        math.fsum(run.length_m / run.width_m for run in winding) + excess * (len(winding) - 1))
+    metal9 = data.quantity('metal9', 'sheet_res_ohm_sq') * underpass.length_m / underpass.width_m
+    return sheet_scale * (metal10 + metal9) + via_scale * data.quantity(via_row, 'via_res_ohm') / cuts
 
 
-def body_lines(data):
+def body_lines(data, corner=None):
     """Build a private series R–L body from the legal turn counts and stack."""
     layout = LayoutInputs(data.root)
     via = layout.layers['via9']
@@ -294,23 +299,38 @@ def body_lines(data):
     rs10 = data.quantity('metal10', 'sheet_res_ohm_sq')
     rs9 = data.quantity('metal9', 'sheet_res_ohm_sq')
     via_ohm = data.quantity(via_row, 'via_res_ohm')
+    excess = ELBOW_EXCESS if corner is None else 'rc_elbow'
     for n in range(int(turns['min']), int(turns['max']) + 1):
         runs, cuts = pcell_runs(data.root, n, (via['gds_layer'], via['purposes']['drawing']))
         runs_by_turn[n] = runs
         winding, underpass = length_forms(runs)
         elbows = len(runs) - 2
-        rdc_by_turn[n] = (f"{rs10:g}*(({linear(winding)})/max(w,1e-30)+{ELBOW_EXCESS}*{elbows})"
-                         f"+{rs9:g}*({linear(underpass)})/max(w,1e-30)+{via_ohm/cuts:.17g}")
+        metal = (f'{rs10:g}*(({linear(winding)})/max(w,1e-30)+{excess}*{elbows})'
+                 f'+{rs9:g}*({linear(underpass)})/max(w,1e-30)')
+        if corner is None:
+            rdc_by_turn[n] = f'{metal}+{via_ohm/cuts:.17g}'
+        else:
+            rdc_by_turn[n] = f'rc_sheet*({metal})+rc_via*({via_ohm:.17g}/{cuts})'
+
+    if corner is None:
+        description = '* Nominal spiral, no corners. Length parameters in nm, N in turns.'
+        scales = []
+    else:
+        description = f'* Spiral wire corner {corner.selector}. Length parameters in nm, N in turns.'
+        scales = [f'.param rc_sheet={corner.metal_sheet_r_multiplier}',
+                  f'.param rc_via={corner.via_r_per_cut_multiplier}',
+                  f'.param rc_elbow={corner.metal10_elbow_excess_squares}']
 
     # ngspice permits instance overrides of .param in a public subcircuit.
     # All computed quantities live inside this private, fixed call.
     return [
-        '* Nominal spiral, no corners. Length parameters in nm, N in turns.',
+        description,
         '.subckt spiral_body a b params: raw_d=-1 raw_w=-1 raw_s=-1 raw_n=-1',
         # Match the other passive guards' tolerance on the grid ratio.
         '.func zpdc_on_grid(x,step) {abs(x/step-floor(x/step+0.5))<1e-8}',
         *snapped,
         '.param d={p_d/1000} w={p_w/1000} s={p_s/1000}',
+        *scales,
         *dynamic_lines(runs_by_turn),
         '.param _rdc={' + select_turn(rdc_by_turn) + '}',
         '.param _valid={(' + predicate(data, layout, bounds)

@@ -13,6 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 | 1.1 | High-threshold transistors, LibreLane configuration and a four-word SRAM with installed views | [Compare inverter leakage and delay](guide/hvt-inverter.md), [route a digital core](guide/librelane.md) and [simulate the SRAM](guide/sram-views.md) |
 | 1.2 | Thick-oxide IO transistors, a spiral inductor and tool commands with no time limit by default | [Place and check the transistor pair](guide/thick-oxide.md) and [simulate an LC tank](guide/spiral-inductor.md) |
 | 1.3 | Loaded AC checks | [checked thick-oxide limits][thick-oxide-ac] · [1.3 release notes](release-notes.md#13) |
+| 1.4 | Wire extraction corners, routed thick-oxide LVS, analog operating conditions and a regulator example | [Compare regulator circuit views](guide/ldo.md) · [1.4 release notes](release-notes.md#14) |
 | Later | Thick-oxide transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |
 
 [thick-oxide-ac]: limits.md#thick-oxide-loaded-ac-in-release-13

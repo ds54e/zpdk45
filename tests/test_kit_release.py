@@ -15,7 +15,7 @@ from unittest.mock import patch
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
 from generators.klayout import generate, lvs, pdk, release
 from generators.sram.install import verify_views
-from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, OLDER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
+from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
 
 
 class KitReleaseTests(unittest.TestCase):
@@ -130,10 +130,33 @@ class KitReleaseTests(unittest.TestCase):
                 self.assertEqual(release.includes(path, selected), included)
                 self.assertEqual(release.includes(release.ROOT / path, selected), included)
 
+    def test_routed_io_setup_is_installed_only_at_1_4(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for selected in ((1, 3), (1, 4)):
+                with self.subTest(selected=selected):
+                    kit = Path(folder)/f'kit-{selected[1]}'
+                    projection = release.Projection(selected=selected)
+                    pdk.install_inputs(kit, projection)
+                    pdk.install_netgen_setups(kit, kit/'tech')
+                    enabled = selected == (1, 4)
+                    for path in (lvs.ROUTED_IO_SETUP, 'checks/lvs/io_routed/check.py',
+                                 'tests/test_io_routed_lvs.py'):
+                        self.assertEqual(projection.includes(path), enabled, path)
+                    self.assertEqual((kit/lvs.ROUTED_IO_SETUP).is_file(), enabled)
+                    core = kit/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
+                    self.assertTrue(core.is_file())
+                    self.assertNotIn('nfet_thkox', core.read_text())
+                    if enabled:
+                        setup = (kit/lvs.ROUTED_IO_SETUP).read_text()
+                        for device in ('nfet_thkox', 'pfet_thkox'):
+                            for number in (1, 2):
+                                self.assertIn(f'property "-circuit{number} {device}" parallel disable', setup)
+
     def test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1(self):
         self.assertTrue(release.reached('1.2', NEWER_NUMBER), 'The newer kit must reach thick oxide')
         cases = dict.fromkeys(SELECTABLE, SELECTABLE)
         cases.setdefault(THIN_RELEASE, (THIN_RELEASE, NEWER))
+        cases.setdefault('1.2', ('1.2', '1.3'))
         for version, pair in cases.items():
             with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
                 source = Path(folder) / 'source'
@@ -153,8 +176,13 @@ class KitReleaseTests(unittest.TestCase):
                             if projection.includes(f'{modules}/{p.name}')}
                 self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
                 self.check_inventory_body_modes(installed, projection.version)
-                if version == OLDER:
+                if projection.version >= (1, 3):
+                    self.assertEqual((installed/release.AC_RANGE).read_bytes(),
+                                     (source/release.AC_RANGE).read_bytes())
+                if version == '1.2':
                     self.check_ac_leaks(installed, projection.version)
+                self.assertEqual((installed/'examples/analog/ldo/bench.py').is_file(),
+                                 projection.version >= (1, 4))
                 if version == THIN_RELEASE:
                     self.check_thin_sram(source, installed)
                 self.check_required_sram_timing(source, installed, projection)
@@ -162,7 +190,7 @@ class KitReleaseTests(unittest.TestCase):
     def check_ac_leaks(self, kit, selected):
         expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}
         for name, data, diagnostic in (
-                (release.AC_RANGE, json.dumps({'schema_version': 1, 'release': NEWER}),
+                (release.AC_RANGE, json.dumps({'schema_version': 1, 'release': '1.3'}),
                  f'{release.AC_RANGE}: range declaration belongs to a later release'),
                 ('tests/test_thkox_ac_grid.py', '# AC grid test fixture\n',
                  'tests/test_thkox_ac_grid.py: unexpected installed file')):

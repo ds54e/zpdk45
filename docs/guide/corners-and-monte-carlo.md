@@ -163,6 +163,16 @@ The transistor corners shift thresholds by project values, with no
 corner shifts in mobility, oxide thickness or resistance and no measured
 process spread to support qualifying performance across corners.
 
+Starting with kit 1.4, the inverter check runs the installed `inv_dc` bench at
+15 project verification points. The corner letters refer to nMOS first and pMOS
+second. These points exercise the two core threshold shifts at a fixed 1.0 V
+supply with the passive library set to `typ`. Each run
+records the actual simulated temperature, signed probe currents and inverter
+sweep together. Run `python checks/examples/conditions/check.py --out
+build/circuit-conditions.json` to find the results in that file. The verification
+points use fixed shifts. The seeded mismatch recipe below draws random
+offsets. The [regulator example](ldo.md) uses its own acceptance bands.
+
 ## Sample local mismatch
 
 Select `tt_mc` from `zpdk45_mc.lib` in place of `tt` to add random

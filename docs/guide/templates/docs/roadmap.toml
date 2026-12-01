@@ -33,6 +33,13 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_14"
+text = """
+| 1.4 | Wire extraction corners, routed thick-oxide LVS, analog operating conditions \
+and a regulator example | [Compare regulator circuit views](guide/ldo.md) · [1.4 release notes](release-notes.md#14) |
+"""
+
+[[blocks]]
 when = "release_12"
 text = '''
 | Later | Thick-oxide transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |

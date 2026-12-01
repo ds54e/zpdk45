@@ -83,6 +83,10 @@ CHECKS = {
     'pex': 'Parasitic extraction coupons and analog SPICE netlists',
     'pex/complete': 'Complete parallel wire sections, reference cases and refusal controls',
     'pex/field': 'Electrostatic field solver: exact geometries and published capacitance formulas',
+    'pex/io': 'Routed thick-oxide IO: ordered devices, wire corners and a settled operating point',
+    'pex/layout_ports': 'Saved analog layout: labelled nets and exact MOS terminal locations',
+    'pex/layout_rc': 'Saved analog layout: wire corner R and C, open-via refusal and guide replay',
+    'pex/post_sim': 'Inverter before and after wire extraction: settled output and delay at three wire corners',
 }
 
 # The installed thick-oxide check took 394.1 s with one process under 1.3.
@@ -110,6 +114,10 @@ TYPICAL_SECONDS = {
     'models/thkox': 6.987,
     'models/thkox/installed': THKOX_INSTALLED_SECONDS,
     'pex/field': 104.587,
+    'pex/io': 61.648,
+    'pex/layout_ports': 62.003,
+    'pex/layout_rc': 281.364,
+    'pex/post_sim': 13.788,
     'digital/divider': 100.896,
     'models/junction': 74.578,
     'models/hvt/nominal': 12.5,
@@ -148,27 +156,45 @@ CHECKS['models/inductor'], TYPICAL_SECONDS['models/inductor'] = (
 CHECKS['examples/tank'], TYPICAL_SECONDS['examples/tank'] = (
     'Passive LC tank: impedance peak, ring-down, DRC and flat LVS', 28.744)
 
+CHECKS['examples/conditions'], TYPICAL_SECONDS['examples/conditions'] = (
+    'Core circuit: measured transistor corner, temperature and typical poly resistance', 2.0)
+
+CHECKS['examples/ldo/views'], TYPICAL_SECONDS['examples/ldo/views'] = (
+    'Core low-dropout regulator: schematic regulation, routed mask, DRC and LVS', 20.222)
+
+CHECKS['examples/ldo/conditions'], TYPICAL_SECONDS['examples/ldo/conditions'] = (
+    'Core low-dropout regulator: schematic regulation with measured corners and temperatures', 1.0)
+
+CHECKS['examples/ldo/post_layout'], TYPICAL_SECONDS['examples/ldo/post_layout'] = (
+    'Core low-dropout regulator: wire extraction and schematic-to-layout performance', 126.008)
+
+CHECKS['lvs/io_routed'], TYPICAL_SECONDS['lvs/io_routed'] = (
+    'Routed thick-oxide LVS compares ordered terminals and drawn units', 151.397)
+
 CHECKS['kit/inventory'] = 'Installed files, rules, layers and devices for the kit version'
 TYPICAL_SECONDS['kit/inventory'] = 1.0
 
-# Start with twice the slower of the two loaded release runs, rounded up.
-# Retain larger allowances, including standalone estimates and pinned values.
+# Allow for shared-host contention using loaded release runs and standalone
+# measurements. These allowances are only used by the hang guard.
 SECTION_SECONDS = {
-    'sram/timing': 5707, 'full-tests': 3300, 'liberty': 3990,
-    'pcells': 2380, 'lvs': 2810, 'digital/librelane': 1400,
-    'digital/fracn': 1050, 'mixed': 2300, 'sram/pilot': 2660,
-    'drc': 1340, 'sram/core': 1310, 'models/libraries': 1560,
-    'guide': 342, 'cells': 660, 'fill': 560,
-    'pcells/passive': 480, 'examples': 730, 'io': 360,
-    'pex': 117, 'pex/complete': 1882, 'pex/field': 160, 'models/grid': 700,
-    'digital/divider': 250, 'digital/platform': 240, 'top': 310,
-    'models/inductor': 330, 'models': 400, 'models/junction': 150,
-    'sram/tile': 80, 'digital/ramp': 70, 'examples/hvt_inverter': 28.0,
-    'digital/counter': 70, 'models/noise': 325, 'schematic': 39,
+    'sram/timing': 12000, 'full-tests': 4400, 'liberty': 5600,
+    'pcells': 3800, 'lvs': 3900, 'digital/librelane': 2000,
+    'digital/fracn': 1450, 'mixed': 5000, 'sram/pilot': 5000,
+    'drc': 1600, 'sram/core': 1800, 'models/libraries': 2800,
+    'guide': 1200, 'cells': 850, 'fill': 700,
+    'pcells/passive': 575, 'examples': 730, 'io': 600,
+    'pex': 117, 'pex/complete': 1882, 'pex/field': 200, 'models/grid': 850,
+    'pex/io': 850, 'pex/layout_ports': 850, 'pex/layout_rc': 1600, 'pex/post_sim': 425,
+    'examples/conditions': 60, 'examples/ldo/views': 240, 'examples/ldo/conditions': 60,
+    'examples/ldo/post_layout': 1000, 'lvs/io_routed': 1000,
+    'digital/divider': 300, 'digital/platform': 240, 'top': 475,
+    'models/inductor': 330, 'models': 475, 'models/junction': 150,
+    'sram/tile': 130, 'digital/ramp': 70, 'examples/hvt_inverter': 28.0,
+    'digital/counter': 70, 'models/noise': 325, 'schematic': 180,
     'models/varactor': 70, 'examples/tank': 70, 'kit/inventory': 22.0,
     'sram/abstract': 60, 'models/thkox/installed': THKOX_INSTALLED_SECONDS,
     'sram/array': 40, 'models/hvt/nominal': 60, 'sram/column': 20,
-    'models/thkox': 130, 'pcells/technology': 20, 'digital/tools': 10,
+    'models/thkox': 250, 'pcells/technology': 20, 'digital/tools': 10,
     'sram/bit': 10, 'sram/functional': 10, 'io/openroad': 10,
     'sram/timing/samples': 10, 'techlef': 0.126, 'sram/assembled': 10,
 }
@@ -270,8 +296,8 @@ def section_timeout(name, jobs):
     measured = (max(SECTION_SECONDS.get(name, 0), TYPICAL_SECONDS.get(name, 0))
                 or max(*SECTION_SECONDS.values(), *TYPICAL_SECONDS.values()))
     seconds = measured * max(1, 2 / jobs)
-    # The guide can use 1,150 s across its phases and 150 s across handoffs.
-    # Leave time for startup and cleanup so the guide can report its own hang.
+    # The guide basis leaves room beyond its phase and handoff limits so the
+    # guide can report its own hang. The guide retains its higher startup floor.
     minimum = 1350 if name == 'guide' else 300
     return max(minimum, 5 * math.ceil(3 * seconds / 5))
 

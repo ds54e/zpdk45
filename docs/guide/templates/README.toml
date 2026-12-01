@@ -61,7 +61,17 @@ The published digital library has
 '''
 
 [[blocks]]
-when = "release_13"
+when = "release_14"
+text = '''
+**Release 1.4, predictive only.** It adds wire extraction
+for saved layouts, routed thick-oxide LVS and a low-dropout regulator example.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#14) · [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_13_only"
 text = '''
 **Release 1.3, predictive only.** It includes everything in 1.2 and adds
 settled loaded-AC checks for the 1.8 V thick-oxide transistors.
