@@ -1,15 +1,16 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Qualify installed SRAM timing with fresh public-port SPICE measurements."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, replace
 import json
 import subprocess
 from pathlib import Path
 from tempfile import mkdtemp
+from threading import Lock
 import time
 
-from checks.common import ROOT, job_budget, write_json
+from checks.common import ROOT, elastic_job_ceiling, elastic_slot_reader, job_budget, write_json
 from checks.mixed.check import ngspice_version
 from checks.sram.timing.inputs import verify_frozen_identity
 from checks.sram.timing.samples import ordered, summarize, verify_freeze
@@ -466,13 +467,44 @@ def _execute_replays(run, contract, trials, inputs, version, binary, controls):
     if len({item.saved['piece'] for item in trials}) != len(trials):
         raise ReplayRefusal('Duplicate independent replay piece')
 
-    def execute(item):
-        return _run_fresh(run, contract, inputs, binary, item)
+    admission = Lock()
+    failed = False
 
-    process_budget = job_budget()
+    def execute(item):
+        nonlocal failed
+        try:
+            return _run_fresh(run, contract, inputs, binary, item)
+        except BaseException:
+            # Publish the failure before the future completes. The last wait
+            # may have returned a different future in the meantime.
+            with admission:
+                failed = True
+            raise
+
+    initial_budget = job_budget()
+    ceiling = elastic_job_ceiling()
+    current_budget = elastic_slot_reader(initial_budget, ceiling)
+    peak_budget = initial_budget
+    peak_in_flight = 0
+    results = [None] * len(trials)
+    submitted = 0
+    in_flight = {}
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=process_budget) as pool:
-        results = list(pool.map(execute, trials))
+    with ThreadPoolExecutor(max_workers=ceiling) as pool:
+        while submitted < len(trials) or in_flight:
+            with admission:
+                allowed = 0 if failed else current_budget()
+            peak_budget = max(peak_budget, allowed)
+            while len(in_flight) < allowed and submitted < len(trials):
+                with admission:
+                    if failed:
+                        break
+                    in_flight[pool.submit(execute, trials[submitted])] = submitted
+                    submitted += 1
+            peak_in_flight = max(peak_in_flight, len(in_flight))
+            done, _ = wait(in_flight, timeout=0.5, return_when=FIRST_COMPLETED)
+            for future in sorted(done, key=in_flight.__getitem__):
+                results[in_flight.pop(future)] = future.result()
     elapsed = round(time.monotonic() - start, 3)
 
     worst = {}
@@ -484,8 +516,9 @@ def _execute_replays(run, contract, trials, inputs, version, binary, controls):
                   replay_write_decks=len(results) - reads, replay_controls=len(controls))
     result = dict(counts=counts, worst_abs_differences_ps=worst, controls=controls,
                   tool_versions=dict(ngspice=version), ngspice_binary_sha256=binary,
-                  replay_process_budget=process_budget, replay_wall_seconds=elapsed)
-    write_json(run/'observations.json', dict(result, cases=results))
+                  replay_process_budget=peak_budget, replay_wall_seconds=elapsed)
+    write_json(run/'observations.json', dict(result, cases=results, replay_initial_process_budget=initial_budget,
+                                            replay_peak_in_flight=peak_in_flight))
     return result
 
 
@@ -567,7 +600,8 @@ def prepare_release_replay(contract, record, pairs, shards):
             if verdict is not observation['passed'] or verdict is not row['passed']:
                 raise ReplayRefusal('primary readback verdict differs from the replay endpoint')
         except (KeyError, ValueError, ReplayRefusal) as exc:
-            raise ReplayRefusal(f'{case.label}, primary piece {identity}, independent piece {row["piece"]}: {exc}') from exc
+            raise ReplayRefusal(
+                f'{case.label}, primary piece {identity}, independent piece {row["piece"]}: {exc}') from exc
         return row, dict(observation, id=identity), primary_row
 
     installed = _read_pairs(contract, pairs, measured=True)

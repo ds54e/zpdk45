@@ -9,6 +9,7 @@ from shutil import copytree, ignore_patterns
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier, Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -79,6 +80,90 @@ class SramTimingQueries(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, message):
                     check._check_clock_limits(wrong, 'CLK', limits)
 
+    def test_parallel_installed_queries_and_sequential_guide_keep_counts_and_ordered_refusals(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        kit = root/'kit'
+        guide = root/'guide.md'
+        guide.write_text('## Use an explicit SRAM instance\n```verilog\nmodule test; endmodule\n```\n'
+                         '```tcl\nzpdk45::load_sram tt\n```\n')
+        probe = check.probe_netlist(self.contract)
+        (root/'probe.v').write_text(probe.source)
+        _, paths, _ = check._queries(self.contract, probe)
+        corners = tuple(check.CORNERS)
+        std = SimpleNamespace(timing=lambda corner: tuple(kit/f'std-{corner}-{view}.lib'
+                                                          for view in ('min', 'max')))
+        macro = {corner: tuple(kit/f'macro-{corner}-{view}.lib' for view in ('min', 'max'))
+                 for corner in corners}
+        pairs = [(tool, corner) for tool in ('sta', 'openroad') for corner in corners]
+        unspecified = dict.fromkeys(corners)
+
+        for mode, faults, refusal in (
+                ('release', {}, None),
+                ('release', {pairs[0]: 'paths', pairs[1]: 'paths'}, r'^release-sta-tt: incomplete'),
+                ('release', {('openroad', 'tt'): 'lefs'}, r'^release-openroad-tt: ordered LEF loads differ'),
+                ('guide', {}, None),
+                ('guide', {pairs[0]: 'reports', pairs[1]: 'reports'}, r'^guide-sta-tt: guide did not report both'),
+                ('guide', {('openroad', 'tt'): 'lefs'}, r'^guide-openroad-tt: guide LEF loads differ')):
+            with self.subTest(mode=mode, faults=faults):
+                started = Barrier(4, timeout=5)
+                second_reported = Event()
+
+                def command(argv, log, **kwargs):
+                    query_mode, tool, corner = log.stem.split('-')
+                    pair = tool, corner
+                    self.assertEqual(query_mode, mode)
+                    script = Path(argv[-1])
+                    self.assertEqual(script.stem, log.stem)
+                    self.assertIn(f'zpdk45::load_sram {corner}', script.read_text())
+                    if mode == 'release' and pair in pairs[:4]:
+                        started.wait()
+                    fault = faults.get(pair)
+                    lines = [f'LIBERTY_LOAD\t{corner}\t-{view}\t{path}\t0'
+                             for libs in (std.timing(corner), macro[corner])
+                             for view, path in zip(('min', 'max'), libs, strict=True)]
+                    master = self.contract.data['master']
+                    if tool == 'openroad':
+                        lefs = check._lef_calls(kit, corner, self.contract)
+                        if fault == 'lefs':
+                            lefs.reverse()
+                        lines.extend('\t'.join(('LEF_LOAD', *call)) for call in lefs)
+                        lines.append(f'MACRO_LINK {master} 1')
+                    if mode == 'release':
+                        lines.extend(f'PATH {name} {int(active)}' for name, active in paths.items())
+                        if fault == 'paths':
+                            lines.pop()
+                    else:
+                        views = ('min',) if fault == 'reports' else ('min', 'max')
+                        lines.extend(f'Path Type: {view}\n  dut/Y ({master})' for view in views)
+                    if mode == 'release':
+                        if pair == pairs[1]:
+                            second_reported.set()
+                        if pair == pairs[0]:
+                            self.assertTrue(second_reported.wait(5))
+                    return subprocess.CompletedProcess(argv, 0, '\n'.join(lines), '')
+
+                def query():
+                    if mode == 'release':
+                        return check._check_installed_probes(root, kit, std, macro, self.contract, probe,
+                                                             unspecified, unspecified)
+                    return check._check_guide(root, kit, guide, std, macro, self.contract)
+
+                with (patch.dict(os.environ, ZPDK45_JOBS='4'),
+                      patch.object(check, 'command', side_effect=command) as invoke):
+                    expected_calls = [f'{mode}-{tool}-{corner}' for tool, corner in pairs]
+                    if refusal is None:
+                        self.assertEqual(query(), 864 if mode == 'release' else None)
+                    else:
+                        with self.assertRaisesRegex(AssertionError, refusal):
+                            query()
+                    calls = [call.args[1].stem for call in invoke.call_args_list]
+                    if mode == 'guide':
+                        first_failure = next((index for index, pair in enumerate(pairs, 1) if pair in faults),
+                                             len(pairs))
+                        self.assertEqual(calls, expected_calls[:first_failure])
+                    elif refusal is None:
+                        self.assertCountEqual(calls, expected_calls)
+
     def sample_rows(self):
         for offset, corner in enumerate(check.CORNERS):
             for row, delay, transition in ((0, 32, 17), (3, 51, 11)):
@@ -110,8 +195,9 @@ class SramTimingQueries(unittest.TestCase):
             with self.subTest(corner=corner):
                 early, late = (corners[corner][view] for view in ('min', 'max'))
                 for values, delay, transition in ((early, 32, 11), (late, 51, 17)):
-                    self.assertEqual(values.propagation, {(arc, 'cell_rise', 20, 4): (delay + offset) / 1000,
-                                                          (arc, 'rise_transition', 20, 4): (transition + offset) / 1000})
+                    self.assertEqual(values.propagation, {
+                        (arc, 'cell_rise', 20, 4): (delay + offset) / 1000,
+                        (arc, 'rise_transition', 20, 4): (transition + offset) / 1000})
                     self.assertEqual(values.clock_limits, dict(minimum_period=(720 + offset) / 1000,
                                                                min_pulse_width_high=(211 + offset) / 1000,
                                                                min_pulse_width_low=(231 + offset) / 1000))

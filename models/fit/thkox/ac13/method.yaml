@@ -1,0 +1,108 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+# JSON is the standard-library-readable subset of YAML used here.
+# Leave room above the BSIM4 -0.5 V voffcv warning threshold for length binning.
+{
+  "schema_version": 1,
+  "release": "1.3",
+  "scope": "Typical 25 C settled AC and 27 C nominal DC. No temperature coordinates.",
+  "measured_overlap_default_F_per_m": 1.0359e-9,
+  "fixed": {"tnom": 27, "cf": 0, "k2": 0, "binunit": 1, "lint": 0, "permod": 1,
+            "wint": 0, "dwc": 0, "dwj": 0, "xw": 0, "rsh": 0, "rgeomod": 0, "rdsmod": 0,
+            "acnqsmod": 0, "trnqsmod": 0, "rgatemod": 0, "rbodymod": 0},
+  "capmod": [1, 2],
+  "stages": {
+    "J": {
+      "rows": "Seven distinct off-state reverse voltages per polarity. Freeze both coordinates before S.",
+      "coordinates": {
+        "density_scale": {"kind": "log2", "bounds": [-4, 2], "start_offsets": [-1, 1]},
+        "grading_scale": {"kind": "ratio", "bounds": [0.5, 1.8], "start_offsets": [-0.2, 0.2]}
+      }
+    },
+    "S": {
+      "rows": "180 nm fit rows and nominal DC rows 05 and 07.",
+      "coordinates": {
+        "vth0_180": {"kind": "ratio", "bounds": [0.2, 2.5], "start_offsets": [-0.2, 0.2]},
+        "u0_180": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "vsat_180": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "pclm_180": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "pdiblc1_180": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "pdiblc2_180": {"kind": "ratio", "bounds": [0, 4], "start_offsets": [-0.3, 0.3]},
+        "eta0_180": {"kind": "ratio", "bounds": [0, 4], "start_offsets": [-0.3, 0.3]},
+        "clc_180": {"kind": "log2", "bounds": [-4, 6], "start_offsets": [-2, 2]},
+        "voffcv_180": {"kind": "offset", "bounds": [-0.49, 0.5], "unit": "V", "start_offsets": [-0.1, 0.1]},
+        "nfactor": {"kind": "absolute", "bounds": [0, 10], "start_offsets": [-0.2, 0.2]},
+        "k1": {"kind": "absolute", "bounds": [0, 1], "unit": "sqrt(V)", "start_offsets": [0.1, 0.3]},
+        "cgso_cgdo": {"kind": "absolute", "bounds": [0, 2e-9], "unit": "F/m", "start_offsets": [-3e-10, 3e-10]}
+      }
+    },
+    "L": {
+      "rows": "1800 nm fit rows and nominal DC rows 06 and 08. Keep all shared S coordinates frozen.",
+      "coordinates": {
+        "vth0_1800": {"kind": "ratio", "bounds": [0.2, 2.5], "start_offsets": [-0.2, 0.2]},
+        "u0_1800": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "vsat_1800": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "pclm_1800": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "pdiblc2_1800": {"kind": "log2", "bounds": [-6, 3], "start_offsets": [-1, 1]},
+        "clc_1800": {"kind": "log2", "bounds": [-4, 6], "start_offsets": [-2, 2]},
+        "voffcv_1800": {"kind": "offset", "bounds": [-0.49, 0.5], "unit": "V", "start_offsets": [-0.1, 0.1]}
+      }
+    }
+  },
+  "ties": {
+    "density_scale": ["cjs", "cjd", "cjsws", "cjswd", "cjswgs", "cjswgd"],
+    "grading_scale": ["mjs", "mjd", "mjsws", "mjswd", "mjswgs", "mjswgd"],
+    "fixed_at_symmetric_defaults": ["pbs", "pbd", "pbsws", "pbswd", "pbswgs", "pbswgd"],
+    "cgso_cgdo": ["cgso", "cgdo"]
+  },
+  "length_mapping": {
+    "unit": "um", "lengths_nm": [180, 1800],
+    "base": "(10 * X1800 - X180) / 9", "length_term": "0.2 * (X180 - X1800)",
+    "zero_endpoint_roundoff": "For pdiblc2 and eta0, when exactly one endpoint is zero, add four ULPs of the nonzero endpoint to the base so floating-point length binning cannot make a zero coordinate negative."
+  },
+  "tier_two": {
+    "coordinates": {
+      "delta_180": {"stage": "S", "kind": "absolute", "bounds": [0.001, 0.1], "unit": "V", "start_offsets": [-0.008, 0.01]},
+      "a0_180": {"stage": "S", "kind": "ratio", "bounds": [0.1, 4], "start_offsets": [-0.25, 0.25]},
+      "noff_180": {"stage": "S", "kind": "log2", "bounds": [-3, 3], "start_offsets": [-1, 1]},
+      "pvag_180": {"stage": "S", "kind": "offset", "bounds": [-1, 5], "start_offsets": [-0.25, 1]},
+      "delta_1800": {"stage": "L", "kind": "absolute", "bounds": [0.001, 0.1], "unit": "V", "start_offsets": [-0.008, 0.01]},
+      "a0_1800": {"stage": "L", "kind": "ratio", "bounds": [0.1, 4], "start_offsets": [-0.25, 0.25]},
+      "noff_1800": {"stage": "L", "kind": "log2", "bounds": [-3, 3], "start_offsets": [-1, 1]},
+      "pvag_1800": {"stage": "L", "kind": "offset", "bounds": [-1, 5], "start_offsets": [-0.25, 1]}
+    },
+    "policy": "For each stage and capacitance mode, if none of the three first-tier starts passes, repeat its three starts with all four length-specific second-tier coordinates enabled. Use the same per-start evaluation cap. Freeze the selected S values, including any second-tier coordinates, when starting L. Record any use.",
+    "a0_sensitivity": "No measurable change at k1=0. The one-at-a-time probe with k1 held at 0.1 sqrt(V) changes measured responses for both polarities and capmod choices."
+  },
+  "cache": {
+    "key": ["length", "VDS", "VSB", "exact rational total_uA/N"],
+    "fit_rows_per_frequency": 160,
+    "unique_biases": {"n": 97, "p": 87},
+    "scale": "Multiply unit admittance by N only after looking up the cache entry."
+  },
+  "frequency_Hz": {"inner": 300000, "verification": [100000, 300000, 1000000]},
+  "frequency_policy": "Measure all three on defaults, stage contenders and final candidate. Rank by the three-frequency result. Refuse any band or frequency-consistency disagreement with the inner result.",
+  "objective": {
+    "groups": ["DC", "reach", "gm", "gds", "Cgs", "Cgd", "Cdb", "saturation_Cdb_difference"],
+    "residual": "(observed - target) / frozen half-width",
+    "saturation_Cdb_difference_half_width": "max(0.20 * abs(target Cdb), Cdb floor)",
+    "headroom_fraction": 0.03,
+    "reach_policy": "Reach residual is max(0, 1 - upper current headroom divided by headroom_fraction). Outside the strict gate bracket, use a residual above 1 that increases with the fractional current shortfall at the missed endpoint. Count each unreached cached bias once, fail its rows, measure off-state Cdb and score each missing on-state observable with missing_ac_residual.",
+    "missing_ac_residual": 50.0,
+    "missing_dc_residual": 4.0,
+    "refusal_loss": 1000000.0,
+    "refusal_policy": "Only SimulatorRefusal from an in-bounds BSIM4 parameter diagnostic or simulator convergence failure uses the fixed finite whole-evaluation refusal loss. Keep the diagnostic and count the evaluation. Bench integrity failures and timeouts abort.",
+    "group_loss": "Equal group weights. Each group uses mean square residual plus penalty_weight times max(0, group max absolute residual minus penalty_knee).",
+    "penalty_weight": 10,
+    "penalty_knee": 0.7,
+    "goal_max_absolute_residual": 0.8,
+    "acceptance_max_absolute_residual": 1.0,
+    "acceptance": "Every row must be strictly in band (absolute normalized residual <= 1.0), including the nominal DC and saturation Cdb bands. The optimizer aims for 0.8 where achievable. A residual between 0.8 and 1.0 does not fail a row."
+  },
+  "starts": "Use the read-back defaults for start 0, then the first and second offsets in each coordinate's declared space. Always write explicit vth0 and lvth0 from the per-length pair, preserving the read-back threshold sign. No projection.",
+  "evaluation_caps": {"unit": "per start", "J": 62, "S": 800, "L": 500,
+                      "stopping_rule": "Only the evaluation count stops a start. Record elapsed time and seconds per evaluation as scheduling diagnostics only.",
+                      "count": "Every objective evaluation counts, including rejected attempts, verification and finite-difference columns."},
+  "tie_break": ["simulator refusal (require none)", "out-of-band three-frequency and DC rows (require zero)", "max absolute residual", "loss", "capmod", "start index"],
+  "holdout": "Write the chosen vector and its digest before opening the holdout reader. Evaluate once. Report failure and never refit on holdout."
+}

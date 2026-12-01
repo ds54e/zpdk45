@@ -16,6 +16,7 @@ DECLARATION = 'devices/thkox/loaded_range.json'
 DECLARATION_LABEL = f'build/pdk/{DECLARATION}'
 DECLARATION_MISMATCH = f'Installed kit file differs from source: {DECLARATION_LABEL}'
 LOADED_VSB_REACH_V = {'n': 0.509, 'p': -0.501}
+LOADED_VSB_REACH_AC13_V = {'n': 0.582, 'p': -0.542}
 KCL_ABS_A = 1e-9
 KCL_REL = 1e-4
 LEAKAGE_LIMIT_A = 1e-9
@@ -367,7 +368,13 @@ def output_pair(audit, states):
     return dict(differential_swing_V=swing, goal_V=goal, deviation_V=swing - goal)
 
 
-def check_output_reach(audit, states, contracts):
+def expected_vsb_reach(ac_selected):
+    return LOADED_VSB_REACH_AC13_V if ac_selected else LOADED_VSB_REACH_V
+
+
+def check_output_reach(audit, states, contracts, expected=None):
+    if expected is None:
+        expected = LOADED_VSB_REACH_V
     if not states:
         audit.require('loaded_vsb_coverage', False, 'loaded output states', 'fixture',
                       dict(states=0, minimum_states=1), 1)
@@ -390,10 +397,10 @@ def check_output_reach(audit, states, contracts):
             continue
         voltage = reach[polarity] = extremum(biases)
         rounded = round(voltage, 3)
-        expected = LOADED_VSB_REACH_V[polarity]
-        audit.require('loaded_vsb_reach', rounded == expected, 'both drives', name,
-                      dict(VSB_V=voltage, rounded_VSB_V=rounded, expected_VSB_V=expected),
-                      difference(rounded, expected))
+        target = expected[polarity]
+        audit.require('loaded_vsb_reach', rounded == target, 'both drives', name,
+                      dict(VSB_V=voltage, rounded_VSB_V=rounded, expected_VSB_V=target),
+                      difference(rounded, target))
     return reach
 
 
@@ -473,7 +480,7 @@ def sweep(executable, work, paths, contract, width, length, fit, bounds, audit):
     return dict(device=contract['name'], W_nm=width, L_nm=length, threshold_row=vth['id'], steps=steps)
 
 
-def run(executable, work, kit, paths, contracts, tables, widths):
+def run(executable, work, kit, paths, contracts, tables, widths, expected=None):
     from checks.models.thkox import loaded_controls
 
     work.mkdir()
@@ -493,7 +500,7 @@ def run(executable, work, kit, paths, contracts, tables, widths):
     swing, reach = {}, {}
     if len(states) == len(circuits):
         swing = output_pair(audit, states)
-        reach = check_output_reach(audit, states, contracts)
+        reach = check_output_reach(audit, states, contracts, expected)
 
     sweeps = []
     first = None
@@ -524,7 +531,7 @@ def run(executable, work, kit, paths, contracts, tables, widths):
         except (AssertionError, ValueError) as exc:
             control_error.append(str(exc))
         for group, args in [
-            (loaded_controls.output_faults, (paths, contracts, ranges, rows, circuits, points, states)),
+            (loaded_controls.output_faults, (paths, contracts, ranges, rows, circuits, points, states, expected)),
             (loaded_controls.bias_faults, (paths, contracts, ranges, rows)),
             (loaded_controls.sweep_faults, (paths, contracts, fits, ranges, first)),
         ]:

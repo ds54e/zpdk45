@@ -5,6 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
+This checkout is for [release 1.3](../release-notes.md#13).
+
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout
 for analog design, and Yosys, OpenROAD and OpenSTA for digital design.

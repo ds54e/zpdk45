@@ -3,9 +3,13 @@
 """Routed core interface, device loads, route comparisons and cycle controls."""
 import ast
 from copy import deepcopy
+from hashlib import sha256
+import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
@@ -391,7 +395,8 @@ class CycleTrace(unittest.TestCase):
                                  minimum_delta_v=.1, selected_min_q_separation_v=.9)]
 
                 idle = {'disabled-cs': disabled, 'ignored-cs': ignored}
-                with (self.subTest(name=name), patch.object(bench, 'simulate', side_effect=simulate),
+                with (self.subTest(name=name), patch.dict(os.environ, ZPDK45_JOBS='5'),
+                      patch.object(bench, 'simulate', side_effect=simulate),
                       patch.object(bench, 'judge', side_effect=judge), patch.object(bench, 'replay_samples'),
                       patch.object(bench, 'coverage') as coverage):
                     summary, found, failures = bench.traces(Path(tmp), contract, {})
@@ -399,6 +404,64 @@ class CycleTrace(unittest.TestCase):
                     self.assertEqual(failures, errors)
                     self.assertEqual(summary['ss']['failed_cycles'], bool(corner_errors))
                     self.assertEqual(coverage.call_count, 5-bool(corner_errors))
+
+    def test_parallel_traces_preserve_artifacts_and_pin_child_threads(self):
+        contract = layout.load_contract()
+        corners = tuple(bench.CORNERS_VT)
+        cases = (*corners, 'disabled-cs', 'ignored-cs')
+
+        def run_traces(work, budget):
+            work.mkdir()
+            started = Barrier(5, timeout=5)
+
+            def native(argv, log, *, env, **kwargs):
+                if budget == '5' and log.stem in corners:
+                    started.wait()
+                self.assertEqual(env['OMP_NUM_THREADS'], '1')
+                self.assertEqual(env['OMP_THREAD_LIMIT'], '1')
+                self.assertEqual(env['QT_QPA_PLATFORM'], 'offscreen')
+                self.assertEqual(os.environ['OMP_NUM_THREADS'], '9')
+                self.assertEqual(os.environ['OMP_THREAD_LIMIT'], '7')
+                self.assertEqual(argv[-1], log.with_suffix('.cir').name)
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+            def samples(path, axis, vectors, first, last):
+                return [first, last], {vector: [path.stem] for vector in vectors}
+
+            def judge(axis, volts, rows, vdd):
+                case, = volts['y0']
+                if case == 'disabled-cs':
+                    return [dict(errors=[])]
+                if case == 'ignored-cs':
+                    return [dict(errors=['unselected WL2 high'])]
+                errors = [f'{case} sample'] if case in ('tt', 'ff') else []
+                return [dict(cycle=1, mode='read', errors=errors, minimum_delta_v=.1,
+                             selected_min_q_separation_v=.9)]
+
+            with (patch.dict(os.environ, ZPDK45_JOBS=budget, OMP_NUM_THREADS='9', OMP_THREAD_LIMIT='7'),
+                  patch('checks.mixed.execution.timed_run', side_effect=native) as invoke,
+                  patch.object(bench, 'probes', return_value={'y0': 'v(y0)'}),
+                  patch.object(bench, 'load_samples', side_effect=samples),
+                  patch.object(bench, 'judge', side_effect=judge),
+                  patch.object(bench, 'replay_samples'), patch.object(bench, 'coverage')):
+                result = check.traces_with_digests(work, contract, {})
+                self.assertCountEqual([call.args[1].stem for call in invoke.call_args_list], cases)
+                return result
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        serial, parallel = root/'serial', root/'parallel'
+        reference = run_traces(serial, '1')
+        summary, controls, errors, digests = actual = run_traces(parallel, '5')
+        self.assertEqual(json.dumps(actual), json.dumps(reference))
+        self.assertEqual(tuple(summary), corners)
+        self.assertEqual(controls, {})
+        self.assertEqual(errors, ['tt cycle 1 read: tt sample', 'ff cycle 1 read: ff sample',
+                                  'CS control did not distinguish a disabled edge from an active wordline and driver'])
+        self.assertEqual(tuple(digests), ('stimulus.json', *(f'{corner}-trace.json' for corner in corners)))
+        for name, digest in digests.items():
+            self.assertEqual(digest, sha256((parallel/name).read_bytes()).hexdigest())
+        for path in parallel.glob('*.json'):
+            self.assertEqual(path.read_bytes(), (serial/path.name).read_bytes(), path.name)
 
     @staticmethod
     def fixture():

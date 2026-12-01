@@ -1,0 +1,186 @@
+* /* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors */
+* /* SPDX-License-Identifier: Apache-2.0 */
+* Typical thick-oxide loaded AC and nominal DC
+.lib tt
+.options wnflag=1
+.subckt nfet_thkox_x d g s b w=0.000001000 l=1.80E-7 nf=1 m=1
+.model nfet_thkox nmos (
++ level=54
++ version=4.8
++ a0=3.6777807203732666
++ acnqsmod=0
++ binunit=1
++ capmod=1
++ cf=0
++ cgdo=6.6993798107310052e-11
++ cgso=6.6993798107310052e-11
++ cjd=0.00023097630318052941
++ cjs=0.00023097630318052941
++ cjswd=2.3097630318052941e-10
++ cjswgd=2.3097630318052941e-10
++ cjswgs=2.3097630318052941e-10
++ cjsws=2.3097630318052941e-10
++ clc=4.8390864470974124e-07
++ delta=0.0009967000000000001
++ dwc=0
++ dwj=0
++ epsrox=3.8999999999999999
++ eta0=0.080455549785210204
++ k1=0.13626000000000005
++ k2=0
++ la0=0.057894170332811967
++ lclc=-7.7547940469906319e-08
++ ldelta=5.9399999999999821e-06
++ leta0=-0.00081998961337835801
++ lint=0
++ lnoff=-0.56073042419610442
++ lpclm=-0.12594199953498611
++ lpdiblc1=-0.076781250000000009
++ lpdiblc2=-2.5069000000000003e-05
++ lpvag=-0.25910124852174604
++ lu0=0.0095496097647713423
++ lvoffcv=-0.0069033046807295724
++ lvsat=-124474.51507341869
++ lvth0=-0.0073076914738423489
++ mjd=0.6656652519840407
++ mjs=0.6656652519840407
++ mjswd=0.4393390663094669
++ mjswgd=0.4393390663094669
++ mjswgs=0.4393390663094669
++ mjsws=0.4393390663094669
++ nfactor=4.7032364336284749
++ noff=5.0708887687808746
++ pbd=1
++ pbs=1
++ pbswd=1
++ pbswgd=1
++ pbswgs=1
++ pbsws=1
++ pclm=1.0605263084536189
++ pdiblc1=0.43265625000000008
++ pdiblc2=0.00014830222222222221
++ permod=1
++ pvag=1.335002065356848
++ rbodymod=0
++ rdsmod=0
++ rgatemod=0
++ rgeomod=0
++ rsh=0
++ tnom=27
++ toxe=3.0000000000000004e-09
++ trnqsmod=0
++ u0=0.020572507544927503
++ voffcv=0.1285406549191658
++ vsat=709152.50837412151
++ vth0=0.45376291300592581
++ wint=0
++ xw=0
++ )
+.if (w/2.5E-9 < 4.0E+2-1e-10 || w/2.5E-9 > 5.0E+2+1e-10)
+Mref_width d g s b zpdk45_refuse_thkox_width
+.endif
+.if (abs(w/2.5E-9-nint(w/2.5E-9)) > 1e-10)
+Mref_width_grid d g s b zpdk45_refuse_thkox_width_grid
+.endif
+.if (abs(l/1E-9-180) > 1e-10 && abs(l/1E-9-1800) > 1e-10)
+Mref_length d g s b zpdk45_refuse_thkox_length
+.endif
+.if (nf != 1)
+Mref_nf d g s b zpdk45_refuse_thkox_nf
+.endif
+.if (m != 1)
+Mref_m d g s b zpdk45_refuse_thkox_m
+.endif
+M1 d g s b nfet_thkox w={w} l={l} nf={nf} m={m} as={(2-(nf-2*floor(nf/2)))*(1.650E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))+(floor(nf/2)-1+(nf-2*floor(nf/2)))*(2.150E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))} ps={(2-(nf-2*floor(nf/2)))*(2*(w/max(nf,1))+3.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))+(floor(nf/2)-1+(nf-2*floor(nf/2)))*(2*(w/max(nf,1))+4.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))} ad={(nf-2*floor(nf/2))*(1.650E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))+floor(nf/2)*(2.150E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))} pd={(nf-2*floor(nf/2))*(2*(w/max(nf,1))+3.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))+floor(nf/2)*(2*(w/max(nf,1))+4.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))}
+.ends nfet_thkox_x
+.subckt pfet_thkox_x d g s b w=0.000001000 l=1.80E-7 nf=1 m=1
+.model pfet_thkox pmos (
++ level=54
++ version=4.8
++ a0=4.1240488888888898
++ acnqsmod=0
++ binunit=1
++ capmod=2
++ cf=0
++ cgdo=7.6429165110963414e-11
++ cgso=7.6429165110963414e-11
++ cjd=0.0002264692272215138
++ cjs=0.0002264692272215138
++ cjswd=2.2646922722151382e-10
++ cjswgd=2.2646922722151382e-10
++ cjswgs=2.2646922722151382e-10
++ cjsws=2.2646922722151382e-10
++ clc=6.6556995363052422e-07
++ delta=0.0032116435934947786
++ dwc=0
++ dwj=0
++ epsrox=3.8999999999999999
++ eta0=0.081035563999513088
++ k1=0.2021193280919284
++ k2=0
++ la0=-0.22328800000000035
++ lclc=-1.0422914129289439e-07
++ ldelta=-0.00037938484682906013
++ leta0=-0.0018640151991235504
++ lint=0
++ lnoff=-0.47940537422187568
++ lpclm=-1.9980876615590284
++ lpdiblc1=-0.076781250000000009
++ lpdiblc2=-9.1267639945030553e-05
++ lpvag=-0.029557875260574608
++ lu0=0.0039179000778815339
++ lvoffcv=0.013568626752164803
++ lvsat=-86660.139421117507
++ lvth0=0.0016164164243387626
++ mjd=0.68089978665623963
++ mjs=0.68089978665623963
++ mjswd=0.44939385919311819
++ mjswgd=0.44939385919311819
++ mjswgs=0.44939385919311819
++ mjsws=0.44939385919311819
++ nfactor=7.9971449964226675
++ noff=3.3747962883330729
++ pbd=1
++ pbs=1
++ pbswd=1
++ pbswgd=1
++ pbswgs=1
++ pbsws=1
++ pclm=11.510048700866127
++ pdiblc1=0.43265625000000008
++ pdiblc2=0.00050704244413905873
++ permod=1
++ pvag=0.056421041811430372
++ rbodymod=0
++ rdsmod=0
++ rgatemod=0
++ rgeomod=0
++ rsh=0
++ tnom=27
++ toxe=3.0000000000000004e-09
++ trnqsmod=0
++ u0=0.010624626356442204
++ voffcv=-0.051614732372861502
++ vsat=489303.84431946237
++ vth0=-0.4295669248870575
++ wint=0
++ xw=0
++ )
+.if (w/2.5E-9 < 4.0E+2-1e-10 || w/2.5E-9 > 5.0E+2+1e-10)
+Mref_width d g s b zpdk45_refuse_thkox_width
+.endif
+.if (abs(w/2.5E-9-nint(w/2.5E-9)) > 1e-10)
+Mref_width_grid d g s b zpdk45_refuse_thkox_width_grid
+.endif
+.if (abs(l/1E-9-180) > 1e-10 && abs(l/1E-9-1800) > 1e-10)
+Mref_length d g s b zpdk45_refuse_thkox_length
+.endif
+.if (nf != 1)
+Mref_nf d g s b zpdk45_refuse_thkox_nf
+.endif
+.if (m != 1)
+Mref_m d g s b zpdk45_refuse_thkox_m
+.endif
+M1 d g s b pfet_thkox w={w} l={l} nf={nf} m={m} as={(2-(nf-2*floor(nf/2)))*(1.650E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))+(floor(nf/2)-1+(nf-2*floor(nf/2)))*(2.150E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))} ps={(2-(nf-2*floor(nf/2)))*(2*(w/max(nf,1))+3.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))+(floor(nf/2)-1+(nf-2*floor(nf/2)))*(2*(w/max(nf,1))+4.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))} ad={(nf-2*floor(nf/2))*(1.650E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))+floor(nf/2)*(2.150E-7*(w/max(nf,1))+1.150E-7*max(1.150E-7-(w/max(nf,1)),0))} pd={(nf-2*floor(nf/2))*(2*(w/max(nf,1))+3.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))+floor(nf/2)*(2*(w/max(nf,1))+4.300E-7+2*max(1.150E-7-(w/max(nf,1)),0))}
+.ends pfet_thkox_x
+.endl tt

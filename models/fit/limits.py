@@ -10,6 +10,7 @@ if __name__ == '__main__':
 
 import json
 import math
+from collections import Counter
 from generators.sram.timing.stimulus import Point
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -1110,11 +1111,12 @@ def loaded_bias_ranges(bounds):
                  for key in labels)
 
 
-def loaded_range_scope(modes):
-    from checks.models.thkox.loaded import LOADED_VSB_REACH_V
+def loaded_range_scope(modes, *, ac_selected=False):
+    from checks.models.thkox.loaded import expected_vsb_reach
 
-    nmos = f"{LOADED_VSB_REACH_V['n']:+.3f}"
-    pmos = f"{LOADED_VSB_REACH_V['p']:+.3f}".replace('-', '−')
+    reach = expected_vsb_reach(ac_selected)
+    nmos = f"{reach['n']:+.3f}"
+    pmos = f"{reach['p']:+.3f}".replace('-', '−')
     lines = [
         f'The loaded circuit reaches only `V_SB` = {nmos} V for nMOS and {pmos} V',
         'for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.',
@@ -1127,6 +1129,213 @@ def loaded_range_scope(modes):
     if 'separate' not in modes:
         lines.extend(['', 'An off-rail source can be simulated. In layout, S is strapped to the body tap.'])
     return lines
+
+
+def selected_loaded_ac_range(selection, loaded, layout):
+    from generators.klayout.release import AC_RANGE, LOADED_RANGE
+
+    root = selection.directory.parent
+    path = Path(AC_RANGE)
+    if loaded is None or layout is None or not selection.includes(path) or not (root/path).is_file():
+        return None
+
+    from checks.models.thkox import ac_criteria
+
+    declaration = json.loads(ac_criteria.verify_manifest(root, files={path})[path])
+    try:
+        # Changing the DC declaration leaves its own text editable, but
+        # the frozen AC result applies only to the original electrical bounds.
+        ac_criteria.verify_manifest(root, files={Path(LOADED_RANGE)})
+    except ac_criteria.Refusal:
+        return None
+    return declaration
+
+
+THKOX_AC_ANCHOR = 'thick-oxide-loaded-ac-in-release-13'
+THKOX_BANK_ANCHOR = 'checked-bank-sizing-example'
+
+
+def loaded_ac_guidance(ac):
+    if ac is None:
+        return []
+    temperatures = ac['temperatures_C']
+    return [
+        f"Release {ac['release']} covers settled small-signal checks at {temperatures['fit']} °C in `tt`.",
+        f"Use {temperatures['nominal']} °C for qualified DC. The two checks use distinct operating points.",
+        f"See the [loaded AC limits](../../limits.md#{THKOX_AC_ANCHOR}) and",
+        f"[checked bank-sizing example](../../limits.md#{THKOX_BANK_ANCHOR}).", '',
+    ]
+
+
+def loaded_ac_frequency_list(ac):
+    samples = [f'{f/1e6:g} MHz' if f >= 1e6 else f'{f/1e3:g} kHz' for f in ac['frequency']['samples_Hz']]
+    return ', '.join(samples[:-1]) + ' and ' + samples[-1]
+
+
+def loaded_ac_lines(root, ac, grid_step_nm):
+    from checks.models.thkox import ac_criteria, ac_replay
+    from checks.models.thkox.loaded_bench import ARM_OHM, TERMINATION_OHM
+
+    frozen = ac_criteria.verify_manifest(root)
+    counts = Counter()
+    holdouts = {}
+    for polarity in ac_criteria.POLARITY_SIGN:
+        for use in ('fit', 'holdout'):
+            path = ac_criteria.table_path(polarity, use)
+            rows = json.loads(frozen[path])['rows']
+            counts.update((polarity, row['key'][0]) for row in rows)
+            if use == 'holdout':
+                holdouts[polarity] = len(rows)
+
+    geometry = ac['geometry']
+    width, holdout = geometry['width_fit_nm'], geometry['width_holdout_nm']
+    interior = ' and '.join(f'{value:g} nm' for value in geometry['interior']['widths_nm'])
+    lengths = ' or '.join(f'{value:g} nm' for value in geometry['lengths_nm'])
+    fit_temp, dc_temp = (ac['temperatures_C'][key] for key in ('fit', 'nominal'))
+    load = ac['drain_load']
+    gate_end = ac['gate_window']['end_abs_VGB_V']
+    currents = ', '.join(map(str, ac['currents_uA']))
+    lines = [
+        f'<a name="{THKOX_AC_ANCHOR}"></a>',
+        f"### Thick-oxide loaded AC in release {ac['release']}", '',
+        f'Qualification of the predictive nMOS and pMOS in `tt` is at **{fit_temp} °C (loaded AC)** and',
+        f'**{dc_temp} °C (DC)** only, with no temperature sweep, process corners or mismatch. The',
+        f'{dc_temp} °C AC remeasurements serve only as holdout evidence for the paired difference screen.',
+        'Transients, noise, reliability, layout coupling and silicon accuracy are outside this qualification.', '',
+        f'An outside-scope full-drive simulation of the W = {width:g} nm, L = 180 nm pMOS at 85 °C gives 43%',
+        f'of its {dc_temp} °C current magnitude with no simulator warning. Its effective `vsat` reaches',
+        'zero near 98.5 °C. Ngspice aborts the DC analysis at 98.5 °C and at 99 °C.', '',
+        f'The guarded units allow `W` from {width:g} to {holdout:g} nm on a {grid_step_nm:g} nm grid,',
+        f"`L` of {lengths}, `NF={geometry['NF']}` and `M={geometry['M']}`. Only four widths were checked.",
+        f'The AC fit used W = {width/1000:g} µm at {fit_temp} °C alongside the frozen oxide and DC targets.',
+        f'The held-out samples include {dc_temp} °C, W = {holdout/1000:g} µm and the interior widths',
+        f'{interior}. Use the checked points only. Interpolation across widths,',
+        'biases, temperatures or frequencies has no qualification.', '',
+        f"The drain sees **{load['resistance_ohm']:g} Ω ∥ {load['capacitance_F']*1e12:g} pF** to a",
+        f"{load['return_DC_V']:g} V return held at AC ground. The ideal drain clamp sets the DC",
+        'bias and supplies the DC balance. This AC load and the discrete electrical samples are project',
+        f'values. The separate loaded DC bench uses two {ARM_OHM} Ω arms and a {TERMINATION_OHM} Ω',
+        f'differential termination. The AC checks sample {loaded_ac_frequency_list(ac)} only.', '',
+        f'Bank drain current magnitudes are {currents} µA. Current into D is positive',
+        'for nMOS and negative for pMOS. Keep nMOS B at ground and pMOS B at the 1.8 V IO rail.',
+        'Use the declared count for the selected geometry, bias and bank current. Divide the bank',
+        'current by that count to find the current for each unit.',
+        f'Re-bias the gate at each temperature for the same signed current, from `V_GS = 0` toward',
+        f'`V_GB = +{gate_end:g} V` for nMOS or `−{gate_end:g} V` for pMOS. Preserve the signed',
+        '`V_GB = V_GS + V_SB` and `V_DB = V_DS + V_SB` bounds in the loaded DC table above.',
+        'The table below lists the checked drain and reverse body biases. Tied B follows S and requires zero',
+        '`V_SB`. Separate B stays at its own AC return during a source drive.', '',
+        '| Device | Body modes | `V_SB` (V) | Checked `V_DS` (V) |',
+        '| --- | --- | --- | --- |',
+    ]
+    for name, device in ac['devices'].items():
+        bias_groups = {}
+        for bias in device['biases']:
+            body = ', '.join(f'`{mode}`' for mode in bias['body_modes'])
+            vsb = bias['VSB_V']
+            key = body, f'{vsb:+g}'.replace('-', '−') if vsb else '0'
+            bias_groups.setdefault(key, []).append(f"{bias['VDS_V']:+.2f}".replace('-', '−'))
+        polarity = 'nMOS' if name == 'nfet_thkox' else 'pMOS'
+        lines.extend(f"| {polarity} | {body} | {vsb} | {', '.join(vds)} |"
+                     for (body, vsb), vds in bias_groups.items())
+
+    lines += [
+        '', 'A terminal admittance is the AC current into the sensed terminal divided by the applied',
+        'AC voltage. Hold the other terminals at AC ground for each terminal reading. The tied circuit',
+        'uses a common S and B drive. The separate four-terminal readings still drive each pin independently.', '',
+        '| Quantity | Terminal reading | Band per bank | Absolute floor |',
+        '| --- | --- | --- | --- |',
+    ]
+    descriptions = {
+        'gm': 'Drive G and take the real part of the D current response',
+        'gds': 'Real part of D response to D drive, after subtracting the external load',
+        'Cgs': 'Minus imaginary G response to S drive, divided by angular frequency',
+        'Cgd': 'Minus imaginary G response to D drive, divided by angular frequency',
+        'Cdb': 'Drive D and extract the drain-junction capacitance from the D response',
+    }
+    for name, spec in ac_criteria.OBSERVABLES.items():
+        floor = f'{spec.floor*1e9:g} nS' if spec.unit == 'S' else f'{spec.floor*1e15:g} fF'
+        lines.append(f'| `{name}` | {descriptions[name]} | ±{spec.relative:.0%} | {floor} |')
+
+    per_group, = set(counts.values())
+    exception_counts = {polarity: len(rows) for polarity, rows in ac_replay.HOLDOUT_LIMITS.items()}
+    limit, = {bound for rows in ac_replay.HOLDOUT_LIMITS.values() for bound in rows.values()}
+    lines += [
+        '', 'For each row, use the larger of the percentage of the target magnitude and the floor',
+        'as the inclusive half-width. The analytical targets and bands are project values.',
+        'The installed check extracts junction `Cdb` by subtracting the intrinsic drain and',
+        'gate-overlap capacitances from the device’s imaginary drain admittance divided by angular',
+        'frequency, after removing the external load. It also scores the off-state',
+        '`B←D` reading, obtained by driving D and taking minus the imaginary part of the B',
+        f"response divided by angular frequency at `V_GS = {ac_criteria.CDB_REFERENCE['VGS_V']} V`.",
+        'Keep the instance, drain-to-source, source-to-body and drain-to-body voltages, temperature',
+        'and frequency matched. The on-state body reading can include channel charge below saturation.', '',
+        f"All **{sum(counts.values()):,}** installed loaded AC rows ({per_group:,} per polarity and temperature)",
+        'passed the strict per-row, frequency-spread and saturation on/off `Cdb` bounds (each normalized',
+        'residual magnitude ≤ 1.0). All 138 of 138 nominal DC evaluations passed.',
+        f'The frequency-spread half-width is the larger of {ac_criteria.FREQUENCY_RELATIVE:.0%} of the',
+        f'{ac["frequency"]["samples_Hz"][1]/1e3:g} kHz target magnitude and one-fifth of its absolute floor.',
+        'For saturation on/off `Cdb`, the half-width is the larger of',
+        f'{ac_criteria.CDB_SATURATION_RELATIVE:.0%} of the target magnitude and the `Cdb` floor.', '',
+        f'The paired {dc_temp} °C minus {fit_temp} °C difference is measured after re-biasing at each point.',
+        'Subtract the project target difference from the measured difference and divide by the half-width.',
+        f'The half-width is the larger of {ac_criteria.TEMPERATURE_RELATIVE:.0%} of the larger target magnitude',
+        'and one-fifth of the observable’s floor. The 2026-11-30 allowance is two-sided',
+        f'(`|residual| ≤ {limit:g}`) for exactly {sum(exception_counts.values())} `gds` rows above 1.0.',
+        'They all use a 3000 µA bank current magnitude, `V_SB = 0`, both body modes and all',
+        'three frequencies.', '',
+        f"- nMOS, {exception_counts['n']} of {holdouts['nmos']:,} holdout rows, at W = 1000 nm, L = 1800 nm",
+        '  and `V_DS = +0.90 V`. Residual +1.030512 comes from default `ute` near the sharp saturation knee.',
+        f"- pMOS, {exception_counts['p']} of {holdouts['pmos']:,} holdout rows, at L = 180 nm and `V_DS = −0.90 V`.",
+        '  The W = 1000 nm residual is +1.025716 and the W = 1010 nm residual is +1.003725.',
+        '  Default `at` acts on the fitted short-channel `vsat` of 7,859 m/s.', '',
+        'Every other observable and unlisted row stays at a strict residual magnitude ≤ 1.0.',
+        'The pair screens for large inconsistencies and establishes no temperature trend.', '',
+        'Outside the checked AC points, a separate-terminal probe at 25 °C and 300 kHz with',
+        '`V_GS = V_SB = V_DS = 0 V` gives small negative `Cgs` with the fitted `noff`.',
+        'For W = 1000 nm and L = 1800 nm, it reads −0.71 fF for nMOS and −0.31 fF for pMOS.',
+        'At `V_DS = 0 V`, `Cgs` stays negative through weak inversion up to',
+        '`|V_GS|` ≈ 0.48 V for nMOS and 0.31 V for pMOS. The most negative values are',
+        '−1.36 fF at `|V_GS| = 0.26 V` for nMOS and −0.50 fF at `|V_GS| = 0.16 V` for pMOS.',
+        'At `|V_DS| = 20 mV`, `Cgs` is positive for both devices from `|V_GS| = 0` to 0.48 V.', '',
+        'The [operating points and bank counts](../devices/thkox/ac_range.json),',
+        '[analytical bands](../checks/models/thkox/ac_criteria.py) and',
+        '[frozen project targets](../models/targets/thkox/ac13/) define these comparisons.', '',
+        *loaded_ac_bank_lines(ac), '',
+    ]
+    return lines
+
+
+def loaded_ac_bank_lines(ac):
+    geometry = ac['geometry']
+    width, length = geometry['width_fit_nm'], min(geometry['lengths_nm'])
+    bias = next(b for b in ac['devices']['nfet_thkox']['biases']
+                if b['VDS_V'] == max(ac['drain_magnitudes_V']) and 'tied' in b['body_modes'])
+    total = max(ac['currents_uA'])
+    count = bias['banks'][str(length)]['N'][str(total)]
+    ac_temp, dc_temp = (ac['temperatures_C'][key] for key in ('fit', 'nominal'))
+    return [
+        f'<a name="{THKOX_BANK_ANCHOR}"></a>',
+        '#### Checked bank-sizing example', '',
+        f"At `V_DS = +{bias['VDS_V']:.2f} V` and `V_SB = {bias['VSB_V']:g} V`,",
+        f"a tied nMOS bank with W = {width:g} nm, L = {length:g} nm and N = {count}",
+        f'conducted **+{total:g} µA for the bank** and **+{total/count:g} µA per unit** (rounded).',
+        'Use one guarded X instance per unit, each with its own well, transistor island and',
+        'contacted body tap. Join corresponding terminals in metal. Terminal currents',
+        'and small-signal capacitances add linearly at identical per-unit bias. The bench',
+        'omits layout coupling between units.', '',
+        '| Point | Measured gate-to-source voltage | Gate headroom |',
+        '| --- | --- | --- |',
+        f'| {ac_temp} °C loaded AC | +1.558 V | 0.192 V |',
+        f'| {dc_temp} °C separately re-biased holdout | +1.564 V | 0.186 V |', '',
+        f"Headroom is the distance to the `|V_GB| = {ac['gate_window']['end_abs_VGB_V']:g} V` bench endpoint.",
+        'With this tie, B follows S during a source drive. With separate wiring, B instead',
+        'stays at its own AC return during that drive. The independently driven body’s',
+        "`D←B` current is a separate transfer response. At 25 °C and 300 kHz, the bank's junction",
+        '`Cdb` is 4.34 fF and the bank’s drain admittance has a total capacitive term of',
+        '5.14 fF. The drain node sees that admittance plus the external parallel R and C.',
+        f'The bank was sampled at {loaded_ac_frequency_list(ac)} only.',
+    ]
 
 
 def thkox_layout_scope(layout):
@@ -1461,7 +1670,6 @@ def render(root=ROOT, *, sram_timing=None):
             'outside this qualification. The optimizer used a 5% inward margin',
             'in the fit loss only. The shipped checks use the original acceptance bands.', '',
             '### Transconductance at zero drain bias','',
-            # W-141 applies to both high-threshold polarities.
             'At Vds = 0 there is no channel current. The source current comes from',
             'gate leakage, so the gm/Is check measures the gate-current response.',
             'The shipped standard-threshold nMOS and pMOS models both fail this',
@@ -1479,12 +1687,13 @@ def render(root=ROOT, *, sram_timing=None):
     if selection.oxide:
         devices = device_contracts(root)
         layout = selected_thkox_layout(selection)
-        lines += [
-            '## Thick-oxide transistors', '',
-            'The kit provides guarded nMOS and pMOS models and their Xschem symbols',
-            'for unloaded, settled 1.8 V DC at 27 °C. KLayout checks the design rules',
-            'for the thick-oxide marker around IO transistors.',
-            *thkox_layout_scope(layout), '',
+        loaded = selected_loaded_range(selection, devices)
+        ac = selected_loaded_ac_range(selection, loaded, layout)
+        dc_scope = [
+            'The DC fit uses project targets for absolute threshold voltage and drive current.',
+            'Core corners and Monte Carlo sections give no thick-oxide variation.',
+            'The guarded models check geometry. Check electrical bias and temperature in the circuit.',
+        ] if ac is not None else [
             'The models are predictions fitted at 27 °C.',
             'The project chose the absolute threshold voltages and drive currents.',
             'There are no measurements of this pair at 1.8 V. Core corner and',
@@ -1492,7 +1701,15 @@ def render(root=ROOT, *, sram_timing=None):
             'Small-signal (AC) behavior, capacitances, noise, mismatch, process corners',
             'and temperatures other than 27 °C are unverified for this pair, and',
             'the model wrappers reject only invalid geometry, so simulations outside',
-            'the verified electrical scope run without a message from the wrappers.', '',
+            'the verified electrical scope run without a message from the wrappers.',
+        ]
+        lines += [
+            '## Thick-oxide transistors', '',
+            'The kit provides guarded nMOS and pMOS models and their Xschem symbols',
+            'for unloaded, settled 1.8 V DC at 27 °C. KLayout checks the design rules',
+            'for the thick-oxide marker around IO transistors.',
+            *thkox_layout_scope(layout), '',
+            *dc_scope, '',
             'For the unloaded slices, tie source and body to ground for nMOS and to',
             'the 1.8 V supply for pMOS. The unloaded slices exclude external drive.',
             'The nominal checks verify the supply, temperature, body connection and',
@@ -1506,7 +1723,6 @@ def render(root=ROOT, *, sram_timing=None):
             'The published curves lack the gate labels needed to match absolute',
             'gate overdrive. The checks give no switching or reliability rating.', '',
             ]
-        loaded = selected_loaded_range(selection, devices)
         if loaded is not None:
             lines += [
                 '### Loaded DC and reverse body bias', '',
@@ -1523,8 +1739,11 @@ def render(root=ROOT, *, sram_timing=None):
                 '`V_GS`, `V_GD` and `V_DS` limits follow the unloaded ranges.',
                 'Forward body junctions, floating wells, independent well drive',
                 'and transients are outside these checks.', '',
-                *loaded_range_scope(selection.body_modes), '',
+                *loaded_range_scope(selection.body_modes, ac_selected=ac is not None), '',
             ]
+        if ac is not None:
+            grid = next(rule for rule in selection.data['rules.json']['rules'] if rule['id'] == 'GRID.1')
+            lines.extend(loaded_ac_lines(root, ac, grid['value']/1000))
     lines += [
             '## Checked transistor instances','',
             'Use `nfet_core_x` and `pfet_core_x` for checks against the declared',

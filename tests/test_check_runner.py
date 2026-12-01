@@ -12,13 +12,14 @@ from shutil import copytree, ignore_patterns
 from subprocess import TimeoutExpired, run as run_process
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 from checks import run_all as runner
 from checks import common
 from env import check_tools
 from generators.klayout import set_version
-from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree
+from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree, fixture_processes
 
 
 def cpu_limited_argv(argv):
@@ -76,22 +77,26 @@ class ResultTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(runner.section_timeout(name, 2), seconds)
                 self.assertEqual(runner.section_timeout(name, 4), seconds)
+                self.assertEqual(runner.section_timeout(name, 8), seconds)
+                self.assertEqual(runner.section_timeout(name, 12), seconds)
         self.assertEqual(runner.section_timeout('pex/complete', 1), 11295)
         self.assertEqual(runner.section_timeout('unmeasured', 2), 17125)
 
     def test_loaded_sections_have_three_times_the_observed_run_time(self):
         loaded_seconds = {
-            'sram/timing': 3608, 'full-tests': 1919, 'liberty': 1392, 'lvs': 923,
-            'pcells': 915, 'models/libraries': 743, 'mixed': 693, 'sram/pilot': 595,
-            'digital/librelane': 515, 'drc': 451, 'digital/fracn': 409, 'guide': 331,
-            'sram/core': 307, 'cells': 241, 'models/grid': 202, 'examples': 194,
-            'pex/complete': 188, 'fill': 179, 'io': 157, 'pcells/passive': 152,
-            'models': 127, 'top': 111, 'pex/field': 106, 'digital/divider': 104,
-            'pex': 98, 'models/inductor': 86, 'digital/platform': 79, 'models/noise': 75,
-            'schematic': 39, 'models/junction': 31, 'sram/tile': 31, 'digital/ramp': 26,
-            'digital/counter': 23, 'models/varactor': 22, 'examples/hvt_inverter': 21,
-            'models/hvt/nominal': 21, 'examples/tank': 20, 'kit/inventory': 16,
-            'sram/abstract': 14, 'models/thkox/installed': 14, 'sram/array': 10,
+            'sram/timing': 3608, 'full-tests': 1919, 'liberty': 1993, 'lvs': 1401,
+            'pcells': 1186, 'models/libraries': 776, 'mixed': 1146, 'sram/pilot': 1329,
+            'digital/librelane': 697, 'drc': 666, 'digital/fracn': 525, 'guide': 331,
+            'sram/core': 651, 'cells': 329, 'models/grid': 346, 'examples': 364,
+            'pex/complete': 188, 'fill': 279, 'io': 180, 'pcells/passive': 238,
+            'models': 199, 'top': 153, 'pex/field': 106, 'digital/divider': 125,
+            'pex': 98, 'models/inductor': 164, 'digital/platform': 120, 'models/noise': 75,
+            'schematic': 39, 'models/junction': 75, 'sram/tile': 38, 'digital/ramp': 33,
+            'digital/counter': 34, 'models/varactor': 33, 'examples/hvt_inverter': 21,
+            'models/hvt/nominal': 28, 'examples/tank': 33, 'kit/inventory': 16,
+            'sram/abstract': 24, 'models/thkox/installed': 395, 'sram/array': 14,
+            'sram/column': 6, 'models/thkox': 64, 'pcells/technology': 3, 'digital/tools': 4, 'sram/bit': 4,
+            'sram/functional': 3, 'io/openroad': 1, 'sram/timing/samples': 1, 'sram/assembled': 1,
         }
         self.assertLessEqual(loaded_seconds.keys(), runner.ALL_CHECKS.keys())
         self.assertEqual(runner.SECTION_SECONDS.keys(), runner.ALL_CHECKS.keys())
@@ -99,6 +104,15 @@ class ResultTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertGreaterEqual(runner.section_timeout(name, 8),
                                         max(300, 3 * loaded_seconds.get(name, 0)))
+
+    def test_installed_thick_oxide_watchdog_and_process_shares(self):
+        name = 'models/thkox/installed'
+        self.assertGreater(runner.section_timeout(name, 1), 450)
+        for budget, expected in ((1, 1), (4, 2), (12, 4), (20, 4)):
+            with self.subTest(budget=budget):
+                share = runner.check_share(name, budget)
+                self.assertEqual(share, expected)
+                self.assertLessEqual(share, max(1, budget // 2))
 
     def assert_published_section_allowances(self, table):
         names = {label: name for name, label in runner.ALL_CHECKS.items()}
@@ -473,6 +487,7 @@ if out.stem == 'drc':
                   patch.object(runner, 'unregistered', return_value=[]),
                   patch.object(runner, 'missing_children', return_value=[]),
                   patch.object(runner, 'input_digests', return_value={}),
+                  patch.object(runner, 'division', return_value=1),
                   patch.object(runner, 'launch_check', wraps=launch) as watched,
                   patch.object(runner, 'section_timeout', side_effect=(1.0, runner.section_timeout('techlef', 2))),
                   patch.dict(os.environ, ZPDK45_JOBS='2'), redirect_stdout(io.StringIO())):
@@ -490,6 +505,119 @@ if out.stem == 'drc':
             assert_detached_tree_reaped(self, marker)
             for path in (docs/'status.md', docs/'status.inputs.toml'):
                 self.assertEqual(path.read_text(), 'previous publication\n')
+
+    def test_failed_check_reaps_detached_children_before_releasing_its_slot(self):
+        self.check_detached_descendants_before_slot_reuse('fail', 1, 'fail')
+
+    def test_successful_exit_with_invalid_result_reaps_descendants_before_releasing_its_slot(self):
+        for result in ('{', None):
+            with self.subTest(result=result):
+                self.check_detached_descendants_before_slot_reuse(result, 0, 'could not run')
+
+    def check_detached_descendants_before_slot_reuse(self, result, code, expected_status):
+        with tempfile.TemporaryDirectory() as directory, fixture_processes('failed check'):
+            root = Path(directory)
+            build = root/'build'
+            build.mkdir()
+            marker = root/'tree'
+            script = root/'check.py'
+            script.write_text(f'''
+import json, subprocess, sys, time
+from pathlib import Path
+out = Path(sys.argv[-1])
+name = out.relative_to({str(build)!r}).with_suffix('').as_posix()
+marker = Path({str(marker)!r})
+counts = {{}}
+if name == 'sram/timing':
+    subprocess.Popen({detached_sleeping_tree(marker)!r})
+    deadline = time.monotonic() + 5
+    while not marker.exists() or len(marker.read_text().split()) < 3:
+        if time.monotonic() >= deadline:
+            raise TimeoutError('detached process fixture did not start')
+        time.sleep(.01)
+    if {result!r} == 'fail':
+        out.write_text(json.dumps(dict(name=name, status='fail', counts=counts, tool_versions={{}}, wall_seconds=0)))
+    elif {result!r} is not None:
+        out.write_text({result!r})
+    sys.exit({code})
+else:
+    counts['remaining'] = sum(Path('/proc', pid).exists() for pid in marker.read_text().split())
+    out.write_text(json.dumps(dict(name=name, status='pass', counts=counts, tool_versions={{}}, wall_seconds=0)))
+''')
+            names = ('sram/timing', 'drc')
+            with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', build),
+                  patch.object(runner, 'CHECKS', dict.fromkeys(names)),
+                  patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
+                  patch.object(runner, 'check_order', return_value=names), redirect_stdout(io.StringIO())):
+                timing, drc = runner.run_checks(1)
+            self.assertEqual((timing['status'], drc['status']), (expected_status, 'pass'))
+            if code == 0:
+                self.assertIn('Missing or invalid result', timing['error'])
+            self.assertEqual(drc['counts']['remaining'], 0)
+            assert_detached_tree_reaped(self, marker)
+
+    def test_invalid_watchdog_receipt_blocks_reuse_of_the_slot(self):
+        for payload in (b'', b'{', b'\xff', b'null', b'{}', b'{"returncode": false}', b'{"hang": 1}'):
+            watchdog = f"""
+import os, sys
+os.write(int(sys.argv[2]), b'123\\n' + {payload!r})
+sys.exit(1)
+"""
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = root/'check.py'
+                script.touch()
+                names = ('sram/timing', 'drc')
+                with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', root),
+                      patch.object(runner, 'CHECKS', dict.fromkeys(names)),
+                      patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
+                      patch.object(runner, 'check_order', return_value=names),
+                      patch.object(runner, 'CHECK_WATCHDOG', watchdog), redirect_stdout(io.StringIO()) as output):
+                    with self.assertRaisesRegex(RuntimeError, 'sram/timing watchdog exited without confirming'):
+                        runner.run_checks(1)
+                self.assertNotIn('Running drc', output.getvalue())
+
+    def test_weighted_scheduler_waits_for_core_export_before_functional(self):
+        names = ('sram/core', 'sram/functional', 'independent')
+        for budget in (1, 2, 4, 8, 12):
+            core_exported = Event()
+            independent_started = Event()
+
+            def core(name, jobs, store):
+                if budget > 2:
+                    self.assertTrue(independent_started.wait(5))
+                core_exported.set()
+                return name
+
+            def check(name, jobs, store):
+                if name == 'sram/functional':
+                    self.assertTrue(core_exported.is_set())
+                else:
+                    independent_started.set()
+                return name
+
+            with (self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory,
+                  patch.object(runner, 'BUILD', Path(directory)),
+                  patch.object(runner, 'CHECKS', dict.fromkeys(names)),
+                  patch.object(runner, 'check_order', return_value=names),
+                  patch.object(runner, 'run_core_with_export', side_effect=core),
+                  patch.object(runner, 'run_one', side_effect=check)):
+                self.assertEqual(runner.run_checks(budget), list(names))
+
+    def test_pending_check_that_cannot_fit_raises(self):
+        fits_comparison = unittest.mock.Mock(side_effect=[True, AssertionError('scheduler retried without progress')])
+
+        class OversizedShare(int):
+            def __gt__(self, other):
+                return fits_comparison(other)
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(runner, 'BUILD', Path(directory)),
+              patch.object(runner, 'check_order', return_value=['drc']),
+              patch.object(runner, 'check_share', return_value=OversizedShare(3))):
+            with self.assertRaisesRegex(RuntimeError, "No pending check fits.*'drc': 3"):
+                runner.run_checks(2)
+        fits_comparison.assert_called_once_with(2)
 
     def test_common_check_outcomes_preserve_reason_and_counts(self):
         cases=[(None,0,'pass'), (AssertionError('kit defect'),1,'fail'),

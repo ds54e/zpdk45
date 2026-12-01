@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Qualify installed SRAM timing views with OpenSTA and OpenROAD."""
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 import json
 from math import isclose, isfinite
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, main, write_json
+from checks.common import ROOT, job_budget, main, write_json
 from checks.digital.tools.check import clean
 from checks.mixed.execution import InvocationTimeout, timed_command as command
 from checks.sram.timing.inputs import resolve_release
@@ -39,6 +40,7 @@ _CLOCK_LIMITS = {'min_pulse_width_high': 0.24, 'min_pulse_width_low': 0.29, 'min
 _LOAD_TRACE = 'LIBERTY_LOAD'
 _LEF_TRACE = 'LEF_LOAD'
 _VIEWS = ('min', 'max')
+_TOOL_CORNERS = tuple((tool, corner) for tool in ('sta', 'openroad') for corner in CORNERS)
 # The installed timing and loader queries completed within 0.14 s.
 TIMING_HANG_GUARD_S = 60
 LOADER_HANG_GUARD_S = 60
@@ -408,20 +410,23 @@ def _lef_calls(kit, corner, contract):
 def _check_installed_probes(work, kit, standard, macro, contract, probe, constraints, limits):
     loader = kit / 'libs.tech/openroad/zpdk45_sram.tcl'
     expected_calls = _liberty_calls(standard, macro)
-    total = 0
-    for tool in ('sta', 'openroad'):
-        for corner in CORNERS:
-            label = f'release-{tool}-{corner}'
-            differences, count, stdout = _probe_release_loader(
-                work, label, loader, corner, contract, probe, tool=tool,
-                constraints=constraints[corner], limits=limits[corner])
-            _check_load_calls(label, expected_calls[corner], Counter(_traced_calls(stdout, _LOAD_TRACE)))
-            lefs = _traced_calls(stdout, _LEF_TRACE)
-            if tool == 'openroad':
-                assert lefs == _lef_calls(kit, corner, contract), f'{label}: ordered LEF loads differ: {_relative_calls(lefs)}'
-            assert not differences, f'{label}: ' + ', '.join(differences.values())
-            total += count
-    return total
+
+    def query(pair):
+        tool, corner = pair
+        label = f'release-{tool}-{corner}'
+        differences, count, stdout = _probe_release_loader(
+            work, label, loader, corner, contract, probe, tool=tool,
+            constraints=constraints[corner], limits=limits[corner])
+        _check_load_calls(label, expected_calls[corner], Counter(_traced_calls(stdout, _LOAD_TRACE)))
+        lefs = _traced_calls(stdout, _LEF_TRACE)
+        if tool == 'openroad':
+            assert lefs == _lef_calls(kit, corner, contract), (
+                f'{label}: ordered LEF loads differ: {_relative_calls(lefs)}')
+        assert not differences, f'{label}: ' + ', '.join(differences.values())
+        return count
+
+    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+        return sum(pool.map(query, _TOOL_CORNERS))
 
 
 def _check_loader_controls(work, loader, expected_calls, macro, contract, probe):
@@ -498,27 +503,28 @@ def _check_guide(work, kit, guide, standard, macro, contract):
     verilog, tcl = _guide_blocks(guide)
     (work / 'sram_example.v').write_text(verilog, encoding='ascii')
     expected_calls = _liberty_calls(standard, macro)
-    for tool in ('sta', 'openroad'):
-        for corner in CORNERS:
-            label = f'guide-{tool}-{corner}'
-            start, stop = _load_trace(corner, tool)
-            example, replaced = re.subn(r'^(zpdk45::load_sram )tt$', rf'\g<1>{corner}', tcl, flags=re.M)
-            assert replaced == 1, f'{guide.name}: expected one documented tt loader call'
-            script = work / f'{label}.tcl'
-            script.write_text(f'set env(ZPDK45_KIT) {quote(kit)}\n' + start + example + stop + 'exit\n',
-                              encoding='ascii')
-            result = command([executable(tool), '-exit', script.resolve()], work / f'{label}.log',
-                             mode='loader-guide', cwd=ROOT.parent,
-                             timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else LOADER_HANG_GUARD_S)
-            assert clean(result, allow_readline=tool == 'sta'), f'{label}: tool diagnostic'
-            _check_load_calls(label, expected_calls[corner], Counter(_traced_calls(result.stdout, _LOAD_TRACE)))
-            if tool == 'openroad':
-                assert _traced_calls(result.stdout, _LEF_TRACE) == _lef_calls(kit, corner, contract), (
-                    f'{label}: guide LEF loads differ')
-            reports = re.split(r'^Path Type: (min|max)\s*$', result.stdout, flags=re.M)
-            read_paths = {bound for bound, report in zip(reports[1::2], reports[2::2], strict=True)
-                          if f'({contract.data["master"]})' in report}
-            assert read_paths == set(_VIEWS), f'{label}: guide did not report both SRAM read paths'
+
+    # Stop before launching another guide query if a command times out or fails.
+    for tool, corner in _TOOL_CORNERS:
+        label = f'guide-{tool}-{corner}'
+        start, stop = _load_trace(corner, tool)
+        example, replaced = re.subn(r'^(zpdk45::load_sram )tt$', rf'\g<1>{corner}', tcl, flags=re.M)
+        assert replaced == 1, f'{guide.name}: expected one documented tt loader call'
+        script = work / f'{label}.tcl'
+        script.write_text(f'set env(ZPDK45_KIT) {quote(kit)}\n' + start + example + stop + 'exit\n',
+                          encoding='ascii')
+        result = command([executable(tool), '-exit', script.resolve()], work / f'{label}.log',
+                         mode='loader-guide', cwd=ROOT.parent,
+                         timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else LOADER_HANG_GUARD_S)
+        assert clean(result, allow_readline=tool == 'sta'), f'{label}: tool diagnostic'
+        _check_load_calls(label, expected_calls[corner], Counter(_traced_calls(result.stdout, _LOAD_TRACE)))
+        if tool == 'openroad':
+            assert _traced_calls(result.stdout, _LEF_TRACE) == _lef_calls(kit, corner, contract), (
+                f'{label}: guide LEF loads differ')
+        reports = re.split(r'^Path Type: (min|max)\s*$', result.stdout, flags=re.M)
+        read_paths = {bound for bound, report in zip(reports[1::2], reports[2::2], strict=True)
+                      if f'({contract.data["master"]})' in report}
+        assert read_paths == set(_VIEWS), f'{label}: guide did not report both SRAM read paths'
 
 
 def _fixture_constraints(measurements):
@@ -876,7 +882,8 @@ def _timing_result(work, counts, replay):
     assert replay['counts']['replay_decks'] == 30, 'Expected 30 fresh SRAM replay decks'
     versions = {name: command([executable(tool), '-version'], work/f'{tool}-version.log',
                              mode='version',
-                             timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else VERSION_HANG_GUARD_S).stdout.strip()
+                             timeout=(OPENROAD_HANG_GUARD_S if tool == 'openroad'
+                                      else VERSION_HANG_GUARD_S)).stdout.strip()
                 for name, tool in (('opensta', 'sta'), ('openroad', 'openroad'))}
     return dict(counts=counts | replay['counts'], tool_versions=versions | replay['tool_versions'],
                 worst_abs_differences_ps=replay['worst_abs_differences_ps'],

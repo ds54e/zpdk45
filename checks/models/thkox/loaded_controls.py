@@ -29,7 +29,7 @@ def altered_currents(observation, **changes):
     return fault
 
 
-def output_faults(executable, work, paths, contracts, ranges, rows, circuits, points, states):
+def output_faults(executable, work, paths, contracts, ranges, rows, circuits, points, states, expected=None):
     controls = {}
     good = states[0]
     state = good['state']
@@ -57,7 +57,7 @@ def output_faults(executable, work, paths, contracts, ranges, rows, circuits, po
         for node in ('sink', 'steer_n_plus_s', 'steer_n_minus_s'):
             changed[f'v({node})'] += 0.002
         shifted = loaded.output_state(circuits[0], changed, 0, ranges, rows, audit)
-        loaded.check_output_reach(audit, [shifted, states[1]], contracts)
+        loaded.check_output_reach(audit, [shifted, states[1]], contracts, expected)
 
     record('shift_loaded_source_reach', 'loaded_vsb_reach', shift_source_reach)
 
@@ -70,12 +70,12 @@ def output_faults(executable, work, paths, contracts, ranges, rows, circuits, po
                           if device['model'] != name}
     label = 'drop_loaded_vsb_group'
     record(label, 'loaded_vsb_coverage', lambda audit:
-           loaded.check_output_reach(audit, omitted_states, contracts))
+           loaded.check_output_reach(audit, omitted_states, contracts, expected))
     groups = [(failure['state'], failure['device']) for failure in controls[label]['detected']]
     if groups != [(omitted['state'], name)]:
         raise AssertionError(f'{label}: expected the missing group {(omitted["state"], name)}, observed {groups}')
     intact = loaded.Audit()
-    loaded.check_output_reach(intact, states, contracts)
+    loaded.check_output_reach(intact, states, contracts, expected)
     if intact.failures:
         raise AssertionError(f'{label}: intact states failed: {intact.failures}')
 
@@ -283,7 +283,9 @@ def sweep_faults(executable, work, paths, contracts, fits, ranges, first):
     original = paths[-1].read_text()
     # Make the normally positive body-effect contribution negative. Supplying
     # both K1 and K2 makes BSIM4 use these coefficients instead of deriving them.
-    fault, count = re.subn(r'^\+ version=4\.8$', r'\g<0>\n+ k1=-0.15\n+ k2=0', original, flags=re.M)
+    # Put the fault last in each model block so it overrides fitted parameters.
+    fault, count = re.subn(r'(^\.model [np]fet_thkox [np]mos \(\n(?:\+ [^\n]*\n)*?)(^\+ \)$)',
+                          r'\g<1>+ k1=-0.15\n+ k2=0\n\g<2>', original, flags=re.M)
     if count != 2:
         raise ValueError('expected both installed model branches for the body-effect control')
     changed.write_text(fault)

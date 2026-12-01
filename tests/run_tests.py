@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Run unittest methods and selected class suites in at most four processes.
+"""Run unittest methods and selected class suites within the process budget.
 
 Full mode discovers every test and retains all original assertions and samples.
 Fast mode omits only the explicit exhaustive sweeps below; shared range tests
@@ -61,6 +61,21 @@ CLASS_FIXTURES = {
     'test_sram_liberty_release.SramMeasuredEvidence',
 }
 
+# These jobs have taken more than a minute in recent runs. Start them before
+# the short tests so the remaining queue can finish in parallel.
+LONG_RUNNING_TESTS = (
+    'test_release_selection.ReleaseCommandTests.test_complete_command_checks_its_publication_and_preserves_runner_failure',
+    'test_cell_junction.CellJunctionTests.test_width_corners_grid_and_seeded_joint_points',
+    'test_release_selection.ReleaseCommandTests.test_pages_and_installed_caches_across_version_changes',
+    'test_release_selection.ReleaseCommandTests.test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
+    'test_release_selection.ReleaseCommandTests.test_saved_rows_follow_their_check_inputs',
+    'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
+    'test_installed_liberty.InstalledLiberty.test_all_readers_accept_both_complete_final_releases',
+    'test_release_selection.ReleaseCommandTests.test_selectable_kits_build_round_trip_and_refuse_other_versions',
+    'test_io_cells.IOCells.test_supply_pad_resistance_mesh_converges',
+)
+START_PRIORITY = {name: index for index, name in enumerate(LONG_RUNNING_TESTS)}
+
 # Bound the longest submitted group, including shared setup and teardown.
 # With two processes, the publication fixture took up to 277.6 s in
 # normal runs and 590 s under load. Round the loaded basis up to 600 s.
@@ -91,7 +106,7 @@ def plan(mode):
 
 
 def group_jobs(jobs):
-    """Group only unsharded methods of the classes with shared fixtures."""
+    """Keep shared fixtures together and submit long jobs before the short ones."""
     groups = []
     classes = {}
     for job in jobs:
@@ -103,7 +118,14 @@ def group_jobs(jobs):
             classes[class_name].append(job)
         else:
             groups.append([job])
-    return groups
+
+    def priority(group):
+        name = group[0][0]
+        if name in FULL_ONLY or name in SHARDED or len(group) > 1:
+            return len(START_PRIORITY)
+        return START_PRIORITY.get(name, len(START_PRIORITY) + 1)
+
+    return sorted(groups, key=priority)
 
 
 def set_test_environment(mode, index, count):
@@ -280,7 +302,7 @@ def run():
     parser.add_argument('--mode', choices=('fast','full'), required=True)
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
-    processes = min(4, job_budget())
+    processes = job_budget()
     enable_child_reaping()
     start = time.monotonic()
     scratch = ROOT/'build/tmp'

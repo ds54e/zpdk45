@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run local native checks and generate the single user-facing result table.
 
-The process budget allows up to four checks at a time, with at least two
-processes per check when the budget permits.
+Each active check reserves a share of the common process budget.
 """
 import sys
 from pathlib import Path
@@ -12,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.python_requirement import require_python
 require_python()
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, suppress
 from functools import partial
 import argparse
@@ -28,7 +27,7 @@ import subprocess
 import time
 import tempfile
 from generators.klayout import release
-from checks.common import ROOT, BUILD, write_json, job_budget, error_summary
+from checks.common import ROOT, BUILD, ELASTIC_SLOTS_ENV, write_json, job_budget, error_summary
 from checks.status_inputs import input_digests
 
 TOOL_LOCK = ROOT/'env/tools.lock.json'
@@ -86,13 +85,17 @@ CHECKS = {
     'pex/field': 'Electrostatic field solver: exact geometries and published capacitance formulas',
 }
 
-# Start-order estimates. The complete-wire entry uses the wall time of its
-# standalone comparison at two processes with a fresh section store.
+# The installed thick-oxide check took 394.1 s with one process under 1.3.
+THKOX_INSTALLED_SECONDS = 440
+
+# Start-order estimates. The five longest checks use the published wall
+# times. The complete-wire entry uses its standalone comparison at two
+# processes with a fresh section store.
 TYPICAL_SECONDS = {
-    'full-tests': 836.429,
-    'pcells': 985.5,
-    'lvs': 676.0,
-    'liberty': 1207.9,
+    'full-tests': 2061.797,
+    'pcells': 971.507,
+    'lvs': 987.189,
+    'liberty': 1502.854,
     'digital/fracn': 360.1,
     'models/libraries': 314.558,
     'pex': 268.794,
@@ -105,7 +108,7 @@ TYPICAL_SECONDS = {
     'cells': 146.387,
     'models': 104.748,
     'models/thkox': 6.987,
-    'models/thkox/installed': 11.0,
+    'models/thkox/installed': THKOX_INSTALLED_SECONDS,
     'pex/field': 104.587,
     'digital/divider': 100.896,
     'models/junction': 74.578,
@@ -127,7 +130,7 @@ TYPICAL_SECONDS = {
     'sram/abstract': 5.0,
     'sram/pilot': 232.218,
     'sram/timing/samples': 0.274,
-    'sram/timing': 1766.675,
+    'sram/timing': 2919.395,
     'sram/assembled': 0.149,
     'digital/counter': 26.620,
     'digital/librelane': 400.0,
@@ -148,29 +151,39 @@ CHECKS['examples/tank'], TYPICAL_SECONDS['examples/tank'] = (
 CHECKS['kit/inventory'] = 'Installed files, rules, layers and devices for the kit version'
 TYPICAL_SECONDS['kit/inventory'] = 1.0
 
-# Use the slower of the published eight-process times and earlier observed
-# times, rounded up where needed. Allow up to five times the standalone
-# measurements for the complete wire check (376.216 s), noise (64.754 s)
-# and the SRAM pilot (257.125 s). The earlier loaded run stopped noise
-# and the pilot before they finished.
+# Start with twice the slower of the two loaded release runs, rounded up.
+# Retain larger allowances, including standalone estimates and pinned values.
 SECTION_SECONDS = {
-    'sram/timing': 5707, 'full-tests': 2986, 'liberty': 2208,
-    'pcells': 1648, 'lvs': 1362, 'digital/librelane': 713,
-    'digital/fracn': 557, 'mixed': 944, 'sram/pilot': 1300,
-    'drc': 451, 'sram/core': 395, 'models/libraries': 743,
-    'guide': 342, 'cells': 241, 'fill': 191,
-    'pcells/passive': 167, 'examples': 194, 'io': 157,
-    'pex': 117, 'pex/complete': 1882, 'pex/field': 135, 'models/grid': 202,
-    'digital/divider': 116, 'digital/platform': 85, 'top': 118,
-    'models/inductor': 86, 'models': 127, 'models/junction': 36,
-    'sram/tile': 31, 'digital/ramp': 26, 'examples/hvt_inverter': 28.0,
-    'digital/counter': 26, 'models/noise': 325, 'schematic': 39,
-    'models/varactor': 22, 'examples/tank': 21, 'kit/inventory': 22.0,
-    'sram/abstract': 15, 'models/thkox/installed': 14,
-    'sram/array': 10, 'models/hvt/nominal': 21, 'sram/column': 6,
-    'models/thkox': 5, 'pcells/technology': 4, 'digital/tools': 2,
-    'sram/bit': 2, 'sram/functional': 1, 'io/openroad': 0.666,
-    'sram/timing/samples': 0.424, 'techlef': 0.126, 'sram/assembled': 0.149,
+    'sram/timing': 5707, 'full-tests': 3300, 'liberty': 3990,
+    'pcells': 2380, 'lvs': 2810, 'digital/librelane': 1400,
+    'digital/fracn': 1050, 'mixed': 2300, 'sram/pilot': 2660,
+    'drc': 1340, 'sram/core': 1310, 'models/libraries': 1560,
+    'guide': 342, 'cells': 660, 'fill': 560,
+    'pcells/passive': 480, 'examples': 730, 'io': 360,
+    'pex': 117, 'pex/complete': 1882, 'pex/field': 160, 'models/grid': 700,
+    'digital/divider': 250, 'digital/platform': 240, 'top': 310,
+    'models/inductor': 330, 'models': 400, 'models/junction': 150,
+    'sram/tile': 80, 'digital/ramp': 70, 'examples/hvt_inverter': 28.0,
+    'digital/counter': 70, 'models/noise': 325, 'schematic': 39,
+    'models/varactor': 70, 'examples/tank': 70, 'kit/inventory': 22.0,
+    'sram/abstract': 60, 'models/thkox/installed': THKOX_INSTALLED_SECONDS,
+    'sram/array': 40, 'models/hvt/nominal': 60, 'sram/column': 20,
+    'models/thkox': 130, 'pcells/technology': 20, 'digital/tools': 10,
+    'sram/bit': 10, 'sram/functional': 10, 'io/openroad': 10,
+    'sram/timing/samples': 10, 'techlef': 0.126, 'sram/assembled': 10,
+}
+
+# Initial limits below 12 slots, at 12–15 slots, and at 16 or more slots.
+# Smaller reservations let the longest checks overlap with layout and other work.
+CHECK_PROCESS_LIMITS = {
+    'sram/timing': (3, 4, 5), 'full-tests': (2, 4, 6), 'liberty': (1, 2, 3),
+    'pex/complete': (2, 6, 6), 'pex': (2, 6, 6), 'pex/field': (2, 6, 6),
+    'models/thkox/installed': (2, 4, 4),
+}
+TWO_PROCESS_CHECKS = {
+    'pcells', 'lvs', 'models/libraries', 'models/grid', 'digital/counter',
+    'digital/divider', 'digital/fracn', 'digital/librelane', 'digital/platform',
+    'digital/ramp', 'cells', 'drc', 'guide', 'io', 'pcells/passive',
 }
 ALL_CHECKS = CHECKS.copy()
 SCRIPTS = {name: ('tests/run_tests.py' if name=='full-tests' else
@@ -235,8 +248,20 @@ def summary(row):
 
 
 def division(budget):
-    concurrent = min(4, max(1, budget // 2))
-    return concurrent, max(1, budget // concurrent)
+    """Limit the number of checks that can run at once."""
+    return min(12, budget)
+
+
+def check_share(name, budget):
+    default = 2 if name in TWO_PROCESS_CHECKS else 1
+    small, medium, large = CHECK_PROCESS_LIMITS.get(name, (default, default, default))
+    if budget >= 16:
+        limit = large
+    elif budget >= 12:
+        limit = medium
+    else:
+        limit = small
+    return min(limit, max(1, budget // 2))
 
 
 def section_timeout(name, jobs):
@@ -341,6 +366,18 @@ def watch_check(timeout, report, argv):
             json.dump({'hang': round(time.monotonic() - started, 3),
                        'cleanup_error': cleanup_error}, report)
             return
+    # Any surviving children belong to the watchdog after the check exits.
+    # Reap them before reporting completion, regardless of the exit status.
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Could not reap check descendants')
+        if not pid:
+            stop_adopted_children()
     json.dump({'returncode': process.returncode}, report)
 
 
@@ -369,17 +406,26 @@ def launch_check(argv, *, name, env, log, timeout):
             result = subprocess.run(command, stdout=stdout, stderr=stderr, env=env,
                                     timeout=timeout + 30, pass_fds=(fd,))
             report.seek(0)
-            report.readline()  # The launched PID is available for emergency cleanup.
-            payload = report.read()
-            if payload:
-                receipt = json.loads(payload)
-                if 'hang' in receipt:
-                    diagnostic = f'{name} hung after {timeout:g} seconds'
-                    if receipt['cleanup_error']:
-                        diagnostic += f"; {receipt['cleanup_error']}"
-                    raise CheckHang(diagnostic, receipt['hang'])
-                return receipt['returncode']
-            return result.returncode
+            launched = report.readline()
+            if not launched:
+                return result.returncode
+            try:
+                receipt = json.loads(report.read())
+                if not isinstance(receipt, dict):
+                    raise ValueError('Expected a watchdog receipt object')
+                if receipt.keys() == {'returncode'} and type(receipt['returncode']) is int:
+                    return receipt['returncode']
+                hang, cleanup_error = receipt.get('hang'), receipt.get('cleanup_error')
+                if (receipt.keys() != {'hang', 'cleanup_error'} or type(cleanup_error) is not str
+                        or type(hang) not in (int, float) or not 0 <= hang < math.inf):
+                    raise ValueError('Invalid watchdog receipt fields')
+            except (OSError, ValueError, RecursionError) as exc:
+                diagnostic = f'{name} watchdog exited without confirming check cleanup'
+                raise RuntimeError(diagnostic) from exc
+            diagnostic = f'{name} hung after {timeout:g} seconds'
+            if cleanup_error:
+                diagnostic += f'; {cleanup_error}'
+            raise CheckHang(diagnostic, hang)
         except subprocess.TimeoutExpired:
             diagnostic = f'{name} watchdog hung during launch or cleanup'
             report.seek(0)
@@ -401,7 +447,7 @@ def launch_check(argv, *, name, env, log, timeout):
                     stream.write(f'\n{diagnostic}\n'.encode())
 
 
-def run_one(name, jobs=None, section_store=None):
+def run_one(name, jobs=None, section_store=None, *, elastic_slots=None):
     if jobs is None: jobs = job_budget()
     path=BUILD/(name+'.json')
     script=ROOT/SCRIPTS[name]
@@ -417,6 +463,9 @@ def run_one(name, jobs=None, section_store=None):
         env = {**os.environ, 'ZPDK45_JOBS':str(jobs)}
         env.pop('ZPDK45_PEX_SECTION_STORE', None)
         env.pop('ZPDK45_CHECK_SECTION_STORE', None)
+        env.pop(ELASTIC_SLOTS_ENV, None)
+        if name == 'sram/timing' and elastic_slots is not None:
+            env[ELASTIC_SLOTS_ENV] = str(elastic_slots)
         if section_store is not None and name in ('pex', 'pex/field', 'guide'):
             env['ZPDK45_CHECK_SECTION_STORE'] = str(section_store)
         code = launch_check(argv, name=name, env=env, log=BUILD/(name+'.log'),
@@ -519,7 +568,8 @@ def render_page(rows, seconds, budget, *, legacy_budget=None):
         lines.append('')
     for row in rows:
         if row.get('tool_versions'):
-            lines.append('- '+CHECKS.get(row['name'], row['name'])+': '+', '.join(k+' '+str(v).splitlines()[0] for k,v in row['tool_versions'].items())+'.')
+            versions = ', '.join(k+' '+str(v).splitlines()[0] for k,v in row['tool_versions'].items())
+            lines.append('- '+CHECKS.get(row['name'], row['name'])+': '+versions+'.')
         lines.extend('- '+limit for limit in row.get('limits',[]))
     return '\n'.join(lines)+'\n'
 
@@ -539,11 +589,35 @@ def run_core_with_export(name, jobs, section_store):
     return core
 
 
-def run_checks(concurrent, per_check):
+def _write_slot_grant(path, granted, capacity):
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(dict(granted=granted, max=capacity), stream)
+            stream.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def run_checks(budget, per_check=None):
+    """Run checks within one budget, with optional uniform shares for direct callers."""
+    if per_check is None:
+        concurrent = division(budget)
+        capacity = budget
+    else:
+        # Direct callers can supply a thread count and a uniform process share.
+        concurrent = budget
+        capacity = concurrent * per_check
+    available = capacity
+    names = check_order()
+    pending = {name: check_share(name, budget) if per_check is None else per_check for name in names}
     paired = {'sram/core', 'sram/functional'} <= CHECKS.keys()
     with tempfile.TemporaryDirectory(prefix='pex-sections-', dir=BUILD) as store:
         with ThreadPoolExecutor(max_workers=concurrent) as pool:
             futures = {}
+            active = {}
+            grant = Path(store)/'sram-timing-slots.json' if per_check is None and 'sram/timing' in pending else None
 
             def replay_after_core(producer, name, jobs, section_store):
                 if producer is None:
@@ -552,14 +626,45 @@ def run_checks(concurrent, per_check):
                 producer.result()
                 return run_one(name, jobs, section_store)
 
-            for name in check_order():
-                check = run_one
-                if paired and name == 'sram/core':
-                    check = run_core_with_export
-                elif name == 'sram/functional':
-                    check = partial(replay_after_core, futures.get('sram/core'))
-                futures[name] = pool.submit(check, name, per_check, store)
-            return [future.result() for future in futures.values()]
+            while pending or active:
+                for name, share in tuple(pending.items()):
+                    if len(active) == concurrent:
+                        break
+                    if share > available:
+                        continue
+                    check = run_one
+                    if paired and name == 'sram/core':
+                        check = run_core_with_export
+                    elif name == 'sram/functional':
+                        if ('sram/core' in pending
+                                and names.index('sram/core') < names.index(name)):
+                            continue
+                        check = partial(replay_after_core, futures.get('sram/core'))
+                    if name == 'sram/timing' and grant is not None:
+                        _write_slot_grant(grant, share, capacity)
+                        check = partial(check, elastic_slots=grant)
+                    future = futures[name] = pool.submit(check, name, share, store)
+                    active[future] = share
+                    available -= share
+                    del pending[name]
+                timing = futures.get('sram/timing')
+                if grant is not None and timing in active:
+                    # Keep enough slots in reserve for every pending check,
+                    # including checks blocked on the core export or pool size.
+                    surplus = available - sum(pending.values())
+                    delta = min(surplus, capacity - active[timing])
+                    if delta > 0:
+                        available -= delta
+                        active[timing] += delta
+                        _write_slot_grant(grant, active[timing], capacity)
+                if not active:
+                    raise RuntimeError(f'No pending check fits in the {capacity}-slot budget: {pending}')
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for future in done:
+                    future.result()  # A watchdog failure must abort before any slot is reused.
+                available += sum(active.pop(future) for future in done)
+            assert available == capacity, 'Check scheduler did not return all reserved slots'
+            return [futures[name].result() for name in names]
 
 
 def run(argv=None):
@@ -567,14 +672,12 @@ def run(argv=None):
     parser.parse_args(argv)
     budget = job_budget()
     enable_child_reaping()
-    concurrent, per_check = division(budget)
     BUILD.mkdir(parents=True,exist_ok=True)
     scratch=BUILD/'tmp';scratch.mkdir(exist_ok=True)
     os.environ['TMPDIR']=str(scratch)
     start=time.monotonic()
     inputs = input_digests(ROOT, CHECKS)
-    # Start the longest checks first.
-    rows = run_checks(concurrent, per_check)
+    rows = run_checks(budget)
     rows += [dict(name=p, status='not run', counts={}, error='Check script is unregistered') for p in unregistered()]
     rows += [dict(name=p, status='not run', counts={}, error='Registered child script is missing')
              for p in missing_children()]

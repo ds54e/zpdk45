@@ -37,12 +37,10 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 1.2, predictive only.** It includes everything in 1.1, including
-high-threshold transistors, the LibreLane flow and four-word SRAM views.
-It adds thick-oxide transistors, the spiral inductor and tool commands
-that run without time limits by default.
+**Release 1.3, predictive only.** It includes everything in 1.2 and adds
+settled loaded-AC checks for the 1.8 V thick-oxide transistors.
 [Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
-[Release notes](docs/release-notes.md#12) · [Check results](docs/status.md)
+[Release notes](docs/release-notes.md#13) · [Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

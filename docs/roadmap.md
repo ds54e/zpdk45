@@ -12,7 +12,10 @@ SPDX-License-Identifier: Apache-2.0
 | 1.0 | Minimal IO cells, a ramp controller as the fourth digital example, a mixed-signal example and a finished guide | Take a small mixed-signal design from start to finish |
 | 1.1 | High-threshold transistors, LibreLane configuration and a four-word SRAM with installed views | [Compare inverter leakage and delay](guide/hvt-inverter.md), [route a digital core](guide/librelane.md) and [simulate the SRAM](guide/sram-views.md) |
 | 1.2 | Thick-oxide IO transistors, a spiral inductor and tool commands with no time limit by default | [Place and check the transistor pair](guide/thick-oxide.md) and [simulate an LC tank](guide/spiral-inductor.md) |
-| Later | Thick-oxide AC, transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |
+| 1.3 | Loaded AC checks | [checked thick-oxide limits][thick-oxide-ac] · [1.3 release notes](release-notes.md#13) |
+| Later | Thick-oxide transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |
+
+[thick-oxide-ac]: limits.md#thick-oxide-loaded-ac-in-release-13
 
 The 0.5 digital preview used 38 cells and three-by-three timing tables.
 With the published 0.8 libraries, the OpenROAD flow uses the minimum library

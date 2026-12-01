@@ -1,8 +1,8 @@
 {
-  "version": "1.2",
+  "version": "1.3",
   "selectable_versions": [
-    "1.1",
-    "1.2"
+    "1.2",
+    "1.3"
   ],
   "components": [
     {
@@ -224,6 +224,32 @@
       ],
       "required": true,
       "label": "SRAM timing"
+    },
+    {
+      "name": "thkox_ac13",
+      "release": "1.3",
+      "files": [
+        "checks/models/thkox/ac_grid.py",
+        "checks/models/thkox/ac_installed.py",
+        "checks/models/thkox/ac_controls.py",
+        "models/fit/thkox/ac13",
+        "tests/test_thkox_ac_fit.py",
+        "tests/test_thkox_ac_grid.py",
+        "tests/test_thkox_ac_installed.py"
+      ],
+      "range_data": "devices/thkox/ac_range.json",
+      "installed": [
+        "devices/thkox/ac_range.json"
+      ],
+      "guide_terms": [
+        "thkox_ac13",
+        "ac_range.json",
+        "loaded thick-oxide AC",
+        "thick-oxide loaded AC",
+        "thick-oxide AC",
+        "loaded AC checks for thick-oxide transistors",
+        "release-notes.md#13"
+      ]
     }
   ],
   "inherited": [

@@ -93,6 +93,17 @@ def generated_pages():
 
     pages = {ROOT/name: text.encode('utf-8') for name, text in guide(ROOT, include_user_pages=True).items()}
     pages[ROOT/'docs/limits.md'] = limits(ROOT).encode('utf-8')
+    for group in release.later_components(release.kit_version(ROOT/'tech')):
+        terms = group.get('guide_terms')
+        if not terms:
+            continue
+        tag = re.escape(group['release'])
+        version = rf'(?<![\w.])v?{tag}(?![\w]|\.\d)'
+        pattern = re.compile('|'.join([version, *map(re.escape, terms)]), re.IGNORECASE)
+        for path, contents in pages.items():
+            match = pattern.search(contents.decode('utf-8'))
+            if match:
+                raise ValueError(f'{path.relative_to(ROOT)}: later release reference {match[0]!r}')
     return pages
 
 

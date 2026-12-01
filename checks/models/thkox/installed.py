@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Score installed IO devices on DC slices, loaded DC, reverse bias and core sections."""
+"""Score installed IO devices on DC slices, loaded DC and AC, and core sections."""
 import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -22,7 +22,9 @@ from checks.common import ROOT, CheckFailure, main
 from checks.mixed.execution import timed_run
 from checks.models import libraries as core_libraries
 from checks.models.thkox import bench, criteria, loaded
+from generators.klayout import release
 from generators.symbols.generate import specifications
+from generators.symbols.schematic import thkox_library_source
 from models.fit.thkox import inputs, library
 
 SEED = 18027
@@ -174,9 +176,9 @@ def require_matching_sweep_endpoint(endpoint):
                          f'transfer current {transfer} A differs from output current {output} A')
 
 
-def measure_pair_member(executable, work, contract, table, comparison, paths):
+def measure_pair_member(executable, work, contract, table, comparison, paths, *, roadmap_source=None):
     oxide, short_vt, long_vt, *_ = criteria.fit_rows(table)
-    roadmap = road_entries(paths[-1], contract)
+    roadmap = road_entries(roadmap_source or paths[-1], contract)
     coupons, observations, errors = {}, [], []
     measured_settings = {}
     nominal_width = short_vt['condition']['W_nm']
@@ -364,6 +366,33 @@ def measure_core_sections(executable, work, io_path, contracts):
     return dict(rows=rows, seed=core_libraries.SEED, controls=controls), errors
 
 
+def selected_ac_library(kit, installed):
+    """Verify the installed release, declaration and card before simulation."""
+    source = thkox_library_source(ROOT)
+    if source == ROOT/'models/lib'/library.LIBRARY:
+        return False
+
+    from checks.models.thkox import ac_criteria, ac_grid
+    from checks.schematic.installed import validate_file
+    from models.fit.thkox.ac13 import library as ac_library
+
+    selected = release.read(ROOT/'tech/kit.json')['version']
+    if release.read(kit/'tech/kit.json')['version'] != selected:
+        raise AssertionError('Installed thick-oxide kit release differs from the selection')
+    ac_criteria.verify_manifest(ROOT)
+    for path in (release.AC_RANGE, release.LAYOUT_OPTION, loaded.DECLARATION,
+                 *(inputs.frozen(p)[1] for p in 'np')):
+        validate_file(kit, Path(path), ROOT/path)
+    if ac_grid.read_grid(kit) != ac_grid.read_grid(ROOT):
+        raise AssertionError('Installed thick-oxide AC grid differs from the freeze')
+    rendered = ac_library.render(ROOT)
+    if (source.read_bytes() != rendered or hashlib.sha256(rendered).hexdigest() !=
+            'c8f96e4de5f7c25731c4b2243a8a4b70bf1e41731e1619331dd77af5a66ffd20'):
+        raise AssertionError('Selected thick-oxide AC source differs from the verified records')
+    validate_file(kit, installed.relative_to(kit), source)
+    return True
+
+
 def run(work):
     kit = ROOT / 'build/pdk'
     paths = bench.libraries(kit / 'libs.tech/ngspice')
@@ -377,6 +406,7 @@ def run(work):
     if not re.search(r'\bngspice-' + re.escape(pin) + r'\b', version):
         raise ValueError('pinned ngspice is required')
     versions = dict(ngspice=pin)
+    ac_selected = selected_ac_library(kit, paths[-1])
     name = 'models/targets/thkox/comparison.json'
     manifest = inputs.verified('n')[inputs.MANIFEST]
     pins = {p: h for h, p in (line.split() for line in manifest.decode().splitlines())}
@@ -386,8 +416,11 @@ def run(work):
     comparison = json.loads(data)
     work = Path(tempfile.mkdtemp(prefix='run-', dir=work))
     members, contracts, tables, errors = {}, {}, {}, []
-    if paths[-1].read_bytes() != library.render().encode():
+    if not ac_selected and paths[-1].read_bytes() != library.render().encode():
         errors.append('installed nominal library differs from the selected records')
+    # The roadmap dimensions are publication metadata carried by the DC
+    # library comments. Electrical settings come from the selected X device.
+    roadmap_source = ROOT/'models/lib'/library.LIBRARY if ac_selected else None
     for p in 'np':
         directory = work / p
         directory.mkdir()
@@ -397,7 +430,8 @@ def run(work):
         if (kit / contract_path).read_bytes() != frozen[contract_path]:
             errors.append(f'{p}MOS installed device contract differs from the frozen contract')
         table = tables[p] = json.loads(frozen[target_path])
-        member, misses = measure_pair_member(executable, directory, contract, table, comparison, paths)
+        member, misses = measure_pair_member(executable, directory, contract, table, comparison, paths,
+                                            roadmap_source=roadmap_source)
         members[p] = member
         errors.extend(misses)
         for coupon in member['coupons']:
@@ -414,7 +448,8 @@ def run(work):
                   passed=sum(r['status'] == 'pass' for m in members.values() for r in m['rows']),
                   negative_controls=sum(len(m.get('controls', {})) for m in members.values()))
     try:
-        report, misses = loaded.run(executable, work / 'loaded', kit, paths, contracts, tables, widths)
+        report, misses = loaded.run(executable, work / 'loaded', kit, paths, contracts, tables, widths,
+                                    expected=loaded.expected_vsb_reach(ac_selected))
         members['loaded'] = report
         errors.extend(misses)
         counts.update(loaded_states=len(report['loaded_states']),
@@ -428,6 +463,14 @@ def run(work):
     members['core_sections'] = report
     errors.extend(misses)
     counts.update(core_section_cases=len(report['rows']), core_section_negative_controls=len(report['controls']))
+    if ac_selected:
+        from checks.models.thkox import ac_installed
+
+        report, misses = ac_installed.run(executable, work/'ac', kit, paths[-1], contracts)
+        members['ac'] = report
+        errors.extend(misses)
+        counts.update({f'ac_{label}_rows': sum(groups.values()) for label, groups in report['counts'].items()})
+        counts['ac_negative_controls'] = len(report['controls']) - int('restored_fixture' in report['controls'])
     (work / 'measurements.json').write_text(json.dumps(members, indent=2, default=str, allow_nan=False) + '\n')
     if errors:
         raise CheckFailure(errors, counts, versions, measurements=dict(

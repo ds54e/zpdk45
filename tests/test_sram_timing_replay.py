@@ -1,17 +1,21 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Synthetic handoff, installed tables and the independent SPICE measurement interface."""
+from concurrent.futures import wait
 from copy import deepcopy
 from dataclasses import asdict, replace
+import json
 import os
 from pathlib import Path
 from shutil import copytree
 from tempfile import TemporaryDirectory
+from threading import Barrier, Condition, Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from checks.common import ROOT, write_json
+from checks.common import ELASTIC_SLOTS_ENV, ROOT, write_json
+from checks.run_all import _write_slot_grant
 from checks.mixed import check as mixed
 from checks.sram.timing import replay
 from checks.sram.timing.check import fixture
@@ -207,7 +211,8 @@ class ReplayTests(unittest.TestCase):
                     self.assertEqual((plan.address, plan.after, plan.neighbor, plan.neighbor_data), (3, 2, 2, 1))
                     self.assertEqual((target.clock_ps, target.load_ff), (160, 4) if on_grid else (30, 3))
                 else:
-                    self.assertEqual((plan.address, plan.neighbor, target.pin, target.direction), (0, 1, 'DIN[1]', 'rise'))
+                    self.assertEqual((plan.address, plan.neighbor, target.pin, target.direction),
+                                     (0, 1, 'DIN[1]', 'rise'))
                     self.assertEqual((target.clock_ps, target.data_ps, target.load_ff),
                                      (2, 2, 2) if on_grid else (11, 11, 2))
 
@@ -215,7 +220,8 @@ class ReplayTests(unittest.TestCase):
         contract = load_contract()
         case = sweep.Case('replay', 'tt', pin='read', mode='on-grid')
         target = sweep.replay_target(contract, case)
-        primary = dict(zip(('passed', 'evidence'), measurement(contract, sweep.plan_for(contract, target)), strict=True))
+        primary = dict(zip(('passed', 'evidence'), measurement(contract, sweep.plan_for(contract, target)),
+                           strict=True))
         bounds = {(pin, quantity): (0, 100) for pin in contract.port_bits['DOUT'] for quantity in replay._TABLES}
         item = replay._Replay(case, target, {}, primary, bounds)
         for quantity in ('delay_ps', 'transition_ps', 'rail_crossing_ps', 'neighbor_rail_crossing_ps'):
@@ -297,6 +303,153 @@ class ReplayTests(unittest.TestCase):
 
 
 class SyntheticReplayTests(unittest.TestCase):
+    @staticmethod
+    def trials(count):
+        return tuple(SimpleNamespace(saved={'piece': index}, target=SimpleNamespace(kind='read'))
+                     for index in range(count))
+
+    def test_replay_pool_takes_idle_grants_without_reordering_results(self):
+        run = Path(self.enterContext(TemporaryDirectory()))
+        grant = run/'grant.json'
+        trials = self.trials(12)
+        self.enterContext(patch.dict(os.environ, {'ZPDK45_JOBS': '2', ELASTIC_SLOTS_ENV: str(grant)}))
+        _write_slot_grant(grant, 2, 12)
+        ready = Condition()
+        release = [Event() for _ in trials]
+        active = set()
+        grants = [2, 6, 12]
+        observed = []
+
+        def execute(run, contract, inputs, binary, item):
+            index = item.saved['piece']
+            with ready:
+                active.add(index)
+                ready.notify_all()
+            if not release[index].wait(5):
+                raise AssertionError(f'Replay {index} was never released')
+            with ready:
+                active.remove(index)
+            return dict(piece=index, differences_ps={})
+
+        def poll(futures, *, timeout, return_when):
+            self.assertEqual(timeout, 0.5)
+            if grants:
+                slots = grants.pop(0)
+                self.assertEqual(len(futures), slots)
+                with ready:
+                    self.assertTrue(ready.wait_for(lambda: len(active) == slots, timeout=5))
+                observed.append(slots)
+                if grants:
+                    done, pending = wait(futures, timeout=timeout, return_when=return_when)
+                    self.assertFalse(done)
+                    _write_slot_grant(grant, grants[0], 12)
+                    return done, pending
+                release[-1].set()
+                done, pending = wait(futures, timeout=5, return_when=return_when)
+                self.assertEqual(len(done), 1)
+                return done, pending
+            else:
+                for event in release:
+                    event.set()
+            return wait(futures, timeout=timeout, return_when=return_when)
+
+        try:
+            with (patch.object(replay, '_run_fresh', side_effect=execute),
+                  patch.object(replay, 'wait', side_effect=poll)):
+                result = replay._execute_replays(run, None, trials, None, 'synthetic', 'binary', [])
+        finally:
+            for event in release:
+                event.set()
+        observations = json.loads((run/'observations.json').read_text())
+        self.assertEqual(observed, [2, 6, 12])
+        self.assertEqual(result['replay_process_budget'], 12)
+        self.assertEqual(observations['replay_initial_process_budget'], 2)
+        self.assertEqual(observations['replay_peak_in_flight'], 12)
+        self.assertEqual([case['piece'] for case in observations['cases']], list(range(12)))
+
+    def test_failed_replay_settles_live_trials_and_leaves_pending_trials_unsubmitted(self):
+        with patch.dict(os.environ, ZPDK45_JOBS='2'):
+            os.environ.pop(ELASTIC_SLOTS_ENV, None)
+            for error_type in (replay.ReplayRefusal, replay.ReplaySimulationError):
+                with self.subTest(error=error_type), TemporaryDirectory() as directory:
+                    error = error_type('synthetic replay failure')
+                    started = Barrier(2, timeout=5)
+                    finish_other = Event()
+                    settled = Event()
+
+                    def execute(run, contract, inputs, binary, item):
+                        started.wait()
+                        if item.saved['piece'] == 0:
+                            raise error
+                        self.assertTrue(finish_other.wait(5))
+                        settled.set()
+
+                    def finish_failure(futures, *, timeout, return_when):
+                        done, pending = wait(futures, timeout=5, return_when=return_when)
+                        finish_other.set()
+                        return done, pending
+
+                    with (patch.object(replay, '_run_fresh', side_effect=execute) as simulate,
+                          patch.object(replay, 'wait', side_effect=finish_failure)):
+                        with self.assertRaises(error_type) as caught:
+                            replay._execute_replays(Path(directory), None, self.trials(8), None, '', '', [])
+                    self.assertIs(caught.exception, error)
+                    self.assertEqual(simulate.call_count, 2)
+                    self.assertTrue(settled.is_set())
+                    self.assertFalse((Path(directory)/'observations.json').exists())
+
+    def test_failure_after_wait_snapshot_blocks_submissions_under_a_new_grant(self):
+        run = Path(self.enterContext(TemporaryDirectory()))
+        grant = run/'grant.json'
+        self.enterContext(patch.dict(os.environ, {'ZPDK45_JOBS': '5', ELASTIC_SLOTS_ENV: str(grant)}))
+        _write_slot_grant(grant, 5, 10)
+        error = replay.ReplayRefusal('replay failed after completion snapshot')
+        finish_first, fail_second, finish_others = Event(), Event(), Event()
+        futures_by_trial = {}
+        submitted_after_failure = []
+        submit = replay.ThreadPoolExecutor.submit
+
+        def record_submission(pool, fn, item):
+            index = item.saved['piece']
+            second = futures_by_trial.get(1)
+            if second is not None and second.done():
+                submitted_after_failure.append(index)
+            future = futures_by_trial[index] = submit(pool, fn, item)
+            return future
+
+        def execute(run, contract, inputs, binary, item):
+            index = item.saved['piece']
+            release = {0: finish_first, 1: fail_second}.get(index, finish_others)
+            self.assertTrue(release.wait(5))
+            if index == 1:
+                raise error
+            return dict(piece=index, differences_ps={})
+
+        def poll(futures, *, timeout, return_when):
+            if finish_first.is_set():
+                return wait(futures, timeout=timeout, return_when=return_when)
+            try:
+                finish_first.set()
+                done, pending = wait(futures, timeout=5, return_when=return_when)
+                self.assertEqual(done, {futures_by_trial[0]})
+                fail_second.set()
+                self.assertIs(futures_by_trial[1].exception(timeout=5), error)
+                _write_slot_grant(grant, 10, 10)
+                return done, pending
+            finally:
+                fail_second.set()
+                finish_others.set()
+
+        with (patch.object(replay, '_run_fresh', side_effect=execute),
+              patch.object(replay.ThreadPoolExecutor, 'submit', autospec=True, side_effect=record_submission),
+              patch.object(replay, 'wait', side_effect=poll), self.assertRaises(replay.ReplayRefusal) as caught):
+            replay._execute_replays(run, None, self.trials(12), None, '', '', [])
+        self.assertIs(caught.exception, error)
+        self.assertEqual(submitted_after_failure, [])
+        self.assertEqual(list(futures_by_trial), list(range(5)))
+        self.assertTrue(all(future.done() for future in futures_by_trial.values()))
+        self.assertFalse((run/'observations.json').exists())
+
     def test_relocated_pair_handoff_receipts_and_30_fresh_decks(self):
         contract = load_contract()
         shards = sweep.inventory(contract)
@@ -328,10 +481,10 @@ class SyntheticReplayTests(unittest.TestCase):
                 rows.append(store.case(case) if wanted else dict(case=asdict(case)))
         bound_rows = [row for row in rows if 'piece' in row and row['case']['kind'] == 'read']
         propagation = summarize(bound_rows, contract)['propagation']
+        replay_labels = [case.label for name in shards if name.startswith('replay-') for case in shards[name]]
         write_json(collection_path, dict(complete=True, expected_cases=len(rows), completed_cases=len(rows),
                                          missing=[], refused=[], samples=rows, bounds=dict(propagation=propagation),
-                                         verified_replay_bounds=[case.label for name in shards if name.startswith('replay-')
-                                                                 for case in shards[name]]))
+                                         verified_replay_bounds=replay_labels))
         original = base/'kit'
         kit_with_bounds(original, contract, propagation, frozen_path, collection_path)
         kit = copytree(original, base/'relocated kit')

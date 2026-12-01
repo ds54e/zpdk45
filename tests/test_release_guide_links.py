@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Check that user links and instructions match the selected kit."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -31,7 +32,7 @@ def guide_pages(root):
 
 def unavailable_links(root, page, text, selection):
     excluded = {fragment['path'] for group in selection.omitted for fragment in group.get('fragments', [])}
-    if selection.omitted:
+    if not selection.oxide or not selection.includes('devices/ind_spiral.json'):
         # These source files include material for later components.
         excluded.update({'devices/README.md', 'generators/symbols/README.md', 'models/passive/README.md',
                          'tech/layers.json', 'tech/rules.json', 'tech/hvt.json', 'tech/README.md'})
@@ -150,6 +151,31 @@ class ReleaseGuideLinks(unittest.TestCase):
         self.assertIn('cat "$PDK_ROOT/$PDK/tech/kit.json"', versions)
         self.assertIn('Release 1.2', versions)
 
+    def test_release_13_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(1, 3))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = pages[Path('README.md')]
+        self.assertIn('**Release 1.3, predictive only.**', readme)
+        self.assertNotIn('**Release 1.2, predictive only.**', readme)
+        self.assertIn('[Release notes](docs/release-notes.md#13)', readme)
+
+        notes = pages[Path('docs/release-notes.md')]
+        summary = notes.split('## 1.3\n', 1)[1].split('## 1.2\n', 1)[0]
+        self.assertIn('pinned tools covers 51 checks', summary)
+        self.assertIn('limits.md#thick-oxide-loaded-ac-in-release-13', summary)
+
+        roadmap = pages[Path('docs/roadmap.md')]
+        row, = (line for line in roadmap.splitlines() if line.startswith('| 1.3 |'))
+        self.assertIn('[checked thick-oxide limits][thick-oxide-ac]', row)
+        self.assertIn('[1.3 release notes](release-notes.md#13)', row)
+
+        index = pages[GUIDE/'README.md']
+        versions = pages[GUIDE/'versions.md']
+        self.assertIn('[release 1.3](../release-notes.md#13)', index)
+        self.assertIn('If the version field reads `1.3`, you are using Release 1.3.', versions)
+        for page in (readme, summary, roadmap, index, versions):
+            self.assertNotIn('in development', page)
+
     def test_invalid_template_blocks_refuse_the_switch_and_restore_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
@@ -190,53 +216,93 @@ class ReleaseGuideLinks(unittest.TestCase):
                         self.assertEqual(path.read_bytes(), original, str(path.relative_to(root)))
                     self.assertEqual(set(archive.glob('*')) - {archive/'lock'}, set())
 
+    def test_leaked_development_terms_and_links_refuse_the_published_selection(self):
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            first = select_version(root, '1.3')
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            paths = [root/'tech/kit.json', root/'docs/status.md', *guide_pages(root),
+                     *(root/'build/release-status').glob('*.md'), *(root/'build/release-status').glob('*.toml')]
+            originals = {path: path.read_bytes() for path in paths}
+            template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
+            original = template.read_text()
+            for token, line in (
+                    ('1.3', 'Release 1.3 appears outside its block.'),
+                    ('thick-oxide loaded AC', 'The thick-oxide loaded AC checks are planned.'),
+                    ('ac_range.json', 'See ac_range.json for the conditions.'),
+                    ('release-notes.md#13', '[Planned changes](docs/release-notes.md#13)')):
+                with self.subTest(line=line):
+                    template.write_text(original + '\n[[blocks]]\ntext = ' + repr(line) + '\n')
+                    result = select_version(root, '1.2')
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(f"README.md: later release reference {token!r}", result.stderr)
+                    self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+            template.write_text(original)
+            restored = select_version(root, '1.2')
+            self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+
     def test_switching_releases_projects_and_restores_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
+            first = select_version(root, '1.3')
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {page: page.read_bytes() for page in guide_pages(root)}
-            config = release.read(root/'tech/kit.json')
-
-            first = config['version']
-            other, = (version for version in release.selectable_versions(config) if version != first)
-            for version in (other, first):
+            for version in ('1.2', '1.3'):
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                selection = release.Projection(root/'tech')
-                self.assertEqual(selection.version, release.version(version))
-                self.assert_routes(root)
-                guide = root/GUIDE
-                index = (guide/'README.md').read_text(encoding='utf-8')
-                notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
-                models = (guide/'reference/models.md').read_text(encoding='utf-8')
-                spiral = selection.includes('devices/ind_spiral.json')
-                release_12 = selection.version >= (1, 2)
-                self.assertEqual('## 1.2\n' in notes, release_12)
-                for text in (index, (root/'README.md').read_text(encoding='utf-8')):
-                    self.assertEqual(THICK_OXIDE_TARGETS in text, release_12)
-                self.assertEqual('zpdk45_inductor.lib' in models, spiral)
-                self.assertEqual('zpdk45_thkox.lib' in models, selection.oxide)
-                for exercise, included in (('spiral-inductor.md', spiral), ('thick-oxide.md', selection.oxide)):
-                    self.assertEqual(f']({exercise})' in index, included)
-                    text = (guide/exercise).read_text(encoding='utf-8')
-                    if included:
-                        self.assertIn('```spice', text)
-                    else:
-                        self.assertIn(EXCLUSION_LINK, text)
-                        self.assertNotIn('```', text)
-                for available in ('hvt-inverter.md', 'librelane.md', 'sram-views.md'):
-                    self.assertIn(f']({available})', index)
-                if selection.version == (1, 1):
-                    self.assert_11_paths(root)
-                if release_12:
-                    layers = (guide/'reference/layers.md').read_text(encoding='utf-8')
-                    for marker, tag in (('vth', 'v1.1'), ('thkox', 'v1.2')):
-                        row, = (line for line in layers.splitlines() if line.startswith(f'| `{marker}` |'))
-                        self.assertEqual(row.split('|')[-3].strip(), tag)
-                        self.assertNotIn('v1.x', row)
+                self.assert_projected_pages(root, version)
 
             for page, original in originals.items():
                 with self.subTest(page=page.relative_to(root)):
                     self.assertTrue(page.read_bytes() == original)
+
+            # The templates also serve previously published source snapshots.
+            marker = root/'tech/kit.json'
+            marker.write_text(json.dumps(dict(release.read(marker), selectable_versions=['1.1', '1.3'])))
+            result = select_version(root, '1.1')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assert_projected_pages(root, '1.1')
+            self.assert_11_paths(root)
+
+    def assert_projected_pages(self, root, version):
+        selection = release.Projection(root/'tech')
+        self.assertEqual(selection.version, release.version(version))
+        self.assert_routes(root)
+        guide = root/GUIDE
+        index = (guide/'README.md').read_text(encoding='utf-8')
+        notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
+        models = (guide/'reference/models.md').read_text(encoding='utf-8')
+        development = version == '1.3'
+        self.assertEqual('## 1.3\n' in notes, development)
+        self.assertEqual('](../release-notes.md#13)' in index, development)
+        if not development:
+            for page in guide_pages(root):
+                with self.subTest(published_page=page.relative_to(root)):
+                    self.assertNotRegex(page.read_text(), r'(?i)(?<![\w.])v?1\.3(?![\w]|\.\d)'
+                                        r'|release-notes\.md#13|thkox_ac13|ac_range\.json')
+        spiral = selection.includes('devices/ind_spiral.json')
+        release_12 = selection.version >= (1, 2)
+        self.assertEqual('## 1.2\n' in notes, release_12)
+        for text in (index, (root/'README.md').read_text(encoding='utf-8')):
+            self.assertEqual(THICK_OXIDE_TARGETS in text, release_12)
+        self.assertEqual('zpdk45_inductor.lib' in models, spiral)
+        self.assertEqual('zpdk45_thkox.lib' in models, selection.oxide)
+        for exercise, included in (('spiral-inductor.md', spiral), ('thick-oxide.md', selection.oxide)):
+            self.assertEqual(f']({exercise})' in index, included)
+            text = (guide/exercise).read_text(encoding='utf-8')
+            if included:
+                self.assertIn('```spice', text)
+            else:
+                self.assertIn(EXCLUSION_LINK, text)
+                self.assertNotIn('```', text)
+        for available in ('hvt-inverter.md', 'librelane.md', 'sram-views.md'):
+            self.assertIn(f']({available})', index)
+        if release_12:
+            layers = (guide/'reference/layers.md').read_text(encoding='utf-8')
+            for marker, tag in (('vth', 'v1.1'), ('thkox', 'v1.2')):
+                row, = (line for line in layers.splitlines() if line.startswith(f'| `{marker}` |'))
+                self.assertEqual(row.split('|')[-3].strip(), tag)
+                self.assertNotIn('v1.x', row)
 
     def assert_11_paths(self, root):
         guide = root/GUIDE

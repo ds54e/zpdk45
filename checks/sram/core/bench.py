@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Public-pin cycle stimulus and independent voltage checks on the routed SRAM."""
 from bisect import bisect_left
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
-from checks.common import ROOT, write_json
+from checks.common import ROOT, job_budget, write_json
 from checks.mixed.execution import timed_command
 from checks.sram.functional.scoreboard import Access
 from examples.sram.bit.bench import LIMITS_V, SENSE_DELAY_PS, pulse
@@ -107,7 +108,8 @@ def simulate(work, contract, aliases, corner, rows, ignore_cs=False, tag=None):
         'save '+' '.join(vectors), f'tran {TRANSIENT_STEP_PS}p {stop}p 0 {TRANSIENT_STEP_PS}p',
         f'wrdata {data.name} '+' '.join(vectors), 'quit', '.endc', '.end', '']))
     timed_command([executable('ngspice'), '-n', '-b', deck.name], work/(name+'.log'),
-                  mode='core', cwd=work, timeout=DECK_HANG_GUARD_S)
+                  mode='core', cwd=work, timeout=DECK_HANG_GUARD_S,
+                  extra_env={'OMP_NUM_THREADS': '1', 'OMP_THREAD_LIMIT': '1'})
     times, values = load_samples(data, 'time', vectors, 0, stop*1e-12)
     axis = [t*1e12 for t in times]
     axis[-1] = float(stop)  # load_samples already verified the final time.
@@ -299,37 +301,53 @@ def traces(work, contract, aliases):
                sampled_pin_levels=[[1, int(op.selected), int(op.writing), op.address>>1,
                                     op.address&1, op.data>>1, op.data&1, None, None, 1, 0]
                                    for op in rows]))
-    for corner, (vdd,temp) in CORNERS_VT.items():
+
+    def corner_trace(corner):
+        vdd, temp = CORNERS_VT[corner]
         t, volts = simulate(work, contract, aliases, corner, rows)
         results = judge(t, volts, rows, vdd)
         replay_samples(results, t, volts, vdd, contract)
         write_json(work/(corner+'-trace.json'), results)
         failures = [r for r in results if r['errors']]
+        error = None
         if failures:
             first = failures[0]
-            errors.append(f'{corner} cycle {first["cycle"]} {first["mode"]}: '+', '.join(first['errors']))
+            error = f'{corner} cycle {first["cycle"]} {first["mode"]}: '+', '.join(first['errors'])
         else:
             coverage(results)
-        summary[corner] = dict(cycles=len(results), failed_cycles=len(failures), vdd=vdd,
-                               temperature_c=temp, reads=sum(r['mode']=='read' for r in results),
-                               minimum_delta_v=min((r['minimum_delta_v'] for r in results
-                                                    if r['minimum_delta_v'] is not None),default=None),
-                               minimum_q_separation_v=min(r['selected_min_q_separation_v'] for r in results
-                                                          if r['mode'] == 'read'))
-    assert set(summary) == {'tt','ss','ff','fs','sf'}, 'Missing PVT or strength-ratio probe'
-    write_json(work/'corner-summary.json', summary)
+        counts = dict(cycles=len(results), failed_cycles=len(failures), vdd=vdd,
+                      temperature_c=temp, reads=sum(r['mode']=='read' for r in results),
+                      minimum_delta_v=min((r['minimum_delta_v'] for r in results
+                                           if r['minimum_delta_v'] is not None), default=None),
+                      minimum_q_separation_v=min(r['selected_min_q_separation_v'] for r in results
+                                                 if r['mode'] == 'read'))
+        return counts, error
+
     # A disabled write is independently observable before initializing any
     # data: neither the addressed WL nor a column driver may turn on.
     disabled = [Access(False, True, 2, 3)]
-    controls = {}
-    idle = {}
-    for ignored in (False, True):
-        name = 'ignored-cs' if ignored else 'disabled-cs'
+
+    def idle_trace(name, ignored):
         t, volts = simulate(work, contract, aliases, 'tt', disabled, ignore_cs=ignored, tag=name)
-        idle[name], = judge(t, volts, disabled, CORNERS_VT['tt'][0])
-        write_json(work/(name+'-trace.json'), idle[name])
+        result, = judge(t, volts, disabled, CORNERS_VT['tt'][0])
+        write_json(work/(name+'-trace.json'), result)
+        return result
+
+    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+        corners = {corner: pool.submit(corner_trace, corner) for corner in CORNERS_VT}
+        disabled_run = pool.submit(idle_trace, 'disabled-cs', False)
+        ignored_run = pool.submit(idle_trace, 'ignored-cs', True)
+        for corner, future in corners.items():
+            summary[corner], error = future.result()
+            if error:
+                errors.append(error)
+        assert set(summary) == {'tt','ss','ff','fs','sf'}, 'Missing PVT or strength-ratio probe'
+        write_json(work/'corner-summary.json', summary)
+        disabled_result, ignored_result = disabled_run.result(), ignored_run.result()
+
+    controls = {}
     expected = {'unselected WL2 high', 'write driver active during idle'}
-    if not idle['disabled-cs']['errors'] and expected <= set(idle['ignored-cs']['errors']):
+    if not disabled_result['errors'] and expected <= set(ignored_result['errors']):
         controls['ignored_cs'] = sorted(expected)
     else:
         errors.append('CS control did not distinguish a disabled edge from an active wordline and driver')

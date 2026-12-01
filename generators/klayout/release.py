@@ -6,7 +6,7 @@ from functools import lru_cache
 from importlib.util import source_from_cache
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 
 
@@ -71,9 +71,23 @@ def read(path):
 THKOX_BASES = {"nfet_thkox", "pfet_thkox"}
 LAYOUT_OPTION = "devices/thkox/layout_option.json"
 LOADED_RANGE = "devices/thkox/loaded_range.json"
+AC_RANGE = "devices/thkox/ac_range.json"
 RANGE_FIELDS = {"mode", "devices"}
 LAYOUT_FIELDS = {"kind", "bases", "options", "default", "unit", "source"}
 SUPPLEMENT_FIELDS = RANGE_FIELDS | LAYOUT_FIELDS
+
+
+def _release_path(path, *, root=None):
+    location = PurePosixPath(path)
+    if ".." in location.parts:
+        raise ValueError(f"{path}: parent-directory segment '..' is not allowed")
+    if root is not None and location.is_absolute():
+        kit_root = Path(root).resolve()
+        absolute = Path(location).resolve(strict=False)
+        if absolute == kit_root or not absolute.is_relative_to(kit_root):
+            raise ValueError(f"{path}: expected a path inside the kit root")
+        return PurePosixPath(absolute.relative_to(kit_root))
+    return location
 
 
 def _validate_range(path, declaration):
@@ -112,11 +126,18 @@ def _validate_layout_option(path, declaration):
 
 def device_name(path, declaration):
     """Return the electrical device name or None for a valid supplement."""
+    location = _release_path(path)
     if not isinstance(declaration, dict):
         raise ValueError(f"{path}: expected a device or declaration object")
-    location = Path(path)
     # An absolute path can belong to a relocated kit with a different root.
-    relative = Path(*location.parts[-3:]) if location.is_absolute() else location
+    relative = PurePosixPath(*location.parts[-3:]) if location.is_absolute() else location
+    if relative.as_posix() == AC_RANGE:
+        if "name" in declaration or declaration.get("kind") == "layout_option":
+            raise ValueError(f"{path}: expected AC range data")
+        # The AC grid owns the contents. Only the declaration envelope is shared.
+        if type(declaration.get("schema_version")) is not int or declaration["schema_version"] != 1:
+            raise ValueError(f"{path}: not an AC range declaration with supported schema")
+        return None
     keys = declaration.keys()
     if not keys & SUPPLEMENT_FIELDS:
         name = declaration.get("name")
@@ -196,6 +217,7 @@ class Ownership:
             layers = read(path if path.exists() else source / path.name)
         drawings = {row["name"]: row for row in layers["layers"]}
         self.files = {}
+        self.range_data = {}
         self.inherited = {}
         self.markers = {}
         self.groups = []
@@ -221,6 +243,11 @@ class Ownership:
             checked_release(tag, owner or "inherited declarations")
             if group in config["components"]:
                 self.groups.append(dict(group, release=tag))
+                if "range_data" in group:
+                    path = group["range_data"]
+                    if path != AC_RANGE or path in self.range_data or path not in group["installed"]:
+                        raise ValueError(f"{path}: invalid range data registration")
+                    self.range_data[path] = tag
             self.files.update((path, tag) for path in group["files"])
             for key in ("rules", "derived"):
                 self.inherited.update(((key, name), tag) for name in group.get(key, ()))
@@ -231,8 +258,10 @@ class Ownership:
             relative = path.relative_to(self.root).as_posix()
             if not isinstance(document, dict):
                 raise ValueError(f"{relative}: expected a device or declaration object")
-            if "name" not in document or document.keys() & SUPPLEMENT_FIELDS:
-                self.includes(relative, kit_version(directory), document)
+            if relative == AC_RANGE or "name" not in document or document.keys() & SUPPLEMENT_FIELDS:
+                if (not self.includes(relative, kit_version(directory), document)
+                        and installed and relative == AC_RANGE):
+                    raise ValueError(f"{relative}: range declaration belongs to a later release")
 
     def row_release(self, kind, row, parent=None):
         key = "id" if kind == "rules" else "name"
@@ -254,8 +283,17 @@ class Ownership:
         return checked_release(inherited, name)
 
     def includes(self, path, selected, declaration=None):
-        candidates = (Path(path), *Path(path).parents)
+        location = _release_path(path, root=self.root)
+        path = location.as_posix()
+        candidates = (location, *location.parents)
         parents = [self.files[str(key)] for key in candidates if str(key) in self.files]
+        if path == AC_RANGE:
+            tag = self.range_data.get(path)
+            if tag is None:
+                if declaration is None:
+                    return False
+                raise ValueError(f"{path}: missing range data registration")
+            parents.append(tag)
         if path == LAYOUT_OPTION and declaration is None:
             option = self.root / path
             if not option.is_file():
@@ -268,7 +306,10 @@ class Ownership:
                 checked_release(declaration.get("release"), path)
             name = device_name(path, declaration)
             if "release" in declaration:
-                parents.append(checked_release(declaration["release"], path))
+                tag = checked_release(declaration["release"], path)
+                if path == AC_RANGE and version(tag) != version(self.range_data[path]):
+                    raise ValueError(f"{path}: release must match its range data owner {self.range_data[path]}")
+                parents.append(tag)
             if path == LAYOUT_OPTION:
                 eligible = []
                 for base in declaration["bases"]:
@@ -374,7 +415,10 @@ class Projection:
 
     @property
     def omitted(self):
-        return [group for group in self.ownership.groups if not reached(group["release"], self.version)]
+        # Only labeled components are described in the published limits.
+        # Optional development paths are still projected by includes().
+        return [group for group in self.ownership.groups
+                if "label" in group and not reached(group["release"], self.version)]
 
 
 @lru_cache(maxsize=1)

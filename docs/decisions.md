@@ -5,6 +5,81 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
+- **Installed thick-oxide limits for 1.3 (2026-11-30).** The predictive
+  models are qualified at 25 °C (loaded AC) and 27 °C (DC) only, with no
+  temperature sweep, process corners or mismatch. The 27 °C AC data serve
+  as a paired holdout. An outside-scope full-drive simulation of the
+  W = 1000 nm, L = 180 nm pMOS at 85 °C gives 43% of its 27 °C current
+  magnitude with no simulator warning. The effective `vsat` reaches zero
+  near 98.5 °C. Ngspice aborts that analysis at 98.5 °C and at 99 °C.
+
+  All 7,680 installed loaded AC rows (1,920 per polarity and temperature)
+  pass the strict per-row, frequency-spread and saturation on/off `Cdb`
+  bounds (each normalized residual magnitude ≤ 1.0). Nominal DC passes
+  138 of 138 evaluations. The installed check scores both the extracted
+  drain-junction `Cdb` and the matched off-state `B←D` reading at
+  `V_GS = 0 V`. The extracted value comes from the device drain admittance
+  after subtracting intrinsic drain and gate-overlap capacitance.
+  The saturation check compares the on- and off-state body readings.
+
+  Exactly 18 paired 27 °C minus 25 °C `gds` rows exceed 1.0 and use the
+  two-sided allowance `|residual| ≤ 1.05`. All use a 3000 µA bank current
+  magnitude and `V_SB = 0`, with both body modes and all three frequencies.
+  The nMOS contributes 6 of its 3,360 holdout rows at W = 1000 nm,
+  L = 1800 nm and `V_DS = +0.90 V`. Its +1.030512 residual comes from
+  default `ute` near the sharp saturation knee. The pMOS contributes 12
+  of its 3,360 holdout rows at L = 180 nm and `V_DS = −0.90 V`.
+  Its residuals are +1.025716 at W = 1000 nm and +1.003725 at W = 1010 nm.
+  The default `at` acts on the fitted short-channel `vsat` of 7,859 m/s.
+  Every other observable and unlisted row stays at a strict residual
+  magnitude ≤ 1.0.
+
+  The loaded DC circuit's measured `V_SB` reaches +0.582006 V for nMOS
+  and −0.541506 V for pMOS. The 1.3 acceptance pins are those readings
+  rounded to +0.582 V and −0.542 V, respectively, strictly within the
+  declared [0, +0.65] V and [−0.75, 0] V intervals. The 1.2 pins remain
+  +0.509 V and −0.501 V.
+  [AC declaration](../devices/thkox/ac_range.json) ·
+  [Installed check](../checks/models/thkox/installed.py) ·
+  [Loaded DC declaration](../devices/thkox/loaded_range.json)
+
+- **Loaded thick-oxide AC targets for 1.3 (2026-11-29).** The reference
+  values use an analytical inversion-charge and velocity-limited current
+  equation, scaled by the 1.2 electrical oxide, threshold and drive
+  assumptions. The gate capacitances use the drawn gate area and an
+  overlap and fringe term. The drain junction uses depletion capacitance
+  over the drawn drain area and its gate and isolation edges. The
+  transport, charge and junction coefficients are predictive project
+  values. The reference is independent of the fitted model cards.
+
+  Use the 1 µm, 25 °C rows and the frozen oxide and DC objective for
+  fitting. Reserve the 27 °C nominal rows, the 1.25 µm width and two
+  interior widths for validation. Re-bias to the same signed current
+  at each temperature. With all fit rows at 25 °C and an expected change
+  of less than 5% over 2 K, the 5% check on the paired 27 °C minus 25 °C
+  difference screens for gross inconsistencies and cannot establish the
+  sign or size of temperature dependence.
+  Remove the parallel drain load at the drain port before scoring
+  the output conductance.
+
+  For gm, gds, Cgs, Cgd and Cdb respectively, the signed reference
+  bands are ±40%, ±50%, ±35%, ±45% and ±40%. Their absolute half-width
+  floors are 20 nS, 10 nS, 0.02 fF, 0.02 fF and 0.02 fF per bank.
+  Use the larger of the relative half-width and the floor, including
+  both endpoints. The bands and the separate numerical measurement
+  allowances are project values.
+
+  Score Cdb by driving the drain and sensing the body with the same
+  device off at zero gate-to-source voltage. Keep drain and body
+  bias, temperature and frequency matched. Below the saturation
+  voltage, the on-state body reading can include substantial channel
+  charge. In saturation, the on-state and off-state Cdb readings must agree
+  within the larger of 20% of the target magnitude and the Cdb floor, and
+  the separate agreement check across 100 kHz, 300 kHz and 1 MHz allows
+  the larger of 2% of each target magnitude and one-fifth of its floor.
+  [Analytical basis and criteria](../checks/models/thkox/ac_criteria.py) ·
+  [Frozen target tables](../models/targets/thkox/ac13/)
+
 - **Unloaded thick-oxide pair (2026-11-23).** The project
   approved exploring two body-tied transistors on a settled 1.8 V supply.
   The 2010 Precision Analog/RF Driver column gives a reported oxide thickness

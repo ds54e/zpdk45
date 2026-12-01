@@ -285,6 +285,35 @@ class SelectionTests(unittest.TestCase):
         _, faults = scan_contents(kit, NEWER_NUMBER)
         self.assertFalse(faults, faults)
 
+    def test_ac_range_requires_registration_and_is_not_a_device(self):
+        path = self.root/release.AC_RANGE
+        fixture = {'schema_version': 1, 'release': NEWER}
+        path.write_text(json.dumps(fixture))
+        older = self.projection()
+        self.assertFalse(older.includes(release.AC_RANGE, fixture))
+        for name in ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py'):
+            self.assertFalse(older.includes(name))
+        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        newer = self.projection()
+        self.assertTrue(newer.includes(release.AC_RANGE, fixture))
+        for name in ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py'):
+            self.assertTrue(newer.includes(name))
+        self.assertIsNone(release.device_name(path, fixture))
+        self.assertNotIn('ac_range', release.device_contracts(self.root))
+
+        for edit, error in (({'release': OLDER}, 'release must match'),
+                            ({'name': 'ac_range'}, 'expected AC range data'),
+                            ({'schema_version': True}, 'supported schema')):
+            with self.subTest(edit=edit):
+                path.write_text(json.dumps(fixture | edit))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.projection()
+        path.write_text(json.dumps(fixture))
+        self.change('tech/kit.json', lambda doc: next(
+            group for group in doc['components'] if group.get('name') == 'thkox_ac13').pop('range_data'))
+        with self.assertRaisesRegex(ValueError, 'missing range data registration'):
+            self.projection()
+
     def test_loaded_range_does_not_appear_in_non_mos_devices(self):
         self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
         # Omitting a later contract makes the installer write the explicit list.
@@ -1426,7 +1455,8 @@ with patch.object(runner, 'run_checks', return_value=rows):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, json.loads((release.ROOT/'tech/kit.json').read_bytes())['selectable_versions'])
+        self.assertEqual(pair, ['1.2', '1.3'])
+        self.assertIn('1.1', REFUSED_VERSIONS)
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)
         for tag in pair:
@@ -1454,12 +1484,18 @@ with patch.object(runner, 'run_checks', return_value=rows):
             self.assertEqual(selected_config['selectable_versions'], pair)
             self.assertEqual(selected_config['version'], tag)
             self.assertEqual(release.read(kit/'tech/kit.json')['version'], tag)
+            self.assertEqual((kit/release.AC_RANGE).exists(), tag == NEWER)
             for device in ('ind_spiral.json', 'thkox/nfet_thkox.json', 'thkox/pfet_thkox.json'):
                 self.assertEqual((kit/'devices'/device).exists(), release.reached('1.2', release.version(tag)),
                                  device)
 
         refusals()
+        ac_range = root/release.AC_RANGE
+        original_range = ac_range.read_bytes() if ac_range.is_file() else None
+        if original_range is None:
+            ac_range.write_text(json.dumps({'schema_version': 1, 'release': NEWER}))
         select_and_build(NEWER)
+        self.assertEqual((kit/release.AC_RANGE).read_bytes(), ac_range.read_bytes())
         measured = self.measure(root, {'models/grid': 2}, publish=True)
         self.assertIn(b' | pass | 2.0 |', measured)
         original_kit = installed_digest(kit)
@@ -1471,6 +1507,7 @@ with patch.object(runner, 'run_checks', return_value=rows):
             path.write_text(path.name)
 
         select_and_build(OLDER)
+        self.assertNotIn('non_mos_devices', release.read(kit/'tech/kit.json'))
         for path in obsolete:
             self.assertFalse(path.exists(), path)
         for path in unrelated:
@@ -1696,6 +1733,7 @@ with open(sys.argv[1], 'ab') as replacement:
 
     def test_republication_of_identical_report_refreshes_archived_bindings(self):
         root = copy_checkout(release.ROOT, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.make_release(root, 'kit-version', f'VERSION={NEWER}')
         self.make_release(root, 'pdk')
         passes = {'drc': 1, 'models/grid': 2}
         measured = self.measure(root, passes, publish=True)
@@ -1749,7 +1787,7 @@ with open(sys.argv[1], 'ab') as replacement:
         program = runner.read_text()
         entry = program.rindex('\nif __name__')
         runner.write_text(program[:entry] + """
-def run_checks(concurrent, per_check):
+def run_checks(budget):
     return [run_one(name) if name == 'drc' else dict(name=name, status='pass', counts={}, wall_seconds=1)
             for name in CHECKS]
 """ + program[entry:])
@@ -1910,7 +1948,7 @@ wait_release_marker(out.with_suffix('.finish'), RELEASE_SECONDS['finish'])
 from tests.test_release_selection import RELEASE_SECONDS, release_fixture_command
 from unittest.mock import patch
 
-def run_checks(concurrent, per_check):
+def run_checks(budget):
     rows = [dict(name=name, status='pass', counts={}, wall_seconds=1) for name in CHECKS]
     if os.environ['PUBLICATION_TEST_CASE'] == 'change input':
         with (ROOT/'checks/drc/fixtures.py').open('a') as stream:
@@ -1920,7 +1958,7 @@ def run_checks(concurrent, per_check):
     elif os.environ['PUBLICATION_TEST_CASE'] == 'missing row':
         with patch(__name__ + '.section_timeout', return_value=1):
             index = next(index for index, row in enumerate(rows) if row['name'] == 'drc')
-            rows[index] = run_one('drc', per_check)
+            rows[index] = run_one('drc', check_share('drc', budget))
         rows.pop()
     elif os.environ['PUBLICATION_TEST_CASE'] == 'interrupt rebuild':
         rows[0]['wall_seconds'] = 17

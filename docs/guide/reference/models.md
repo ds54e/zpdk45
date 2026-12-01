@@ -51,10 +51,8 @@ With `body=separate`, the strap is absent. Route S and B independently.
 Keep the tap wholly on S side of the gate so mixed LVS can identify S.
 
 The only thick-oxide section is `tt`. You can use it alongside any core selector,
-including the mixed-threshold selector. Core corner and Monte Carlo runs
-leave both thick-oxide devices on their 27 °C nominal models without a
-warning. The models use project-chosen threshold and drive targets.
-There are no measurements of this pair at 1.8 V.
+including the mixed-threshold selector. Core corner and Monte Carlo sections
+give no thick-oxide variation. Threshold and drive targets are project values.
 
 The predictive models cover loaded settled DC at 1.8 V
 and 27 °C in the `tt` section. The checks solve both
@@ -70,13 +68,18 @@ The declared voltage intervals are inclusive.
 | `nfet_thkox` | `V_SB` [0, +0.65] V | `V_GB` [0, +1.8] V | `V_DB` [0, +1.8] V |
 | `pfet_thkox` | `V_SB` [−0.75, 0] V | `V_GB` [−1.8, 0] V | `V_DB` [−1.8, 0] V |
 
-The loaded circuit reaches only `V_SB` = +0.509 V for nMOS and −0.501 V
+The loaded circuit reaches only `V_SB` = +0.582 V for nMOS and −0.542 V
 for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
 Under reverse bias, the sweep checked only the direction and monotonicity of
 the threshold shift, the sign of the body current and an upper bound on
 its magnitude. Body-effect values are unfitted BSIM4 defaults.
 The simulator’s minimum conductance sets the body current seen in the sweep,
 so these results give no leakage value.
+
+Release 1.3 covers settled small-signal checks at 25 °C in `tt`.
+Use 27 °C for qualified DC. The two checks use distinct operating points.
+See the [loaded AC limits](../../limits.md#thick-oxide-loaded-ac-in-release-13) and
+[checked bank-sizing example](../../limits.md#checked-bank-sizing-example).
 
 [Bias and geometry limits](../../limits.md#thick-oxide-transistors)
 

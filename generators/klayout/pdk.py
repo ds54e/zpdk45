@@ -49,9 +49,10 @@ def install_inputs(out, projection=None):
     marker = dict(version='.'.join(map(str, projection.version)))
     if projection.oxide:
         marker['thkox_body_modes'] = projection.body_modes
-        # A previous build may have installed an option since removed from the source.
-        if not (projection.ownership.root/release.LAYOUT_OPTION).is_file():
-            (out/release.LAYOUT_OPTION).unlink(missing_ok=True)
+    # An optional supplement can disappear between builds into the same directory.
+    for path in (release.LAYOUT_OPTION, release.AC_RANGE):
+        if not projection.includes(path) or not (projection.ownership.root/path).is_file():
+            (out/path).unlink(missing_ok=True)
     non_mos_devices = []
     omitted_contracts = bool(projection.omitted)
     for name in ('tech', 'devices', 'devices/hvt', 'devices/thkox', 'generators/pcells'):
@@ -83,7 +84,8 @@ def install_inputs(out, projection=None):
                 path = name+'/'+source.name
                 contract = release.read(source)
                 if not projection.includes(path, contract):
-                    omitted_contracts = True
+                    if path != release.AC_RANGE:
+                        omitted_contracts = True
                     dest.unlink(missing_ok=True)
                     continue
                 device = release.device_name(path, contract)

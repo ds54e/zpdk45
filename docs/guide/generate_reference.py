@@ -24,8 +24,8 @@ from generators.pcells.tapvia import Inputs
 from generators.symbols import generate as symbols
 from models.fit.config import TEMPERATURES as FIT_TEMPERATURES
 from models.fit.limits import (
-    loaded_bias_ranges, loaded_dc_conditions, loaded_range_scope, selected_loaded_range,
-    selected_thkox_layout, thkox_layout_scope,
+    loaded_ac_guidance, loaded_bias_ranges, loaded_dc_conditions, loaded_range_scope,
+    selected_loaded_ac_range, selected_loaded_range, selected_thkox_layout, thkox_layout_scope,
 )
 from models.passive.generate import REFERENCE_C
 from models.passive.varactor import TEMPERATURES as VARACTOR_TEMPERATURES
@@ -110,7 +110,7 @@ def thkox_placements(name, specs, layout):
     return lines
 
 
-def device_page(root, libraries, declarations, loaded, layout, loaded_scope):
+def device_page(root, libraries, declarations, loaded, layout, loaded_scope, ac=None):
     sections = [info for library in libraries.values() for info in library.values()]
     subckts = set().union(*(info['subckts'] for info in sections))
     direct = set().union(*(info['models'] for info in sections))
@@ -129,7 +129,8 @@ def device_page(root, libraries, declarations, loaded, layout, loaded_scope):
     ]
     if loaded is not None:
         lines += ['## Thick-oxide simulation checks', '', *loaded_scope,
-                  'See the [thick-oxide bias limits](../../limits.md#thick-oxide-transistors).', '']
+                  'See the [thick-oxide bias limits](../../limits.md#thick-oxide-transistors).', '',
+                  *loaded_ac_guidance(ac)]
     for name, contract in symbols.resolve_interfaces(declarations).items():
         lines.extend([f'## {name}', ''])
         if 'bench' in contract:
@@ -202,7 +203,7 @@ def device_page(root, libraries, declarations, loaded, layout, loaded_scope):
     return page('Devices', lines)
 
 
-def model_page(libraries, declarations, loaded, layout, loaded_scope):
+def model_page(libraries, declarations, loaded, layout, loaded_scope, ac=None):
     rows = []
     for library, sections in libraries.items():
         for section, info in sections.items():
@@ -235,17 +236,22 @@ def model_page(libraries, declarations, loaded, layout, loaded_scope):
         'The selector loads guarded models. KLayout checks the design rules for the',
         'thick-oxide marker around IO transistors.', *thkox_layout_scope(layout), '',
         'The only thick-oxide section is `tt`. You can use it alongside any core selector,',
-        'including the mixed-threshold selector. Core corner and Monte Carlo runs',
-        'leave both thick-oxide devices on their 27 °C nominal models without a',
-        'warning. The models use project-chosen threshold and drive targets.',
-        'There are no measurements of this pair at 1.8 V.', '',
+        *(['including the mixed-threshold selector. Core corner and Monte Carlo sections',
+           'give no thick-oxide variation. Threshold and drive targets are project values.', '']
+          if ac is not None else
+          ['including the mixed-threshold selector. Core corner and Monte Carlo runs',
+           'leave both thick-oxide devices on their 27 °C nominal models without a',
+           'warning. The models use project-chosen threshold and drive targets.',
+           'There are no measurements of this pair at 1.8 V.', '']),
         *([*loaded_dc_conditions(loaded, declarations[next(iter(loaded['devices']))]['bench']),
            'The unloaded slices exclude external drive.',
            'The declared voltage intervals are inclusive.', '',
            *table(('Device', 'Source to body', 'Gate to body', 'Drain to body'), (
                (f'`{name}`', *loaded_bias_ranges(bounds)) for name, bounds in loaded['devices'].items())),
            *loaded_scope, ''] if loaded is not None else []),
-        '[Bias and geometry limits](../../limits.md#thick-oxide-transistors)', ''] if 'zpdk45_thkox.lib' in libraries else []),
+        *loaded_ac_guidance(ac),
+        '[Bias and geometry limits](../../limits.md#thick-oxide-transistors)', '']
+          if 'zpdk45_thkox.lib' in libraries else []),
         *(['Use one core transistor selector and, if needed, one passive selector and',
            'one inductor selector per schematic. The varactor has its own library,'] if spiral else
           ['Use one core transistor selector and, if needed, one passive selector.',
@@ -712,6 +718,8 @@ def user_pages(root, selection):
         'oxide': selection.oxide,
         'release_11': selection.version == (1, 1),
         'release_12': selection.version >= (1, 2),
+        'release_12_only': selection.version == (1, 2),
+        'release_13': selection.version >= (1, 3),
     }
     pages = {}
     for name in USER_PAGES:
@@ -755,7 +763,8 @@ def render(root=ROOT, *, io_measurements=None, include_user_pages=False):
     declarations = device_contracts(root)
     loaded = selected_loaded_range(selection, declarations)
     layout = selected_thkox_layout(selection)
-    loaded_scope = loaded_range_scope(selection.body_modes) if loaded is not None else []
+    ac = selected_loaded_ac_range(selection, loaded, layout)
+    loaded_scope = loaded_range_scope(selection.body_modes, ac_selected=ac is not None) if loaded is not None else []
     tech = {name.removesuffix('.json'): value for name, value in selection.data.items()}
     notice = (root/'NOTICE').read_text(encoding='utf-8')
     source_titles = {source: title for title, source in
@@ -763,8 +772,8 @@ def render(root=ROOT, *, io_measurements=None, include_user_pages=False):
     if io_measurements is None:
         io_measurements = read_io_measurements(root)
     references = {
-        'devices.md': device_page(root, libraries, declarations, loaded, layout, loaded_scope),
-        'models.md': model_page(libraries, declarations, loaded, layout, loaded_scope),
+        'devices.md': device_page(root, libraries, declarations, loaded, layout, loaded_scope, ac),
+        'models.md': model_page(libraries, declarations, loaded, layout, loaded_scope, ac),
         'rules.md': rule_page(tech['rules'], source_titles, extensions=tech['hvt']['rules'],
                               oxide=selection.oxide, ownership=selection.ownership),
         'layers.md': layer_page(tech['layers'], ownership=selection.ownership, link_source=selection.oxide),

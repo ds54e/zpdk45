@@ -21,6 +21,9 @@ It adds a [thick-oxide transistor pair](thick-oxide.md) and a
 [release notes](../release-notes.md#12) run without time limits by default.
 The [check results for this kit](../status.md) show which checks have run.
 
+If the version field reads `1.3`, you are using Release 1.3. It adds settled
+loaded-AC checks for the thick-oxide transistors. See the [release notes](../release-notes.md#13).
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

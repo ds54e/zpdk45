@@ -121,7 +121,8 @@ def child_process(argv, *, started, timeout, interval=.01, **kwargs):
     with os.fdopen(read_fd, encoding='ascii') as report:
         try:
             supervisor = subprocess.Popen(
-                [sys.executable, '-I', '-S', '-B', '-c', _WATCHDOG_BOOTSTRAP, str(ROOT), str(write_fd), str(os.getpid()),
+                [sys.executable, '-I', '-S', '-B', '-c', _WATCHDOG_BOOTSTRAP,
+                 str(ROOT), str(write_fd), str(os.getpid()),
                  str(started + timeout), str(interval), *argv],
                 pass_fds=(write_fd,), start_new_session=True, **kwargs)
         finally:
@@ -177,12 +178,12 @@ def timed_run(argv, log, *, mode, timeout, case=None, tool=None, **kwargs):
     return result
 
 
-def timed_command(argv, log, *, mode, timeout, case=None, **kwargs):
+def timed_command(argv, log, *, mode, timeout, case=None, extra_env=None, **kwargs):
     """Run a native check command with the check protocol's combined text log."""
     log = Path(log)
     result = timed_run([str(arg) for arg in argv], log, mode=mode, timeout=timeout, case=case,
                        capture_output=True, text=True,
-                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, **kwargs)
+                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen', **(extra_env or {})}, **kwargs)
     log.write_text(result.stdout+'\n'+result.stderr)
     if result.returncode:
         raise RuntimeError('Native command failed; see '+checkout_path(log))

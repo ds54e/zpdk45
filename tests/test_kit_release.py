@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise both technologies and the installed thin-oxide reader from one tree."""
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
 import struct
@@ -15,10 +15,121 @@ from unittest.mock import patch
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
 from generators.klayout import generate, lvs, pdk, release
 from generators.sram.install import verify_views
-from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
+from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, OLDER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
 
 
 class KitReleaseTests(unittest.TestCase):
+    def test_ac_range_ownership_normalizes_relative_paths(self):
+        paths = (release.AC_RANGE, f'./{release.AC_RANGE}',
+                 'devices//thkox/ac_range.json', 'devices/thkox/./ac_range.json')
+        declaration = {'schema_version': 1}
+        for relative in paths:
+            for path_type in (str, Path, PurePosixPath):
+                path = path_type(relative)
+                for selected in ((1, 1), (1, 2), (1, 3)):
+                    with self.subTest(relative=relative, path_type=path_type, selected=selected):
+                        included = selected == (1, 3)
+                        self.assertEqual(release.includes(path, selected), included)
+                        self.assertEqual(release.includes(path, selected, declaration), included)
+                self.assertIsNone(release.device_name(path, declaration))
+
+    def test_ac_range_ownership_normalizes_absolute_paths(self):
+        paths = (str(release.ROOT / release.AC_RANGE),
+                 f'{release.ROOT}/./devices//thkox/./ac_range.json',
+                 f'/{release.ROOT / release.AC_RANGE}')
+        declaration = {'schema_version': 1}
+        for absolute in paths:
+            for path_type in (str, Path, PurePosixPath):
+                path = path_type(absolute)
+                for selected in ((1, 1), (1, 2), (1, 3)):
+                    with self.subTest(absolute=absolute, path_type=path_type, selected=selected):
+                        included = selected == (1, 3)
+                        self.assertEqual(release.includes(path, selected), included)
+                        self.assertEqual(release.includes(path, selected, declaration), included)
+
+    def test_absolute_release_paths_must_be_inside_the_kit_root(self):
+        paths = (release.ROOT, release.ROOT.parent / release.AC_RANGE,
+                 release.ROOT.with_name(release.ROOT.name + '-other') / release.AC_RANGE)
+        for absolute in paths:
+            for path_type in (str, Path, PurePosixPath):
+                with self.subTest(absolute=absolute, path_type=path_type):
+                    with self.assertRaisesRegex(ValueError, 'inside the kit root'):
+                        release.includes(path_type(absolute), (1, 3))
+
+    def test_absolute_release_paths_use_the_projected_kit_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in ('tech', 'devices'):
+                shutil.copytree(release.ROOT / name, root / name)
+            for selected in ((1, 1), (1, 2), (1, 3)):
+                with self.subTest(selected=selected):
+                    projection = release.Projection(root / 'tech', selected)
+                    self.assertEqual(projection.includes(root / release.AC_RANGE), selected == (1, 3))
+                    with self.assertRaisesRegex(ValueError, 'inside the kit root'):
+                        projection.includes(release.ROOT / release.AC_RANGE)
+
+    def test_absolute_release_paths_resolve_symlinks_before_checking_ownership(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            kit = scratch / 'kit'
+            for name in ('tech', 'devices'):
+                shutil.copytree(release.ROOT / name, kit / name)
+            kit_alias = scratch / 'alias'
+            kit_alias.symlink_to(kit, target_is_directory=True)
+            range_alias = kit / 'range.json'
+            range_alias.symlink_to(release.AC_RANGE)
+            outside_file = scratch / 'outside.json'
+            outside_file.touch()
+            outward_link = kit_alias / 'outward.json'
+            outward_link.symlink_to(outside_file)
+
+            missing_target = kit / 'models/targets/thkox/ac13/n-fit.json'
+            self.assertFalse(missing_target.exists())
+            for selected in ((1, 1), (1, 2), (1, 3)):
+                projection = release.Projection(kit_alias / 'tech', selected)
+                for path in (kit / release.AC_RANGE, kit_alias / release.AC_RANGE, range_alias):
+                    with self.subTest(path=path, selected=selected):
+                        self.assertEqual(projection.includes(path), selected == (1, 3))
+                with self.subTest(selected=selected):
+                    self.assertEqual(projection.includes(missing_target), selected >= (1, 2))
+                with self.subTest(path=outward_link, selected=selected):
+                    with self.assertRaisesRegex(ValueError, 'inside the kit root'):
+                        projection.includes(outward_link)
+
+    def test_reject_parent_directory_segments_in_release_paths(self):
+        paths = ('devices/thkox/../thkox/ac_range.json',
+                 'devices/thkox/../thkox/ac13/n-fit.json',
+                 'models/targets/thkox/../thkox/ac13/n-fit.json',
+                 '../tech/kit.json', '../outside.json', 'devices/../../etc/passwd')
+        for relative in paths:
+            for path_type in (str, Path, PurePosixPath):
+                path = path_type(relative)
+                for selected in ((1, 1), (1, 2), (1, 3)):
+                    with self.subTest(relative=relative, path_type=path_type, selected=selected):
+                        with self.assertRaisesRegex(ValueError, r"parent-directory segment '\.\.'"):
+                            release.includes(path, selected)
+
+    def test_reject_parent_directory_segments_in_absolute_release_paths(self):
+        path = release.ROOT / 'devices/..' / release.AC_RANGE
+        with self.assertRaisesRegex(ValueError, r"parent-directory segment '\.\.'"):
+            release.includes(path, (1, 3))
+
+    def test_device_name_rejects_parent_directory_segments_before_extracting_suffix(self):
+        declaration = {'schema_version': 1}
+        paths = ('devices/thkox/../thkox/ac_range.json',
+                 release.ROOT / 'devices/..' / release.AC_RANGE)
+        for location in paths:
+            with self.subTest(location=location):
+                with self.assertRaisesRegex(ValueError, r"parent-directory segment '\.\.'"):
+                    release.device_name(location, declaration)
+
+    def test_ac_model_target_path_inherits_thick_oxide_release(self):
+        path = PurePosixPath('models/targets/thkox/ac13/n-fit.json')
+        for selected, included in (((1, 1), False), ((1, 2), True), ((1, 3), True)):
+            with self.subTest(selected=selected):
+                self.assertEqual(release.includes(path, selected), included)
+                self.assertEqual(release.includes(release.ROOT / path, selected), included)
+
     def test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1(self):
         self.assertTrue(release.reached('1.2', NEWER_NUMBER), 'The newer kit must reach thick oxide')
         cases = dict.fromkeys(SELECTABLE, SELECTABLE)
@@ -42,9 +153,34 @@ class KitReleaseTests(unittest.TestCase):
                             if projection.includes(f'{modules}/{p.name}')}
                 self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
                 self.check_inventory_body_modes(installed, projection.version)
+                if version == OLDER:
+                    self.check_ac_leaks(installed, projection.version)
                 if version == THIN_RELEASE:
                     self.check_thin_sram(source, installed)
                 self.check_required_sram_timing(source, installed, projection)
+
+    def check_ac_leaks(self, kit, selected):
+        expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}
+        for name, data, diagnostic in (
+                (release.AC_RANGE, json.dumps({'schema_version': 1, 'release': NEWER}),
+                 f'{release.AC_RANGE}: range declaration belongs to a later release'),
+                ('tests/test_thkox_ac_grid.py', '# AC grid test fixture\n',
+                 'tests/test_thkox_ac_grid.py: unexpected installed file')):
+            with self.subTest(leaked=name):
+                self.assertNotIn(name, expected)
+                path = kit/name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(data)
+                try:
+                    with self.assertRaises(InventoryError) as caught:
+                        verify(kit, selected, expected=expected)
+                    self.assertIn(diagnostic, caught.exception.faults)
+                    if name == release.AC_RANGE:
+                        with self.assertRaisesRegex(ValueError, 'range declaration belongs to a later release'):
+                            release.device_contracts(kit)
+                finally:
+                    path.unlink()
+        verify(kit, selected, expected=expected)
 
     def check_inventory_body_modes(self, kit, selected):
         expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}

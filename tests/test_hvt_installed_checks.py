@@ -13,6 +13,7 @@ from unittest.mock import patch
 from checks import common
 from checks.models.hvt import nominal
 from checks.schematic import check as schematic_check
+from generators.klayout import pdk, release
 from generators.symbols import schematic
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,8 +31,15 @@ class InstalledHvtChecks(unittest.TestCase):
         self.root = Path(temporary.name)
         for name in ('tech', 'devices', 'models/lib', 'models/passive', 'models/targets'):
             shutil.copytree(ROOT/name, self.root/name)
+        if release.includes('models/lib/zpdk45_thkox.lib'):
+            relative = schematic.thkox_library_source(ROOT).relative_to(ROOT)
+            target = self.root/relative
+            if not target.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT/relative, target)
         self.build = self.root/'build'
         self.kit = self.build/'pdk'
+        pdk.install_inputs(self.kit, release.Projection(self.root/'tech'))
         schematic.install(self.kit, self.root)
         tools = self.root/'tools/bin'
         tools.mkdir(parents=True)

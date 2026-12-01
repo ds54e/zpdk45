@@ -115,7 +115,12 @@ def validate_kit(root, work, *, copy_to=None):
     for name in sorted(names):
         if not release.includes('models/lib/'+name, selected):
             continue
-        validate_file(kit, LIBRARIES/name, source_dir/name, copy_to=copy_to)
+        source = schematic.thkox_library_source(root) if name == 'zpdk45_thkox.lib' else source_dir/name
+        if name == 'zpdk45_thkox.lib' and source.parent != source_dir:
+            if release.read(kit/'tech/kit.json')['version'] != release.read(root/'tech/kit.json')['version']:
+                raise AssertionError('Installed thick-oxide kit release differs from the selection')
+            validate_file(kit, Path(release.AC_RANGE), root/release.AC_RANGE)
+        validate_file(kit, LIBRARIES/name, source, copy_to=copy_to)
 
     expected = work/'expected'
     expected_symbols = symbols.generate(expected, root)

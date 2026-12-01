@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import time
 import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/'build/checks'
+ELASTIC_SLOTS_ENV = 'ZPDK45_ELASTIC_SLOTS'
 
 
 def job_budget():
@@ -30,6 +32,54 @@ def job_budget():
     except (AttributeError, OSError):
         available = os.cpu_count() or 1
     return min(12, max(1, available))
+
+
+def _read_elastic_grant(path, base):
+    error = f'{ELASTIC_SLOTS_ENV} must name a regular JSON file with a valid slot grant'
+    try:
+        # Open the file once so an atomic replacement cannot change the bytes
+        # being validated. Refuse symlinks and avoid blocking on a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(error)
+            with os.fdopen(fd, encoding='utf-8', closefd=False) as stream:
+                grant = json.load(stream)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, RecursionError):
+        raise ValueError(error) from None
+    if not isinstance(grant, dict):
+        raise ValueError(error)
+    granted, ceiling = grant.get('granted'), grant.get('max')
+    if type(granted) is not int or type(ceiling) is not int or not 1 <= base <= granted <= ceiling <= 64:
+        raise ValueError(error)
+    return granted, ceiling
+
+
+def elastic_job_ceiling():
+    """Read the largest reservation the scheduler may grant this check."""
+    base = job_budget()
+    path = os.environ.get(ELASTIC_SLOTS_ENV)
+    return base if path is None else _read_elastic_grant(path, base)[1]
+
+
+def elastic_slot_reader(base, ceiling):
+    """Return a reader for the current reservation, refusing a revoked grant."""
+    path = os.environ.get(ELASTIC_SLOTS_ENV)
+    granted = base
+
+    def current():
+        nonlocal granted
+        if path is None:
+            return base
+        slots, maximum = _read_elastic_grant(path, base)
+        if maximum != ceiling or slots < granted:
+            raise ValueError(f'{ELASTIC_SLOTS_ENV} changed its ceiling or reduced its slot grant')
+        granted = slots
+        return granted
+
+    return current
 
 
 class CheckFailure(AssertionError):

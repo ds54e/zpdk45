@@ -8,6 +8,7 @@ from pathlib import Path
 import json
 import re
 import sys
+from threading import Lock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -367,15 +368,18 @@ def control_errors(controls):
 
 def traces_with_digests(work, contract, aliases):
     """Bind the passing result to the exact bytes published by the bench."""
-    names = {'stimulus.json', *(f'{corner}-trace.json' for corner in bench.CORNERS_VT)}
+    names = ('stimulus.json', *(f'{corner}-trace.json' for corner in bench.CORNERS_VT))
     digests = {}
+    lock = Lock()
 
     def write_export(path, data):
         if path.name not in names:
             return write_json(path, data)
         raw = (json.dumps(data, indent=2, allow_nan=False) + '\n').encode('utf-8')
         path.write_bytes(raw)
-        digests[path.name] = sha256(raw).hexdigest()
+        digest = sha256(raw).hexdigest()
+        with lock:
+            digests[path.name] = digest
 
     # Only the writer changes while the standalone core check runs its bench.
     writer = bench.write_json
@@ -384,7 +388,7 @@ def traces_with_digests(work, contract, aliases):
         corners, controls, errors = bench.traces(work, contract, aliases)
     finally:
         bench.write_json = writer
-    return corners, controls, errors, digests
+    return corners, controls, errors, {name: digests[name] for name in names if name in digests}
 
 
 def run(work):
@@ -424,8 +428,10 @@ def run(work):
     write_json(work/'loads.json', dict(contract_sha256=core.contract.sha256,
                files={name:sha256((work/name).read_bytes()).hexdigest()
                       for name in ('core.gds','core.cdl','loaded.spice','port-nodes.json')},
-               distributed='SquareCounting poly, poly contacts, metal and via resistance; distributed quiet-plane wire capacitance',
-               lumped='Standard-cell MOS terminals at cell pins; internal nets and site Q/QB wire capacitance at their logical node',
+               distributed=('SquareCounting poly, poly contacts, metal and via resistance; '
+                            'distributed quiet-plane wire capacitance'),
+               lumped=('Standard-cell MOS terminals at cell pins; internal nets and site Q/QB wire capacitance '
+                       'at their logical node'),
                ideal='Supply rails and well ties; active and diffusion contact resistance omitted',
                capacitance_ff={n:sum(v for _,v in data['caps_ff']) for n,data in networks.items()},
                qualification=qualification, lumped_wire_checks=local))

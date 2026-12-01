@@ -66,16 +66,62 @@ class SleepingSimulatorFixture:
         self.spice = self.bin/'ngspice'
         self.enterContext(patch.dict(os.environ, TOOLS_PREFIX=str(self.work), NGSPICE=str(self.spice),
                                      WATCHDOG_TEST_PIDS=str(self.pid_log)))
+        # Give the stand-ins time to register their processes before the guard starts.
+        # The shift preserves supervisor-side deadline errors. The timed_run and
+        # direct launcher deadline tests check what each caller sends.
+        ready_bootstrap = f"""
+import os
+from pathlib import Path
+import sys
+import time
+
+_, root, _, _, deadline, _, tool, *_ = sys.argv
+launch_deadline = float(deadline)
+guard = float(os.environ.get('WATCHDOG_TEST_READY_GUARD', {self.short_guard!r}))
+writer_pids = os.environ.get('WATCHDOG_TEST_WRITER_PIDS')
+pid_log = Path(writer_pids or os.environ['WATCHDOG_TEST_PIDS'])
+if writer_pids or (launch_deadline <= time.monotonic() + guard
+                   and Path(tool).resolve() == pid_log.with_name('sleeper')):
+    sys.path.insert(0, root)
+    from checks.mixed import process_watchdog
+
+    def pid_count():
+        try:
+            return pid_log.read_bytes().count(b'\\n')
+        except FileNotFoundError:
+            return 0
+
+    expected = pid_count() + (2 if writer_pids else int(os.environ.get('WATCHDOG_TEST_PIDS_PER_LAUNCH', '1')))
+    wait_for_tree = process_watchdog.wait_for_tree
+
+    def wait_after_startup(leader, deadline, interval, cancelled):
+        startup_limit = time.monotonic() + 5
+        while not cancelled() and time.monotonic() < startup_limit:
+            if pid_count() >= expected:
+                deadline += time.monotonic() + guard - launch_deadline
+                break
+            # A writer's child can announce readiness after its leader exits.
+            if not writer_pids and os.waitid(os.P_PID, leader, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                break
+            time.sleep(.005)
+        return wait_for_tree(leader, deadline, interval, cancelled)
+
+    process_watchdog.wait_for_tree = wait_after_startup
+"""
+        self.enterContext(patch.object(execution, '_WATCHDOG_BOOTSTRAP',
+                                       ready_bootstrap + execution._WATCHDOG_BOOTSTRAP))
 
     def assert_reaped(self, count):
-        pids = [int(pid) for pid in self.pid_log.read_text().splitlines()]
+        try:
+            pids = [int(pid) for pid in self.pid_log.read_text().splitlines()]
+        finally:
+            self.pid_log.unlink(missing_ok=True)
         self.assertEqual(len(pids), count)
         for pid in pids:
             with self.assertRaises(ChildProcessError):
                 os.waitpid(pid, os.WNOHANG)
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
-        self.pid_log.unlink()
 
     def assert_subprocess_timeout(self, label, launch, guard, case, *, mode=None):
         self.assertGreaterEqual(guard, 2)
@@ -117,6 +163,34 @@ class SleepingSimulatorFixture:
 
 
 class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
+    def test_supervisor_receives_the_configured_deadline(self):
+        started, timeout = 1000.25, 12.5
+        argv = [str(self.bin/'openroad'), '-version']
+        with (patch.object(execution.time, 'monotonic', return_value=started),
+              patch.object(execution.subprocess, 'Popen', side_effect=OSError('fixture launch stopped')) as popen,
+              self.assertRaisesRegex(OSError, 'fixture launch stopped')):
+            execution.timed_run(argv, self.work/'openroad.log', mode='fixture', timeout=timeout)
+        popen.assert_called_once()
+        supervisor_argv = popen.call_args.args[0]
+        self.assertEqual(float(supervisor_argv[9]), started + timeout)
+
+    def test_direct_launchers_send_their_configured_deadline(self):
+        started, timeout = 1000.25, 12.5
+        simulator = grid.Simulator(self.spice, timeout)
+        self.addCleanup(simulator.close)
+        argv = [str(self.spice)]
+        for name, launch in (
+            ('grid', lambda: simulator.execute(self.work/'grid', 'deck')),
+            ('libraries', lambda: libraries.cpu_process(argv, self.work/'cpu.log', timeout, None)),
+            ('mixed', lambda: mixed.simulate(argv, self.work, self.work/'mixed.log', timeout=timeout)),
+        ):
+            with (self.subTest(launcher=name), patch.object(execution.time, 'monotonic', return_value=started),
+                  patch.object(execution.subprocess, 'Popen', side_effect=OSError('fixture launch stopped')) as popen):
+                with self.assertRaisesRegex(OSError, 'fixture launch stopped'):
+                    launch()
+                popen.assert_called_once()
+                self.assertEqual(float(popen.call_args.args[0][9]), started + timeout)
+
     def test_calibrated_watchdogs_keep_their_minimum_guards(self):
         self.assertGreaterEqual(sweep.REPLAY_TIMEOUT_S, 2400)
         self.assertGreaterEqual(pilot.PRIMARY_HANG_GUARD_S, 300)
@@ -292,6 +366,8 @@ if mode != 'same-session':
 if mode != 'blocked':
     while os.getppid() == leader:
         time.sleep(.01)
+if mode != 'finished':
+    print('unfinished output', flush=True)
 with open(pid_log, 'a') as pids:
     print(os.getpid(), file=pids)
 if mode == 'finished':
@@ -301,12 +377,15 @@ if mode == 'finished':
     print('complete stdout', flush=True)
     print('complete stderr', file=sys.stderr, flush=True)
 else:
-    print('unfinished output', flush=True)
     time.sleep(30)
 """
-        argv = [sys.executable, '-c', script, mode, self.work/f'{name}.pids', self.work/'release']
+        pid_log = self.work/f'{name}.pids'
+        argv = [sys.executable, '-c', script, mode, pid_log, self.work/'release']
+        env = os.environ.copy()
+        if mode != 'finished':
+            env.update(WATCHDOG_TEST_WRITER_PIDS=str(pid_log), WATCHDOG_TEST_READY_GUARD=str(guard))
         return execution.timed_run(argv, self.work/f'{name}.log', mode='fixture', case=name, timeout=guard, tool='ngspice',
-                                   capture_output=capture, text=True,
+                                   capture_output=capture, text=True, env=env,
                                    stdout=None if capture else subprocess.DEVNULL)
 
     def assert_writer_reaped(self, name):
@@ -341,16 +420,18 @@ else:
     def test_concurrent_watchdogs_clean_up_only_their_own_tree(self):
         with ThreadPoolExecutor(max_workers=2) as pool:
             finished = pool.submit(self.launch_writer, 'unrelated', 'finished', 5)
-            ready = self.work/'unrelated.ready'
-            while not ready.exists():
-                self.assertFalse(finished.done(), 'unrelated writer exited before overlap')
-                time.sleep(.01)
-            stalled = pool.submit(self.launch_writer, 'stalled', 'detached', .5)
-            with self.assertRaisesRegex(InvocationTimeout, 'stalled: timed out'):
-                stalled.result()
-            self.assert_writer_reaped('stalled')
-            self.assertFalse(finished.done())
-            (self.work/'release').touch()
+            try:
+                ready = self.work/'unrelated.ready'
+                while not ready.exists():
+                    self.assertFalse(finished.done(), 'unrelated writer exited before overlap')
+                    time.sleep(.01)
+                stalled = pool.submit(self.launch_writer, 'stalled', 'detached', .5)
+                with self.assertRaisesRegex(InvocationTimeout, 'stalled: timed out'):
+                    stalled.result()
+                self.assert_writer_reaped('stalled')
+                self.assertFalse(finished.done())
+            finally:
+                (self.work/'release').touch()
             result = finished.result()
         self.assertEqual((result.returncode, result.stdout), (0, 'leader finished\ncomplete stdout\n'))
         self.assert_writer_reaped('unrelated')
@@ -358,9 +439,11 @@ else:
     def test_timeout_reaps_shell_and_its_output_writing_child(self):
         self.sleeper.write_text(
             '#!/bin/sh\nprintf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
-            "sh -c 'i=0; while [ \"$i\" -lt 200 ]; do printf \"still running\\n\" >> "
-            "\"$WATCHDOG_TEST_TRACE\"; sleep .01; i=$((i+1)); done' &\n"
-            'printf "%s\\n" "$!" >> "$WATCHDOG_TEST_PIDS"\nwait\n')
+            "sh -c 'printf \"still running\\n\" >> \"$WATCHDOG_TEST_TRACE\"\n"
+            'printf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
+            'i=1; while [ "$i" -lt 200 ]; do sleep .01; printf "still running\\n" >> '
+            '"$WATCHDOG_TEST_TRACE"; i=$((i+1)); done\' &\nwait\n')
+        self.enterContext(patch.dict(os.environ, WATCHDOG_TEST_PIDS_PER_LAUNCH='2'))
         simulator = grid.Simulator(self.spice, self.short_guard)
         self.addCleanup(simulator.close)
         for name, error in (('captured', InvocationTimeout), ('mixed', mixed.SimulationTimeout),
@@ -439,10 +522,11 @@ else:
     def test_varactor_retry_cannot_measure_a_sample_from_a_timed_out_attempt(self):
         out = self.work/'varactor'
         self.sleeper.write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
+            '#!/bin/sh\n'
             'if [ "$WATCHDOG_TEST_SAMPLE" != missing ]; then\n'
             '  printf "frequency imag(i(Vg)) imag(i(Vw))\\n1e6 -1e-6 1e-6\\n" > sample-0.dat\n'
-            'fi\nif [ "$WATCHDOG_TEST_SAMPLE" = stalled ]; then exec sleep 30; fi\n')
+            'fi\nprintf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
+            'if [ "$WATCHDOG_TEST_SAMPLE" = stalled ]; then exec sleep 30; fi\n')
         args = (out, self.work/'model.lib', 'tt', 27, {}, (0.,))
         with (patch.object(varactor, 'DECK_HANG_GUARD_S', self.short_guard),
               patch.dict(os.environ, WATCHDOG_TEST_SAMPLE='stalled')):
@@ -472,11 +556,12 @@ else:
                                     f'{evidence.FREQUENCY} {-2 * math.pi * evidence.FREQUENCY * 1e-12}\n')
         self.sleeper.write_text(
             '#!/bin/sh\nif [ "$2" = --version ]; then printf "ngspice-44.2\\n"; exit; fi\n'
-            'printf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\ncp "$WATCHDOG_TEST_TABLES/dc.dat" .\n'
+            'cp "$WATCHDOG_TEST_TABLES/dc.dat" .\n'
             'for sample in 0 1 2 3 4 5 6 7; do\n'
             '  if [ "${PWD##*/}:$WATCHDOG_TEST_SAMPLE:$sample" != ff:missing:7 ]; then\n'
             '    cp "$WATCHDOG_TEST_TABLES/ac.dat" "ac-$sample.dat"\n'
-            '  fi\ndone\nif [ "${PWD##*/}:$WATCHDOG_TEST_SAMPLE" = ff:stalled ]; then exec sleep 30; fi\n')
+            '  fi\ndone\nprintf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
+            'if [ "${PWD##*/}:$WATCHDOG_TEST_SAMPLE" = ff:stalled ]; then exec sleep 30; fi\n')
         self.enterContext(patch.dict(os.environ, WATCHDOG_TEST_TABLES=str(tables), WATCHDOG_TEST_SAMPLE='complete'))
         out.mkdir()
         sentinel = out/'user-notes.txt'
@@ -489,7 +574,8 @@ else:
         original = {p.relative_to(out): p.read_bytes() for p in out.rglob('*') if p.is_file()}
         evidence_test_guard = .5
         with (patch.object(evidence, 'DECK_HANG_GUARD_S', evidence_test_guard),
-              patch.dict(os.environ, WATCHDOG_TEST_SAMPLE='stalled')):
+              patch.dict(os.environ, WATCHDOG_TEST_SAMPLE='stalled',
+                         WATCHDOG_TEST_READY_GUARD=str(evidence_test_guard))):
             with self.assertRaisesRegex(InvocationTimeout, 'ff: timed out'):
                 evidence.run(out)
         self.assert_reaped(2)

@@ -8,6 +8,31 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_13"
+text = '''
+## 1.3
+
+Release 1.3 includes everything in 1.2. The 1.3 suite with the
+pinned tools covers 51 checks. In the release check run, 48 passed and three
+passed with known failures. See the [check results](status.md) for this
+checkout and the [limits](limits.md) for known failures.
+
+Release 1.3 adds predictive settled loaded-AC checks in the typical `tt` section for nMOS and pMOS
+`gm`, `gds`, `Cgs`, `Cgd` and drain-junction `Cdb` at 100 kHz, 300 kHz and 1 MHz.
+Qualification covers 25 °C (loaded AC) and 27 °C (DC) only, with no temperature sweep,
+process corners or mismatch. The AC drain load is 500 Ω ∥ 1 pF to a 0.85 V return at AC ground.
+Keep nMOS B at ground and pMOS B at the 1.8 V IO rail. Tie B to S for zero source-to-body bias
+or use separate wiring at the listed bias points.
+The separate DC bench uses two 500 Ω arms and a 100 Ω differential termination.
+The checked tied nMOS example at `V_DS = +1.80 V` uses 12 units of W = 1000 nm and L = 180 nm
+at +250 µA each for +3000 µA total. The paired 27 °C minus 25 °C `gds` screen allows
+`|residual| ≤ 1.05` only for 18 rows at 3000 µA bank current magnitude and zero source-to-body bias.
+All other rows and quantities retain the strict bounds.
+See the [checked thick-oxide limits and bank example](limits.md#thick-oxide-loaded-ac-in-release-13).
+
+'''
+
+[[blocks]]
 when = "release_12"
 text = '''
 ## 1.2

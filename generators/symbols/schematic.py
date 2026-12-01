@@ -17,6 +17,8 @@ from decimal import Decimal
 import json
 import re
 
+from generators.klayout import release
+
 from . import generate as symbols
 from . import testbench
 
@@ -193,6 +195,19 @@ def bench_cases(symbol_dir, root=ROOT):
     return result
 
 
+def thkox_library_source(root=ROOT):
+    root = Path(root)
+    tech = root/'tech'
+    selected = release.kit_version(tech)
+    if release.ownership(tech).includes(release.AC_RANGE, selected):
+        if not (root/release.AC_RANGE).is_file():
+            raise FileNotFoundError('Missing selected thick-oxide AC declaration')
+        return root/'models/fit/thkox/ac13/zpdk45_thkox.lib'
+    if selected == (1, 3):
+        raise ValueError('Release 1.3 requires the thick-oxide AC supplement')
+    return root/'models/lib/zpdk45_thkox.lib'
+
+
 def install(out, root=ROOT):
     """Package relocatable symbols, library files, decks and schematic benches."""
     import shutil
@@ -202,7 +217,8 @@ def install(out, root=ROOT):
     library_dir = out/'libs.tech/ngspice'
     library_dir.mkdir(parents=True, exist_ok=True)
     for name in symbols.discover(root):
-        shutil.copyfile(Path(root)/'models/lib'/name, library_dir/name)
+        source = thkox_library_source(root) if name == 'zpdk45_thkox.lib' else Path(root)/'models/lib'/name
+        shutil.copyfile(source, library_dir/name)
     benches = library_dir/'testbench/zpdk45'
     benches.mkdir(parents=True, exist_ok=True)
     cases = bench_cases(symbol_dir, root)

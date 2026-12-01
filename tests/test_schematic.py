@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from generators.klayout import release
+from generators.klayout import pdk, release
 from unittest.mock import Mock, patch
 
 from generators.symbols import schematic
@@ -189,6 +189,7 @@ class SchematicTests(unittest.TestCase):
             for name in ('tech', 'devices', 'models'):
                 (checkout/name).symlink_to(ROOT/name, target_is_directory=True)
             out = checkout/'build/pdk'
+            pdk.install_inputs(out, release.Projection(checkout/'tech'))
             installed = install(out, checkout)
         else:
             out = self.root/'pdk'

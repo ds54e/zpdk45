@@ -48,6 +48,14 @@ The [check results for this kit](../status.md) show which checks have run.
 '''
 
 [[blocks]]
+when = "release_13"
+text = '''
+
+If the version field reads `1.3`, you are using Release 1.3. It adds settled
+loaded-AC checks for the thick-oxide transistors. See the [release notes](../release-notes.md#13).
+'''
+
+[[blocks]]
 text = '''
 
 The kit includes 53 standard cells and six Liberty files, a minimum and

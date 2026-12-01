@@ -81,6 +81,8 @@ path = [
     "models/targets/hvt/SHA256SUMS",
     "models/targets/thkox/*.json",
     "models/targets/thkox/SHA256SUMS",
+    "models/targets/thkox/ac13/*.json",
+    "models/targets/thkox/ac13/SHA256SUMS",
     "sources/almalinux-9-container.json",
     "sources/arxiv-1811-09987.json",
     "sources/arxiv-1811-11497.json",

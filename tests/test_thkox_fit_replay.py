@@ -541,6 +541,7 @@ class RawReplayTests(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, stdout=str(run.relative_to(self.root)) + '\n', stderr='')
 
         with (patch.object(check, 'ROOT', self.root),
+              patch.object(check, 'kit_version', return_value=(1, 2)),
               patch.object(inputs, 'run_parent', side_effect=lambda p: self.root / inputs.RUN_ROOT / p),
               patch.dict(os.environ, TOOLS_PREFIX=str(simulator.parents[1])),
               patch.object(check.subprocess, 'run', side_effect=child) as replay):
@@ -656,12 +657,18 @@ class ReplayCommandTests(unittest.TestCase):
         self.logs = self.kit / 'models/fit/log/thkox'
         self.replay_method = self.kit / inputs.REPLAY_METHOD
         paths = set(inputs.declared('n')) | set(inputs.declared('p'))
-        paths.update(('checks/common.py', 'checks/models/thkox/check.py'))
+        paths.update(('checks/common.py', 'checks/models/thkox/check.py',
+                      'generators/klayout/release.py', 'tech/kit.json'))
         paths.update(f'models/fit/log/thkox/{p}/inputs.yaml' for p in ('n', 'p'))
         for path in paths:
             dest = self.kit / path
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(inputs.ROOT / path, dest)
+        # This fixture provides only the legacy DC replay inputs and simulator.
+        marker = self.kit / 'tech/kit.json'
+        config = json.loads(marker.read_bytes())
+        config['version'] = '1.2'
+        marker.write_text(json.dumps(config))
 
     def command(self, *args):
         return subprocess.run([sys.executable, '-B', *args], cwd=self.kit,

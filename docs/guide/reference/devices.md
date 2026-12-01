@@ -19,7 +19,7 @@ Use metal indices for both MOM layer parameters in SPICE.
 
 ## Thick-oxide simulation checks
 
-The loaded circuit reaches only `V_SB` = +0.509 V for nMOS and −0.501 V
+The loaded circuit reaches only `V_SB` = +0.582 V for nMOS and −0.542 V
 for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
 Under reverse bias, the sweep checked only the direction and monotonicity of
 the threshold shift, the sign of the body current and an upper bound on
@@ -27,6 +27,11 @@ its magnitude. Body-effect values are unfitted BSIM4 defaults.
 The simulator’s minimum conductance sets the body current seen in the sweep,
 so these results give no leakage value.
 See the [thick-oxide bias limits](../../limits.md#thick-oxide-transistors).
+
+Release 1.3 covers settled small-signal checks at 25 °C in `tt`.
+Use 27 °C for qualified DC. The two checks use distinct operating points.
+See the [loaded AC limits](../../limits.md#thick-oxide-loaded-ac-in-release-13) and
+[checked bank-sizing example](../../limits.md#checked-bank-sizing-example).
 
 ## cap_mom
 

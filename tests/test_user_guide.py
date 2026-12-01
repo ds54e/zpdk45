@@ -32,6 +32,7 @@ from generators.io.cells import SPECS as IO_CELLS
 from generators.io.frame import Frame
 from generators.io.views import install as install_io
 from generators.pcells.contracts import load_contracts
+from models.fit import limits
 from models.fit.limits import selected_loaded_range
 from tests.text_privacy import DNS_LABEL, HOST_CONTEXT, INTERNAL_HOST, IPV4_ADDRESS, ipv6_addresses
 from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree
@@ -144,6 +145,145 @@ def stale_pages(directory, expected):
         name for name in names & expected.keys()
         if (directory/name).read_bytes() != expected[name].encode('utf-8')
     })
+
+
+class ThickOxideReleaseGuideTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ('tech', 'devices', 'docs'):
+            shutil.copytree(ROOT/name, self.root/name)
+        for name in ('checks', 'models', 'generators', 'examples', 'liberty', 'sources', 'sram', 'env', 'NOTICE'):
+            (self.root/name).symlink_to(ROOT/name)
+
+    def select(self, version):
+        path = self.root/'tech/kit.json'
+        config = release.read(path)
+        config['version'] = version
+        path.write_text(json.dumps(config), encoding='utf-8')
+
+    def render(self):
+        paths = {'docs/limits.md': limits.render(self.root)}
+        references = generate_reference.render(self.root)
+        paths.update({f'{generate_reference.DIRECTORY}/{name}': references[name]
+                      for name in ('devices.md', 'models.md')})
+        return paths
+
+    def assert_ac_claims(self, pages, *, selected):
+        page = pages['docs/limits.md']
+        heading = '### Thick-oxide loaded AC in release 1.3\n'
+        ac_links = (limits.THKOX_AC_ANCHOR, limits.THKOX_BANK_ANCHOR)
+        if not selected:
+            for path, text in pages.items():
+                self.assertFalse(any(claim in text for claim in (
+                    heading, *ac_links, '25 °C (loaded AC)', '7,680 installed loaded AC',
+                    '+0.582 V', '−0.542 V',
+                )), f'AC supplement is absent or deferred in {path}')
+            self.assertIn('Small-signal (AC) behavior, capacitances, noise', page)
+            return
+        self.assertIn(heading, page, 'AC supplement is selected')
+        section = page.split(heading, 1)[1].split('\n## ', 1)[0]
+        prose = ' '.join(section.split())
+        qualification = re.search(r'Qualification of .*? is at (.*?) only,', prose)
+        self.assertIsNotNone(qualification, 'qualified temperatures must be explicit')
+        self.assertEqual(qualification[1], '**25 °C (loaded AC)** and **27 °C (DC)**',
+                         'qualified temperatures are 25 °C loaded AC and 27 °C DC')
+        bank = re.search(r'conducted \*\*\+(\d+) µA for the bank\*\* and \*\*\+(\d+) µA per unit\*\*', prose)
+        self.assertIsNotNone(bank, 'bank and per-unit drain current must be explicit')
+        self.assertEqual(int(bank[1]), 3000, 'bank drain current must be +3000 µA')
+        self.assertEqual(int(bank[2]), 250, 'per-unit drain current must be +250 µA')
+        for path, text in pages.items():
+            for anchor in ac_links:
+                self.assertIn(anchor, text, path)
+
+    def test_12_keeps_the_historical_render(self):
+        self.select('1.2')
+        pages = self.render()
+        self.assertEqual(pages, self.render())
+        self.assert_ac_claims(pages, selected=False)
+        for path, text in pages.items():
+            with self.subTest(path=path):
+                self.assertIn('+0.509 V for nMOS and −0.501 V', text)
+                if release.kit_version(ROOT/'tech') == (1, 2):
+                    self.assertEqual(text.encode('utf-8'), (ROOT/path).read_bytes())
+
+    def test_13_renders_checked_scope_and_resolving_links(self):
+        self.select('1.3')
+        pages = self.render()
+        self.assertEqual(pages, self.render())
+        self.assert_ac_claims(pages, selected=True)
+        for path, text in pages.items():
+            output = self.root/path
+            output.write_text(text, encoding='utf-8')
+            self.assertEqual(broken_links(output), [])
+            self.assertIn('+0.582 V for nMOS and −0.542 V', text)
+        section = pages['docs/limits.md'].split('### Thick-oxide loaded AC in release 1.3\n', 1)[1]
+        prose = ' '.join(section.split())
+        for phrase in (
+            '`tt`', 'guarded units allow `W` from 1000 to 1250 nm on a 2.5 nm grid',
+            '`L` of 180 nm or 1800 nm, `NF=1` and `M=1`', '1010 nm and 1107.5 nm',
+            '500 Ω ∥ 1 pF', 'two 500 Ω arms and a 100 Ω differential termination',
+            '`tied`, `separate` | 0 | +0.10, +0.90, +1.80',
+            '`separate` | −0.75 | −0.10, −0.90', '100 kHz, 300 kHz and 1 MHz',
+            '`V_GB = +1.75 V` for nMOS or `−1.75 V` for pMOS',
+            '±40% | 20 nS', '±50% | 10 nS', '±35% | 0.02 fF', '±45% | 0.02 fF', '±40% | 0.02 fF',
+            'The on-state body reading can include channel charge below saturation',
+            '1,920 per polarity and temperature', '138 of 138 nominal DC evaluations passed',
+            '`|residual| ≤ 1.05`', 'exactly 18 `gds` rows', '6 of 3,360', '12 of 3,360',
+            '+1.030512', '+1.025716', '+1.003725', 'Every other observable and unlisted row',
+            'no temperature sweep, process corners or mismatch',
+            '85 °C gives 43% of its 27 °C current magnitude with no simulator warning',
+            'zero near 98.5 °C', 'at 99 °C', 'N = 12',
+            '| 25 °C loaded AC | +1.558 V | 0.192 V |',
+            '| 27 °C separately re-biased holdout | +1.564 V | 0.186 V |',
+            'negative `Cgs`', '`V_GS = V_SB = V_DS = 0 V`',
+            '−0.71 fF for nMOS and −0.31 fF for pMOS',
+            'At `V_DS = 0 V`, `Cgs` stays negative through weak inversion up to '
+            '`|V_GS|` ≈ 0.48 V for nMOS and 0.31 V for pMOS',
+            '−1.36 fF at `|V_GS| = 0.26 V` for nMOS and −0.50 fF at `|V_GS| = 0.16 V` for pMOS',
+            'At `|V_DS| = 20 mV`, `Cgs` is positive for both devices from `|V_GS| = 0` to 0.48 V',
+            "the bank's junction `Cdb` is 4.34 fF",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, prose)
+        self.assertNotRegex(prose, r'(?i)(?:85\s*°C.{0,20}\bceiling\b|\bceil(?:ing)?\b.{0,20}85\s*°C)')
+
+    def test_wrong_current_and_temperature_claims_are_detected(self):
+        self.select('1.3')
+        pages = self.render()
+        path = 'docs/limits.md'
+        for old, new, message in (
+            ('+250 µA per unit', '+3000 µA per unit', 'per-unit drain current'),
+            ('25 °C (loaded AC)', '85 °C (loaded AC)', 'qualified temperatures'),
+        ):
+            with self.subTest(claim=message), self.assertRaisesRegex(AssertionError, message):
+                self.assert_ac_claims(dict(pages, **{path: pages[path].replace(old, new)}), selected=True)
+        self.assert_ac_claims(pages, selected=True)
+
+    def test_absent_and_deferred_ac_use_historical_guidance(self):
+        self.select('1.3')
+        selected = self.render()
+        path = self.root/release.AC_RANGE
+        original = path.read_bytes()
+        path.unlink()
+        absent = self.render()
+        self.assert_ac_claims(absent, selected=False)
+        config_path = self.root/'tech/kit.json'
+        config = release.read(config_path)
+        group = next(group for group in config['components'] if group.get('range_data') == release.AC_RANGE)
+        group['release'] = '1.4'
+        config_path.write_text(json.dumps(config), encoding='utf-8')
+        path.write_text(json.dumps(dict(json.loads(original), release='1.4')), encoding='utf-8')
+        deferred = self.render()
+        self.assertEqual(absent, deferred)
+        for pages in (absent, deferred):
+            output = 'docs/guide/reference/models.md'
+            with self.assertRaisesRegex(AssertionError, 'AC supplement is absent or deferred'):
+                self.assert_ac_claims(dict(pages, **{output: selected[output]}), selected=False)
+            self.assert_ac_claims(pages, selected=False)
+        group['release'] = '1.3'
+        config_path.write_text(json.dumps(config), encoding='utf-8')
+        path.write_bytes(original)
+        self.assertEqual(self.render(), selected)
 
 
 def python_tool_prefix(root):

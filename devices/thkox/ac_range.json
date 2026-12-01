@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "release": "1.3",
+  "mode": "loaded settled AC",
+  "references": {
+    "loaded_range": "devices/thkox/loaded_range.json",
+    "layout_option": "devices/thkox/layout_option.json",
+    "grid": "tech/rules.json"
+  },
+  "coverage": "Typical devices at discrete samples. Re-bias G for fixed signed current at each temperature. No process corners, temperature sweep or mismatch.",
+  "currents_uA": [1, 3, 10, 30, 100, 300, 1000, 3000],
+  "frequency": {"mode": "discrete", "interpolation": false, "samples_Hz": [100000, 300000, 1000000]},
+  "temperatures_C": {"fit": 25, "nominal": 27},
+  "geometry": {
+    "width_fit_nm": 1000,
+    "width_holdout_nm": 1250,
+    "interior": {"seed": 242, "widths_nm": [1010, 1107.5]},
+    "lengths_nm": [180, 1800],
+    "NF": 1,
+    "M": 1
+  },
+  "drain_magnitudes_V": [0.10, 0.90, 1.80],
+  "gate_window": {
+    "start_VGS_V": 0,
+    "end_abs_VGB_V": 1.75,
+    "end_basis": "The 1.75 V endpoint is a project value with a 50 mV margin below the 1.80 V bound."
+  },
+  "bank_basis": {
+    "class": "project value",
+    "wiring": "Identical guarded X instances with independent wells, transistor islands and contacted taps. Join corresponding terminals in metal.",
+    "sizing": "The budget is at most 90% of the smallest signed on-current magnitude at the upper end of the gate window across the declared widths and both temperatures for that device, length, VDS and VSB. DC sizing uses the unchanged 1.2 guarded model.",
+    "policy": "N = ceil(total_uA / budget_uA). Require a fresh signed DC current bracket at the frozen total/N for each temperature. A failed bracket fails the point."
+  },
+  "drain_load": {
+    "class": "project value",
+    "reference_plane": "DUT drain port",
+    "return": "ideal AC ground",
+    "return_DC_V": 0.85,
+    "topology": "parallel R and C",
+    "resistance_ohm": 500,
+    "capacitance_F": 1e-12,
+    "subtract_from": "YDD",
+    "admittance": "1/R + j*2*pi*f*C",
+    "measurement": "Meter load and DUT currents at the same drain plane with current positive into each branch. The DC clamp sets VD and supplies the DC balance."
+  },
+  "observables": {
+    "gm":  {"drive": "G", "sense": "D", "ac_clamps": ["D", "S", "B"], "extract": "Re(YDG)", "unit": "S", "expected_sign": "positive"},
+    "gds": {"drive": "D", "sense": "D", "ac_clamps": ["G", "S", "B"], "extract": "Re(YDD)", "unit": "S", "expected_sign": "positive"},
+    "Cgs": {"drive": "S", "sense": "G", "ac_clamps": ["D", "G", "B"], "extract": "-Im(YGS)/omega", "unit": "F"},
+    "Cgd": {"drive": "D", "sense": "G", "ac_clamps": ["G", "S", "B"], "extract": "-Im(YGD)/omega", "unit": "F"},
+    "Cdb": {
+      "drive": "D", "sense": "B", "ac_clamps": ["G", "S", "B"], "extract": "-Im(YBD)/omega", "unit": "F",
+      "intrinsic_body_charge": "The junction reading includes -dQb/dVD, small in saturation. Bound or remove it below VDSAT.",
+      "off_reference": {"VGS_V": 0, "match": ["instance", "VDS", "VSB", "VDB", "temperature", "frequency"]},
+      "reverse_direction": "D<-B is a distinct diagnostic requiring explicit opt-in."
+    }
+  },
+  "terminal_excitation": "For terminal admittance independently drive and clamp D/G/S/B at the recorded DC voltages, even if S and B are tied in the circuit. For the tied circuit response drive S and B together.",
+  "devices": {
+    "nfet_thkox": {
+      "contract": "devices/thkox/nfet_thkox.json",
+      "biases": [
+        {"VDS_V": 0.10, "VSB_V": 0, "body_modes": ["tied", "separate"],
+         "banks": {
+           "180": {"budget_uA": 60, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 2, "300": 5, "1000": 17, "3000": 50}},
+           "1800": {"budget_uA": 7, "N": {"1": 1, "3": 1, "10": 2, "30": 5, "100": 15, "300": 43, "1000": 143, "3000": 429}}
+         }},
+        {"VDS_V": 0.90, "VSB_V": 0, "body_modes": ["tied", "separate"],
+         "banks": {
+           "180": {"budget_uA": 220, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 1, "300": 2, "1000": 5, "3000": 14}},
+           "1800": {"budget_uA": 38, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 3, "300": 8, "1000": 27, "3000": 79}}
+         }},
+        {"VDS_V": 1.80, "VSB_V": 0, "body_modes": ["tied", "separate"],
+         "banks": {
+           "180": {"budget_uA": 250, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 1, "300": 2, "1000": 4, "3000": 12}},
+           "1800": {"budget_uA": 42, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 3, "300": 8, "1000": 24, "3000": 72}}
+         }},
+        {"VDS_V": 0.10, "VSB_V": 0.325, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 45, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 3, "300": 7, "1000": 23, "3000": 67}},
+           "1800": {"budget_uA": 5.4, "N": {"1": 1, "3": 1, "10": 2, "30": 6, "100": 19, "300": 56, "1000": 186, "3000": 556}}
+         }},
+        {"VDS_V": 0.90, "VSB_V": 0.325, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 145, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 1, "300": 3, "1000": 7, "3000": 21}},
+           "1800": {"budget_uA": 23, "N": {"1": 1, "3": 1, "10": 1, "30": 2, "100": 5, "300": 14, "1000": 44, "3000": 131}}
+         }},
+        {"VDS_V": 0.10, "VSB_V": 0.65, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 28, "N": {"1": 1, "3": 1, "10": 1, "30": 2, "100": 4, "300": 11, "1000": 36, "3000": 108}},
+           "1800": {"budget_uA": 3.2, "N": {"1": 1, "3": 1, "10": 4, "30": 10, "100": 32, "300": 94, "1000": 313, "3000": 938}}
+         }},
+        {"VDS_V": 0.90, "VSB_V": 0.65, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 75, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 2, "300": 4, "1000": 14, "3000": 40}},
+           "1800": {"budget_uA": 10, "N": {"1": 1, "3": 1, "10": 1, "30": 3, "100": 10, "300": 30, "1000": 100, "3000": 300}}
+         }}
+      ]
+    },
+    "pfet_thkox": {
+      "contract": "devices/thkox/pfet_thkox.json",
+      "biases": [
+        {"VDS_V": -0.10, "VSB_V": 0, "body_modes": ["tied", "separate"],
+         "banks": {
+           "180": {"budget_uA": 32, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 4, "300": 10, "1000": 32, "3000": 94}},
+           "1800": {"budget_uA": 3.8, "N": {"1": 1, "3": 1, "10": 3, "30": 8, "100": 27, "300": 79, "1000": 264, "3000": 790}}
+         }},
+        {"VDS_V": -0.90, "VSB_V": 0, "body_modes": ["tied", "separate"],
+         "banks": {
+           "180": {"budget_uA": 110, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 1, "300": 3, "1000": 10, "3000": 28}},
+           "1800": {"budget_uA": 19, "N": {"1": 1, "3": 1, "10": 1, "30": 2, "100": 6, "300": 16, "1000": 53, "3000": 158}}
+         }},
+        {"VDS_V": -1.80, "VSB_V": 0, "body_modes": ["tied", "separate"],
+         "banks": {
+           "180": {"budget_uA": 125, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 1, "300": 3, "1000": 8, "3000": 24}},
+           "1800": {"budget_uA": 21, "N": {"1": 1, "3": 1, "10": 1, "30": 2, "100": 5, "300": 15, "1000": 48, "3000": 143}}
+         }},
+        {"VDS_V": -0.10, "VSB_V": -0.375, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 22, "N": {"1": 1, "3": 1, "10": 1, "30": 2, "100": 5, "300": 14, "1000": 46, "3000": 137}},
+           "1800": {"budget_uA": 2.5, "N": {"1": 1, "3": 2, "10": 4, "30": 12, "100": 40, "300": 120, "1000": 400, "3000": 1200}}
+         }},
+        {"VDS_V": -0.90, "VSB_V": -0.375, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 65, "N": {"1": 1, "3": 1, "10": 1, "30": 1, "100": 2, "300": 5, "1000": 16, "3000": 47}},
+           "1800": {"budget_uA": 10, "N": {"1": 1, "3": 1, "10": 1, "30": 3, "100": 10, "300": 30, "1000": 100, "3000": 300}}
+         }},
+        {"VDS_V": -0.10, "VSB_V": -0.75, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 11, "N": {"1": 1, "3": 1, "10": 1, "30": 3, "100": 10, "300": 28, "1000": 91, "3000": 273}},
+           "1800": {"budget_uA": 1.2, "N": {"1": 1, "3": 3, "10": 9, "30": 25, "100": 84, "300": 250, "1000": 834, "3000": 2500}}
+         }},
+        {"VDS_V": -0.90, "VSB_V": -0.75, "body_modes": ["separate"],
+         "banks": {
+           "180": {"budget_uA": 27, "N": {"1": 1, "3": 1, "10": 1, "30": 2, "100": 4, "300": 12, "1000": 38, "3000": 112}},
+           "1800": {"budget_uA": 3.1, "N": {"1": 1, "3": 1, "10": 4, "30": 10, "100": 33, "300": 97, "1000": 323, "3000": 968}}
+         }}
+      ]
+    }
+  }
+}

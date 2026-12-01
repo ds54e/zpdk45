@@ -66,14 +66,9 @@ In the default `body=tied` layout, the tap-side source is strapped to B.
 With `body=separate`, the strap is absent. Route S and B independently.
 Keep the tap wholly on S side of the gate so mixed LVS can identify S.
 
-The models are predictions fitted at 27 °C.
-The project chose the absolute threshold voltages and drive currents.
-There are no measurements of this pair at 1.8 V. Core corner and
-Monte Carlo runs leave both devices on their 27 °C nominal models.
-Small-signal (AC) behavior, capacitances, noise, mismatch, process corners
-and temperatures other than 27 °C are unverified for this pair, and
-the model wrappers reject only invalid geometry, so simulations outside
-the verified electrical scope run without a message from the wrappers.
+The DC fit uses project targets for absolute threshold voltage and drive current.
+Core corners and Monte Carlo sections give no thick-oxide variation.
+The guarded models check geometry. Check electrical bias and temperature in the circuit.
 
 For the unloaded slices, tie source and body to ground for nMOS and to
 the 1.8 V supply for pMOS. The unloaded slices exclude external drive.
@@ -113,13 +108,140 @@ With the gate on the body rail, `V_GS` can reach `−V_SB`. The other
 Forward body junctions, floating wells, independent well drive
 and transients are outside these checks.
 
-The loaded circuit reaches only `V_SB` = +0.509 V for nMOS and −0.501 V
+The loaded circuit reaches only `V_SB` = +0.582 V for nMOS and −0.542 V
 for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
 Under reverse bias, the sweep checked only the direction and monotonicity of
 the threshold shift, the sign of the body current and an upper bound on
 its magnitude. Body-effect values are unfitted BSIM4 defaults.
 The simulator’s minimum conductance sets the body current seen in the sweep,
 so these results give no leakage value.
+
+<a name="thick-oxide-loaded-ac-in-release-13"></a>
+### Thick-oxide loaded AC in release 1.3
+
+Qualification of the predictive nMOS and pMOS in `tt` is at **25 °C (loaded AC)** and
+**27 °C (DC)** only, with no temperature sweep, process corners or mismatch. The
+27 °C AC remeasurements serve only as holdout evidence for the paired difference screen.
+Transients, noise, reliability, layout coupling and silicon accuracy are outside this qualification.
+
+An outside-scope full-drive simulation of the W = 1000 nm, L = 180 nm pMOS at 85 °C gives 43%
+of its 27 °C current magnitude with no simulator warning. Its effective `vsat` reaches
+zero near 98.5 °C. Ngspice aborts the DC analysis at 98.5 °C and at 99 °C.
+
+The guarded units allow `W` from 1000 to 1250 nm on a 2.5 nm grid,
+`L` of 180 nm or 1800 nm, `NF=1` and `M=1`. Only four widths were checked.
+The AC fit used W = 1 µm at 25 °C alongside the frozen oxide and DC targets.
+The held-out samples include 27 °C, W = 1.25 µm and the interior widths
+1010 nm and 1107.5 nm. Use the checked points only. Interpolation across widths,
+biases, temperatures or frequencies has no qualification.
+
+The drain sees **500 Ω ∥ 1 pF** to a
+0.85 V return held at AC ground. The ideal drain clamp sets the DC
+bias and supplies the DC balance. This AC load and the discrete electrical samples are project
+values. The separate loaded DC bench uses two 500 Ω arms and a 100 Ω
+differential termination. The AC checks sample 100 kHz, 300 kHz and 1 MHz only.
+
+Bank drain current magnitudes are 1, 3, 10, 30, 100, 300, 1000, 3000 µA. Current into D is positive
+for nMOS and negative for pMOS. Keep nMOS B at ground and pMOS B at the 1.8 V IO rail.
+Use the declared count for the selected geometry, bias and bank current. Divide the bank
+current by that count to find the current for each unit.
+Re-bias the gate at each temperature for the same signed current, from `V_GS = 0` toward
+`V_GB = +1.75 V` for nMOS or `−1.75 V` for pMOS. Preserve the signed
+`V_GB = V_GS + V_SB` and `V_DB = V_DS + V_SB` bounds in the loaded DC table above.
+The table below lists the checked drain and reverse body biases. Tied B follows S and requires zero
+`V_SB`. Separate B stays at its own AC return during a source drive.
+
+| Device | Body modes | `V_SB` (V) | Checked `V_DS` (V) |
+| --- | --- | --- | --- |
+| nMOS | `tied`, `separate` | 0 | +0.10, +0.90, +1.80 |
+| nMOS | `separate` | +0.325 | +0.10, +0.90 |
+| nMOS | `separate` | +0.65 | +0.10, +0.90 |
+| pMOS | `tied`, `separate` | 0 | −0.10, −0.90, −1.80 |
+| pMOS | `separate` | −0.375 | −0.10, −0.90 |
+| pMOS | `separate` | −0.75 | −0.10, −0.90 |
+
+A terminal admittance is the AC current into the sensed terminal divided by the applied
+AC voltage. Hold the other terminals at AC ground for each terminal reading. The tied circuit
+uses a common S and B drive. The separate four-terminal readings still drive each pin independently.
+
+| Quantity | Terminal reading | Band per bank | Absolute floor |
+| --- | --- | --- | --- |
+| `gm` | Drive G and take the real part of the D current response | ±40% | 20 nS |
+| `gds` | Real part of D response to D drive, after subtracting the external load | ±50% | 10 nS |
+| `Cgs` | Minus imaginary G response to S drive, divided by angular frequency | ±35% | 0.02 fF |
+| `Cgd` | Minus imaginary G response to D drive, divided by angular frequency | ±45% | 0.02 fF |
+| `Cdb` | Drive D and extract the drain-junction capacitance from the D response | ±40% | 0.02 fF |
+
+For each row, use the larger of the percentage of the target magnitude and the floor
+as the inclusive half-width. The analytical targets and bands are project values.
+The installed check extracts junction `Cdb` by subtracting the intrinsic drain and
+gate-overlap capacitances from the device’s imaginary drain admittance divided by angular
+frequency, after removing the external load. It also scores the off-state
+`B←D` reading, obtained by driving D and taking minus the imaginary part of the B
+response divided by angular frequency at `V_GS = 0 V`.
+Keep the instance, drain-to-source, source-to-body and drain-to-body voltages, temperature
+and frequency matched. The on-state body reading can include channel charge below saturation.
+
+All **7,680** installed loaded AC rows (1,920 per polarity and temperature)
+passed the strict per-row, frequency-spread and saturation on/off `Cdb` bounds (each normalized
+residual magnitude ≤ 1.0). All 138 of 138 nominal DC evaluations passed.
+The frequency-spread half-width is the larger of 2% of the
+300 kHz target magnitude and one-fifth of its absolute floor.
+For saturation on/off `Cdb`, the half-width is the larger of
+20% of the target magnitude and the `Cdb` floor.
+
+The paired 27 °C minus 25 °C difference is measured after re-biasing at each point.
+Subtract the project target difference from the measured difference and divide by the half-width.
+The half-width is the larger of 5% of the larger target magnitude
+and one-fifth of the observable’s floor. The 2026-11-30 allowance is two-sided
+(`|residual| ≤ 1.05`) for exactly 18 `gds` rows above 1.0.
+They all use a 3000 µA bank current magnitude, `V_SB = 0`, both body modes and all
+three frequencies.
+
+- nMOS, 6 of 3,360 holdout rows, at W = 1000 nm, L = 1800 nm
+  and `V_DS = +0.90 V`. Residual +1.030512 comes from default `ute` near the sharp saturation knee.
+- pMOS, 12 of 3,360 holdout rows, at L = 180 nm and `V_DS = −0.90 V`.
+  The W = 1000 nm residual is +1.025716 and the W = 1010 nm residual is +1.003725.
+  Default `at` acts on the fitted short-channel `vsat` of 7,859 m/s.
+
+Every other observable and unlisted row stays at a strict residual magnitude ≤ 1.0.
+The pair screens for large inconsistencies and establishes no temperature trend.
+
+Outside the checked AC points, a separate-terminal probe at 25 °C and 300 kHz with
+`V_GS = V_SB = V_DS = 0 V` gives small negative `Cgs` with the fitted `noff`.
+For W = 1000 nm and L = 1800 nm, it reads −0.71 fF for nMOS and −0.31 fF for pMOS.
+At `V_DS = 0 V`, `Cgs` stays negative through weak inversion up to
+`|V_GS|` ≈ 0.48 V for nMOS and 0.31 V for pMOS. The most negative values are
+−1.36 fF at `|V_GS| = 0.26 V` for nMOS and −0.50 fF at `|V_GS| = 0.16 V` for pMOS.
+At `|V_DS| = 20 mV`, `Cgs` is positive for both devices from `|V_GS| = 0` to 0.48 V.
+
+The [operating points and bank counts](../devices/thkox/ac_range.json),
+[analytical bands](../checks/models/thkox/ac_criteria.py) and
+[frozen project targets](../models/targets/thkox/ac13/) define these comparisons.
+
+<a name="checked-bank-sizing-example"></a>
+#### Checked bank-sizing example
+
+At `V_DS = +1.80 V` and `V_SB = 0 V`,
+a tied nMOS bank with W = 1000 nm, L = 180 nm and N = 12
+conducted **+3000 µA for the bank** and **+250 µA per unit** (rounded).
+Use one guarded X instance per unit, each with its own well, transistor island and
+contacted body tap. Join corresponding terminals in metal. Terminal currents
+and small-signal capacitances add linearly at identical per-unit bias. The bench
+omits layout coupling between units.
+
+| Point | Measured gate-to-source voltage | Gate headroom |
+| --- | --- | --- |
+| 25 °C loaded AC | +1.558 V | 0.192 V |
+| 27 °C separately re-biased holdout | +1.564 V | 0.186 V |
+
+Headroom is the distance to the `|V_GB| = 1.75 V` bench endpoint.
+With this tie, B follows S during a source drive. With separate wiring, B instead
+stays at its own AC return during that drive. The independently driven body’s
+`D←B` current is a separate transfer response. At 25 °C and 300 kHz, the bank's junction
+`Cdb` is 4.34 fF and the bank’s drain admittance has a total capacitive term of
+5.14 fF. The drain node sees that admittance plus the external parallel R and C.
+The bank was sampled at 100 kHz, 300 kHz and 1 MHz only.
 
 ## Checked transistor instances
 

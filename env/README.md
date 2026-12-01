@@ -283,10 +283,15 @@ Versions describe predictive design tooling only.
 `make check` and `make check-fast` share the `ZPDK45_JOBS` process budget.
 Set it to a whole number from 1 to 64, for example `ZPDK45_JOBS=6 make check`.
 Leading zeros are read as decimal (`007` is 7). When unset, it uses the
-processors available to the process, capped at 12; empty or invalid values
-are errors. The complete run divides this budget among up to four checks,
-with at least two processes per check when the budget permits. A budget of
-6 runs three checks with two processes each, and a budget of 8 runs four
-with two each. A check run alone can use the whole budget.
-The Python test suite uses at most four processes within its share. The
-result table records the process budget beside the total wall time.
+processors available to the process, capped at 12. Empty or invalid values
+are errors. Standalone Python test runs use the full budget for their process
+pool. The complete run starts up to 12 checks at once and gives each check a
+share of the budget. At budgets of two or more, an initial share is at most
+half the budget, rounded down. From 16 slots, SRAM timing starts with five,
+the full Python tests and parallel extraction checks with six each, and
+Liberty with three. The runner starts the longest waiting checks that fit
+and frees their slots when they finish.
+Once slots are reserved for every waiting check, the runner can give extra
+slots to SRAM timing for its replay simulations. These grants can grow up to
+the total budget and stay in place until SRAM timing finishes. The result
+table records the process budget beside the total wall time.

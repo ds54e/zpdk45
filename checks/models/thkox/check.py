@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Repeat both nominal DC searches and compare their receipts with raw traces."""
+"""Repeat both nominal DC searches and probe the selected loaded AC method."""
 from collections import Counter
 from decimal import Decimal, InvalidOperation
+import json
 import math
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from env.python_requirement import require_python
 require_python()
 
 from checks.common import ROOT, CheckFailure, main
+from generators.klayout.release import kit_version
 from models.fit.thkox import inputs, nominal, records
 
 BIAS_PRECISION = Decimal('1e-12')  # The nominal replay's DC bias precision in volts.
@@ -304,6 +306,99 @@ def comparison_controls(work, polarity, directory, point, rows, counts, diagnost
     return errors
 
 
+def ac13_probe(work, prefix, polarity, verify_fit=False):
+    """Run the guarded defaults and check the independent geometry controls."""
+    from models.fit.thkox.ac13.inputs import RUN_ROOT
+    from models.fit.thkox.ac13.search import CONTINUITY_LIMIT, LENGTHS
+
+    receipts = {}
+    for mode in ('defaults', 'identity'):
+        cmd = [sys.executable, '-B', '-m', 'models.fit.thkox.ac13', '--mode', mode, '--polarity', polarity]
+        proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+                              capture_output=True, text=True)
+        (work / f'ac13-{polarity}-{mode}.log').write_text(proc.stdout + proc.stderr)
+        if proc.returncode:
+            raise ValueError(f'{polarity}MOS AC {mode} exited {proc.returncode} (see check log)')
+        reported = Path(proc.stdout.strip())
+        directory = ROOT / reported
+        if (reported.is_absolute() or directory.parent != ROOT / RUN_ROOT or directory.resolve() != directory
+                or not directory.name.startswith(f'{mode}-{polarity}-')):
+            raise ValueError(f'{polarity}MOS AC {mode} did not report a local run directory')
+        receipt = json.loads(artifact(directory / (mode + '.json'), f'{polarity}MOS AC {mode}'))
+        if (receipt['polarity'], receipt['mode'], receipt['target_generator_calls']) != (polarity, mode, []):
+            raise ValueError(f'{polarity}MOS AC {mode} receipt has incorrect identity or generator calls')
+        receipts[mode] = receipt
+
+    evaluations = receipts['defaults']['evaluations']
+    identities = receipts['identity']['identities']
+    if [entry['capmod'] for entry in evaluations] != [1, 2] or [entry['capmod'] for entry in identities] != [1, 2]:
+        raise ValueError(f'{polarity}MOS AC probe did not cover both capacitance modes')
+    controls = sum('control' in row for case in identities for row in case['junction'])
+    junctions = sum('parameter' in row for case in identities for row in case['junction'])
+    lengths = sum(len(case['length_pair']) for case in identities)
+    simulator_controls = sum(len(case['simulator_controls']) for case in identities)
+    if controls != 12 or junctions != 12 or lengths != 4 or simulator_controls != 4:
+        raise ValueError(f'{polarity}MOS AC geometry identity or control coverage differs')
+    continuity = 0
+    for case in identities:
+        rows = case.get('threshold_continuity', [])
+        label = f"{polarity}MOS AC CAPMOD {case['capmod']} threshold continuity"
+        if [row.get('length_nm') for row in rows] != list(LENGTHS):
+            raise ValueError(f'{label} must cover both lengths exactly once')
+        for row in rows:
+            changes = row.get('max_relative_changes', {})
+            if (changes.keys() != {'ID_A', 'gm', 'gds', 'Cgs', 'Cgd', 'Cdb', 'on_Cdb'}
+                    or not all(type(value) in (int, float) and 0 <= value <= CONTINUITY_LIMIT
+                               for value in changes.values())):
+                raise ValueError(f"{label} invalid or out of bound at {row['length_nm']} nm")
+            continuity += 1
+
+    # Compare receipts outside the clean-room child. That child cannot read
+    # the legacy fit tree, including the independently simulated defaults.
+    cmd = [sys.executable, '-B', '-m', 'models.fit.thkox', '--mode', 'defaults', '--polarity', polarity]
+    proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+                          capture_output=True, text=True)
+    (work / f'ac13-{polarity}-nominal-defaults.log').write_text(proc.stdout + proc.stderr)
+    reported = Path(proc.stdout.strip())
+    directory = ROOT / reported
+    if (proc.returncode or reported.is_absolute() or directory.parent != inputs.run_parent(polarity)
+            or directory.resolve() != directory or not directory.name.startswith('defaults-')):
+        raise ValueError(f'{polarity}MOS nominal defaults did not report a local run directory')
+    old = json.loads(artifact(directory / 'defaults.json', f'{polarity}MOS nominal defaults'))
+    readings = {row['id']: row['value'] for row in old['measurements']}
+    if len(readings) != 4 or readings != receipts['defaults']['nominal_1_2_dc']:
+        raise ValueError(f'{polarity}MOS independent DC bench differs from the 1.2 defaults')
+    replay_counts = {}
+    if verify_fit:
+        cmd = [sys.executable, '-B', '-m', 'models.fit.thkox.ac13.replay', '--polarity', polarity, '--check']
+        proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+                              capture_output=True, text=True)
+        (work / f'ac13-{polarity}-replay.log').write_text(proc.stdout + proc.stderr)
+        if proc.returncode:
+            detail = proc.stderr.strip().splitlines()
+            reason = detail[-1] if detail else ''
+            if not reason or re.search(r'(?<![\w./-])/', reason):
+                reason = 'see check log'
+            raise ValueError(f'{polarity}MOS AC replay failed: {reason}')
+        reported = Path(proc.stdout.strip())
+        directory = ROOT / reported
+        if (reported.is_absolute() or directory.resolve() != directory or directory.parent != ROOT / RUN_ROOT
+                or not directory.name.startswith(f'comparison-{polarity}-')):
+            raise ValueError(f'{polarity}MOS AC replay directory differs')
+        from models.fit.thkox.ac13 import records as ac_records
+        comparison, _ = ac_records.read(directory, 'replay', polarity)
+        if (comparison['outcome'] != 'reproduced' or comparison['row_count'] != 480
+                or comparison['restored_rows'] != 480 or not comparison['raw_edit']
+                or abs(comparison['changed_overlap']['signed_residual']) <= 1):
+            raise ValueError(f'{polarity}MOS AC replay or its controls failed')
+        replay_counts.update(ac_raw_rows=comparison['row_count'], ac_perturbed_cards=1, ac_raw_edits=1)
+        replay_counts['known_limit_rows'] = comparison['known_limit_rows']
+    return dict(**replay_counts, junction_identities=junctions, length_identities=lengths, rejected_perimeters=controls,
+                threshold_continuity_checks=continuity,
+                rejected_simulator_controls=simulator_controls, nominal_default_identities=len(readings),
+                default_unreachable={str(row['capmod']): row['unreachable'] for row in evaluations})
+
+
 def run(work):
     prefix = Path(os.environ.get('TOOLS_PREFIX', ROOT / 'build/tools')).resolve()
     if not (prefix / 'bin/ngspice').is_file():
@@ -370,6 +465,18 @@ def run(work):
                 errors.extend(comparison_controls(work, polarity, directory, point, dc_rows, counts, diagnostics))
             except (OSError, ValueError) as exc:
                 errors.append(str(exc))
+    if kit_version() >= (1, 3):
+        measurements['ac13_defaults'] = {}
+        measurements['ac13_holdout_known_limit_rows'] = {}
+        for polarity in ('n', 'p'):
+            try:
+                probe = ac13_probe(work, prefix, polarity, True)
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(str(exc))
+            else:
+                measurements['ac13_defaults'][polarity] = probe.pop('default_unreachable')
+                measurements['ac13_holdout_known_limit_rows'][polarity] = probe.pop('known_limit_rows', [])
+                counts.update({name: counts.get(name, 0) + value for name, value in probe.items()})
     if errors:
         raise CheckFailure(errors, counts, versions, measurements=measurements)
     return dict(counts=counts, tool_versions=versions, measurements=measurements)

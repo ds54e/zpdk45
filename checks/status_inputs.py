@@ -182,7 +182,8 @@ def input_digests(root, names, *, marker=None):
         'models/noise': ('checks/models/noise', 'models', 'devices', 'generators/pcells',
                          'sources/ngspice-44.2.json', 'docs/mos-noise.md'),
         'models/thkox': ('checks/models/thkox', 'models/fit', 'models/targets/thkox',
-                         'devices/thkox', 'sources'),
+                         'devices/thkox', 'sources', 'tech/kit.json', 'tech/rules.json',
+                         'generators/klayout/release.py'),
         'sram/assembled': ('checks/sram/assembled', 'checks/digital/simulation.py',
                            'examples/sram/assembled', 'generators'),
     }
