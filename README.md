@@ -37,16 +37,17 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 2.2, predictive only.** `make pdk` installs the same base 650-file
-kit as in 2.1, and `make check` runs 60 core checks. Separate tools in the
-source tree check denser mirrored standard-cell rows, power delivery and
-diagonal cell corners. They provide clock-gating, antenna, decoupling and
-delay cells with a scan-insertion example, faster timing characterization,
-and checks that SRAM views stay unchanged. Extraction tools add OpenRCX
-rules and diagnostics, and analog tests for multi-finger transistors,
-passives and wiring through metal6.
+**Release 3.0, predictive only.** `make pdk` installs the same base 650-file
+kit as in 2.2, and `make check` runs 60 core checks. Separate tools in the
+source tree compare reduced and full SRAM timing simulations and compile
+tiled SRAM blocks. A metal-fill tool recomputes the resistance-capacitance
+network of a built-in 100 µm, three-wire test structure using two-dimensional
+slices. A bandgap simulation uses an unfitted stand-alone vertical PNP model
+and a behavioral amplifier. Other tools estimate yield sensitivity to
+mismatch and process variation, check noise models, and simulate supply
+droop from simultaneous switching.
 [Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
-[Release notes](docs/release-notes.md#22) · [Check results](docs/status.md)
+[Release notes](docs/release-notes.md#30) · [Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

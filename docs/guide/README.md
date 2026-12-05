@@ -5,11 +5,13 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for [release 2.2](../release-notes.md#22).
-`make pdk` installs the same base 650-file kit as in 2.1. The source tree
-provides separate tools for mirrored standard-cell rows and utility cells,
-timing characterization, SRAM view checks, and digital and analog parasitic
-extraction. `make check` runs the 60 core checks.
+This checkout is for [release 3.0](../release-notes.md#30).
+`make pdk` installs the same base 650-file kit as in 2.2, and `make check`
+runs the 60 core checks. Separate source-tree tools cover SRAM timing and
+compilation, yield sensitivity, noise, and supply droop during switching.
+The metal-fill tool recomputes a built-in 100 µm, three-wire test structure
+using 2D slices. The bandgap simulation uses an unfitted stand-alone
+vertical PNP model and a behavioral amplifier.
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout

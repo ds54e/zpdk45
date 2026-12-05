@@ -46,6 +46,7 @@ HISTORICAL_PAGE_DIGESTS = {
     '1.7': '94944a3303637fdf657f8bb02325e883a2b03d7d3f0e0a03999650f179bff3e0',
     '2.0': '6c2d814d211a4aa185a588b12f99564a7a3146116ea90709bf2fa4c05f76f468',
     '2.1': '9a12cd9f571abbdd0097f50dcb0aa44597c6329dc2a7e089b48559a8c2f50798',
+    '2.2': '4c6bfcf91056d89d744cf59a421e09b2cf8245098bfb3fa32d96321b4cc1a709',
 }
 
 
@@ -445,6 +446,44 @@ class ReleaseGuideLinks(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex(page.lower(), r'in development|development kit')
 
+    def test_release_30_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(3, 0))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = ' '.join(pages[Path('README.md')].split())
+        self.assertIn('**Release 3.0, predictive only.**', readme)
+        self.assertNotIn('**Release 2.2, predictive only.**', readme)
+        self.assertIn('`make pdk` installs the same base 650-file kit as in 2.2', readme)
+        self.assertIn('`make check` runs 60 core checks', readme)
+        self.assertIn('[Release notes](docs/release-notes.md#30)', readme)
+
+        notes = pages[Path('docs/release-notes.md')]
+        summary = ' '.join(notes.split('## 3.0\n', 1)[1].split('## 2.2\n', 1)[0].split())
+        for phrase in (
+                '`make check` runs the 60 core checks', 'run separately from the installed kit and the core checks',
+                'full extracted 8×2 and 8×4 SRAM circuits', 'skewed fast-nMOS/slow-pMOS and slow-nMOS/fast-pMOS',
+                'sparse two-dimensional field solver', 'built-in 100 µm, three-wire test structure',
+                'no arbitrary layout reader', 'omits 3D end effects', 'floating fill', '16×4 through 32×8',
+                'physical, SPICE and Verilog views', 'A characterized Liberty timing library is deferred',
+                'Pelgrom local mismatch and global process variation', 'vertical PNP layouts',
+                'bandgap voltage reference', 'unfitted stand-alone vertical PNP model',
+                'behavioral amplifier', 'noise models in ngspice', 'transient voltage drop on multiple rails'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, summary)
+        roadmap = pages[Path('docs/roadmap.md')]
+        row, = (line for line in roadmap.splitlines() if line.startswith('| 3.0 |'))
+        self.assertIn('](decisions.md)', row)
+        self.assertIn('](release-notes.md#30)', row)
+        self.assertIn('built-in 100 µm, three-wire test structure using 2D slices', row)
+        self.assertIn('behavioral amplifier', row)
+        self.assertIn('physical, SPICE and behavioral views', row)
+        self.assertIn('A characterized timing library and other planned items that did not ship in 3.0 remain deferred', row)
+        self.assertNotIn('| 3.0 (planned) |', roadmap)
+        self.assertIn('[release 3.0](../release-notes.md#30)', pages[GUIDE/'README.md'])
+        self.assertIn('If the version field reads `3.0`, you are using Release 3.0.', pages[GUIDE/'versions.md'])
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                self.assertNotRegex(page, r'(?i)in development|development kit|v3\.0[ab]\b')
+
     def test_22_projection_refuses_release_links_in_21(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -452,7 +491,7 @@ class ReleaseGuideLinks(unittest.TestCase):
             copytree(ROOT/templates, root/templates)
             template = root/templates/'README.toml'
             original = template.read_text(encoding='utf-8')
-            template.write_text(original.replace('when = "release_22"\n', '', 1), encoding='utf-8')
+            template.write_text(original.replace('when = "release_22_only"\n', '', 1), encoding='utf-8')
             selection = release.Projection(ROOT/'tech', selected=(2, 1))
             with self.assertRaisesRegex(ValueError, "later release reference '2\\.2'"):
                 generate_reference.user_pages(root, selection)
@@ -516,6 +555,11 @@ class ReleaseGuideLinks(unittest.TestCase):
                     ('version-21-typical-corner-temperature-models',
                      f'[Temperature models](docs/{RELEASE_21_LIMITS_LINK})'),
                     ('v21_temp', 'Read models/fit/v21_temp/zpdk45_hvt.lib.'),
+                )),
+                ('2.2', '3.0', (
+                    ('3.0', 'Release 3.0 appears outside its block.'),
+                    ('release-notes.md#30', '[New features](docs/release-notes.md#30)'),
+                    ('v30_pnp_bandgap', 'Read tools/v30_pnp_bandgap.py.'),
                 ))):
             with self.subTest(older=older, newer=newer), TemporaryDirectory() as directory:
                 root = copy_checkout(ROOT, Path(directory))
@@ -789,13 +833,15 @@ class ReleaseGuideLinks(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
             converter = root/'examples/mixed/converter/README.md'
-            first = select_version(root, '2.2')
+            pair = release.selectable_versions(release.read(root/'tech/kit.json'))
+            self.assertEqual(tuple(pair), ('2.2', '3.0'))
+            first = select_version(root, pair[-1])
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {path: sha256((root/path).read_bytes()).digest() for path in checkout_files(root)}
             limits = root/'docs/limits.md'
             heading = '### State-dependent digital power\n'
             self.assertEqual(limits.read_text(encoding='utf-8').count(heading), 1)
-            for version in ('2.1', '2.2'):
+            for version in pair:
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -813,9 +859,9 @@ class ReleaseGuideLinks(unittest.TestCase):
 
             # The templates also serve previously published source snapshots.
             marker = root/'tech/kit.json'
-            for version in ('1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '2.0'):
-                marker.write_text(json.dumps(dict(release.read(marker), version='2.1',
-                                                  selectable_versions=[version, '2.1'])))
+            for version in ('1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '2.0', '2.1'):
+                marker.write_text(json.dumps(dict(release.read(marker), version=pair[-1],
+                                                  selectable_versions=[version, pair[-1]])))
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -844,6 +890,11 @@ class ReleaseGuideLinks(unittest.TestCase):
         release_20 = selection.version >= (2, 0)
         release_21 = selection.version >= (2, 1)
         release_22 = selection.version >= (2, 2)
+        release_30 = selection.version >= (3, 0)
+        roadmap = (root/'docs/roadmap.md').read_text(encoding='utf-8')
+        self.assertEqual('## 3.0\n' in notes, release_30)
+        self.assertEqual('](../release-notes.md#30)' in index, version == '3.0')
+        self.assertEqual('| 3.0 |' in roadmap, release_30)
         self.assertEqual('## 2.2\n' in notes, release_22)
         self.assertEqual('](../release-notes.md#22)' in index, version == '2.2')
         self.assertEqual('## 2.1\n' in notes, release_21)
@@ -921,6 +972,11 @@ class ReleaseGuideLinks(unittest.TestCase):
             actual = sha256(json.dumps(checksums, sort_keys=True).encode()).hexdigest()
             self.assertEqual(actual, HISTORICAL_PAGE_DIGESTS[version], version)
         for path, text in rendered.items():
+            if not release_30:
+                if path == Path('docs/roadmap.md') and release_15:
+                    self.assertEqual(text.count('| 3.0 (planned) |'), 1)
+                    text = text.replace('| 3.0 (planned) |', '| (planned) |', 1)
+                self.assertNotRegex(text, generate_reference.RELEASE_30_REFERENCE, str(path))
             if not release_22:
                 if path == Path('docs/roadmap.md') and release_15:
                     self.assertEqual(text.count('| 2.2 (planned) |'), 1)

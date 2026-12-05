@@ -61,6 +61,14 @@ installs the same base 650-file kit as in 2.1. The
 [release notes](../release-notes.md#22) describe the separate layout,
 characterization and extraction tools.
 
+If the version field reads `3.0`, you are using Release 3.0. `make pdk`
+installs the same base 650-file kit as in 2.2, and `make check` runs the 60
+core checks. The [release notes](../release-notes.md#30) describe the
+separate SRAM, yield and circuit simulation tools. They also cover the
+metal-fill calculation for a built-in 100 µm, three-wire test structure
+using 2D slices and the bandgap simulation with an unfitted stand-alone
+vertical PNP model and a behavioral amplifier.
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

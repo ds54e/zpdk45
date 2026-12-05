@@ -77,7 +77,7 @@ CLASS_FIXTURES = {
     'test_sram_liberty_release.SramMeasuredEvidence',
     'test_sram_family_replay.SramFamilyReplay',
 }
-UNGROUPED_CLASSES = frozenset()
+UNGROUPED_CLASSES = frozenset({'test_v30_tiled_sram_compiler.ReadMarginTests'})
 
 # Start the longest measured groups first to shorten the end of the run.
 LONG_RUNNING_GROUPS = (
@@ -88,10 +88,13 @@ LONG_RUNNING_GROUPS = (
     'test_release_selection.ReleaseCommandTests.'
     'test_complete_command_checks_its_publication_and_preserves_runner_failure',
     'test_release_selection.ReleaseCommandTests.test_pages_and_installed_caches_across_version_changes',
+    'test_v30_tiled_sram_compiler.ReadMarginTests',
     'test_v22_multicell_fast_harness.LiveEquivalenceTests',
     'test_release_selection.ReleaseCommandTests.'
     'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
     'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
+    'test_v30_tiled_sram_compiler.PhysicalTests',
+    'test_v30_pex_sparse_schur.ControlledReceiptTests',
     'test_cell_junction.CellJunctionTests.test_width_corners_grid_and_seeded_joint_points',
     'test_release_selection.ReleaseCommandTests.test_saved_rows_follow_their_check_inputs',
     'test_installed_liberty.InstalledLiberty.test_all_readers_accept_both_complete_final_releases',

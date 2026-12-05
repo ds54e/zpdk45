@@ -56,6 +56,7 @@ LAUNCHES = {
     'tools/v22_mirrored_block_closure.py': {'work / LVS_SCRIPT.name': ()},
     'tools/v22_openrcx_rules.py': {'driver': ('driver',)},
     'tools/v22_sram_tile_invariance.py': {'generated': ()},
+    'tools/v30_tiled_sram_compiler.py': {'script': ()},
     'tools/zpdk45_drc.py': {'selector': (), 'generated': ()},
     'tools/zpdk45_lvs.py': {'script': ()},
     'tools/zpdk45_pex.py': {'generators/pex/command.py': ()},

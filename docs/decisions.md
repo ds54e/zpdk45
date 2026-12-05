@@ -5,6 +5,55 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
+- **Reduced-path SRAM equivalence bands (2026-12-03).** Reduced-path SRAM
+  equivalence verification checks reduced transistor decks against flat
+  extracted decks using closed-interval tolerances across all measured timing,
+  voltage, and energy metrics:
+
+  - Delay (`delay_ps`): `max(1 ps, 1%)`
+  - Output transition (`slew_ps`): `max(1 ps, 2%)`
+  - Timing constraints (`setup_ps`, `hold_ps`, `min_period_ps`,
+    `min_pulse_width_high_ps`, `min_pulse_width_low_ps`): `1 ps`
+  - Active, read, write, standby, off-state leakage, bitline, and input-edge
+    energy: `5%`
+  - Write margin and retention voltage (`write_margin_v`, `retention_v`): `10 mV`
+  - Verdict agreement: zero false-pass disagreements (`false_pass_count == 0`).
+
+  For word widths of four bits or more (such as `ZPDK45_SRAM_8X4`), the reduced
+  deck must retain every bitcell on the active word line so active-row write and
+  bitline-swing energy agrees with the flat deck (omitting two unprobed columns
+  on `8x4` introduces a `-10.06%` energy bias versus `-0.081%` when retained).
+  Calibration covers nominal `tt` at `27 °C` and skewed `sf`/`fs` corners at
+  `25 °C` and `125 °C` with planted omission and skew-leakage controls. Any
+  change to these bands requires a separate product decision.
+
+- **Reduced-path SRAM constraint verdicts (2026-12-03).** Fine simulation
+  probes measured a `-0.0781 ps` shift in the clock crossing across a boundary
+  of the `0.944 ps` dyadic bisection grid. The `8x2` comparisons also showed
+  single-leaf shifts in both directions (`±0.9746 ps`). A setup, hold, or clock
+  comparison can pass when an endpoint changes verdict, provided a full search
+  finds a reduced bracket within the frozen `1.0 ps` band and no reduced trial
+  passes at `offset_ps <= flat_fail_ps - 1.0 ps`. Here `flat_fail_ps` is the
+  failing endpoint of the flat bracket. Because both estimates are bisection
+  midpoints, meeting the `1.0 ps` band places the continuous crossings less
+  than two grid steps apart, a difference below `2 ps`. The summary counts
+  flips at each endpoint. Fixed-stimulus trials still require verdict agreement and
+  `false_pass_count == 0`. The SHA-256 sampling rate for the full-bisection
+  audit remains `5%`, and any audit mismatch fails the check.
+
+- **Version 3.0 standalone parasitic extraction (2026-12-05).** The
+  [extractor](../tools/v30_pex_sparse_schur.py) uses 2D finite-volume slices
+  of a built-in three-wire structure on each of metal1 through metal4.
+
+- **Version 3.0 standalone bandgap simulation (2026-12-05).** The
+  [bandgap bench](../tools/v30_pnp_bandgap.py) uses an unfitted vertical PNP
+  model and a behavioral amplifier.
+
+- **Version 3.0 standalone tiled SRAM compiler (2026-12-05).** The
+  [compiler](../tools/v30_tiled_sram_compiler.py) verifies physical tile and
+  array assembly, DRC, LVS and behavioral views. Characterized timing and
+  Liberty library generation are deferred.
+
 - **Version 2.1 typical-corner temperature targets for high-threshold and thick-oxide transistors
   (2026-12-03).** The frozen project targets use six fit temperatures
   (−40, −10, 27, 40, 70 and 125 °C), four holdout temperatures

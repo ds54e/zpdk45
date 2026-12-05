@@ -154,13 +154,26 @@ OpenRCX ruleset, the source provides a rules generator and documents the failed 
 """
 
 [[blocks]]
-when = "release_15"
+when = "release_15_to_22"
 text = """
 | 3.0 (planned) | Windowed metal-fill spacing and sparse 2D field-solver fill RC \
 reduction, activity-synchronized supply transient and reachable-path replay, vertical \
 PNP, bandgap and noise checks, and a tiled byte-scale SRAM generator with yield \
 sensitivity checks | Analyze fill-aware timing, voltage references with noise checks, \
 switching-coupled mixed-signal error and small-processor-scale SRAM macros |
+"""
+
+[[blocks]]
+when = "release_30"
+text = """
+| 3.0 | Separate tools for reduced-path SRAM timing and metal-fill RC reduction \
+on a built-in 100 µm, three-wire test structure using 2D slices. Other tools cover Monte Carlo \
+yield sensitivity, a bandgap simulation with an unfitted stand-alone vertical PNP model and a \
+behavioral amplifier, noise, and transient supply drop. The tiled SRAM compiler generates \
+physical, SPICE and behavioral views. A characterized timing library and other planned items \
+that did not ship in 3.0 remain deferred. \
+`make pdk` installs the same base kit as in 2.2. | [Product decisions](decisions.md) · \
+[3.0 release notes](release-notes.md#30) |
 """
 
 [[blocks]]

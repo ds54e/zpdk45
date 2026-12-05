@@ -61,7 +61,24 @@ The published digital library has
 '''
 
 [[blocks]]
-when = "release_22"
+when = "release_30"
+text = '''
+**Release 3.0, predictive only.** `make pdk` installs the same base 650-file
+kit as in 2.2, and `make check` runs 60 core checks. Separate tools in the
+source tree compare reduced and full SRAM timing simulations and compile
+tiled SRAM blocks. A metal-fill tool recomputes the resistance-capacitance
+network of a built-in 100 µm, three-wire test structure using two-dimensional
+slices. A bandgap simulation uses an unfitted stand-alone vertical PNP model
+and a behavioral amplifier. Other tools estimate yield sensitivity to
+mismatch and process variation, check noise models, and simulate supply
+droop from simultaneous switching.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#30) · [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_22_only"
 text = '''
 **Release 2.2, predictive only.** `make pdk` installs the same base 650-file
 kit as in 2.1, and `make check` runs 60 core checks. Separate tools in the

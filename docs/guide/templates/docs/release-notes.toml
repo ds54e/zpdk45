@@ -8,6 +8,43 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_30"
+text = '''
+## 3.0
+
+`make pdk` installs the same base 650-file kit as in 2.2. `make check`
+runs the 60 core checks. See the [check results](status.md) for this
+checkout. The following predictive tools run separately from the installed
+kit and the core checks.
+
+- The [SRAM timing comparison](../tools/v30_sram_reduction_equivalence.py)
+  checks reduced simulation paths against full extracted 8×2 and 8×4 SRAM
+  circuits. The comparisons cover the typical corner and the skewed
+  fast-nMOS/slow-pMOS and slow-nMOS/fast-pMOS corners. The [product decisions](decisions.md)
+  give the acceptance bands for timing, voltage and energy.
+- The [metal-fill test-structure tool](../tools/v30_pex_sparse_schur.py)
+  recomputes the resistance-capacitance network of a built-in 100 µm,
+  three-wire test structure. A sparse two-dimensional field solver works
+  on slices of the structure, accounts for floating fill, and supplies the
+  capacitances used in the network reduction. The geometry is built into the
+  tool, which has no arbitrary layout reader. The calculation omits 3D end
+  effects.
+- The [tiled SRAM compiler](../tools/v30_tiled_sram_compiler.py) generates
+  physical, SPICE and Verilog views for small memories from 16×4 through 32×8.
+  A characterized Liberty timing library is deferred.
+- The [Monte Carlo tool](../tools/v30_mc_yield_sensitivity.py) estimates
+  yield sensitivity under Pelgrom local mismatch and global process variation.
+- The [vertical PNP and bandgap tool](../tools/v30_pnp_bandgap.py) generates
+  predictive vertical PNP layouts and simulates a bandgap voltage reference.
+  The closed-loop simulation uses an unfitted stand-alone vertical PNP model
+  and a behavioral amplifier.
+- The [noise and supply tool](../tools/v30_noise_and_transient_ir.py)
+  checks noise models in ngspice and synchronizes current draws to circuit
+  activity to simulate transient voltage drop on multiple rails at once.
+
+'''
+
+[[blocks]]
 when = "release_22"
 text = '''
 ## 2.2

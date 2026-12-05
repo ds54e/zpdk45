@@ -49,6 +49,9 @@ class OpenMPAudit(unittest.TestCase):
         fixture = self.simulator()
         self.assertTrue(closure.uncapped_launchers(self.path, fixture))
         self.assertEqual(closure.audit_uncapped_launchers(self.path, fixture), [])
+        path = 'tools/v30_sram_reduction_equivalence.py'
+        self.assertNotIn(path, closure.HASH_FROZEN_EXEMPTIONS)
+        self.assertEqual(closure.audit_uncapped_launchers(path, (ROOT/path).read_text(encoding='utf-8')), [])
 
     def test_pins_instance_environment_with_right_hand_union(self):
         source = self.simulator(
