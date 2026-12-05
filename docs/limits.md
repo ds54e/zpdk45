@@ -1876,6 +1876,46 @@ The fill command accepts only flat layouts within its size limit.
 There is no routing search, timing across blocks, power analysis or
 electromigration check.
 
+### Single-die assembly and supply-grid limits in release 2.0
+
+Stage 1 checks design rules and bus connectivity on a separate abstract
+480 × 480 µm banked IO floorplan with placeholder block outlines. Stage 2
+checks the assembled 1200 × 600 µm die with DRC and LVS.
+
+Stages 3 and 4 use a separate representative 480 × 255 µm supply grid with
+wide metal9/metal10 trunks and via arrays. Stage 3 checks the grid at three
+wire resistance corners. Stage 4 uses the grid's high-corner resistance
+estimates and the kit's stand-alone extracted regulator layout at the high
+wire RC corner.
+
+The assembled die uses 0.14 µm minimum-width metal5/metal6 and single-cut vias
+for its top-level supply wiring. The table compares high-resistance corner
+estimates. The die column covers top-level routes only, including the 18
+level-shifter pins on each core rail.
+
+| Supply path | Routed die (Ω) | Representative grid (Ω) |
+| --- | ---: | ---: |
+| `VDD_ANALOG` from regulator output to comparator supply | ≈537 | 0.66 |
+| `VDDC` core supply | 1,159–2,418 at block supply pins and 805–2,709 at level-shifter pins | 4.17 |
+| `VSSC` core return | 1,047–2,310 at block supply pins and 791–2,599 at level-shifter pins | 3.07 |
+| `VDDIO` IO supply | 936–2,110 at level-shifter pins | 2.87 |
+| `VSSIO` IO return | 1,016–2,000 at level-shifter pins | 2.84 |
+
+The routed die's supply paths are about 0.5 to 2.7 kΩ and are too resistive
+to carry the assumed supply currents. The controller has the lowest-resistance
+block supply and return paths, which give more than 2 V of calculated drop at
+an illustrative 1 mA core load. No IR-drop or coupled-regulator result applies
+to the routed die.
+
+The grid's project-assumed peak currents are 5 mA core, 10 mA IO and 0.5 mA analog,
+with respective IR-drop budgets of 50 mV, 90 mV and 10 mV. The coupled regulator
+simulation uses a constant 5 mA core background load, a 20 mV DC error limit
+at the comparator supply pin relative to local `VSS`, and a 200 pF external
+output capacitor floor. The [coupled regulator check](../checks/top/v20_ldo_ir_signoff.py)
+is predictive only. Manufacturing sign-off is outside its scope.
+
+[Release 2.0 verification flow](release-notes.md#20)
+
 ## Pad openings
 
 The supply pads, analog pad, corner and fillers are for a 1.0 V core.

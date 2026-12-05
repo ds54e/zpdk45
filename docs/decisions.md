@@ -82,6 +82,21 @@ SPDX-License-Identifier: Apache-2.0
   endpoints except where stated otherwise.
   [Regulator specification](../checks/examples/ldo/spec.json)
 
+- **Release 2.0 single-die IR and regulator budgets (2026-12-04).** The
+  representative supply-grid check uses project-assumed peak currents of
+  5 mA core, 10 mA IO and 0.5 mA analog, with respective IR-drop budgets of
+  50 mV, 90 mV and 10 mV. The core and IO budgets cover both the supply and
+  return paths. The analog budget covers the path from the regulator output
+  to the comparator supply pin.
+
+  The coupled regulator check uses a constant 5 mA core background load.
+  At the comparator supply pin relative to local `VSS`, the allowable DC
+  error from 0.750 V is 20 mV. The external output capacitor floor is 200 pF.
+  These project values apply to the representative grid and the stand-alone
+  extracted regulator. DRC and LVS are the checks on the assembled die.
+  The routed-die resistance comparison also illustrates the voltage drop
+  at a 1 mA core load.
+
 - **Routed thick-oxide LVS for 1.4 (2026-11-28).** The project approved the
   isolated, rectangular nMOS and pMOS units with tied or separate body
   contacts and routes on metal1, metal2 and via1. The body tap lands on

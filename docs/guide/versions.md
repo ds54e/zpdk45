@@ -43,6 +43,14 @@ installs the same base kit as in 1.6. The [release notes](../release-notes.md#17
 describe the source-tree compact comparator, tools and standalone checks
 for closed-loop post-extraction simulation of the four-rail converter die.
 
+If the version field reads `2.0`, you are using Release 2.0. `make pdk`
+installs the same base 650-file kit as in 1.7. The
+[release notes](../release-notes.md#20) describe the source-tree generators
+and four-stage single-die verification flow, including checks on a separate
+abstract floorplan, DRC and LVS on the assembled die, and separate fixtures
+for IR drop and the stand-alone extracted regulator. These checks run
+separately from `make check`.
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

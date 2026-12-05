@@ -199,6 +199,10 @@ class ResultTests(unittest.TestCase):
             'checks/sram/pilot/family.py',
             'checks/sram/power/coupon.py',
             'checks/top/banked_ring_check.py',
+            'checks/top/v20_floorplan_check.py',
+            'checks/top/v20_power_ir_check.py',
+            'checks/top/v20_preflight.py',
+            'checks/top/v20_single_die_physical.py',
         }
         self.assertEqual(paths, runner.STANDALONE_SCRIPTS)
         self.assertEqual(len(runner.CHECKS), 60)

@@ -88,12 +88,26 @@ comparator and closed-loop post-extraction simulation of the four-rail converter
 """
 
 [[blocks]]
+when = "release_15_to_17"
+text = """
+| 2.0 (planned) | Mixed-signal die assembly and layout checks with separate supply-grid \
+IR and regulator fixtures, and a finished guide | Assemble and check an integrated analog, digital, SRAM and IO die |
+"""
+
+[[blocks]]
+when = "release_20"
+text = """
+| 2.0 | Source-tree generators and standalone checks for an abstract banked IO floorplan \
+and DRC and LVS on the routed dual-domain die. Separate fixtures check three-corner \
+IR drop on a representative grid and simulate a stand-alone extracted regulator. \
+`make pdk` installs the same base kit as in 1.7. | \
+[Single-die assembly and supply-grid limits](limits.md#single-die-assembly-and-supply-grid-limits-in-release-20) · \
+[2.0 release notes](release-notes.md#20) |
+"""
+
+[[blocks]]
 when = "release_15"
 text = """
-| 2.0 (planned) | Single-die mixed-signal integration (pin planning, power-grid IR \
-drop, coupled regulator and IR analysis across analog, digital, SRAM and IO \
-subsystems) and finished guide | Reproduce an integrated analog, digital, SRAM and IO \
-die in one flow |
 | 2.1 (planned) | Verification foundation: sealed artifact dependency tracking, tiered \
 and batched check execution, a device qualification matrix with −40 °C to 125 °C \
 corner qualification for high-threshold and 1.8 V IO transistors, improved \

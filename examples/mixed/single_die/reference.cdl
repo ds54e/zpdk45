@@ -1,0 +1,95 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Top schematic. Resolve master definitions against the original leaf CDLs.
+.subckt SINGLE_DIE VDDC VSSC AUX VDDIO VSSIO
++ sram_clk sram_cs sram_we sram_a0 sram_a1 sram_di0 sram_di1 sram_do0 sram_do1
++ VDD_ANALOG ldo_vref ldo_ibias conv_vin conv_vramp conv_bias
++ conv_clk conv_reset conv_start conv_ramp_en conv_done conv_d0 conv_d1 conv_d2 conv_d3
+
+* LDO feedback and regulated comparator supply.
+Xregulator VDDC VSSC ldo_vref ldo_ibias VDD_ANALOG VDD_ANALOG LDO
+Xcompare VDD_ANALOG VSSC conv_vramp conv_vin conv_bias CMP COMPARATOR
+Xlocal_cout VDD_ANALOG VSSC LOCAL_MOM
+
+* SRAM macro and ramp converter controller, on the 1.0 V bank.
+Xmemory sram_clk_core sram_cs_core sram_we_core sram_a1_core sram_a0_core
++ sram_di1_core sram_di0_core sram_do1_core sram_do0_core VDDC VSSC ZPDK45_SRAM_4X2
+Xramp VDDC VSSC conv_clk_core CMP conv_d0_core conv_d1_core conv_d2_core conv_d3_core
++ conv_done_core conv_ramp_en_core conv_reset_core conv_start_core ramp_ctrl
+
+* Four feeds per bank, with no on-die bridge between the two returns.
+Xcore_p0 VSSC VDDC IO_VDDC
+Xcore_n0 VSSC VDDC IO_VSSC
+Xcore_p1 VSSC VDDC IO_VDDC
+Xcore_n1 VSSC VDDC IO_VSSC
+Xio_p0 VSSIO VDDIO IO_VDDIO
+Xio_n0 VSSIO VDDIO IO_VSSIO
+Xio_p1 VSSIO VDDIO IO_VDDIO
+Xio_n1 VSSIO VDDIO IO_VSSIO
+Xreserved VSSC VDDC AUX IO_AUX_CORE
+Xboundary1 VSSC VDDC VSSIO VDDIO IO_BREAK_CORE_IO
+Xboundary2 VSSIO VDDIO VSSC VDDC IO_BREAK_IO_CORE
+
+* Rail-only corner and spacer cells.
+Xcorner_nw VSSC VDDC IO_CORNER_CORE
+Xcorner_ne VSSIO VDDIO IO_CORNER_IO
+Xcorner_se VSSIO VDDIO IO_CORNER_IO
+Xcorner_sw VSSIO VDDIO IO_CORNER_IO
+Xspace_e VSSIO VDDIO IO_FILL_5_IO
+Xspace_e5 VSSIO VDDIO IO_FILL_1_IO
+Xspace_e6 VSSIO VDDIO IO_FILL_1_IO
+Xspace_e7 VSSIO VDDIO IO_FILL_1_IO
+Xspace_s16 VSSIO VDDIO IO_FILL_1_IO
+Xspace_s17 VSSIO VDDIO IO_FILL_1_IO
+Xspace_w VSSC VDDC IO_FILL_5_CORE
+Xspace_w6 VSSC VDDC IO_FILL_1_CORE
+Xspace_w7 VSSC VDDC IO_FILL_1_CORE
+
+* SRAM peripheral connections, translated at every digital pad.
+Xpad_sclk VSSIO VDDIO sram_clk sram_clk_io IO_IN_IO
+Xpad_scs VSSIO VDDIO sram_cs sram_cs_io IO_IN_IO
+Xpad_swe VSSIO VDDIO sram_we sram_we_io IO_IN_IO
+Xpad_a0 VSSIO VDDIO sram_a0 sram_a0_io IO_IN_IO
+Xpad_a1 VSSIO VDDIO sram_a1 sram_a1_io IO_IN_IO
+Xpad_di0 VSSIO VDDIO sram_di0 sram_di0_io IO_IN_IO
+Xpad_di1 VSSIO VDDIO sram_di1 sram_di1_io IO_IN_IO
+Xpad_do0 VSSIO VDDIO sram_do0 sram_do0_io IO_OUT_IO
+Xpad_do1 VSSIO VDDIO sram_do1 sram_do1_io IO_OUT_IO
+Xls_sclk VSSC VDDC VSSIO VDDIO sram_clk_io sram_clk_core IO_DOWN
+Xls_scs VSSC VDDC VSSIO VDDIO sram_cs_io sram_cs_core IO_DOWN
+Xls_swe VSSC VDDC VSSIO VDDIO sram_we_io sram_we_core IO_DOWN
+Xls_a0 VSSC VDDC VSSIO VDDIO sram_a0_io sram_a0_core IO_DOWN
+Xls_a1 VSSC VDDC VSSIO VDDIO sram_a1_io sram_a1_core IO_DOWN
+Xls_di0 VSSC VDDC VSSIO VDDIO sram_di0_io sram_di0_core IO_DOWN
+Xls_di1 VSSC VDDC VSSIO VDDIO sram_di1_io sram_di1_core IO_DOWN
+Xls_do0 VSSC VDDC VSSIO VDDIO sram_do0_core sram_do0_io IO_UP
+Xls_do1 VSSC VDDC VSSIO VDDIO sram_do1_core sram_do1_io IO_UP
+
+* Converter and regulator analog plates.
+Xpad_sense VSSIO VDDIO VDD_ANALOG IO_ANA_IO
+Xpad_ref VSSIO VDDIO ldo_vref IO_ANA_IO
+Xpad_regbias VSSIO VDDIO ldo_ibias IO_ANA_IO
+Xpad_vin VSSIO VDDIO conv_vin IO_ANA_IO
+Xpad_vramp VSSIO VDDIO conv_vramp IO_ANA_IO
+Xpad_cmpbias VSSIO VDDIO conv_bias IO_ANA_IO
+
+* Converter digital pads and level shifters.
+Xpad_cclk VSSIO VDDIO conv_clk conv_clk_io IO_IN_IO
+Xpad_crst VSSIO VDDIO conv_reset conv_reset_io IO_IN_IO
+Xpad_cstart VSSIO VDDIO conv_start conv_start_io IO_IN_IO
+Xpad_cramp VSSIO VDDIO conv_ramp_en conv_ramp_en_io IO_OUT_IO
+Xpad_cdone VSSIO VDDIO conv_done conv_done_io IO_OUT_IO
+Xpad_cd0 VSSIO VDDIO conv_d0 conv_d0_io IO_OUT_IO
+Xpad_cd1 VSSIO VDDIO conv_d1 conv_d1_io IO_OUT_IO
+Xpad_cd2 VSSIO VDDIO conv_d2 conv_d2_io IO_OUT_IO
+Xpad_cd3 VSSIO VDDIO conv_d3 conv_d3_io IO_OUT_IO
+Xls_cclk VSSC VDDC VSSIO VDDIO conv_clk_io conv_clk_core IO_DOWN
+Xls_crst VSSC VDDC VSSIO VDDIO conv_reset_io conv_reset_core IO_DOWN
+Xls_cstart VSSC VDDC VSSIO VDDIO conv_start_io conv_start_core IO_DOWN
+Xls_cramp VSSC VDDC VSSIO VDDIO conv_ramp_en_core conv_ramp_en_io IO_UP
+Xls_cdone VSSC VDDC VSSIO VDDIO conv_done_core conv_done_io IO_UP
+Xls_cd0 VSSC VDDC VSSIO VDDIO conv_d0_core conv_d0_io IO_UP
+Xls_cd1 VSSC VDDC VSSIO VDDIO conv_d1_core conv_d1_io IO_UP
+Xls_cd2 VSSC VDDC VSSIO VDDIO conv_d2_core conv_d2_io IO_UP
+Xls_cd3 VSSC VDDC VSSIO VDDIO conv_d3_core conv_d3_io IO_UP
+.ends SINGLE_DIE

@@ -52,6 +52,12 @@ RELEASE_17_REFERENCE = re.compile(
     r'|limits\.md#[\w-]*release-17|v17_converter_closure',
     re.I,
 )
+RELEASE_20_REFERENCE = re.compile(
+    r'(?<![\w.])(?<!Apache-)(?:v2\.0\.0|v?2\.0)(?![\w]|\.\d)'
+    r'|release-notes\.md#20|(?<![\w./-])#20(?![\w-]|\.\w)'
+    r'|limits\.md#[\w-]+-release-20\b|\bv20_single_die_closure\b',
+    re.I,
+)
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -745,6 +751,9 @@ def user_pages(root, selection):
         'release_15_to_16': (1, 5) <= selection.version < (1, 7),
         'release_16_only': selection.version == (1, 6),
         'release_17': selection.version >= (1, 7),
+        'release_17_only': selection.version == (1, 7),
+        'release_15_to_17': (1, 5) <= selection.version <= (1, 7),
+        'release_20': selection.version >= (2, 0),
     }
     pages = {}
     for name in USER_PAGES:
@@ -794,6 +803,13 @@ def user_pages(root, selection):
                 # The 1.5 and 1.6 roadmaps announced 1.7 in one planned row.
                 references = text.replace('\n| 1.7 (planned) |', '\n| (planned) |', 1)
             if match := RELEASE_17_REFERENCE.search(references):
+                raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_20']:
+            references = text
+            if available['release_15_to_17'] and name == 'docs/roadmap.md':
+                # The 1.5 through 1.7 roadmaps announced 2.0 in one planned row.
+                references = text.replace('\n| 2.0 (planned) |', '\n| (planned) |', 1)
+            if match := RELEASE_20_REFERENCE.search(references):
                 raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages

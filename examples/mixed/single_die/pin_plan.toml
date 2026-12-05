@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# Slots start after the corner and advance clockwise. Unlisted slots are
+# filled with the current bank's spacer. Dimensions are in IO pitches.
+[die]
+width = 20
+height = 10
+northwest_bank = "CORE"
+
+[domains.CORE]
+volts = 1.0
+positive = "VDDC"
+return = "VSSC"
+
+[domains.IO]
+volts = 1.8
+positive = "VDDIO"
+return = "VSSIO"
+
+[domains.ANALOG]
+volts = 0.75
+positive = "VDD_ANALOG"
+return = "VSSC"
+
+[decoupling]
+pad = "ldo_sense"
+target = "ldo.VOUT"
+cout_pf = 200.0
+esr_ohm = 1.0
+
+[supply_pad_counts]
+IO_VDDC = 2
+IO_VSSC = 2
+IO_VDDIO = 2
+IO_VSSIO = 2
+
+[open_pins]
+"aux.AUX" = "Reserved core-bank access with no internal driver or load"
+
+[internal_nets]
+VDDC = ["ldo.VIN", "sram.VDD", "controller.VDD"]
+VSSC = ["ldo.VSS", "sram.VSS", "controller.VSS", "comparator.VSS", "local_mom.B"]
+VDD_ANALOG = ["ldo.VOUT", "ldo.FB", "comparator.VDD", "local_mom.A"]
+CMP = ["comparator.CMP", "controller.cmp"]
+
+[ring]
+north = [
+  { slot = 0, name = "core_power", master = "IO_VDDC", plate = "VDDC", domain = "CORE", direction = "supply", net = "VDDC" },
+  { slot = 1, name = "core_ground", master = "IO_VSSC", plate = "VSSC", domain = "CORE", direction = "supply", net = "VSSC" },
+  { slot = 2, name = "core_power_spare", master = "IO_VDDC", plate = "VDDC", domain = "CORE", direction = "supply", net = "VDDC" },
+  { slot = 3, name = "core_ground_spare", master = "IO_VSSC", plate = "VSSC", domain = "CORE", direction = "supply", net = "VSSC" },
+  { slot = 4, name = "aux", master = "IO_AUX_CORE", plate = "AUX", domain = "CORE", direction = "open", net = "AUX" },
+  { slot = 5, name = "core_to_io", master = "IO_BREAK_CORE_IO", from = "CORE", to = "IO" },
+  { slot = 6, name = "io_power", master = "IO_VDDIO", plate = "VDDIO", domain = "IO", direction = "supply", net = "VDDIO" },
+  { slot = 7, name = "io_ground", master = "IO_VSSIO", plate = "VSSIO", domain = "IO", direction = "supply", net = "VSSIO" },
+  { slot = 8, name = "sram_clk", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.CLK", shifter = "IO_DOWN" },
+  { slot = 9, name = "sram_cs", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.CS", shifter = "IO_DOWN" },
+  { slot = 10, name = "sram_we", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.WE", shifter = "IO_DOWN" },
+  { slot = 11, name = "sram_a0", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.A[0]", shifter = "IO_DOWN" },
+  { slot = 12, name = "sram_a1", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.A[1]", shifter = "IO_DOWN" },
+  { slot = 13, name = "sram_di0", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.DIN[0]", shifter = "IO_DOWN" },
+  { slot = 14, name = "sram_di1", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "sram.DIN[1]", shifter = "IO_DOWN" },
+  { slot = 15, name = "sram_do0", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "sram.DOUT[0]", shifter = "IO_UP" },
+  { slot = 16, name = "sram_do1", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "sram.DOUT[1]", shifter = "IO_UP" },
+  { slot = 17, name = "ldo_sense", master = "IO_ANA_IO", plate = "ANA", domain = "ANALOG", direction = "sense", target = "ldo.VOUT", net = "VDD_ANALOG" },
+]
+east = []
+south = [
+  { slot = 0, name = "io_power_spare", master = "IO_VDDIO", plate = "VDDIO", domain = "IO", direction = "supply", net = "VDDIO" },
+  { slot = 1, name = "io_ground_spare", master = "IO_VSSIO", plate = "VSSIO", domain = "IO", direction = "supply", net = "VSSIO" },
+  { slot = 2, name = "ldo_vref", master = "IO_ANA_IO", plate = "ANA", domain = "ANALOG", direction = "input", target = "ldo.VREF" },
+  { slot = 3, name = "ldo_ibias", master = "IO_ANA_IO", plate = "ANA", domain = "ANALOG", direction = "input", target = "ldo.IBIAS" },
+  { slot = 4, name = "conv_vin", master = "IO_ANA_IO", plate = "ANA", domain = "ANALOG", direction = "input", target = "comparator.VIN" },
+  { slot = 5, name = "conv_vramp", master = "IO_ANA_IO", plate = "ANA", domain = "ANALOG", direction = "input", target = "comparator.VRAMP" },
+  { slot = 6, name = "conv_bias", master = "IO_ANA_IO", plate = "ANA", domain = "ANALOG", direction = "input", target = "comparator.IBIAS" },
+  { slot = 7, name = "conv_clk", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "controller.clk", shifter = "IO_DOWN" },
+  { slot = 8, name = "conv_reset", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "controller.rst_n", shifter = "IO_DOWN" },
+  { slot = 9, name = "conv_start", master = "IO_IN_IO", plate = "PAD", domain = "IO", direction = "input", target = "controller.start", shifter = "IO_DOWN" },
+  { slot = 10, name = "conv_ramp_en", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "controller.ramp_en", shifter = "IO_UP" },
+  { slot = 11, name = "conv_done", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "controller.done", shifter = "IO_UP" },
+  { slot = 12, name = "conv_d0", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "controller.data[0]", shifter = "IO_UP" },
+  { slot = 13, name = "conv_d1", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "controller.data[1]", shifter = "IO_UP" },
+  { slot = 14, name = "conv_d2", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "controller.data[2]", shifter = "IO_UP" },
+  { slot = 15, name = "conv_d3", master = "IO_OUT_IO", plate = "PAD", domain = "IO", direction = "output", target = "controller.data[3]", shifter = "IO_UP" },
+]
+west = [
+  { slot = 0, name = "io_to_core", master = "IO_BREAK_IO_CORE", from = "IO", to = "CORE" },
+]
