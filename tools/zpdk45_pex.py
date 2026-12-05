@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Write predictive metal/via R and wire C for a flat analog layout.
+"""Write predictive metal/via R and wire C for a flat layout.
 
 Supply the matching analog design JSON or a user schematic and placements.
+The opt-in IO prototype reads a saved pad or shifter and its flat reference.
 Exit codes: 0 written, 2 invalid input or tool failure.
 """
 import sys
@@ -215,6 +216,10 @@ def main(argv=None):
     parser.add_argument('--netlist', help='Flat guarded-X SPICE schematic for --cell')
     parser.add_argument('--placements', help='MOS and tap placement JSON for core MOS with --cell')
     parser.add_argument('--rc-corner', help='Wire corner for --cell (default: typ)')
+    parser.add_argument('--routed-io-prototype', action='store_true',
+                        help='Extract mixed IO devices and the full pad stack from a saved layout')
+    parser.add_argument('--field-reference', action='append', default=[], metavar='NET=RETURN',
+                        help='Assign a route to its bank return in the IO prototype')
     parser.add_argument('--output', required=True)
     parser.add_argument('--klayout', default=executable('klayout'))
     parser.add_argument('--section-limit',type=int,default=5000,help='Maximum distinct solved sections (default: 5000)')
@@ -228,10 +233,19 @@ def main(argv=None):
         parser.error('--netlist, --placements and --rc-corner require --cell')
     if args.cell is not None and args.netlist is None:
         parser.error('--cell requires --netlist and --placements for core MOS')
+    if args.routed_io_prototype and (args.cell is None or args.placements is not None):
+        parser.error('--routed-io-prototype requires --cell and --netlist')
+    if args.field_reference and not args.routed_io_prototype:
+        parser.error('--field-reference requires --routed-io-prototype')
     try:
         if args.cell is not None:
             selector = 'typ' if args.rc_corner is None else args.rc_corner
-            if args.placements is None:
+            if args.routed_io_prototype:
+                from generators.pex import routed_io
+                report = routed_io.run(args.layout, args.cell, args.netlist, args.output, args.klayout,
+                                       args.section_limit, args.section_store, selector, args.field_reference,
+                                       timeout=args.timeout)
+            elif args.placements is None:
                 from generators.pex import thkox
                 report = thkox.run(args.layout, args.cell, args.netlist, args.output, args.klayout,
                                    args.section_limit, args.section_store, selector, timeout=args.timeout)

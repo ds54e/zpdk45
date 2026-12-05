@@ -8,6 +8,63 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_16"
+text = '''
+## 1.6
+
+Release 1.6 includes everything in 1.5. `make pdk` installs the same base
+650-file kit, and the 60 checks in `make check` cover that base kit. The `io`
+check exercises the base 1.0 V IO pads and runs the base banked-cell checks.
+See the [check results](status.md) for this checkout, the [limits](limits.md)
+for known failures, and the [decisions](decisions.md) for the banked IO
+electrical scope and OpenSTA readback allowances.
+
+The source tree adds [an active banked IO pad ring](../generators/io/README.banked.md)
+with a 1.0 V core and 1.8 V IO, along with standalone verification scripts
+outside `make check`. The tools and checks cover wide-strap clamp-diode supply
+returns, active ring assembly in OpenROAD, mixed-voltage LVS and routed
+parasitic extraction. Generate the banked cell library with
+`python -m generators.io.active --out build/io-banked`.
+
+| Cells | Generated views |
+| --- | --- |
+| `IO_IN_IO`, `IO_OUT_IO`, `IO_BIDIR_IO`, `IO_UP`, `IO_DOWN` | GDS, LEF, CDL, SPICE, Verilog, Xschem |
+| `IO_IN_C`, `IO_OUT_C`, `IO_BIDIR_C` | GDS, LEF, CDL, Verilog, Xschem |
+| `IO_VDDC`, `IO_VSSC`, `IO_VDDIO`, `IO_VSSIO`, `IO_ANA_C`, `IO_ANA_IO` | GDS, LEF, CDL, Xschem |
+| Corners, fillers, breakers and rail clamps | GDS, LEF, CDL |
+
+No banked IO Liberty (`.lib`) file is checked into Git or installed by default
+with `make pdk`. Build and characterize banked IO Liberty from the source
+tree with `generators/io/liberty_v16.py` and `tools/io_v16_pex_plan.py`.
+Verify closure with `tools/v16_banked_io_closure.py`. The default mode uses
+synthetic analytic timing. Real extracted/STA timing requires all four inputs
+(`--liberty`, `--characterization`, `--extracted` and `--sta`).
+
+At 25 °C, the source-tree tools characterize predictive IO Liberty timing
+tables from routed extraction netlists using typical transistor models. Wire
+resistance and capacitance use a 27 °C extraction reference at the typical,
+low and high RC corners (`tt:typ`, `tt:min` and `tt:max`). Verification
+includes OpenSTA readback and ngspice waveform comparisons at points between
+table entries. The banked IO switching checks and Liberty characterization
+use the loaded-AC thick-oxide model only at 25 °C and the `tt` corner. This
+predictive use does not qualify the model for transients. Its scope allows
+`0 < VDDC <= 1.0 V` and `0 < VDDIO <= 1.8 V`, with thin-oxide terminal
+voltage differences limited to 1.1 V in magnitude. Thick-oxide process corners,
+elevated temperatures and ESD ratings remain out of scope.
+
+The `checks/io/dual_domain_switching.py` script is an early schematic switching
+prototype outside Release 1.6 verification. It expects the 1.2 DC-only
+thick-oxide model and does not run against a 1.3-or-later installed kit.
+In the recorded 27 °C DC-only run, the prototype failed its thin-oxide
+voltage-peak and `IO_BIDIR_IO` pull-down drive checks. The peaks were
+1.206 V on `IO_DOWN` and 1.200 V on `IO_IN_IO`, above the 1.1 V limit.
+With the installed loaded-AC model, `IO_IN_IO` still exceeded the 1.1 V
+limit, reaching 1.101 V at both 25 °C and 27 °C. The prototype's transient
+figures are unqualified for timing sign-off.
+
+'''
+
+[[blocks]]
 when = "release_15"
 text = '''
 ## 1.5

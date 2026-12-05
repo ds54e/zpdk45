@@ -123,6 +123,9 @@ Qualification of the predictive nMOS and pMOS in `tt` is at **25 °C (loaded AC)
 **27 °C (DC)** only, with no temperature sweep, process corners or mismatch. The
 27 °C AC remeasurements serve only as holdout evidence for the paired difference screen.
 Transients, noise, reliability, layout coupling and silicon accuracy are outside this qualification.
+Release 1.6 banked-IO switching checks and predictive 25 °C IO Liberty evaluate this loaded-AC model in bounded
+25 °C transients under a separate scope decision in [Product decisions](decisions.md); that decision does not
+alter the 1.2–1.4 device-level DC or small-signal AC qualification bounds.
 
 An outside-scope full-drive simulation of the W = 1000 nm, L = 180 nm pMOS at 85 °C gives 43%
 of its 27 °C current magnitude with no simulator warning. Its effective `vsat` reaches

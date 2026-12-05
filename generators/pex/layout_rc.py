@@ -130,7 +130,7 @@ def scale_capacitances(caps, corner):
     return [{**cap, 'farads': cap['farads'] * factor} for cap in caps]
 
 
-def named_regions(geo, anchors, tech):
+def named_regions(geo, anchors, tech, *, vias=layout_ports.VIAS):
     """Separate the native metal regions by their verified label access ports."""
     pya = extract._pya()
     graph = pya.LayoutToNetlist('User layout RC', tech['dbu_nm'] / 1000)
@@ -138,7 +138,7 @@ def named_regions(geo, anchors, tech):
     for name, region in layers.items():
         graph.register(region, name)
         graph.connect(region)
-    for via in layout_ports.VIAS:
+    for via in vias:
         if via in layers:
             cut = tech['layers'][via]
             for side in ('bottom', 'top'):
@@ -190,7 +190,7 @@ def header(corner):
             f'temperature={corners.REFERENCE_TEMPERATURE_C}C R=ohm C=F')
 
 
-def render(bindings, networks, caps, corner, kit):
+def render(bindings, networks, caps, corner, kit, *, passive_models=()):
     """Serialize positive R and C and keep the guarded devices and pin order."""
     from generators.symbols.testbench import instance_line
 
@@ -214,7 +214,13 @@ def render(bindings, networks, caps, corner, kit):
     contracts = release.device_contracts(kit)
     for name, device in bindings['instances'].items():
         terminals = {term: aliases[f'{name}.{term}'] for term in device['terminals']}
-        call = instance_line(contracts[device['device']], device['parameters'], kit, terminals)
+        model = device['device']
+        if model in passive_models:
+            order = [terminal['name'] for terminal in contracts[model]['terminals']]
+            call = ' '.join(('X1', *(terminals[term] for term in order), model,
+                             *(f'{key}={value}' for key, value in device['parameters'].items())))
+        else:
+            call = instance_line(contracts[model], device['parameters'], kit, terminals)
         lines.append(name + call[len('X1'):])
     lines.extend(f'R{k} {a} {b} {value:.17g}' for k, (a, b, value) in enumerate(resistors))
     lines.extend(spice_writer.capacitor_lines(caps))

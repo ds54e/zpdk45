@@ -10,6 +10,7 @@ from generators.digital.stdcells.junction import decimal
 from generators.digital.stdcells.lef import box, difference
 from generators.pcells.tapvia import ROOT
 
+from .catalog import CELLS, LEGACY_CELLS, Kind
 from .cells import Diode, SPECS, build
 from .frame import CORE_METAL, DIODE_METAL, Frame
 from .logic import LOGIC_PORTS
@@ -17,27 +18,32 @@ from .logic import LOGIC_PORTS
 LIBRARY = 'zpdk45_io'
 SITE = 'zpdk45_io_site'
 CORNER_SITE = 'zpdk45_io_corner_site'
-USES = {'VSS': 'GROUND', 'VDD': 'POWER', 'CVSS': 'GROUND', 'CVDD': 'POWER'}
+USES = {pin.name: pin.use for spec in LEGACY_CELLS.values() for pin in spec.terminals
+        if pin.use != 'SIGNAL'}
 
 
 def direction(name, pin):
+    if name in CELLS:
+        return CELLS[name].terminal(pin).direction.value
     return LOGIC_PORTS.get(name, {}).get(pin, 'INOUT')
 
 
 def cell_site(name):
-    return CORNER_SITE if name == 'IO_CORNER' else SITE
+    if name in CELLS and CELLS[name].kind == Kind.SHIFTER:
+        return None
+    return CORNER_SITE if name == 'IO_CORNER' or name.startswith('IO_CORNER_') else SITE
 
 
-def write_gds(cell, path, *, root=ROOT):
+def write_gds(cell, path, *, root=ROOT, library=LIBRARY):
     data = gds.encode(cell, root=root)
     # The standard-cell writer fixes LIBNAME. Change only that GDS record.
     old = gds._string(2, 'zpdk45_std')
     if old not in data:
         raise ValueError('Missing GDS library record')
-    Path(path).write_bytes(data.replace(old, gds._string(2, LIBRARY), 1))
+    Path(path).write_bytes(data.replace(old, gds._string(2, library), 1))
 
 
-def lef(cells, *, root=ROOT):
+def lef(cells, *, root=ROOT, specs=SPECS, uses=USES):
     cells = tuple(cells)
     frame = Frame(root)
     i = frame.inputs
@@ -53,18 +59,20 @@ def lef(cells, *, root=ROOT):
     out = ['# Project-generated predictive IO abstracts.', 'VERSION 5.8 ;',
            'BUSBITCHARS "[]" ;', 'DIVIDERCHAR "/" ;',
            'UNITS', f'  DATABASE MICRONS {int(1000 / i.dbu_nm)} ;', 'END UNITS']
-    for site in dict.fromkeys(cell_site(cell.name) for cell in cells):
+    for site in dict.fromkeys(site for cell in cells if (site := cell_site(cell.name)) is not None):
         out += [f'SITE {site}', '  CLASS PAD ;', '  SYMMETRY R90 ;',
                 f'  SIZE {um(frame.pitch)} BY {um(frame.pitch)} ;', f'END {site}']
     for cell in cells:
-        _, subclass, _ = SPECS[cell.name]
-        out += [f'MACRO {cell.name}', f'  CLASS PAD {subclass} ;', '  ORIGIN 0 0 ;',
-                f'  SIZE {um(cell.width)} BY {um(cell.height)} ;',
-                '  SYMMETRY R90 ;', f'  SITE {cell_site(cell.name)} ;']
+        _, subclass, _ = specs[cell.name]
+        site = cell_site(cell.name)
+        out += [f'MACRO {cell.name}', f'  CLASS PAD {subclass} ;' if site else '  CLASS BLOCK ;',
+                '  ORIGIN 0 0 ;', f'  SIZE {um(cell.width)} BY {um(cell.height)} ;', '  SYMMETRY R90 ;']
+        if site:
+            out.append(f'  SITE {site} ;')
         exposed = defaultdict(list)
         for pin in cell.terminals:
             out += [f'  PIN {pin.name}', f'    DIRECTION {direction(cell.name, pin.name)} ;',
-                    f'    USE {USES.get(pin.name, "SIGNAL")} ;']
+                    f'    USE {uses.get(pin.name, "SIGNAL")} ;']
             if pin.name in ('ANA', 'PAD'):
                 diode, = (d for d in cell.devices if d.kind == 'dio_np')
                 area = frame.dbu(diode.width_nm) * frame.dbu(diode.length_nm) * (i.dbu_nm / 1000)**2

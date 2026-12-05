@@ -10,13 +10,13 @@ from generators.digital.stdcells.junction import decimal, strip
 from generators.digital.stdcells.lef import box
 from generators.pcells import nfet_core, pfet_core, tap, via_stack
 
+from .catalog import LEGACY_CELLS
 from .frame import CORE_METAL, DIODE_METAL, RAIL_METAL
 
 
 LOGIC_PORTS = {
-    'IO_IN': {'PAD': 'INPUT', 'Y': 'OUTPUT'},
-    'IO_OUT': {'PAD': 'OUTPUT', 'A': 'INPUT'},
-    'IO_BIDIR': {'PAD': 'INOUT', 'A': 'INPUT', 'OE': 'INPUT', 'Y': 'OUTPUT'},
+    name: {pin.name: pin.direction.value for pin in spec.terminals if pin.use == 'SIGNAL'}
+    for name, spec in LEGACY_CELLS.items() if spec.plate == 'PAD'
 }
 OUTPUT_FINGERS = 32
 FINGER_WIDTH_NM = 200

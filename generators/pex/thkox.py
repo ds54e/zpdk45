@@ -44,15 +44,15 @@ def read_reference(text, cell, kit):
     pins = tuple(cards[0][2:])
     wrappers = {c['spice_wrapper'] for c in io_contracts(kit).values()}
     spellings = {}
-    for node in (*pins, *(node for row in cards[1:-1] for node in row[1:5])):
-        if not netlist_ref.IDENT.fullmatch(node) or spellings.setdefault(node.lower(), node) != node:
-            raise ValueError(f'IO_PEX_REFERENCE: invalid or case-colliding net {node}')
     for row in cards[1:-1]:
         if (len(row) != 10 or not row[0].lower().startswith('x')
                 or len(row[0]) < 2 or not netlist_ref.IDENT.fullmatch(row[0])
                 or row[5] not in wrappers
                 or sorted(word.split('=', 1)[0].lower() for word in row[6:]) != ['l', 'm', 'nf', 'w']):
             raise ValueError('IO_PEX_REFERENCE: expected guarded thick-oxide X instances with W, L, NF, M')
+    for node in (*pins, *(node for row in cards[1:-1] for node in row[1:5])):
+        if not netlist_ref.IDENT.fullmatch(node) or spellings.setdefault(node.lower(), node) != node:
+            raise ValueError(f'IO_PEX_REFERENCE: invalid or case-colliding net {node}')
     if SUBSTRATE not in spellings.values():
         raise ValueError('IO_PEX_REFERENCE: VSS must name the field substrate reference')
     reference, _ = netlist_ref.parse(text, cell, kit)

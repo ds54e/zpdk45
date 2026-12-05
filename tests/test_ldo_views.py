@@ -272,18 +272,19 @@ class ReleaseTests(unittest.TestCase):
                             release, 'kit_version',
                             side_effect=lambda directory=source/'tech': kit_version(directory)):
                         if installed:
-                            # The base install has the same LDO inputs in both releases.
+                            # The base install has the same LDO inputs in all three releases.
                             # Exercise relocation with each matching pair of version markers.
                             original = installed_marker.read_bytes()
                             installed_config = json.loads(original)
-                            shared_config = config | {'selectable_versions': ['1.4', '1.5']}
                             try:
-                                for matching, expected_version in (('1.4', (1, 4)), ('1.5', (1, 5))):
+                                for matching, pair in (('1.4', ['1.4', '1.5']), ('1.6', ['1.5', '1.6']),
+                                                       ('1.5', ['1.5', '1.6'])):
                                     with self.subTest(matching=matching):
-                                        marker.write_text(json.dumps(shared_config | {'version': matching}))
+                                        marker.write_text(json.dumps(dict(
+                                            config, version=matching, selectable_versions=pair)))
                                         installed_marker.write_text(json.dumps(installed_config | {'version': matching}))
                                         relocated, spec = check.relocate(kit, work/matching)
-                                        self.assertEqual(kit_version(relocated/'tech'), expected_version)
+                                        self.assertEqual(kit_version(relocated/'tech'), release.version(matching))
                                         self.assertEqual(spec, SPEC)
                                 for rejected in ('1.4', 'v1.5', '1.05', '01.5', '１.５'):
                                     with self.subTest(rejected=rejected):

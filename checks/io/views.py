@@ -45,11 +45,11 @@ def shapes(layout, cell, frame, layer, purpose='drawing'):
     return () if index is None else cell.shapes(index).each()
 
 
-def gds_geometry(path, name, frame):
-    """Read the cell bounds, labeled pin rectangles and blocked metal regions."""
+def metal_components(layout, cell, frame):
+    """Join drawn metal regions through the cuts in the persisted layout."""
     import klayout.db as db
 
-    layout, cell = read_gds(path, name, frame)
+    name = cell.name
     stack = frame.inputs.stack
     metals = [row['layer'] for row in stack if row.get('layer', '').startswith('metal')]
     drawing = {}
@@ -82,6 +82,16 @@ def gds_geometry(path, name, frame):
             a = root(component(lower['layer'], point))
             b = root(component(upper['layer'], point))
             parents[b] = a
+    return drawing, regions, component, root
+
+
+def gds_geometry(path, name, frame, *, internal_labels=()):
+    """Read the cell bounds, labeled pin rectangles and blocked metal regions."""
+    import klayout.db as db
+
+    layout, cell = read_gds(path, name, frame)
+    drawing, regions, component, root = metal_components(layout, cell, frame)
+    metals = drawing.keys()
 
     labels, nets = {}, set()
     for layer in metals:
@@ -109,7 +119,8 @@ def gds_geometry(path, name, frame):
             exposed.insert(box)
         blocked[name, layer] = drawing[layer] - exposed
     if name not in LOGIC_PORTS:
-        assert pins.keys() == nets, f'{name}: label without pin geometry'
+        assert pins.keys() == nets - set(internal_labels), f'{name}: label without pin geometry'
+        assert set(internal_labels) <= nets, f'{name}: missing internal net label'
     return (cell.bbox().width(), cell.bbox().height()), dict(pins), blocked
 
 
@@ -146,7 +157,8 @@ foreach lib [[ord::get_db] getLibs] {
     }
     foreach master [$lib getMasters] {
         set name [$master getName]
-        set site [[$master getSite] getName]
+        set site [$master getSite]
+        if {$site eq "NULL"} {set site -} else {set site [$site getName]}
         puts "MASTER $name [$master getType] [$master getWidth] [$master getHeight] $site"
         foreach box [$master getObstructions] {
             set layer [[$box getTechLayer] getName]
@@ -183,14 +195,16 @@ exit
     return records, obstructions
 
 
-def expected_geometry(cells, frame):
-    sites = {cell_site(name) for name in cells}
+def expected_geometry(cells, frame, *, specs=SPECS, uses=USES):
+    sites = {site for name in cells if (site := cell_site(name)) is not None}
     records = Counter({f'SITE {site} PAD {frame.pitch} {frame.pitch}': 1 for site in sites})
     records[f'DBU {1000 / frame.inputs.dbu_nm}'] = 1
     for name, ((width, height), pins) in cells.items():
-        records[f'MASTER {name} PAD_{SPECS[name][1]} {width} {height} {cell_site(name)}'] += 1
+        site = cell_site(name)
+        kind = f'PAD_{specs[name][1]}' if site else 'BLOCK'
+        records[f'MASTER {name} {kind} {width} {height} {site or "-"}'] += 1
         for pin, boxes in pins.items():
-            records[f'PIN {name} {pin} {USES.get(pin, "SIGNAL")} {direction(name, pin)}'] += 1
+            records[f'PIN {name} {pin} {uses.get(pin, "SIGNAL")} {direction(name, pin)}'] += 1
             for (layer, *values), count in boxes.items():
                 coords = ' '.join(map(str, values))
                 records[f'RECT {name} {pin} {layer} {coords}'] += count

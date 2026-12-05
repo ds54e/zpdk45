@@ -185,7 +185,7 @@ def short_core_to_ground(cell, frame):
     return replace(cell, rectangles=(*cell.rectangles, bridge))
 
 
-def diode_fault(cell, *, remove=(), exchange=False):
+def diode_fault(cell, *, remove=(), exchange=()):
     frame = Frame()
     layers = {frame.inputs.layers[name]['gds_layer']: name for name in
               ('active', 'contact', 'nwell', 'pwell', 'nimplant', 'pimplant')}
@@ -196,7 +196,7 @@ def diode_fault(cell, *, remove=(), exchange=False):
         net = 'VSS' if r.x1 < frame.core_x['ANA'] else 'VDD'
         if layer and net in remove:
             continue
-        if exchange and layer in swapped:
+        if net in exchange and layer in swapped:
             r = replace(r, layer=frame.inputs.layers[swapped[layer]]['gds_layer'])
         shapes.append(r)
     return replace(cell, rectangles=tuple(shapes))

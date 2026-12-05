@@ -52,8 +52,26 @@ text = """
 | 1.5 | Source-tree tooling and standalone checks for banked 8×2/8×4 SRAM release \
 installation, 53-cell and `CLKBUF_X4` power characterization, native routed digital \
 SPEF extraction (`low`/`typ`/`high`), and a routed SRAM controller example | [1.5 release notes](release-notes.md#15) |
+"""
+
+[[blocks]]
+when = "release_15_only"
+text = """
 | 1.6 (planned) | Dual-domain 1.8 V / 1.0 V IO ring, level shifters and post-layout \
 IO Liberty views at 25 °C | Evaluate a dual-domain pad ring and level-shifter timing |
+"""
+
+[[blocks]]
+when = "release_16"
+text = """
+| 1.6 | Source-tree generators, tools and standalone checks for a dual-domain \
+1.8 V / 1.0 V banked IO ring, level shifters and post-layout IO Liberty views at \
+25 °C. `make pdk` installs the same base kit as in 1.5. | [1.6 release notes](release-notes.md#16) |
+"""
+
+[[blocks]]
+when = "release_15"
+text = """
 | 1.7 (planned) | Compact low-capacitance comparator and four-rail mixed-signal \
 converter post-layout extraction and kickback checks | Verify local supply behaviour \
 and comparator kickback in the four-rail converter |

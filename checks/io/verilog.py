@@ -3,8 +3,8 @@
 """Exercise the installed functional models with the pinned Yosys simulator."""
 import re
 
-from env.check_tools import guarded_command
 from checks.digital.simulation import mutate_module, rising_samples
+from env.check_tools import guarded_command
 from generators.io.frame import SUPPLIES
 from generators.io.logic import LOGIC_PORTS
 from generators.io.views import LIBRARY
@@ -36,6 +36,25 @@ endmodule
 PAD_YOSYS_HANG_SECONDS = 60
 
 
+def command(argv, log, *, cwd, timeout):
+    # The closure runner replaces this launcher to report its external log paths.
+    return guarded_command(argv, log, cwd=cwd, timeout=timeout, fresh=(log.with_suffix('.vcd'),))
+
+
+def simulate(out, bench, label, source, top, signals, *, permit_two_drivers=False):
+    script = out/f'{label}.ys'
+    vcd = out/f'{label}.vcd'
+    # For the shared pad, merge the mutually exclusive drivers and assert
+    # they never contend. The floating-pad bench samples literal Z.
+    merge = 'tribuf -formal\n' if permit_two_drivers else ''
+    script.write_text(f'read_verilog {source.name} {bench.name}\n'
+                      f'hierarchy -check -top {top}\nproc\nflatten\n{merge}'
+                      f'sim -q -assert -clock clk -n 8 -vcd {vcd.name}\n')
+    command([executable('yosys'), '-Q', '-T', '-s', script], out/f'{label}.log',
+            cwd=out, timeout=PAD_YOSYS_HANG_SECONDS)
+    return rising_samples(vcd, 'clk', signals)
+
+
 def check_verilog(out, library):
     models = library/'verilog'/f'{LIBRARY}.v'
     sources = []
@@ -55,21 +74,8 @@ def check_verilog(out, library):
     bench = out/'io-benches.v'
     bench.write_text(BENCH)
 
-    def simulate(label, source, top, signals, *, permit_two_drivers=False):
-        script = out/f'{label}.ys'
-        vcd = out/f'{label}.vcd'
-        # For the shared pad, merge the mutually exclusive drivers and assert
-        # they never contend. The floating-pad bench samples literal Z.
-        merge = 'tribuf -formal\n' if permit_two_drivers else ''
-        script.write_text(f'read_verilog {source.name} {bench.name}\n'
-                          f'hierarchy -check -top {top}\nproc\nflatten\n{merge}'
-                          f'sim -q -assert -clock clk -n 8 -vcd {vcd.name}\n')
-        guarded_command([executable('yosys'), '-Q', '-T', '-s', script], out/f'{label}.log',
-                        cwd=out, timeout=PAD_YOSYS_HANG_SECONDS, fresh=(vcd,))
-        return rising_samples(vcd, 'clk', signals)
-
     def shared_pad(label, source):
-        return simulate(label, source, 'bench', ('input_y', 'output_pad', 'bidir_pad', 'bidir_y'),
+        return simulate(out, bench, label, source, 'bench', ('input_y', 'output_pad', 'bidir_pad', 'bidir_y'),
                         permit_two_drivers=True)
 
     expected = []
@@ -78,7 +84,7 @@ def check_verilog(out, library):
         pad = a if step >= 4 else outside
         expected.append((outside, a, pad, pad))
     assert shared_pad('shared-pad', installed) == expected, 'IO Verilog readback or drive mismatch'
-    floating = simulate('floating-pad', installed, 'float_bench', ('pad', 'y'))
+    floating = simulate(out, bench, 'floating-pad', installed, 'float_bench', ('pad', 'y'))
     assert floating == [('z', 'z'), ('1', '1')]*4, 'Disabled IO Verilog driver does not release PAD'
 
     wrong = mutate_module(out, text, 'bad-readback', 'IO_BIDIR', 'assign Y = PAD;',

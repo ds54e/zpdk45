@@ -8,7 +8,17 @@ text = '''
 '''
 
 [[blocks]]
-when = "release_15"
+when = "release_16"
+text = '''
+This checkout is for [release 1.6](../release-notes.md#16).
+`make pdk` installs the same base kit as in 1.5. The source tree provides
+the banked IO ring and the tools and standalone checks for its post-layout
+IO Liberty views at 25 °C.
+
+'''
+
+[[blocks]]
+when = "release_15_only"
 text = '''
 This checkout is for [release 1.5](../release-notes.md#15).
 

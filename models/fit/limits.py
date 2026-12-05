@@ -1292,7 +1292,7 @@ def loaded_ac_frequency_list(ac):
     return ', '.join(samples[:-1]) + ' and ' + samples[-1]
 
 
-def loaded_ac_lines(root, ac, grid_step_nm):
+def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
     from checks.models.thkox import ac_criteria, ac_replay
     from checks.models.thkox.loaded_bench import ARM_OHM, TERMINATION_OHM
 
@@ -1321,7 +1321,18 @@ def loaded_ac_lines(root, ac, grid_step_nm):
         f'Qualification of the predictive nMOS and pMOS in `tt` is at **{fit_temp} °C (loaded AC)** and',
         f'**{dc_temp} °C (DC)** only, with no temperature sweep, process corners or mismatch. The',
         f'{dc_temp} °C AC remeasurements serve only as holdout evidence for the paired difference screen.',
-        'Transients, noise, reliability, layout coupling and silicon accuracy are outside this qualification.', '',
+        'Transients, noise, reliability, layout coupling and silicon accuracy are outside this qualification.',
+    ]
+    if include_banked_io_note:
+        lines += [
+            'Release 1.6 banked-IO switching checks and predictive 25 °C IO Liberty evaluate this loaded-AC '
+            'model in bounded',
+            '25 °C transients under a separate scope decision in [Product decisions](decisions.md); '
+            'that decision does not',
+            'alter the 1.2–1.4 device-level DC or small-signal AC qualification bounds.',
+        ]
+    lines += [
+        '',
         f'An outside-scope full-drive simulation of the W = {width:g} nm, L = 180 nm pMOS at 85 °C gives 43%',
         f'of its {dc_temp} °C current magnitude with no simulator warning. Its effective `vsat` reaches',
         'zero near 98.5 °C. Ngspice aborts the DC analysis at 98.5 °C and at 99 °C.', '',
@@ -1865,7 +1876,8 @@ def render(root=ROOT, *, sram_timing=None):
             ]
         if ac is not None:
             grid = next(rule for rule in selection.data['rules.json']['rules'] if rule['id'] == 'GRID.1')
-            lines.extend(loaded_ac_lines(root, ac, grid['value']/1000))
+            lines.extend(loaded_ac_lines(root, ac, grid['value']/1000,
+                                         include_banked_io_note=selection.version >= (1, 6)))
     lines += [
             '## Checked transistor instances','',
             'Use `nfet_core_x` and `pfet_core_x` for checks against the declared',

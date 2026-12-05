@@ -25,7 +25,7 @@ mode.add_argument('--sram-clock-physical', action='store_true')
 mode.add_argument('--sram-clock-grid', type=float, metavar='WIRE_FF')
 mode.add_argument('--sram-clock-electrical', type=float, metavar='WIRE_FF')
 mode.add_argument('--qualify-sram-clock', type=float, metavar='WIRE_FF',
-                  help='qualify the owner-confirmed SRAM clock envelope from native pieces')
+                  help='qualify the project-confirmed SRAM clock envelope from native pieces')
 mode.add_argument('--cell', choices=CANDIDATES)
 args = parser.parse_args()
 if args.delay_study:

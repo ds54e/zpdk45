@@ -227,19 +227,29 @@ for name, path in list(SCRIPTS.items()):
 CHILD_SCRIPTS = {'checks/models/tt_targets.py': 'models',
                  'checks/pcells/application.py': 'pcells/technology'}
 # These checks are invoked separately and do not publish kit status rows.
-STANDALONE_SCRIPTS = {'checks/digital/routed_power/check.py',
-                      'checks/digital/routed_rc/check.py',
-                      'checks/digital/routed_spef/check.py',
-                      'checks/digital/sram_ctrl/functional.py',
-                      'checks/digital/sram_ctrl/physical.py',
-                      'checks/digital/sram_ctrl/routed_power.py',
-                      'checks/digital/sram_ctrl/routed_spef.py',
-                      'checks/digital/sram_ctrl/score.py',
-                      'checks/liberty/power/check.py',
-                      'checks/liberty/power/clkbuf.py',
-                      'checks/liberty/power/production.py',
-                      'checks/sram/pilot/family.py',
-                      'checks/sram/power/coupon.py'}
+STANDALONE_SCRIPTS = {
+    'checks/digital/routed_power/check.py',
+    'checks/digital/routed_rc/check.py',
+    'checks/digital/routed_spef/check.py',
+    'checks/digital/sram_ctrl/functional.py',
+    'checks/digital/sram_ctrl/physical.py',
+    'checks/digital/sram_ctrl/routed_power.py',
+    'checks/digital/sram_ctrl/routed_spef.py',
+    'checks/digital/sram_ctrl/score.py',
+    'checks/io/banked_verilog.py',
+    'checks/io/dual_domain_switching.py',
+    'checks/io/liberty_v16_check.py',
+    'checks/io/openroad/banked_active_ring.py',
+    'checks/io/pvt_matrix_contract.py',
+    'checks/io/routed_prototype.py',
+    'checks/io/v16_pex_closure.py',
+    'checks/liberty/power/check.py',
+    'checks/liberty/power/clkbuf.py',
+    'checks/liberty/power/production.py',
+    'checks/sram/pilot/family.py',
+    'checks/sram/power/coupon.py',
+    'checks/top/banked_ring_check.py',
+}
 
 
 def unregistered(root=ROOT):

@@ -7,20 +7,21 @@ from generators.digital.stdcells.lef import box, intersection
 from generators.pcells import dio_np, dio_pn, via_stack
 from generators.pcells.tapvia import Rectangle, ROOT
 
+from .catalog import CELLS, LEGACY_CELLS
 from .frame import CORE_METAL, CORE_SUPPLIES, DIODE_METAL, PAD_METAL, RAIL_METAL, SUPPLIES, Frame
 from .logic import LOGIC_PORTS, Mos, place_logic
 from .supply import place_supply
 
-SPECS = {
-    'IO_VDD': (1, 'POWER', 'VDD'),
-    'IO_VSS': (1, 'POWER', 'VSS'),
-    **{f'IO_{net}': (1, 'POWER', net) for net in CORE_SUPPLIES},
-    'IO_ANA': (1, 'INOUT', 'ANA'),
-    'IO_CORNER': (1, 'SPACER', None),
-    'IO_FILL_1': (1, 'SPACER', None),
-    'IO_FILL_5': (5, 'SPACER', None),
-    **{name: (1, ports['PAD'], 'PAD') for name, ports in LOGIC_PORTS.items()},
-}
+def _pad_class(spec):
+    if spec.plate is None:
+        return 'SPACER'
+    pin = spec.terminal(spec.plate)
+    return pin.direction.value if pin.use == 'SIGNAL' else 'POWER'
+
+
+# The existing assembler consumes these triples.
+SPECS = {name: (spec.pitches, _pad_class(spec), spec.plate)
+         for name, spec in LEGACY_CELLS.items()}
 DIODE_W_NM = 1_000
 DIODE_L_NM = 2_000
 
@@ -66,21 +67,19 @@ def shift(rect, x, y):
     return replace(rect, x1=rect.x1 + x, x2=rect.x2 + x, y1=rect.y1 + y, y2=rect.y2 + y)
 
 
-def build(name, *, root=ROOT, _logic_fault=None):
+def build(name, *, root=ROOT, _logic_fault=None, place_active=None):
     frame = Frame(root)
     inputs = frame.inputs
-    sites, _, pad = SPECS[name]
+    spec = LEGACY_CELLS[name] if place_active is None else CELLS[name]
+    rail_names = dict(zip(SUPPLIES, spec.pin_order[:2], strict=True))
+    sites, pad = spec.pitches, spec.plate
     if _logic_fault is not None and name != 'IO_BIDIR':
         raise ValueError('Logic layout faults are defined for IO_BIDIR')
     width, height = sites * frame.pitch, frame.pitch
     shapes, devices = [], []
     metals = {layer['gds_layer']: name for name, layer in inputs.layers.items()
               if name.startswith('metal')}
-    ports = {net: [] for net in SUPPLIES}
-    if pad == 'ANA' or pad in CORE_SUPPLIES:
-        ports[pad] = []
-    elif name in LOGIC_PORTS:
-        ports.update((net, []) for net in LOGIC_PORTS[name])
+    ports = {net: [] for net in spec.pin_order}
 
     def add(layer, bounds):
         rect = inputs.rectangle(layer, bounds)
@@ -108,7 +107,7 @@ def build(name, *, root=ROOT, _logic_fault=None):
 
     for net in SUPPLIES:
         for bounds in frame.rail_boxes(net, width, corner=name == 'IO_CORNER'):
-            port(net, RAIL_METAL, add(RAIL_METAL, bounds))
+            port(rail_names[net], RAIL_METAL, add(RAIL_METAL, bounds))
 
     if pad in (*SUPPLIES, *CORE_SUPPLIES):
         if pad in SUPPLIES:
@@ -127,7 +126,7 @@ def build(name, *, root=ROOT, _logic_fault=None):
             supply[net] = landing
             supply_end[net] = landing.y2
             # Label the core access, leaving just one electrical label per net.
-            core_pin(net, landing)
+            core_pin(rail_names[net], landing)
         # The PCell's upper landing sits wholly inside the solid plate.
         # Keep one box for the plate, including the area above the top via.
         landings = stack(PAD_METAL, frame.core_x['ANA'], frame.stack_y)
@@ -143,9 +142,11 @@ def build(name, *, root=ROOT, _logic_fault=None):
         if pad == 'ANA':
             core_pin(pad, landing)
             add(CORE_METAL, (landing.x1, 0, landing.x2, landing.y2))
-        for net, pcell, signal_pin, body_pin in (
-            ('VSS', dio_np, 'K', 'A'), ('VDD', dio_pn, 'A', 'K')
-        ):
+        for clamp in spec.clamps:
+            low = clamp.kind == 'dio_np'
+            pcell = dio_np if low else dio_pn
+            net = 'VSS' if low else 'VDD'
+            signal_pin, body_pin = ('K', 'A') if low else ('A', 'K')
             diode = pcell(W=DIODE_W_NM, L=DIODE_L_NM, root=root)
             x = frame.diode_x[net] - int(inputs.tap_border())
             y = frame.stack_y - int(inputs.tap_border())
@@ -168,18 +169,25 @@ def build(name, *, root=ROOT, _logic_fault=None):
             if not intersection(box(shift(signal, x, y)), box(access[CORE_METAL])):
                 raise ValueError('Via does not reach diode junction')
             horizontal(DIODE_METAL, access[DIODE_METAL], landings[DIODE_METAL])
-            nets = {signal_pin: pad, body_pin: net}
-            devices.append(Diode(net, pcell.__name__, nets['A'], nets['K'],
+            devices.append(Diode(net, clamp.kind, clamp.anode, clamp.cathode,
                                  DIODE_W_NM, DIODE_L_NM))
         for net, landing in supply.items():
             add(CORE_METAL, (landing.x1, 0, landing.x2, supply_end[net]))
 
     internal_labels = ()
-    if name in LOGIC_PORTS:
+    if place_active is not None:
+        internal_labels = place_active(frame, shapes, core_pin, landings)
+    elif name in LOGIC_PORTS:
         transistors, internal_labels = place_logic(name, frame, add, stack, core_pin, landings,
                                                     fault=_logic_fault)
         devices.extend(transistors)
     terminals = tuple(Pin(net, tuple(access)) for net, access in ports.items())
+    labels = pin_labels(terminals, inputs)
+    return Cell(name, width, height, tuple(shapes), (*labels, *internal_labels),
+                terminals, tuple(devices))
+
+
+def pin_labels(terminals, inputs):
     labels = []
     for pin in terminals:
         anchor = next((p for p in pin.ports if p.layer == CORE_METAL), pin.ports[0])
@@ -188,5 +196,4 @@ def build(name, *, root=ROOT, _logic_fault=None):
         grid = int(inputs.grid)
         x, y = (x1 + x2) // (2 * grid) * grid, (y1 + y2) // (2 * grid) * grid
         labels.append((spec['gds_layer'], spec['purposes']['label'], pin.name, x, y))
-    return Cell(name, width, height, tuple(shapes), (*labels, *internal_labels),
-                terminals, tuple(devices))
+    return tuple(labels)

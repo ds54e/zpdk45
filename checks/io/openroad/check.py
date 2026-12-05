@@ -9,12 +9,14 @@ from env.python_requirement import require_python
 require_python()
 
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from importlib.metadata import version
 import re
 
 from checks.common import ROOT, command, main
 from checks.io.openroad.geometry import DEF_DESIGN_ERROR, Placement, check_rails, lef_geometry, read_def
+from checks.io.openroad.native import REPORT_NETS, Row, floorplan
+from checks.io.openroad.segmented import check_segmented
 from env.lock import load_lock
 from generators.digital.flow.scripts import quote
 from generators.io.frame import CORE_SUPPLIES, SUPPLIES, Frame
@@ -34,34 +36,6 @@ PAD_SLOTS = (0, 2, 8)
 SIDE_SLOTS = PAD_SLOTS[-1] + 1
 ROW_ERROR = 'DEF row site, origin, orientation or grid changed'
 PAD_PLACEMENT_ERROR = '{name}: wrong DEF pad master, coordinates or orientation'
-REPORT_NETS = '''foreach net [[ord::get_db_block] getNets] {
-  set terms {}
-  foreach term [$net getITerms] {
-    lappend terms "[[$term getInst] getName]/[[$term getMTerm] getName]"
-  }
-  puts "IO_PAD_NET [$net getSigType] [join [lsort $terms] { }]"
-}
-'''
-
-
-@dataclass(frozen=True)
-class Row:
-    name: str
-    site: str
-    x: int
-    y: int
-    orient: str
-    columns: int
-    lines: int
-    dx: int
-    dy: int
-
-    def def_line(self):
-        return (f'ROW {self.name} {self.site} {self.x} {self.y} {self.orient} '
-                f'DO {self.columns} BY {self.lines} STEP {self.dx} {self.dy} ;')
-
-    def placement(self, master, slot):
-        return Placement(master, self.x + slot * self.dx, self.y + slot * self.dy, self.orient)
 
 
 def ring_rows(pitch):
@@ -74,12 +48,6 @@ def ring_rows(pitch):
              Row('IO_SOUTH', SITE, pitch, 0, 'S', SIDE_SLOTS, 1, pitch, 0),
              Row('IO_WEST', SITE, 0, pitch, 'W', 1, SIDE_SLOTS, 0, pitch)]
     return corners, sides
-
-
-def floorplan(design_name, units, die_size, rows=()):
-    return '\n'.join(['VERSION 5.8 ;', 'DIVIDERCHAR "/" ;', 'BUSBITCHARS "[]" ;', f'DESIGN {design_name} ;',
-                      f'UNITS DISTANCE MICRONS {units} ;', f'DIEAREA ( 0 0 ) ( {die_size} {die_size} ) ;',
-                      *(row.def_line() for row in rows), 'END DESIGN', ''])
 
 
 def place_ring(sides, units):
@@ -239,9 +207,10 @@ def run(out):
     else:
         raise AssertionError('Shorted core supply escaped the abutment check')
 
+    segmented = check_segmented(out/'segmented', tech, frame)
     return dict(counts=dict(pad_rows=len(sides), corners=inventory['IO_CORNER'],
                             pads=sum(map(len, PADS.values())), fillers=inventory['IO_FILL_1'] + inventory['IO_FILL_5'],
-                            closed_rails=len(SUPPLIES), negative_controls=6),
+                            closed_rails=len(SUPPLIES), negative_controls=6, **segmented),
                 tool_versions={'openroad': openroad, 'klayout': klayout})
 
 

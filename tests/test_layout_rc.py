@@ -111,9 +111,10 @@ class LayoutRCCommand(unittest.TestCase):
             self.assertEqual(self.output.read_text(), 'existing bytes\n')
             checkout_marker = self.checkout/'tech/kit.json'
             kit_marker = self.kit/'tech/kit.json'
-            for version in ('1.4', '1.5'):
+            for version, pair in (('1.4', ['1.4', '1.5']), ('1.5', ['1.5', '1.6']), ('1.6', ['1.5', '1.6'])):
                 with self.subTest(version=version):
-                    checkout_marker.write_text(json.dumps(release.read(checkout_marker) | {'version': version}))
+                    config = dict(release.read(checkout_marker), version=version, selectable_versions=pair)
+                    checkout_marker.write_text(json.dumps(config))
                     kit_marker.write_text(json.dumps({'version': version}))
                     self.status(self.cli, 0, '"rc_corner": "typ"')
             self.assertEqual(self.output.read_text(), 'mock deck\n')

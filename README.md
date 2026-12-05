@@ -37,13 +37,13 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 1.5, predictive only.** `make pdk` installs the same base kit as in
-1.4. The source tree adds characterization and release installation tools for
-banked 8×2 and 8×4 SRAM macros, tools to characterize standard-cell and SRAM
-clock-driver power views and extract native routed digital SPEF, and a routed
-SRAM controller example with standalone verification scripts.
+**Release 1.6, predictive only.** `make pdk` installs the same base kit as in
+1.5. Source-tree generators, tools and standalone checks add an active banked
+1.0 V / 1.8 V IO pad ring and level shifters. Build post-layout banked IO
+Liberty views at 25 °C from the source tree. No banked IO Liberty file is
+checked into Git or installed by default.
 [Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
-[Release notes](docs/release-notes.md#15) · [Check results](docs/status.md)
+[Release notes](docs/release-notes.md#16) · [Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

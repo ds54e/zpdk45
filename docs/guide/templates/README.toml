@@ -61,7 +61,20 @@ The published digital library has
 '''
 
 [[blocks]]
-when = "release_15"
+when = "release_16"
+text = '''
+**Release 1.6, predictive only.** `make pdk` installs the same base kit as in
+1.5. Source-tree generators, tools and standalone checks add an active banked
+1.0 V / 1.8 V IO pad ring and level shifters. Build post-layout banked IO
+Liberty views at 25 °C from the source tree. No banked IO Liberty file is
+checked into Git or installed by default.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#16) · [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_15_only"
 text = '''
 **Release 1.5, predictive only.** `make pdk` installs the same base kit as in
 1.4. The source tree adds characterization and release installation tools for

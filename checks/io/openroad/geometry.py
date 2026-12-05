@@ -38,7 +38,7 @@ def lef_field(text, field):
     return values[0]
 
 
-def lef_geometry(text, units, pitch):
+def lef_geometry(text, units, pitch, *, inventory=None):
     quarter_turn = f'R{360 // len(DEF_ROTATIONS)}'
 
     def dbu(words):
@@ -64,10 +64,15 @@ def lef_geometry(text, units, pitch):
         assert dbu(lef_field(body, 'ORIGIN').split()) == (0, 0), f'{name}: wrong LEF origin'
         assert lef_field(body, 'SYMMETRY') == quarter_turn, f'{name}: expected quarter-turn symmetry'
         width, height = size(body)
-        assert height == pitch and width == (5 if name == 'IO_FILL_5' else 1) * pitch, (
+        if inventory is None:
+            sites, nets = (5 if name == 'IO_FILL_5' else 1), SUPPLIES
+        else:
+            assert name in inventory, f'Unexpected IO LEF macro {name}'
+            sites, nets = inventory[name]
+        assert height == pitch and width == sites * pitch, (
             f'{name}: LEF size does not match its site count')
         rails = {}
-        for net in SUPPLIES:
+        for net in nets:
             pin, = re.findall(rf'(?ms)^  PIN {net}\n(.*?)^  END {net}$', body)
             ports = re.findall(rf'(?m)^      LAYER {RAIL_METAL} ;\n((?:      RECT [^\n]+\n)+)', pin)
             rails[net] = [dbu(rect.split()) for port in ports
@@ -76,6 +81,8 @@ def lef_geometry(text, units, pitch):
                                       for x1, y1, x2, y2 in rails[net]), f'{name}: invalid {net} rail'
         assert name not in macros, f'Duplicate LEF macro {name}'
         macros[name] = Macro(site, (width, height), rails)
+    if inventory is not None:
+        assert macros.keys() == inventory.keys(), 'Unexpected IO LEF inventory'
     return macros
 
 
@@ -96,9 +103,10 @@ def read_def(text, design_name, units, die_size):
     assert endings == [end_design] and line_tokens[-1] == end_design, (
         'Expected one END DESIGN as the last nonblank DEF line')
 
+    width, height = die_size if isinstance(die_size, tuple) else (die_size, die_size)
     for expected, field in (
         (['UNITS', 'DISTANCE', 'MICRONS', str(units), ';'], 'units'),
-        (['DIEAREA', '(', '0', '0', ')', '(', str(die_size), str(die_size), ')', ';'], 'die area'),
+        (['DIEAREA', '(', '0', '0', ')', '(', str(width), str(height), ')', ';'], 'die area'),
     ):
         declarations = [tokens for tokens in line_tokens if tokens[0] == expected[0]]
         assert declarations == [expected], f'Unexpected DEF {field}'
@@ -127,7 +135,7 @@ def read_def(text, design_name, units, die_size):
     return rows, placements
 
 
-def _rail_rectangles(place, macro, turn, mirror):
+def rail_rectangles(place, macro, turn, mirror):
     width, height = macro.size
 
     def point(x, y):
@@ -137,8 +145,8 @@ def _rail_rectangles(place, macro, turn, mirror):
         x, y = ((x, y), (height - y, x), (width - x, height - y), (y, width - x))[turn]
         return place.x + x, place.y + y
 
-    for net in SUPPLIES:
-        for x1, y1, x2, y2 in macro.rails[net]:
+    for net, rectangles in macro.rails.items():
+        for x1, y1, x2, y2 in rectangles:
             ax, ay = point(x1, y1)
             bx, by = point(x2, y2)
             yield net, (min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
@@ -180,7 +188,7 @@ def check_rails(placements, macros):
                     for turn, name in enumerate(sequence)}
     rails = {net: [] for net in SUPPLIES}
     for place in placements.values():
-        for net, rect in _rail_rectangles(place, macros[place.master], *orientations[place.orient]):
+        for net, rect in rail_rectangles(place, macros[place.master], *orientations[place.orient]):
             rails[net].append(rect)
 
     # Split at every rectangle edge to retain even a one-unit gap. Add one

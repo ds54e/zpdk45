@@ -18,19 +18,20 @@ import os
 import re
 
 from checks.common import ROOT, CheckFailure, job_budget, main, write_json
-from env.check_tools import guarded_command, guarded_run, rejected_output_notes
+from checks.io import segmented
 from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules, plate_label,
                                 rail_pair, ring, short_core_to_ground, single_supply_core_cut,
                                 supply_measurements, supply_ring, wrong_core_pin)
 from checks.io.spice import characterize
 from checks.io.verilog import check_verilog
 from checks.io.views import check_installed_gds, check_views, rail_paths
+from env.check_tools import guarded_command, guarded_run, rejected_output_notes
 from env.lock import load_lock
 from generators.io.cells import Diode, SPECS, build
 from generators.io.frame import CORE_SUPPLIES, SUPPLIES, Frame
 from generators.io.resistance import SUPPLY_PATH_LIMIT_OHM
 from generators.io.views import LIBRARY, write_gds
-from generators.klayout import generate, netlist_ref
+from generators.klayout import generate, netlist_ref, release
 from generators.klayout.manifest import check_python, check_version, executable, validate_manifest
 from tools.zpdk45_drc import report_complete, report_counts
 
@@ -52,6 +53,7 @@ class Case:
     top: str | None = None
     reference: Path | None = None
     mismatch: bool = False
+    mixed: bool = False
 
     @property
     def kind(self):
@@ -144,7 +146,7 @@ def fixtures(out, library, cells):
     ]
     for identity, cell in (
         ('missing-diode', diode_fault(ana, remove=('VSS',))),
-        ('diodes-exchanged', diode_fault(ana, exchange=True)),
+        ('diodes-exchanged', diode_fault(ana, exchange=SUPPLIES)),
         ('wrong-core-pin', wrong_core_pin(ana)),
     ):
         cases.append(Case(identity, layout(identity, cell), netlist=ana_cdl, top=ana.name, mismatch=True))
@@ -175,7 +177,7 @@ def execute(out, case, deck, rules):
     argv = [executable('python'), ROOT/'tools'/f'zpdk45_{kind}.py',
             '--layout', case.layout, '--report', report]
     if case.netlist:
-        argv += ['--netlist', case.netlist, '--cell', case.top]
+        argv += ['--mixed-netlist' if case.mixed else '--netlist', case.netlist, '--cell', case.top]
     if case.reference:
         argv += ['--reference', case.reference]
     result = guarded_run(argv, operation=f'{case.name} IO {kind.upper()}', capture_output=True, text=True,
@@ -367,6 +369,39 @@ def run(out):
         counts['controls_detected'] += 1
     except (AssertionError, RuntimeError, ValueError, OSError) as error:
         errors.append(str(error) or 'Logic pad Verilog simulation failed')
+    if release.includes('devices/thkox/nfet_thkox.json'):
+        from checks.io.active import run as check_banked
+        from checks.io.shifters import run as check_shifters
+
+        try:
+            shifter_versions, shifter_counts, measured['shifters'] = check_shifters(out)
+        except CheckFailure as error:
+            shifter_versions, shifter_counts = error.versions, error.counts
+            measured['shifters'] = error.measurements
+            errors.append(str(error))
+        except (AssertionError, RuntimeError, ValueError, OSError) as error:
+            shifter_versions, shifter_counts = {}, {}
+            errors.append(str(error) or 'Directional shifter check failed')
+        versions.update(shifter_versions)
+        counts.update({f'shifter_{key}': value for key, value in shifter_counts.items()})
+        try:
+            banked_versions, banked_counts = check_banked(out, pdk, deck, rules, Case, execute)
+            versions.update(banked_versions)
+            counts.update(banked_counts)
+        except CheckFailure as error:
+            counts.update(error.counts)
+            errors.append(str(error))
+        except (AssertionError, RuntimeError, ValueError, OSError) as error:
+            errors.append(str(error) or 'Banked IO fixed-cell check failed')
+    try:
+        segmented_counts, paths = segmented.run(out/'segmented', pdk, deck, rules, Case, execute)
+        counts.update(segmented_counts)
+        measured['segmented_supply_paths_ohm'] = paths
+    except CheckFailure as error:
+        counts.update(error.counts)
+        errors.append(str(error))
+    except (AssertionError, RuntimeError, ValueError, OSError) as error:
+        errors.append(str(error) or 'Passive ring check failed')
     if errors:
         raise CheckFailure(errors, counts, versions, measurements=measured)
     return dict(counts=counts, tool_versions=versions, measurements=measured, limits=[
@@ -374,7 +409,10 @@ def run(out):
         'The LEF was read in KLayout and OpenROAD. No placement flow was exercised. '
         'The circuit simulations use predictive models at 27 °C with drawn MOS '
         'junction dimensions and ideal wiring. The supply resistance estimates use '
-        'nominal sheet and cut values with ideal contacts. They establish no current rating.'])
+        'nominal sheet and cut values with ideal contacts. They establish no current rating.',
+        'The passive two-bank test ring checks drawn metal and local diode polarity. '
+        'The diode current sweep is for the installed analog pad at 1.0 V. '
+        'The passive test ring has no diode simulation, ESD evidence or current rating.'])
 
 
 if __name__ == '__main__':

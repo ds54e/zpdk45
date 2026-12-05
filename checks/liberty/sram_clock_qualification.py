@@ -1,4 +1,4 @@
-"""Qualify the owner-confirmed clock envelope using completed native pieces."""
+"""Qualify the project-confirmed clock envelope using completed native pieces."""
 from hashlib import sha256
 import json
 import math

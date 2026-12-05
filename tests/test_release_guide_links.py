@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -179,11 +180,64 @@ class ReleaseGuideLinks(unittest.TestCase):
         self.assertIn('timing libraries omit internal power', summary)
         self.assertIn('standalone verification scripts outside `make check`', summary)
         self.assertIn('separate copies of the timing libraries with power data added', summary)
+        self.assertIn('The default `make pdk` timing libraries include cell leakage but omit internal power.',
+                      ' '.join(summary.split()))
         roadmap = pages[Path('docs/roadmap.md')]
         self.assertIn('| 1.5 |', roadmap)
         self.assertIn('[1.5 release notes](release-notes.md#15)', roadmap)
         self.assertIn('[release 1.5](../release-notes.md#15)', pages[GUIDE/'README.md'])
         self.assertIn('If the version field reads `1.5`, you are using Release 1.5.', pages[GUIDE/'versions.md'])
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                self.assertNotRegex(page.lower(), r'in development|development kit')
+
+    def test_release_16_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(1, 6))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = ' '.join(pages[Path('README.md')].split())
+        self.assertIn('**Release 1.6, predictive only.**', readme)
+        self.assertIn('`make pdk` installs the same base kit as in 1.5', readme)
+        self.assertIn('No banked IO Liberty file is checked into Git or installed by default.', readme)
+        summary = pages[Path('docs/release-notes.md')].split('## 1.6\n', 1)[1].split('## 1.5\n', 1)[0]
+        summary = ' '.join(summary.split())
+        self.assertIn('`make pdk` installs the same base 650-file kit', summary)
+        self.assertIn('the 60 checks in `make check` cover that base kit', summary)
+        self.assertIn('the base 1.0 V IO pads and runs the base banked-cell checks', summary)
+        self.assertIn('standalone verification scripts outside `make check`', summary)
+        self.assertIn('At 25 °C, the source-tree tools characterize predictive IO Liberty timing '
+                      'tables from routed extraction netlists', summary)
+        self.assertIn('a 27 °C extraction reference', summary)
+        self.assertIn('use the loaded-AC thick-oxide model only at 25 °C and the `tt` corner. '
+                      'This predictive use does not qualify the model for transients.', summary)
+        self.assertIn('`tt:typ`, `tt:min` and `tt:max`', summary)
+        for inventory in (
+            '`IO_IN_IO`, `IO_OUT_IO`, `IO_BIDIR_IO`, `IO_UP`, `IO_DOWN` | GDS, LEF, CDL, SPICE, Verilog, Xschem',
+            '`IO_IN_C`, `IO_OUT_C`, `IO_BIDIR_C` | GDS, LEF, CDL, Verilog, Xschem',
+            '`IO_VDDC`, `IO_VSSC`, `IO_VDDIO`, `IO_VSSIO`, `IO_ANA_C`, `IO_ANA_IO` | GDS, LEF, CDL, Xschem',
+            'Corners, fillers, breakers and rail clamps | GDS, LEF, CDL',
+        ):
+            self.assertIn(f'| {inventory} |', summary)
+        self.assertIn('No banked IO Liberty (`.lib`) file is checked into Git or installed by default', summary)
+        self.assertIn('`generators/io/liberty_v16.py` and `tools/io_v16_pex_plan.py`', summary)
+        self.assertIn('`tools/v16_banked_io_closure.py`. The default mode uses synthetic analytic timing.', summary)
+        self.assertIn('Real extracted/STA timing requires all four inputs '
+                      '(`--liberty`, `--characterization`, `--extracted` and `--sta`)', summary)
+        self.assertIn('`checks/io/dual_domain_switching.py` script is an early schematic switching '
+                      'prototype outside Release 1.6 verification.', summary)
+        self.assertIn('It expects the 1.2 DC-only thick-oxide model and does not run against a '
+                      '1.3-or-later installed kit.', summary)
+        self.assertIn('In the recorded 27 °C DC-only run, the prototype failed its thin-oxide '
+                      'voltage-peak and `IO_BIDIR_IO` pull-down drive checks.', summary)
+        self.assertIn('1.206 V on `IO_DOWN` and 1.200 V on `IO_IN_IO`, above the 1.1 V limit.', summary)
+        self.assertIn('With the installed loaded-AC model, `IO_IN_IO` still exceeded the 1.1 V limit, '
+                      'reaching 1.101 V at both 25 °C and 27 °C.', summary)
+        self.assertIn("The prototype's transient figures are unqualified for timing sign-off.", summary)
+        roadmap = pages[Path('docs/roadmap.md')]
+        self.assertIn('| 1.6 |', roadmap)
+        self.assertNotIn('| 1.6 (planned) |', roadmap)
+        self.assertIn('[1.6 release notes](release-notes.md#16)', roadmap)
+        self.assertIn('[release 1.6](../release-notes.md#16)', pages[GUIDE/'README.md'])
+        self.assertIn('If the version field reads `1.6`, you are using Release 1.6.', pages[GUIDE/'versions.md'])
         for path, page in pages.items():
             with self.subTest(path=path):
                 self.assertNotRegex(page.lower(), r'in development|development kit')
@@ -264,6 +318,47 @@ class ReleaseGuideLinks(unittest.TestCase):
                 restored = select_version(root, older)
                 self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
 
+    def test_select_version_rejects_unconditional_16_release_notes_link(self):
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
+            link = '[1.6 release notes](docs/release-notes.md#16)'
+            template.write_text(template.read_text() + '\n[[blocks]]\ntext = ' + repr(link) + '\n')
+            result = select_version(root, '1.5')
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("README.md: later release reference '1.6'", result.stderr)
+
+    def test_planned_16_roadmap_row_only_exempts_its_release_cell(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            templates = generate_reference.TEMPLATE_DIRECTORY
+            copytree(ROOT/templates, root/templates)
+            path = Path('docs/roadmap.md')
+            template = root/templates/path.with_suffix('.toml')
+            original = template.read_text()
+            planned = '| 1.6 (planned) |'
+            published = release.Projection(ROOT/'tech', selected=(1, 5))
+            self.assertIn(planned, generate_reference.user_pages(root, published)[path])
+            for token, reference in (
+                    ('release-notes.md#16', '[Notes](release-notes.md#16)'),
+                    ('#16', '[Notes](#16)'),
+                    ('v1.6.0', 'Tag `v1.6.0`'),
+                    ('1.6', '\n## 1.6'),
+                    ('1.6', 'Release 1.6'),
+                    ('1.6', 'release 1.6'),
+                    ('1.6', '[1.6 release notes]'),
+                    ('1.6', '`1.6`')):
+                with self.subTest(reference=reference):
+                    template.write_text(original.replace(planned, f'{planned} {reference}', 1))
+                    with self.assertRaisesRegex(ValueError, 'later release reference') as failure:
+                        generate_reference.user_pages(root, published)
+                    self.assertEqual(str(failure.exception), f'{path}: later release reference {token!r}')
+
+            template.write_text(original.replace('when = "release_15_only"\n', '', 1))
+            older = release.Projection(ROOT/'tech', selected=(1, 4))
+            with self.assertRaisesRegex(ValueError, "later release reference '1\\.6'"):
+                generate_reference.user_pages(root, older)
+
     def test_make_kit_version_rejects_routed_io_link_in_13(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
@@ -299,7 +394,7 @@ class ReleaseGuideLinks(unittest.TestCase):
             marker = root/'tech/kit.json'
             config = release.read(marker)
             for version, include_power in (('1.4', False), ('1.5', True)):
-                marker.write_text(json.dumps(dict(config, version=version)), encoding='utf-8')
+                marker.write_text(json.dumps(dict(config, version=version, selectable_versions=['1.4', '1.5'])), encoding='utf-8')
                 for checkout in (root, None):
                     root_context = patch.object(limits, 'ROOT', root) if checkout is None else nullcontext()
                     with self.subTest(version=version, checkout=checkout), root_context:
@@ -311,24 +406,21 @@ class ReleaseGuideLinks(unittest.TestCase):
     def test_switching_releases_projects_and_restores_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
-            first = select_version(root, '1.5')
+            first = select_version(root, '1.6')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {page: page.read_bytes() for page in guide_pages(root)}
             limits = root/'docs/limits.md'
             heading = '### State-dependent digital power\n'
             self.assertEqual(originals[limits].decode('utf-8').count(heading), 1)
-            for version in ('1.4', '1.5'):
+            for version in ('1.5', '1.6'):
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
-                self.assertEqual(broken_links(root/'docs/decisions.md'), [])
-                if version == '1.4':
-                    text = limits.read_text(encoding='utf-8')
-                    self.assertEqual(text.count('State-dependent digital power'), 0)
-                    # The limits also contain measurements with the value 1.5.
-                    self.assertNotRegex(text, r'(?i)(?<![\w.])v1\.5\b|(?<![\w.^])1\.5'
-                                              r'(?!\w|\.\d| (?:(?:and|to) \d+(?:\.\d+)? )?'
-                                              r'(?:µm|nm|ns|ps|V)\b)')
+                with self.subTest(version=version):
+                    banked_readme = root/'generators/io/README.banked.md'
+                    self.assertEqual(broken_links(banked_readme), [])
+                    self.assertNotRegex(banked_readme.read_text(encoding='utf-8'), r'(?i)release\s+1\.6\b|#16\b')
+                    self.assertEqual(broken_links(root/'docs/decisions.md'), [])
 
             for page, original in originals.items():
                 with self.subTest(page=page.relative_to(root)):
@@ -336,14 +428,21 @@ class ReleaseGuideLinks(unittest.TestCase):
 
             # The templates also serve previously published source snapshots.
             marker = root/'tech/kit.json'
-            for version in ('1.1', '1.2', '1.3'):
-                marker.write_text(json.dumps(dict(release.read(marker), version='1.4',
-                                                  selectable_versions=[version, '1.4'])))
+            for version in ('1.1', '1.2', '1.3', '1.4'):
+                marker.write_text(json.dumps(dict(release.read(marker), version='1.5',
+                                                  selectable_versions=[version, '1.5'])))
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
                 if version == '1.1':
                     self.assert_11_paths(root)
+                if version == '1.4':
+                    text_14 = limits.read_text(encoding='utf-8')
+                    self.assertEqual(text_14.count('State-dependent digital power'), 0)
+                    # The limits also contain measurements with the value 1.5.
+                    self.assertNotRegex(text_14, r'(?i)(?<![\w.])v1\.5\b|(?<![\w.^])1\.5'
+                                                 r'(?!\w|\.\d| (?:(?:and|to) \d+(?:\.\d+)? )?'
+                                                 r'(?:µm|nm|ns|ps|V)\b)')
 
     def assert_projected_pages(self, root, version):
         selection = release.Projection(root/'tech')
@@ -355,6 +454,11 @@ class ReleaseGuideLinks(unittest.TestCase):
         models = (guide/'reference/models.md').read_text(encoding='utf-8')
         release_14 = selection.version >= (1, 4)
         release_15 = selection.version >= (1, 5)
+        release_16 = selection.version >= (1, 6)
+        self.assertEqual('## 1.6\n' in notes, release_16)
+        self.assertEqual('](../release-notes.md#16)' in index, version == '1.6')
+        limits = (root/'docs/limits.md').read_text(encoding='utf-8')
+        self.assertEqual('Release 1.6 banked-IO switching checks' in limits, release_16)
         self.assertEqual('## 1.5\n' in notes, release_15)
         self.assertEqual('](../release-notes.md#15)' in index, version == '1.5')
         self.assertEqual('## 1.4\n' in notes, release_14)
@@ -363,6 +467,14 @@ class ReleaseGuideLinks(unittest.TestCase):
         self.assertEqual('## 1.3\n' in notes, selection.version >= (1, 3))
         self.assertEqual('](../release-notes.md#13)' in index, version == '1.3')
         for path, text in generate_reference.render(root, include_user_pages=True).items():
+            if not release_16:
+                # The 1.5 roadmap already announced 1.6 as a planned release.
+                if path == Path('docs/roadmap.md') and version == '1.5':
+                    text = text.replace('| 1.6 (planned) |', '| (planned) |', 1)
+                self.assertNotRegex(text, r'(?i)(?<![\w.])v?1\.6(?![\w]|\.\d)|release-notes\.md#16',
+                                    str(path))
+                self.assertNotRegex(text, r'README\.banked\.md|liberty_v16\.py|io_v16_pex_plan\.py'
+                                           r'|v16_banked_io_closure\.py|synthetic analytic timing', str(path))
             if not release_15:
                 self.assertNotRegex(text, r'(?i)(?<![\w.])v?1\.5(?![\w]|\.\d| V\b)|release-notes\.md#15',
                                     str(path))

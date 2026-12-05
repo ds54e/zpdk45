@@ -1021,3 +1021,54 @@ within 1e−6 °C of the requested value. The resistor comparison uses the exist
   external schematic and netlisting command. The tool installation removes
   the documentation and examples. The tool is excluded from kit
   distribution. [Source record](../sources/xschem-3.4.7.json)
+
+## Banked IO transient switching and predictive Liberty at 25 °C
+
+**2026-12-01.** Release 1.6 banked-IO switching checks and predictive NLDM IO
+Liberty characterization evaluate the loaded-AC thick-oxide BSIM4 model at a
+single fixed temperature of 25 °C, with supplies bounded to 0 < VDDC <= 1.0 V,
+0 < VDDIO <= 1.8 V, and thin-oxide terminal magnitudes bounded to <= 1.1 V.
+
+The thick-oxide device contracts remain unchanged: unloaded and loaded DC
+qualification is fixed at 27 °C (with BSIM4 `tnom=27`), and loaded small-signal
+AC capacitance and admittance qualification is fixed at 25 °C (with 27 °C held
+out). Evaluating the loaded-AC model at 25 °C shifts nominal drive current by
+roughly 1 % relative to 27 °C while matching the temperature at which the
+overlap, fringe, and junction capacitances were fitted. Temperatures above
+25 °C are refused because the thick-oxide velocity-saturation parameter
+degrades sharply at elevated temperature (collapsing near 98.5 °C).
+
+This decision authorizes predictive large-signal transient use of the loaded-AC
+thick-oxide model solely at 25 °C for banked-IO timing and switching checks in
+release 1.6. It does not assert silicon transient accuracy, process-corner
+variation for thick-oxide devices, temperature extrapolation, reliability, or
+ESD compliance, and leaves the 1.2–1.4 installed thick-oxide DC library and
+device-level contracts unchanged.
+
+## Banked IO extra-vertex OpenSTA readback allowance
+
+**2026-12-04.** For release 1.6, allow for single-precision rounding only in
+OpenSTA timing readback of the second `PAD` graph vertex of `IO_BIDIR_IO`
+(`PAD -> Y`), and only when its slew lies outside the table's slew axis.
+The relative allowance is
+`2e-6 + 2^-23 * (distance beyond the axis / adjacent axis interval)`.
+Measure the distance from the nearest slew endpoint and use the interval
+between that endpoint and its neighboring node. The relative allowance scales
+with `max(|expected|, |reported|)`, the larger of the expected and reported
+magnitudes. The comparison keeps the `1e-5 ps` absolute floor.
+
+Every in-grid readback and every other arc still uses the `2e-6` relative
+tolerance and the `1e-5 ps` absolute floor. This includes the first `PAD`
+vertex, which is checked at every table node. The Liberty verifier's off-grid
+comparison uses `max(50 ps, 5%)`, with the percentage taken from the simulated
+timing. The release selection check compares held-out points against timing
+from the extracted layout with a fixed 50 ps band. Published release reports
+exclude extra-vertex readings.
+
+This empirical allowance comes from measurements. A worst-case IEEE-754
+bound would need to account for the magnitudes of the edge nodes. Scaling
+with the extrapolated and reported magnitudes can make the check fail closed
+by rejecting genuine OpenSTA results when the table falls toward the
+extrapolated point. Across the measured integer-picosecond IO tables at slews
+from 2,878 to 5,079 ps, the allowance stays at or below `1.67e-5` (`0.057 ps`),
+about three orders of magnitude below the 50 ps release comparison band.

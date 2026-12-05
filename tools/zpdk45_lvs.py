@@ -6,7 +6,9 @@ Direct MOS, contract-derived guarded MOS subcircuits, and
 res_poly/cap_mom/dio_np/dio_pn X<name> SPICE references, or strict JSON references.
 Guarded MOS require w, l, nf and m: w is total width over nf fingers, m is
 the number of copies. W/L use SPICE metre units. Positional user hierarchy is
-supported; routed LVS accepts MOS only and compares W, L and NF exactly.
+supported. Routed LVS compares W, L and NF exactly. Its standard mode
+accepts MOS only. The opt-in IO prototype also compares poly resistors
+and clamp diodes in flat layouts with named routes.
 For Xschem enable top_is_subckt (top level as a subcircuit).
 Inside a subcircuit, --netlist and --mixed-netlist accept .lib <file> <section>
 selectors only when the kit library filename and section are listed in the
@@ -865,7 +867,7 @@ def run_mixed(layout, source, report, application, cell, *, kit=None, timeout=No
         return run(normalized, reference_json, report, application, public=names, timeout=timeout)
 
 
-def routed_layout_policy(tech, enabled):
+def routed_layout_policy(tech, enabled, *, prototype=False):
     lvs = generator()
     layers, conductors, cuts, _edges, _taps = lvs.specification(tech)
     selected = lvs.excluded_markers(tech)
@@ -884,9 +886,18 @@ def routed_layout_policy(tech, enabled):
     materials = set(tech['hvt.json']['markers'].values())
     for contract in (*tech['devices'].values(), *tech.get('io_devices', {}).values()):
         materials.update(contract['layers'])
+    extra_drawings = []
+    if prototype:
+        wiring.update(conductors + cuts)
+        materials.update(tech['res_poly']['layers'])
+        for contract in tech['diodes'].values():
+            materials.update(contract['layers'])
+        materials.add('pad')
+        extra_drawings = [pair(name, 'pin') for name in sorted(wiring)
+                          if 'pin' in layers[name]['purposes']]
     return dict(enabled=enabled, marker=pair(marker),
                 grid=lvs.mos_specification(tech)['grid_dbu'],
-                drawings=[pair(name) for name in sorted(wiring | materials)],
+                drawings=[pair(name) for name in sorted(wiring | materials)] + extra_drawings,
                 labels=[pair('text'), *(pair(name, 'label') for name in sorted(wiring)
                                         if 'label' in layers[name]['purposes'])])
 
@@ -1078,6 +1089,8 @@ def main(argv=None):
     group.add_argument('--mixed-netlist',
                        help='Hierarchical mixed CDL with labeled top wiring and unlabeled block internals')
     group.add_argument('--routed-netlist', help='Hierarchical MOS CDL compared by netgen')
+    parser.add_argument('--routed-io-prototype', action='store_true',
+                        help='Compare mixed IO devices and the full pad stack with --routed-netlist')
     parser.add_argument('--netgen', help='Pinned netgen executable for routed LVS')
     parser.add_argument('--netgen-setup', help='Shipped setup for the selected routed MOS classes')
     parser.add_argument('--cell')
@@ -1090,6 +1103,11 @@ def main(argv=None):
             kit = selected_kit()
         except ValueError as error:
             raise CLIError(str(error)) from None
+        if args.routed_io_prototype:
+            if not args.routed_netlist or args.netgen or args.netgen_setup:
+                raise CLIError('--routed-io-prototype requires --routed-netlist and uses KLayout')
+            from generators.klayout.routed_io import compare
+            return compare(args.layout, args.routed_netlist, args.report, args.klayout, args.cell, kit=kit)
         if args.mixed_netlist:
             return run_mixed(args.layout, args.mixed_netlist, args.report, args.klayout, args.cell,
                              kit=kit, timeout=args.timeout)

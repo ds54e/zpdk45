@@ -41,6 +41,11 @@ USER_PAGES = (
     'docs/guide/corners-and-monte-carlo.md', 'docs/guide/own-layout.md',
 )
 RELEASE_15_REFERENCE = re.compile(r'(?<![\w.])v?1\.5(?![\w]|\.\d)|release-notes\.md#15', re.I)
+RELEASE_16_REFERENCE = re.compile(
+    r'(?<![\w.])(?:v1\.6\.0|v?1\.6)(?![\w]|\.\d)'
+    r'|release-notes\.md#16|(?<![\w./-])#16(?![\w.-])',
+    re.I,
+)
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -729,6 +734,8 @@ def user_pages(root, selection):
         'release_14': selection.version >= (1, 4),
         'release_14_only': selection.version == (1, 4),
         'release_15': selection.version >= (1, 5),
+        'release_15_only': selection.version == (1, 5),
+        'release_16': selection.version >= (1, 6),
     }
     pages = {}
     for name in USER_PAGES:
@@ -765,6 +772,13 @@ def user_pages(root, selection):
         text = ''.join(body)
         if not available['release_15'] and (match := RELEASE_15_REFERENCE.search(text)):
             raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_16']:
+            references = text
+            if available['release_15_only'] and name == 'docs/roadmap.md':
+                # The 1.5 roadmap announced 1.6 in one planned row.
+                references = text.replace('\n| 1.6 (planned) |', '\n| (planned) |', 1)
+            if match := RELEASE_16_REFERENCE.search(references):
+                raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages
 
