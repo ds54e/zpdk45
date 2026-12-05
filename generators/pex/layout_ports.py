@@ -47,6 +47,10 @@ class Schematic:
     pins: tuple[str, ...]
     substrate: str
 
+    @property
+    def device_count(self):
+        return len(self.reference['devices'])
+
 
 def _cards(text):
     cards = []

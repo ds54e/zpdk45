@@ -1,0 +1,40 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Four-rail converter wiring. Resolve master definitions from the comparator,
+* routed controller and banked IO libraries. Ring fillers, corners and
+* breakers contain no devices.
+.subckt CONVERTER_DUAL_DOMAIN VDDC VSSC VDDIO VSSIO vin vramp ibias clk rst_n start
++ ramp_en done data0 data1 data2 data3
+Xcore_power VSSC VDDC IO_VDDC
+Xcore_ground VSSC VDDC IO_VSSC
+Xio_power VSSIO VDDIO IO_VDDIO
+Xio_ground VSSIO VDDIO IO_VSSIO
+
+Xheld VSSIO VDDIO vin IO_ANA_IO
+Xrising VSSIO VDDIO vramp IO_ANA_IO
+Xbias VSSIO VDDIO ibias IO_ANA_IO
+Xcompare VDDC VSSC vramp vin ibias cmp COMPARATOR
+
+Xclock VSSIO VDDIO clk io_clk IO_IN_IO
+Xreset VSSIO VDDIO rst_n io_rst_n IO_IN_IO
+Xrequest VSSIO VDDIO start io_start IO_IN_IO
+Xclock_down VSSC VDDC VSSIO VDDIO io_clk core_clk IO_DOWN
+Xreset_down VSSC VDDC VSSIO VDDIO io_rst_n core_rst_n IO_DOWN
+Xrequest_down VSSC VDDC VSSIO VDDIO io_start core_start IO_DOWN
+
+Xcount VDDC VSSC core_clk cmp core_data0 core_data1 core_data2 core_data3
++ core_done core_ramp_en core_rst_n core_start ramp_ctrl
+
+Xenable_up VSSC VDDC VSSIO VDDIO core_ramp_en io_ramp_en IO_UP
+Xcomplete_up VSSC VDDC VSSIO VDDIO core_done io_done IO_UP
+Xbit0_up VSSC VDDC VSSIO VDDIO core_data0 io_data0 IO_UP
+Xbit1_up VSSC VDDC VSSIO VDDIO core_data1 io_data1 IO_UP
+Xbit2_up VSSC VDDC VSSIO VDDIO core_data2 io_data2 IO_UP
+Xbit3_up VSSC VDDC VSSIO VDDIO core_data3 io_data3 IO_UP
+Xenable VSSIO VDDIO ramp_en io_ramp_en IO_OUT_IO
+Xcomplete VSSIO VDDIO done io_done IO_OUT_IO
+Xbit0 VSSIO VDDIO data0 io_data0 IO_OUT_IO
+Xbit1 VSSIO VDDIO data1 io_data1 IO_OUT_IO
+Xbit2 VSSIO VDDIO data2 io_data2 IO_OUT_IO
+Xbit3 VSSIO VDDIO data3 io_data3 IO_OUT_IO
+.ends CONVERTER_DUAL_DOMAIN

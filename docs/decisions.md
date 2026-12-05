@@ -783,6 +783,25 @@ and 1e−6 times the magnitude of the reference current. The temperature must be
 within 1e−6 °C of the requested value. The resistor comparison uses the existing
 0.1 % band. Later 1.4 sections refer to this decision for the points and bands.
 
+## Dual-domain converter terminal comparison
+
+**2026-12-01.** The rated terminal voltage limits remain 1.1 V for core
+thin-oxide transistors and the selected VDDIO, up to 1.8 V, for thick-oxide
+transistors. Supply checks enforce `0 < VDDC <= 1.0 V` and
+`0 < VDDIO <= 1.8 V` strictly.
+
+The transient terminal-voltage comparison allows up to 0.1 mV (100 µV) above
+the rated limit to disregard minor capacitive coupling and Miller feedthrough
+on idle or rail-tied terminals. Idle output channels showed excursions of
+13–14 µV, about 8 ppm of 1.8 V. These excursions were insensitive to ngspice
+`reltol` settings from `1e-3` to `1e-6`, Gear integration and a 1 ps maximum
+timestep.
+
+Any excursion more than 0.1 mV above the rated limit fails, including
+feedthrough of about 200 µV and millivolt-scale switching overshoot.
+Receipts record the unclipped peak voltage, the rated limit and the
+comparison tolerance.
+
 ## Technology interpretations
 
 - **GDS layer map.** The project follows the FreePDK45 layer map used by the

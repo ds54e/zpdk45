@@ -186,3 +186,41 @@ full ramp and both holds.
 
 The full input sweep, boundary measurements and corner observations are in
 `build/checks/examples/measurements.json`.
+
+### Comparator package
+
+From the source checkout, use the pinned tools and a selected installed kit.
+
+```sh
+"$TOOLS_PREFIX/bin/python" -m examples.analog.comparator_package \
+  --kit "$PDK_ROOT/$PDK" --out build/comparator-package
+```
+
+Use `comparator.gds` for the drawn `COMPARATOR` cell, `comparator.lef` for
+routing, and `comparator.cdl` for mixed LVS. To simulate, include
+`comparator.spice` and load the selected kit model sections listed in
+`manifest.json`. The CDL and SPICE files share the same positional
+subcircuit, with terminals `VDD VSS VRAMP VIN IBIAS CMP`. Connect the rising
+ramp to `VRAMP` and the held voltage to `VIN`.
+
+Place the LEF macro in orientation N. Its placement point is the lower-left
+corner of the boundary. Apply the LEF `ORIGIN` offset when placing the GDS
+cell at that point. The six metal2 access windows admit a via to a
+westbound metal3 track. Align the boundary to the track phases in
+`manifest.json`. Routing obstructions cover occupied metal and cuts
+outside the windows and carry the drawn widths where spacing depends on
+width. The package adds no separate analog keepout because the example
+has no characterized isolation distance.
+
+The converter die recipe in the source checkout
+(`examples/mixed/converter/README.md`) uses the package GDS and CDL.
+
+To check the package with the pinned tools, run the comparator check in a fresh
+directory.
+
+```sh
+mkdir -p build
+work=$(mktemp -d build/comparator-check-XXXXXX)
+"$TOOLS_PREFIX/bin/python" -m checks.mixed.check comparator-package \
+  --kit "$PDK_ROOT/$PDK" --out "$work"
+```

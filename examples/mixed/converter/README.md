@@ -7,6 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 
 ZPDK45 is predictive and has no silicon validation.
 
+The single-supply converter is described below. See the
+[compact dual-domain die](#compact-dual-domain-die) for layout, extraction
+and simulation of the dual-domain converter.
+
 The comparator raises an internal signal when an external rising ramp passes
 the input voltage. The controller samples that signal on the clock and
 returns a four-bit count. The pin map gives the pad instance and plate for
@@ -153,8 +157,10 @@ the absolute parent of the installed kit and `PDK` as the kit's directory name.
 
 The commands create a fresh work directory under `build/` and run only the
 layout flow. Keep `flow/merged.gds` and `flow/routed.cdl` from the same
-controller run. The die description reads both files along with
-`comparator.gds` and `comparator.cdl` relative to `die.json`.
+controller run. The die description reads both files along with the
+[comparator package](../../analog/README.md#comparator-package) GDS and CDL
+relative to `die.json`. The package build checks that its circuit matches
+the installed comparator SPICE file used for the transient simulation.
 
 <!-- guide: converter-die -->
 ```sh
@@ -170,8 +176,7 @@ python "$checkout/tools/zpdk45_flow.py" --pdk "$PDK_ROOT/$PDK" \
   --top ramp_ctrl --verilog "$rtl/ramp_ctrl.v" --sdc "$rtl/ramp_ctrl.sdc" \
   --hold-dont-touch reset_sample --hold-dont-touch cmp_sample --out flow
 
-PYTHONPATH="$checkout" python -m examples.analog.layout.build comparator comparator.gds
-cp "$PDK_ROOT/$PDK/examples/analog/netlist/comparator.spice" comparator.cdl
+PYTHONPATH="$checkout" python -m examples.analog.comparator_package --kit "$PDK_ROOT/$PDK" --out .
 PYTHONPATH="$checkout" python - <<'PY'
 from checks.common import write_json
 from checks.mixed.converter import connections
@@ -339,8 +344,40 @@ capacitance at 1 V reverse bias for both junctions gives a lower bound
 of 4.016 fF per pad throughout 0–1 V at 27 °C. Wire capacitance adds to
 the device load. The simulation assigns no separate input-wire load.
 
-There is no die-level post-layout simulation or extraction of the top
-wires. The cmp wire runs beside the ramp wire, and the bias wire runs
-beside the input wire. The estimates omit this coupling and via capacitance.
+Die-level post-layout simulation and top-wire extraction are outside the
+scope of the 480 × 300 µm die. The cmp wire runs beside the ramp wire, and
+the bias wire runs beside the input wire. The estimates omit this coupling
+and via capacitance.
 Density warnings remain. The example makes no ESD protection or bonding
 qualification claim.
+
+## Compact dual-domain die
+
+The source tree also includes a 720 × 600 µm dual-domain die with a compact
+two-row comparator, separate 1.0 V core and 1.8 V IO supplies and grounds,
+and conditioned signal pads and level shifters. The source-tree tool checks
+the layout, extracts die parasitics, checks controller timing and simulates
+conversion with a behavioral ramp.
+
+From the source-tree root with the pinned tools, build the kit and run the
+recorded typical-RC slice at 0.550 V and 0.625 V. Use a new
+output directory for each run.
+
+```sh
+make pdk
+python tools/v17_converter_closure.py run --pdk build/pdk --out build/converter-closure \
+  --vin-slice 0/5 --pex-corners typ
+python tools/v17_converter_closure.py verify --closure build/converter-closure
+```
+
+Only 0.550 V and 0.625 V passed on the extracted die at the typical wire
+corner (`typ`), returning codes 7 and 9, respectively. In the pre-layout
+single-supply converter simulations, both slow and fast corners returned
+codes 3 and 5 at the same inputs. The full ten-input sweep
+(`--vin-slice 0/1 --pex-corners typ`) exited with status 1. At 0.70 V and
+0.775 V the core reached codes 11 and 14, respectively, but `pad_done` had
+an unsettled logic level at 65.5 ns. At 0.85, 0.8577, 0.875 and 0.91 V the
+converter timed out at code 15 because the ramp started about 10.6 ns
+after the start edge. At 0.93 V and 0.95 V the core reached code 15 and
+`pad_done` failed the same logic-level check at 65.5 ns.
+[Converter limits](../../../docs/limits.md)

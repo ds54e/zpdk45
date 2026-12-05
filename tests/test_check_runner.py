@@ -180,16 +180,41 @@ class ResultTests(unittest.TestCase):
             'checks/digital/sram_ctrl/routed_power.py',
             'checks/digital/sram_ctrl/routed_spef.py',
             'checks/digital/sram_ctrl/score.py',
+            'checks/io/banked_verilog.py',
+            'checks/io/dual_domain_switching.py',
+            'checks/io/liberty_v16_check.py',
+            'checks/io/openroad/banked_active_ring.py',
+            'checks/io/pvt_matrix_contract.py',
+            'checks/io/routed_prototype.py',
+            'checks/io/v16_pex_closure.py',
             'checks/liberty/power/check.py',
             'checks/liberty/power/clkbuf.py',
             'checks/liberty/power/production.py',
+            'checks/mixed/comparator_compact_pex_check.py',
+            'checks/mixed/comparator_package.py',
+            'checks/mixed/comparator_pex_check.py',
+            'checks/mixed/comparator_route.py',
+            'checks/mixed/dual_domain_conversion_check.py',
+            'checks/mixed/dual_domain_die_lvs.py',
             'checks/sram/pilot/family.py',
             'checks/sram/power/coupon.py',
+            'checks/top/banked_ring_check.py',
         }
-        self.assertLessEqual(paths, runner.STANDALONE_SCRIPTS)
+        self.assertEqual(paths, runner.STANDALONE_SCRIPTS)
+        self.assertEqual(len(runner.CHECKS), 60)
         self.assertFalse(paths.intersection(runner.SCRIPTS.values()))
         with patch.object(runner, 'STANDALONE_SCRIPTS', runner.STANDALONE_SCRIPTS - paths):
             self.assertLessEqual(paths, set(runner.unregistered()))
+
+    def test_comparator_package_is_registered_for_direct_invocation(self):
+        script = 'checks/mixed/comparator_package.py'
+        self.assertIn(script, runner.STANDALONE_SCRIPTS)
+        self.assertNotIn(script, runner.CHILD_SCRIPTS)
+        self.assertNotIn(script, runner.SCRIPTS.values())
+        self.assertEqual(runner.unregistered(), [])
+        self.assertEqual(runner.missing_children(), [])
+        with patch.object(runner, 'STANDALONE_SCRIPTS', set()):
+            self.assertIn(script, runner.unregistered())
 
     def test_checks_start_longest_first_with_unknown_checks_at_the_front(self):
         checks = dict.fromkeys(('short', 'tie-b', 'new-b', 'long', 'tie-a', 'new-a'))

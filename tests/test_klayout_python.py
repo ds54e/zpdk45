@@ -36,6 +36,8 @@ LAUNCHES = {
     'checks/fill/check.py': {'api': ()},
     'checks/lvs/check.py': {'deck': ()},
     'checks/lvs/gate_diagnostics.py': {'runner': ()},
+    'checks/mixed/comparator_route.py': {'deck': ()},
+    'checks/mixed/dual_domain_die_lvs.py': {'script': ()},
     'checks/models/inductor/check.py': {'checks/models/inductor/layout.py': ()},
     'checks/pcells/technology/check.py': {'checks/pcells/application.py': ()},
     'checks/pex/check.py': {'runner': ('runner',)},

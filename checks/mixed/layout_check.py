@@ -15,8 +15,7 @@ from checks.mixed.pad_resistance import pad_resistances
 from checks.mixed.wire_loads import driven_nets, route_estimates, wire_paths
 from checks.top.check import measured
 from checks.top.pin_tests import check_pad_ports
-from examples.analog.layout import build as analog
-from examples.analog.sim.netlist import render
+from examples.analog import comparator_package
 from examples.mixed.converter.layout import SLOTS, description
 from examples.mixed.converter.supply_budget import (
     RAILS, measurement_hashes, measurement_netlists, read_record, verify_current_record,
@@ -117,9 +116,7 @@ def add_layout(work, pdk, simulation):
     spec = description(design)
     source = work/'die.json'
     write_json(source, spec)
-    comparator = analog.load('comparator')
-    analog.write_gds(analog.build(comparator), work/'comparator.gds')
-    (work/'comparator.cdl').write_text(render(comparator))
+    comparator_package.build(work, pdk)
 
     reference = work/'schematic.cdl'
     components = [converter.CONNECTIONS.with_name('schematic.cdl'), work/'comparator.cdl',

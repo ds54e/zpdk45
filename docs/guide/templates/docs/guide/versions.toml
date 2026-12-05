@@ -85,6 +85,16 @@ checks for post-layout IO Liberty characterization at 25 °C.
 '''
 
 [[blocks]]
+when = "release_17"
+text = '''
+
+If the version field reads `1.7`, you are using Release 1.7. `make pdk`
+installs the same base kit as in 1.6. The [release notes](../release-notes.md#17)
+describe the source-tree compact comparator, tools and standalone checks
+for closed-loop post-extraction simulation of the four-rail converter die.
+'''
+
+[[blocks]]
 text = '''
 
 The kit includes 53 standard cells and six Liberty files, a minimum and

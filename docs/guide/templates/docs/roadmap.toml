@@ -70,11 +70,26 @@ text = """
 """
 
 [[blocks]]
-when = "release_15"
+when = "release_15_to_16"
 text = """
 | 1.7 (planned) | Compact low-capacitance comparator and four-rail mixed-signal \
 converter post-layout extraction and kickback checks | Verify local supply behaviour \
 and comparator kickback in the four-rail converter |
+"""
+
+[[blocks]]
+when = "release_17"
+text = """
+| 1.7 | Source-tree generators, tools and standalone checks for a compact two-row \
+comparator and closed-loop post-extraction simulation of the four-rail converter. \
+`make pdk` installs the same base kit as in 1.6. | \
+[Dual-domain converter limits](limits.md#dual-domain-converter-limits-in-release-17) · \
+[1.7 release notes](release-notes.md#17) |
+"""
+
+[[blocks]]
+when = "release_15"
+text = """
 | 2.0 (planned) | Single-die mixed-signal integration (pin planning, power-grid IR \
 drop, coupled regulator and IR analysis across analog, digital, SRAM and IO \
 subsystems) and finished guide | Reproduce an integrated analog, digital, SRAM and IO \

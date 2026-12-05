@@ -8,6 +8,67 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_17"
+text = '''
+## 1.7
+
+`make pdk` installs the same base 650-file kit as in 1.6, and the 60 checks
+in `make check` cover that base kit. See the [check results](status.md)
+for this checkout.
+
+The source tree adds generators, the converter verification tool
+(`tools/v17_converter_closure.py`), and standalone verification scripts
+outside `make check`. They assemble and check the four-bit mixed-signal
+converter in an active banked IO ring. The flow covers a compact two-row
+extracted comparator, propagated-clock static timing analysis for the ramp
+controller, dual-domain die LVS, and closed-loop post-extraction transient
+simulation. The die uses converter-private conditioned copies of `IO_UP`,
+`IO_OUT_IO` and `IO_IN_IO` in place of the 1.6 library cells. The `IO_UP`
+level shifter includes kickback and slew conditioning.
+
+The full ten-input sweep of the extracted 720 × 600 µm die used a behavioral
+ramp source at the typical transistor corner (`tt`), with `typ` wire RC, 25 °C, 1.0 V on
+`VDDC` and 1.8 V on `VDDIO`. The transient check uses a [0.1 mV terminal comparison allowance](decisions.md#dual-domain-converter-terminal-comparison)
+for small capacitive feedthrough above the rated terminal limit. The
+supply limits remain strict.
+
+Only 0.550 V and 0.625 V passed, returning codes 7 and 9, respectively.
+In the pre-layout single-supply converter simulations, both slow and fast
+corners returned codes 3 and 5 at the same inputs. The passing slice used
+`--vin-slice 0/5 --pex-corners typ`. The other eight inputs failed
+in the full sweep (`--vin-slice 0/1 --pex-corners typ`), which exited with
+status 1. At 0.70 V and 0.775 V the core reached codes 11 and 14,
+respectively, but `pad_done` had an unsettled logic level at 65.5 ns.
+At 0.93 V and 0.95 V the core reached code 15 and `pad_done` failed the
+same logic-level check at 65.5 ns.
+
+The ramp enable reached 0.9 V at the pad 26,062.67 ps into the run, about
+10.6 ns (four clocks) after the start edge. The ramp started at that crossing.
+The delay put ramp equality after the last countable clock edge at
+0.85, 0.8577, 0.875 and 0.91 V. The simulation timed out at code 15 at
+all four inputs, failing the timeout criterion for inputs below 0.92 V.
+
+The converter-local output pad series resistor was lengthened from 40 µm
+to 46 µm to move the comparator transition off the sampling edge at 0.550 V.
+The extracted output pad tested on its own had 24 ns rise and 19 ns fall
+times into 2 pF.
+
+The extracted die drew 1.98 mA from `VDDIO` at idle. The local IO and core
+grounds differed by 0.21–0.28 V DC with both ground pads at 0 V. Local
+`VDDIO` was 1.67–1.70 V and the `IO_UP` output-low level was 0.24–0.31 V.
+Extraction omitted substrate capacitance for 42.9 mm of poly resistor bodies
+and a conductive substrate path between the IO and core ground domains.
+The extracted core clock peaked at 0.86–0.96 V and took 654–884 ps to rise
+from 20% to 80%. Static timing analysis assumed an 80 ps rise time at the
+core clock input and an 8 fF load at each controller output. Extracted
+wire capacitance touching each controller output is 32–41 fF, including
+mutual capacitance. See the
+[dual-domain converter limits](limits.md#dual-domain-converter-limits-in-release-17)
+for the extraction assumptions and the separate comparator results.
+
+'''
+
+[[blocks]]
 when = "release_16"
 text = '''
 ## 1.6

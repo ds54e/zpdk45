@@ -184,4 +184,9 @@ def run(out):
 
 
 if __name__ == '__main__':
-    raise SystemExit(main('mixed', run))
+    if sys.argv[1:2] == ['comparator-package']:
+        from checks.mixed import comparator_package
+
+        comparator_package.main(sys.argv[2:])
+    else:
+        raise SystemExit(main('mixed', run))

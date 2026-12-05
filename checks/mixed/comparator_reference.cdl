@@ -1,0 +1,16 @@
+* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+* SPDX-License-Identifier: Apache-2.0
+* Positional schematic for the assembly fixture.
+.subckt COMPARATOR_DIE VDD VSS CVDD CVSS VRAMP VIN IBIAS CLK Y CMP_LINK
+Xcomparator CVDD CVSS VRAMP VIN IBIAS CMP_LINK COMPARATOR
+Xneighbor CMP_LINK CLK CVDD CVSS Y CMP_NEIGHBOR
+Xpower VSS VDD IO_VDD
+Xground VSS VDD IO_VSS
+Xcorep VSS VDD CVDD IO_CVDD
+Xcoreg VSS VDD CVSS IO_CVSS
+Xvin VSS VDD VIN IO_ANA
+Xvramp VSS VDD VRAMP IO_ANA
+Xbias VSS VDD IBIAS IO_ANA
+Xclock VSS VDD CLK IO_ANA
+Xoutput VSS VDD Y IO_ANA
+.ends COMPARATOR_DIE

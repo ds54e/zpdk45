@@ -20,6 +20,7 @@ from checks.guide.check import verify_converter
 from checks.mixed import converter
 from examples.mixed.converter import simulate
 from examples.mixed.converter.layout import description
+from tests.test_comparator_package import install_comparator_fixture
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +69,8 @@ def option(name):
 with Path('calls.jsonl').open('a') as calls:
     calls.write(json.dumps(args) + '\n')
 
-if args[:3] == ['-m', 'examples.analog.layout.build', 'comparator']:
-    Path(args[3]).write_text('comparator GDS\n')
+if args[:2] == ['-m', 'examples.analog.comparator_package']:
+    os.execv(sys.executable, [sys.executable, *args])
 elif Path(args[0]).name == 'zpdk45_flow.py':
     out = option('--out')
     out.mkdir()
@@ -143,7 +144,8 @@ class ConverterDieGuideTests(unittest.TestCase):
         python.write_text(f'#!{sys.executable}\n' + PYTHON_STUB, encoding='utf-8')
         python.chmod(0o755)
         env = dict(PATH=f'{commands}{os.pathsep}{os.defpath}', PDK_ROOT=str(self.kit.parent),
-                   PDK=self.kit.name, PYTHONDONTWRITEBYTECODE='1')
+                   PDK=self.kit.name, PYTHONDONTWRITEBYTECODE='1',
+                   TMPDIR=str(self.checkout.parent))
         run = subprocess.run(['sh', '-ec', recipe], cwd=self.checkout, env=env,
                              capture_output=True, text=True, timeout=10)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
@@ -156,11 +158,10 @@ class ConverterDieGuideTests(unittest.TestCase):
     def check_recipe(self, recipe):
         for name in ('checks', 'env', 'examples', 'generators'):
             (self.checkout/name).symlink_to(ROOT/name, target_is_directory=True)
-        for path, contents in ((COMPARATOR_CDL, 'installed comparator CDL\n'),
-                               (IO_CDL, 'installed IO CDL\n')):
-            target = self.kit/path
-            target.parent.mkdir(parents=True)
-            target.write_text(contents, encoding='utf-8')
+        install_comparator_fixture(self.kit)
+        target = self.kit/IO_CDL
+        target.parent.mkdir(parents=True)
+        target.write_text('installed IO CDL\n', encoding='utf-8')
         self.run_recipe(recipe)
         work, = (self.checkout/'build').iterdir()
         actual = self.calls(work)
@@ -170,7 +171,7 @@ class ConverterDieGuideTests(unittest.TestCase):
             [str(tools/'zpdk45_flow.py'), '--pdk', str(self.kit), '--top', 'ramp_ctrl',
              '--verilog', str(rtl/'ramp_ctrl.v'), '--sdc', str(rtl/'ramp_ctrl.sdc'),
              '--hold-dont-touch', 'reset_sample', '--hold-dont-touch', 'cmp_sample', '--out', 'flow'],
-            ['-m', 'examples.analog.layout.build', 'comparator', 'comparator.gds'],
+            ['-m', 'examples.analog.comparator_package', '--kit', str(self.kit), '--out', '.'],
             [str(tools/'zpdk45_top.py'), 'die.json', '--pdk', str(self.kit), '--out', 'die',
              '--reference', 'schematic.cdl'],
             [str(tools/'zpdk45_drc.py'), '--layout', 'die/top.gds', '--top', 'CONVERTER',
@@ -183,7 +184,7 @@ class ConverterDieGuideTests(unittest.TestCase):
             self.assertEqual(received, wanted, f'{Path(wanted[0]).name} arguments')
 
         self.assertEqual((work/'comparator.cdl').read_bytes(), (self.kit/COMPARATOR_CDL).read_bytes())
-        inputs = (self.checkout/EXAMPLE/'schematic.cdl', self.kit/COMPARATOR_CDL,
+        inputs = (self.checkout/EXAMPLE/'schematic.cdl', work/'comparator.cdl',
                   work/'flow/routed.cdl', self.kit/IO_CDL)
         self.assertEqual((work/'used-reference.cdl').read_bytes(),
                          b''.join(path.read_bytes() for path in inputs))

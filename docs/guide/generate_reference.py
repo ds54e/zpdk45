@@ -43,7 +43,13 @@ USER_PAGES = (
 RELEASE_15_REFERENCE = re.compile(r'(?<![\w.])v?1\.5(?![\w]|\.\d)|release-notes\.md#15', re.I)
 RELEASE_16_REFERENCE = re.compile(
     r'(?<![\w.])(?:v1\.6\.0|v?1\.6)(?![\w]|\.\d)'
-    r'|release-notes\.md#16|(?<![\w./-])#16(?![\w.-])',
+    r'|release-notes\.md#16|(?<![\w./-])#16(?![\w-]|\.\w)',
+    re.I,
+)
+RELEASE_17_REFERENCE = re.compile(
+    r'(?<![\w.])(?:v1\.7\.0|v?1\.7)(?![\w]|\.\d)'
+    r'|release-notes\.md#17|(?<![\w./-])#17(?![\w-]|\.\w)'
+    r'|limits\.md#[\w-]*release-17|v17_converter_closure',
     re.I,
 )
 # REUSE-IgnoreStart
@@ -736,6 +742,9 @@ def user_pages(root, selection):
         'release_15': selection.version >= (1, 5),
         'release_15_only': selection.version == (1, 5),
         'release_16': selection.version >= (1, 6),
+        'release_15_to_16': (1, 5) <= selection.version < (1, 7),
+        'release_16_only': selection.version == (1, 6),
+        'release_17': selection.version >= (1, 7),
     }
     pages = {}
     for name in USER_PAGES:
@@ -778,6 +787,13 @@ def user_pages(root, selection):
                 # The 1.5 roadmap announced 1.6 in one planned row.
                 references = text.replace('\n| 1.6 (planned) |', '\n| (planned) |', 1)
             if match := RELEASE_16_REFERENCE.search(references):
+                raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_17']:
+            references = text
+            if available['release_15_to_16'] and name == 'docs/roadmap.md':
+                # The 1.5 and 1.6 roadmaps announced 1.7 in one planned row.
+                references = text.replace('\n| 1.7 (planned) |', '\n| (planned) |', 1)
+            if match := RELEASE_17_REFERENCE.search(references):
                 raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages

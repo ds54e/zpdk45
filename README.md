@@ -37,13 +37,12 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 1.6, predictive only.** `make pdk` installs the same base kit as in
-1.5. Source-tree generators, tools and standalone checks add an active banked
-1.0 V / 1.8 V IO pad ring and level shifters. Build post-layout banked IO
-Liberty views at 25 °C from the source tree. No banked IO Liberty file is
-checked into Git or installed by default.
+**Release 1.7, predictive only.** `make pdk` installs the same base 650-file
+kit as in 1.6. Source-tree generators, tools and standalone checks add a
+compact two-row comparator and closed-loop post-extraction verification for
+the four-rail converter die.
 [Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
-[Release notes](docs/release-notes.md#16) · [Check results](docs/status.md)
+[Release notes](docs/release-notes.md#17) · [Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

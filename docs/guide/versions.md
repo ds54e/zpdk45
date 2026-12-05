@@ -38,6 +38,11 @@ installs the same base kit as in 1.5. The [release notes](../release-notes.md#16
 describe the source-tree banked IO ring generators, tools and standalone
 checks for post-layout IO Liberty characterization at 25 °C.
 
+If the version field reads `1.7`, you are using Release 1.7. `make pdk`
+installs the same base kit as in 1.6. The [release notes](../release-notes.md#17)
+describe the source-tree compact comparator, tools and standalone checks
+for closed-loop post-extraction simulation of the four-rail converter die.
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

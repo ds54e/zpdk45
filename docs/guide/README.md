@@ -5,10 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for [release 1.6](../release-notes.md#16).
-`make pdk` installs the same base kit as in 1.5. The source tree provides
-the banked IO ring and the tools and standalone checks for its post-layout
-IO Liberty views at 25 °C.
+This checkout is for [release 1.7](../release-notes.md#17).
+`make pdk` installs the same base kit as in 1.6. The source tree provides
+the compact comparator and the tools and standalone checks for
+closed-loop post-extraction simulation of the four-rail converter die.
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout

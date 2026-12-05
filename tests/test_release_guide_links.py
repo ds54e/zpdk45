@@ -242,6 +242,64 @@ class ReleaseGuideLinks(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex(page.lower(), r'in development|development kit')
 
+    def test_release_17_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(1, 7))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = ' '.join(pages[Path('README.md')].split())
+        self.assertIn('**Release 1.7, predictive only.**', readme)
+        self.assertNotIn('**Release 1.6, predictive only.**', readme)
+        self.assertIn('`make pdk` installs the same base 650-file kit as in 1.6', readme)
+        notes = pages[Path('docs/release-notes.md')]
+        summary = ' '.join(notes.split('## 1.7\n', 1)[1].split('## 1.6\n', 1)[0].split())
+        for phrase in (
+                'the 60 checks in `make check` cover that base kit',
+                'standalone verification scripts outside `make check`',
+                '`tools/v17_converter_closure.py`', 'compact two-row extracted comparator',
+                'converter-private conditioned copies of `IO_UP`, `IO_OUT_IO` and `IO_IN_IO`',
+                '`IO_UP` level shifter includes kickback and slew conditioning',
+                'propagated-clock static timing analysis', 'dual-domain die LVS',
+                'closed-loop post-extraction transient simulation',
+                '0.550 V and 0.625 V', '(`tt`), with `typ` wire RC, 25 °C',
+                '1.0 V on `VDDC` and 1.8 V on `VDDIO`',
+                '[0.1 mV terminal comparison allowance](decisions.md#dual-domain-converter-terminal-comparison)',
+                'Only 0.550 V and 0.625 V passed, returning codes 7 and 9, respectively',
+                'pre-layout single-supply converter simulations, both slow and fast corners returned '
+                'codes 3 and 5 at the same inputs',
+                'passing slice used `--vin-slice 0/5 --pex-corners typ`',
+                'other eight inputs failed in the full sweep (`--vin-slice 0/1 --pex-corners typ`), '
+                'which exited with status 1',
+                'At 0.70 V and 0.775 V the core reached codes 11 and 14, respectively, '
+                'but `pad_done` had an unsettled logic level at 65.5 ns',
+                'At 0.93 V and 0.95 V the core reached code 15 and `pad_done` failed the same '
+                'logic-level check at 65.5 ns',
+                'ramp enable reached 0.9 V at the pad 26,062.67 ps into the run',
+                '10.6 ns (four clocks) after the start edge',
+                'delay put ramp equality after the last '
+                'countable clock edge at 0.85, 0.8577, 0.875 and 0.91 V',
+                'simulation timed out at code 15 at all four inputs, failing the timeout criterion '
+                'for inputs below 0.92 V',
+                'output pad series resistor was lengthened from 40 µm to 46 µm to move the comparator '
+                'transition off the sampling edge at 0.550 V',
+                '24 ns rise and 19 ns fall times into 2 pF',
+                '1.98 mA', '0.21–0.28 V DC', 'omitted substrate capacitance for 42.9 mm',
+                'Local `VDDIO` was 1.67–1.70 V and the `IO_UP` output-low level was 0.24–0.31 V',
+                'a conductive substrate path between the IO and core ground domains',
+                'core clock peaked at 0.86–0.96 V', '654–884 ps', '80 ps',
+                '8 fF load at each controller output',
+                'wire capacitance touching each controller output is 32–41 fF, including mutual capacitance',
+                'limits.md#dual-domain-converter-limits-in-release-17'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, summary)
+        roadmap = pages[Path('docs/roadmap.md')]
+        self.assertIn('| 1.7 |', roadmap)
+        self.assertNotIn('| 1.7 (planned) |', roadmap)
+        self.assertIn('[1.7 release notes](release-notes.md#17)', roadmap)
+        self.assertIn('[release 1.7](../release-notes.md#17)', pages[GUIDE/'README.md'])
+        self.assertIn('If the version field reads `1.7`, you are using Release 1.7.', pages[GUIDE/'versions.md'])
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                self.assertNotRegex(page.lower(), r'in development|development kit')
+
     def test_invalid_template_blocks_refuse_the_switch_and_restore_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
@@ -321,6 +379,9 @@ class ReleaseGuideLinks(unittest.TestCase):
     def test_select_version_rejects_unconditional_16_release_notes_link(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
+            marker = root/'tech/kit.json'
+            marker.write_text(json.dumps(dict(release.read(marker), version='1.6',
+                                              selectable_versions=['1.5', '1.6'])))
             template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
             link = '[1.6 release notes](docs/release-notes.md#16)'
             template.write_text(template.read_text() + '\n[[blocks]]\ntext = ' + repr(link) + '\n')
@@ -342,6 +403,7 @@ class ReleaseGuideLinks(unittest.TestCase):
             for token, reference in (
                     ('release-notes.md#16', '[Notes](release-notes.md#16)'),
                     ('#16', '[Notes](#16)'),
+                    ('#16', 'For the release notes, see anchor #16.'),
                     ('v1.6.0', 'Tag `v1.6.0`'),
                     ('1.6', '\n## 1.6'),
                     ('1.6', 'Release 1.6'),
@@ -357,6 +419,76 @@ class ReleaseGuideLinks(unittest.TestCase):
             template.write_text(original.replace('when = "release_15_only"\n', '', 1))
             older = release.Projection(ROOT/'tech', selected=(1, 4))
             with self.assertRaisesRegex(ValueError, "later release reference '1\\.6'"):
+                generate_reference.user_pages(root, older)
+
+    def test_select_version_rejects_unconditional_17_references_and_preserves_checkout(self):
+        def make_version(root, version):
+            return subprocess.run(
+                ['make', 'kit-version', f'VERSION={version}', f'PYTHON={sys.executable}'],
+                cwd=root, capture_output=True, text=True,
+            )
+
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            first = select_version(root, '1.7')
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            archive = root/'build/release-status'
+            entries = set(archive.iterdir())
+            paths = [root/'tech/kit.json', root/'docs/status.md', root/'docs/status.inputs.toml',
+                     *guide_pages(root), *entries]
+            originals = {path: path.read_bytes() for path in paths}
+            selection = release.Projection(root/'tech', selected=(1, 6))
+            for path, token, reference in (
+                    (Path('README.md'), 'release-notes.md#17', '[Notes](docs/release-notes.md#17)'),
+                    (Path('README.md'), '#17', 'See anchor #17'),
+                    (Path('README.md'), '#17', 'For the release notes, see anchor #17.'),
+                    (Path('docs/roadmap.md'), 'limits.md#dual-domain-converter-limits-in-release-17',
+                     '[Converter limits](limits.md#dual-domain-converter-limits-in-release-17)'),
+                    (GUIDE/'versions.md', 'v17_converter_closure', 'Run `tools/v17_converter_closure.py`.'),
+                    (GUIDE/'README.md', '1.7', 'Release 1.7'),
+                    (GUIDE/'versions.md', 'v1.7.0', 'Tag `v1.7.0`'),
+                    (Path('docs/release-notes.md'), '#17', '[Notes](#17)')):
+                with self.subTest(path=path, reference=reference):
+                    template = root/generate_reference.TEMPLATE_DIRECTORY/path.with_suffix('.toml')
+                    original = template.read_text(encoding='utf-8')
+                    block = json.dumps(f'\n{reference}\n')
+                    template.write_text(original + f'\n[[blocks]]\ntext = {block}\n', encoding='utf-8')
+                    try:
+                        message = f'{path}: later release reference {token!r}'
+                        with self.assertRaises(ValueError) as failure:
+                            generate_reference.user_pages(root, selection)
+                        self.assertEqual(str(failure.exception), message)
+                        for switch in (make_version, select_version):
+                            result = switch(root, '1.6')
+                            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                            self.assertIn(f'error: {message}\n', result.stderr)
+                            self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+                            self.assertEqual(set(archive.iterdir()), entries)
+                    finally:
+                        template.write_text(original, encoding='utf-8')
+
+    def test_planned_17_roadmap_row_only_exempts_its_release_cell(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            templates = generate_reference.TEMPLATE_DIRECTORY
+            copytree(ROOT/templates, root/templates)
+            path = Path('docs/roadmap.md')
+            template = root/templates/path.with_suffix('.toml')
+            original = template.read_text()
+            planned = '| 1.7 (planned) |'
+            for version in ((1, 5), (1, 6)):
+                selection = release.Projection(ROOT/'tech', selected=version)
+                template.write_text(original)
+                self.assertIn(planned, generate_reference.user_pages(root, selection)[path])
+                for reference in ('## 1.7', 'release 1.7', '`1.7`', '[1.7 release notes]', planned):
+                    with self.subTest(version=version, reference=reference):
+                        template.write_text(original.replace(planned, f'{planned} {reference}', 1))
+                        with self.assertRaisesRegex(ValueError, "later release reference '1\\.7'"):
+                            generate_reference.user_pages(root, selection)
+
+            template.write_text(original.replace('when = "release_15_to_16"\n', '', 1))
+            older = release.Projection(ROOT/'tech', selected=(1, 4))
+            with self.assertRaisesRegex(ValueError, "later release reference '1\\.7'"):
                 generate_reference.user_pages(root, older)
 
     def test_make_kit_version_rejects_routed_io_link_in_13(self):
@@ -406,21 +538,25 @@ class ReleaseGuideLinks(unittest.TestCase):
     def test_switching_releases_projects_and_restores_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
-            first = select_version(root, '1.6')
+            converter = root/'examples/mixed/converter/README.md'
+            first = select_version(root, '1.7')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {page: page.read_bytes() for page in guide_pages(root)}
             limits = root/'docs/limits.md'
             heading = '### State-dependent digital power\n'
             self.assertEqual(originals[limits].decode('utf-8').count(heading), 1)
-            for version in ('1.5', '1.6'):
+            for version in ('1.6', '1.7'):
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
                 with self.subTest(version=version):
                     banked_readme = root/'generators/io/README.banked.md'
+                    self.assertEqual(broken_links(converter), [], f'Converter README under {version}')
                     self.assertEqual(broken_links(banked_readme), [])
                     self.assertNotRegex(banked_readme.read_text(encoding='utf-8'), r'(?i)release\s+1\.6\b|#16\b')
                     self.assertEqual(broken_links(root/'docs/decisions.md'), [])
+                    if version == '1.6':
+                        self.assertNotIn('release 1.7', ' '.join(converter.read_text(encoding='utf-8').split()).lower())
 
             for page, original in originals.items():
                 with self.subTest(page=page.relative_to(root)):
@@ -428,9 +564,9 @@ class ReleaseGuideLinks(unittest.TestCase):
 
             # The templates also serve previously published source snapshots.
             marker = root/'tech/kit.json'
-            for version in ('1.1', '1.2', '1.3', '1.4'):
-                marker.write_text(json.dumps(dict(release.read(marker), version='1.5',
-                                                  selectable_versions=[version, '1.5'])))
+            for version in ('1.1', '1.2', '1.3', '1.4', '1.5'):
+                marker.write_text(json.dumps(dict(release.read(marker), version='1.6',
+                                                  selectable_versions=[version, '1.6'])))
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -455,9 +591,13 @@ class ReleaseGuideLinks(unittest.TestCase):
         release_14 = selection.version >= (1, 4)
         release_15 = selection.version >= (1, 5)
         release_16 = selection.version >= (1, 6)
+        release_17 = selection.version >= (1, 7)
+        self.assertEqual('## 1.7\n' in notes, release_17)
+        self.assertEqual('](../release-notes.md#17)' in index, version == '1.7')
         self.assertEqual('## 1.6\n' in notes, release_16)
         self.assertEqual('](../release-notes.md#16)' in index, version == '1.6')
         limits = (root/'docs/limits.md').read_text(encoding='utf-8')
+        self.assertEqual('## Dual-domain converter limits in release 1.7' in limits, release_17)
         self.assertEqual('Release 1.6 banked-IO switching checks' in limits, release_16)
         self.assertEqual('## 1.5\n' in notes, release_15)
         self.assertEqual('](../release-notes.md#15)' in index, version == '1.5')
@@ -466,7 +606,17 @@ class ReleaseGuideLinks(unittest.TestCase):
         self.assertEqual('](ldo.md)' in index, release_14)
         self.assertEqual('## 1.3\n' in notes, selection.version >= (1, 3))
         self.assertEqual('](../release-notes.md#13)' in index, version == '1.3')
+        if not release_17:
+            self.assertNotRegex(limits, r'(?i)release 1\.7\b|dual-domain-converter-limits-in-release-17')
         for path, text in generate_reference.render(root, include_user_pages=True).items():
+            if not release_17:
+                # The 1.5 and 1.6 roadmaps already announced 1.7 as a planned release.
+                if path == Path('docs/roadmap.md') and release_15:
+                    self.assertIn('| 1.7 (planned) |', text)
+                    text = text.replace('| 1.7 (planned) |', '| (planned) |', 1)
+                self.assertNotRegex(text, r'(?i)(?<![\w.])v?1\.7(?![\w]|\.\d)|release-notes\.md#17'
+                                    r'|dual-domain-converter-limits-in-release-17|v17_converter_closure\.py',
+                                    str(path))
             if not release_16:
                 # The 1.5 roadmap already announced 1.6 as a planned release.
                 if path == Path('docs/roadmap.md') and version == '1.5':

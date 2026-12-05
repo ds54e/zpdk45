@@ -1510,9 +1510,70 @@ and 1.376 fF below the 4.016 fF lower bound for each simulated pair of
 clamp junctions. The wire adds to that load. Top wires have no extracted
 parasitics. The cmp wire runs beside the ramp wire, and the bias wire beside
 the input wire. The estimate omits their coupling and via capacitance.
-There is no die-level post-layout simulation, ESD or bonding qualification.
+Die-level post-layout simulation, ESD and bonding qualification are outside
+the scope of the 480 × 300 µm die.
 The [converter example](../examples/mixed/converter/README.md) gives
 wire lengths, currents, route resistances and verification resources.
+
+## Dual-domain converter limits in release 1.7
+
+The extracted 720 × 600 µm four-rail converter with slew-conditioned IO
+was simulated at all ten bench inputs using the typical transistor (`tt`)
+and wire RC (`typ`) corners at 25 °C, with 1.0 V on `VDDC` and 1.8 V on
+`VDDIO`. The converter ramp uses a behavioral source.
+
+Only 0.550 V and 0.625 V passed, returning codes 7 and 9, respectively.
+In the pre-layout single-supply converter simulations, both slow and fast
+corners returned codes 3 and 5 at the same inputs. The passing slice used
+`--vin-slice 0/5 --pex-corners typ`. The other eight inputs failed
+in the full sweep (`--vin-slice 0/1 --pex-corners typ`), which exited with
+status 1. At 0.70 V and 0.775 V the core reached codes 11 and 14,
+respectively, but `pad_done` had an unsettled logic level at 65.5 ns.
+At 0.93 V and 0.95 V the core reached code 15 and `pad_done` failed the
+same logic-level check at 65.5 ns.
+
+The ramp enable reached 0.9 V at the pad 26,062.67 ps into the run, about
+10.6 ns (four clocks) after the start edge. The ramp started at that crossing.
+The delay put ramp equality after the last countable clock edge at
+0.85, 0.8577, 0.875 and 0.91 V. The simulation timed out at code 15 at
+all four inputs, failing the timeout criterion for inputs below 0.92 V.
+
+The converter-local output pad series resistor was lengthened from 40 µm
+to 46 µm to move the comparator transition off the sampling edge at 0.550 V.
+The extracted output pad tested on its own had 24 ns rise and 19 ns fall
+times into 2 pF.
+
+The full die drew 1.98 mA from `VDDIO` at idle. Current through the
+slew-control circuits causes voltage drops across the on-die supply and
+return resistances. The local IO and core grounds differed by 0.21–0.28 V DC
+with both ground pads held at 0 V. Local `VDDIO` was 1.67–1.70 V and
+the `IO_UP` output-low level was 0.24–0.31 V.
+
+The IO slew-control resistors and bias dividers account for 42.3 mm of poly
+across 1,734 resistor bodies.
+The simulation includes resistor values and extracted wiring parasitics.
+It omits capacitance to the substrate from all 1,737 poly resistor bodies
+(42.9 mm of poly) and a conductive substrate path between the ground domains.
+
+The extracted full-die core clock peaked at 0.86–0.96 V and had 20–80% rise
+times of 654–884 ps. Static timing analysis assumed an 80 ps rise time at
+the core clock input and an 8 fF load at each controller output. Extracted
+wire capacitance touching each controller output is 32–41 fF, including
+mutual capacitance.
+
+The earlier comparator layout placed its transistors in a single row.
+In the separate extracted comparator check, it had a
+rising-trip offset of 43.530–46.529 mV across three wire RC corners at
+`tt`, 27 °C, 1.0 V, 0.75 V input and 10 µA bias, exceeding the rising-trip
+limit of 25 mV.
+
+The compact two-row layout used in the dual-domain die met the 25 mV
+rising-trip limit at all 27 checked points. The check combined three
+transistor corner and temperature pairs (`tt` at 27 °C, `ss` at 125 °C,
+`ff` at −40 °C) with inputs of 0.55, 0.75 and 0.95 V and low, typical and
+high wire RC, all at a 1.0 V supply and 10 µA bias. The maximum rising-trip
+offset magnitude was 21.794 mV. The falling-trip offset magnitude reached
+25.703 mV. Both peaks occurred at `ss`, 125 °C, 0.55 V input and high wire RC.
 
 ## Parasitic extraction
 
