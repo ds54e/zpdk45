@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from generators.klayout import release
 from generators.pex import corners, generate
@@ -24,8 +25,7 @@ ELBOW = 'metal10_elbow_excess_squares'
 class ExtractionCornersTests(unittest.TestCase):
     def setUp(self):
         self.original = SOURCE.read_bytes()
-        self.kit = dict(json.loads((ROOT/'tech/kit.json').read_bytes()),
-                        version='1.5', selectable_versions=['1.3', '1.5'])
+        self.kit = json.loads((ROOT/'tech/kit.json').read_bytes())
         owners = [group for group in self.kit['components']
                   if 'tech/extraction_corners.json' in group['files']]
         self.assertEqual(len(owners), 1)
@@ -33,7 +33,8 @@ class ExtractionCornersTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
-        self.install('1.5')
+        self.active_version = '.'.join(map(str, release.kit_version()))
+        self.install(self.active_version)
 
     def install(self, version):
         release.selectable_versions(self.kit, requested=version)
@@ -94,14 +95,87 @@ class ExtractionCornersTests(unittest.TestCase):
         self.assertEqual(self.load().selector, 'typ')
 
     def test_downgrade_removes_table_and_reader(self):
-        self.install('1.3')
-        self.assertFalse((self.work/TABLE).exists())
-        self.assertFalse((self.work/MODULE).exists())
-        with self.assertRaisesRegex(ValueError, 'requires kit release 1.4'):
-            self.load()
-        self.install('1.5')
-        self.assertEqual((self.work/TABLE).read_bytes(), self.original)
-        self.assertEqual(self.load().selector, 'typ')
+        checkout = self.work/'checkout'
+        marker = checkout/'tech/kit.json'
+        marker.parent.mkdir(parents=True)
+        config = {'version': '1.4', 'selectable_versions': ['1.3', '1.4']}
+        marker.write_text(json.dumps(config))
+        module = checkout/MODULE
+        module.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT/MODULE, module)
+        with (patch.dict(self.kit, config), patch.object(corners, '__file__', str(module))):
+            self.install('1.3')
+            self.assertFalse((self.work/TABLE).exists())
+            self.assertFalse((self.work/MODULE).exists())
+            with self.assertRaisesRegex(ValueError, 'requires kit release 1.4'):
+                self.load()
+            self.install('1.4')
+            self.assertEqual((self.work/TABLE).read_bytes(), self.original)
+            self.assertEqual(self.load().selector, 'typ')
+
+    def test_explicit_version_must_match_checkout_and_installed_kit(self):
+        checkout = self.work/'checkout'
+        checkout_marker = checkout/'tech/kit.json'
+        checkout_marker.parent.mkdir(parents=True)
+        installed_marker = self.work/'tech/kit.json'
+        error = 'requires kit release 1.4 or later matching the checkout'
+        with patch.object(corners, '__file__', str(checkout/MODULE)):
+            for checkout_version, installed_version, selected_version in (
+                ('1.4', '1.5', '1.5'),
+                ('1.5', '1.4', '1.4'),
+                ('1.3', '1.4', '1.4'),
+                ('1.4', '1.4', '1.5'),
+            ):
+                with self.subTest(checkout=checkout_version, installed=installed_version,
+                                  selected=selected_version):
+                    checkout_marker.write_text(json.dumps({'version': checkout_version}))
+                    installed_marker.write_text(json.dumps({'version': installed_version}))
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.load(selected_version=selected_version)
+
+            checkout_marker.write_text('{"version": "1.5"}')
+            installed_marker.write_text('{"version": "1.5"}')
+            self.assertEqual(self.load(selected_version='1.5').selector, 'typ')
+
+            checkout_marker.write_text('{"version": "1.5", "selectable_versions": ["1.5", "1.10"]}')
+            self.assertEqual(self.load(selected_version='1.5').selector, 'typ')
+            for fields in (
+                {'selectable_versions': ['1.3', '1.4']},
+                {'selectable_versions': ['1.10', '1.5']},
+                {'selectable_versions': ['1.5', '1.05']},
+                {'selectable_versions': ['1.5']},
+                {'components': []},
+            ):
+                with self.subTest(checkout_fields=fields), self.assertRaisesRegex(ValueError, error):
+                    checkout_marker.write_text(json.dumps({'version': '1.5', **fields}))
+                    self.load(selected_version='1.5')
+
+            checkout_marker.write_text('{"version": "1.4", "selectable_versions": ["1.3", "1.4"]}')
+            installed_marker.write_text(checkout_marker.read_text())
+            self.assertEqual(self.load().selector, 'typ')
+            for fields in (
+                {'selectable_versions': ['1.2', '1.3']},
+                {'components': []},
+                {'selectable_versions': ['1.4', '1.04']},
+                {'selectable_versions': ['1.4', '1.3']},
+            ):
+                with self.subTest(installed_fields=fields), self.assertRaisesRegex(ValueError, error):
+                    installed_marker.write_text(json.dumps({'version': '1.4', **fields}))
+                    self.load()
+
+            checkout_marker.write_text('{"version": "1.5"}')
+            installed_marker.write_text('{"version": "1.5"}')
+            for marker in (checkout_marker, installed_marker):
+                with self.subTest(duplicate_keys=marker), self.assertRaisesRegex(ValueError, error):
+                    marker.write_text('{"version": "1.5", "version": "1.5"}')
+                    self.load(selected_version='1.5')
+                marker.write_text('{"version": "1.5"}')
+
+            with self.subTest(installed_marker='symlink loop'):
+                installed_marker.unlink()
+                installed_marker.symlink_to(installed_marker.name)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.load()
 
     def test_unapproved_ordered_decimal_and_elbow_sign_are_rejected(self):
         # The extra digits round back to 0.90 in binary float and preserve
@@ -158,13 +232,24 @@ class ExtractionCornersTests(unittest.TestCase):
         for temperature in (-40, 125, '27', None):
             with self.subTest(temperature=temperature), self.assertRaisesRegex(ValueError, 'only 27 °C'):
                 self.load(temperature_c=temperature)
+        marker = self.work/'tech/kit.json'
+        other_version = '1.5' if self.active_version == '1.4' else '1.4'
+        marker.write_text(json.dumps({'version': other_version}))
+        with self.assertRaisesRegex(ValueError, 'requires kit release 1.4'):
+            self.load()
+        self.install(self.active_version)
+        self.assertEqual(self.load().selector, 'typ')
 
     def test_installed_kit_version_must_be_canonical_and_at_least_1_4(self):
         marker = self.work/'tech/kit.json'
-        for version in ('1.4', '1.5', '1.6', '1.10', '2.0'):
+        for version in ('1.4', '1.5', '1.6', '1.10', '2.0', '2.1'):
             with self.subTest(version=version):
                 marker.write_text(json.dumps({'version': version}))
-                self.assertEqual(self.load().selector, 'typ')
+                if version == self.active_version:
+                    self.assertEqual(self.load().selector, 'typ')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'matching the checkout'):
+                        self.load()
         for version in ('1.2', '1.3', '1.04', '01.5', 'v1.5', '1.5.0', '1.5\n',
                         ' 1.5', '+1.5', '１.５', '', None, 1.5, [1, 5]):
             with self.subTest(version=version):

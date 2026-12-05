@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify regulator condition and acquisition coverage without ngspice."""
 from dataclasses import astuple
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,6 +11,72 @@ import unittest
 from unittest.mock import patch
 
 from generators.klayout.release import kit_version
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_conditions_require_a_canonical_matching_installed_release(self):
+        from checks.examples.ldo.conditions import check
+
+        build = check.ROOT/'build'
+        build.mkdir(exist_ok=True)
+        root = Path(self.enterContext(TemporaryDirectory(dir=build)))
+        kit = root/'build/pdk'
+        marker = kit/'tech/kit.json'
+        marker.parent.mkdir(parents=True)
+        (kit/check.DESIGN).parent.mkdir(parents=True)
+        shutil.copyfile(check.ROOT/check.DESIGN, kit/check.DESIGN)
+        (root/check.DESIGN).parent.mkdir(parents=True)
+        shutil.copyfile(check.ROOT/check.DESIGN, root/check.DESIGN)
+        error = '^select and install kit 1.4 or later with make pdk$'
+
+        with patch.object(check, 'ROOT', root):
+            for selected, invalid in (
+                ((1, 4), ('v1.4', '1.04', '01.4', '１.４', '1.5')),
+                ((1, 5), ('v1.5', '1.05', '01.5', '１.５', '1.4')),
+            ):
+                with patch.object(check, 'kit_version', return_value=selected):
+                    marker.write_text(json.dumps({'version': '.'.join(map(str, selected))}))
+                    with (self.subTest(accepted=selected),
+                          patch.object(check.bench, 'load_spec', side_effect=RuntimeError('load installed spec')) as load,
+                          self.assertRaisesRegex(RuntimeError, '^load installed spec$')):
+                        check.run(root)
+                    load.assert_called_once_with(kit/check.SPEC)
+
+                    documents = ([], 123, None, {}, *({'version': value} for value in (*invalid, 1.4, None, True)))
+                    for document in documents:
+                        with self.subTest(selected=selected, document=document), self.assertRaisesRegex(ValueError, error):
+                            marker.write_text(json.dumps(document))
+                            check.run(root)
+                    with self.assertRaisesRegex(ValueError, error):
+                        marker.write_bytes(b'{')
+                        check.run(root)
+                    marker.unlink()
+                    with self.assertRaisesRegex(ValueError, error):
+                        check.run(root)
+                    marker.mkdir()
+                    with self.assertRaisesRegex(ValueError, error):
+                        check.run(root)
+                    marker.rmdir()
+
+            with patch.object(check, 'kit_version', return_value=(1, 4)):
+                for raw in (
+                    '{"version": "1.4", "selectable_versions": ["1.2", "1.3"]}',
+                    '{"version": "1.4", "components": []}',
+                    '{"version": "1.4", "selectable_versions": ["1.4", "1.04"]}',
+                    '{"version": "1.4", "selectable_versions": ["1.4", "1.3"]}',
+                    '{"version": "1.5", "version": "1.4"}',
+                    '{"version": "1.4", "version": "1.4"}',
+                    '{"version":"1.4","x":NaN}',
+                    '{"version":"1.4","x":Infinity}',
+                    '{"version":"1.4","x":-Infinity}',
+                ):
+                    with self.subTest(marker=raw), self.assertRaisesRegex(ValueError, error):
+                        marker.write_text(raw)
+                        check.run(root)
+
+            with patch.object(check, 'kit_version', return_value=(1, 3)), self.assertRaisesRegex(ValueError, error):
+                marker.write_text('{"version":"1.3"}')
+                check.run(root)
 
 
 @unittest.skipUnless(kit_version() >= (1, 4), 'regulator conditions require kit version 1.4')

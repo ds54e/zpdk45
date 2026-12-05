@@ -8,6 +8,36 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_21"
+text = '''
+## 2.1
+
+`make pdk` installs the same base 650-file kit as in 2.0. The 60 core checks
+remain in `make check`. See the [check results](status.md) for this checkout.
+
+The source tree adds an [artifact dependency ledger](../tools/artifact_ledger.py),
+batched cell DRC and LVS, and a check runner that adjusts to available
+process slots. A standalone [device qualification matrix](../checks/models/qualification_matrix.py)
+records which device cases are covered. Separate checks cover
+[wire-capacitance correlation](../tools/v21_pex_correlation_ladder.py),
+[multidomain power electrical rules](../checks/lvs/power_erc.py) and a
+[four-terminal Kelvin interconnect coupon](../checks/pex/kelvin.py).
+These tools and standalone checks are available from the source tree.
+
+The high-threshold and thick-oxide libraries in `models/fit/v21_temp/`
+cover −40 °C to 125 °C for one nominal geometry per family at the typical
+corner. The libraries shipped in 1.2–1.6 are preserved byte-for-byte.
+At 27 °C, the published devices reproduce the shipped DC results exactly,
+and each family reproduces its shipped inverter switching voltage.
+At −40 °C the default ngspice minimum conductance of `gmin = 1e-12 S`
+sets the off-current floor for the thick-oxide pair.
+See the [measured limits](limits.md#version-21-typical-corner-temperature-models)
+and [product decisions](decisions.md) for the scope of the predictive checks
+and the project targets.
+
+'''
+
+[[blocks]]
 when = "release_20"
 text = '''
 ## 2.0

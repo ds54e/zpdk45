@@ -8,6 +8,7 @@ import math
 import re
 import subprocess
 
+from checks.common import single_thread_env
 from checks.liberty.oracle import checked_netlist, integral
 from generators.digital.liberty.config import CORNERS, ROOT
 from generators.digital.liberty.parse import parse
@@ -314,7 +315,7 @@ def metered(folder, binary, corner, mode, cap_pf):
     deck = '\n'.join(lines)
     (folder/'fixture.cir').write_text(deck)
     with (folder/'fixture.log').open('w') as log:
-        subprocess.run([str(binary), '-n', '-b', 'fixture.cir'], env=ENV, cwd=folder,
+        subprocess.run([str(binary), '-n', '-b', 'fixture.cir'], env=single_thread_env(ENV), cwd=folder,
                        stdout=log, stderr=subprocess.STDOUT, timeout=120, check=True)
     raw = (folder/'cycle.dat').read_bytes()
     wave = [tuple(map(float, row.split())) for row in raw.splitlines()]

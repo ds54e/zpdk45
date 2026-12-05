@@ -51,6 +51,11 @@ abstract floorplan, DRC and LVS on the assembled die, and separate fixtures
 for IR drop and the stand-alone extracted regulator. These checks run
 separately from `make check`.
 
+If the version field reads `2.1`, you are using Release 2.1. `make pdk`
+installs the same base 650-file kit as in 2.0. The
+[release notes](../release-notes.md#21) describe the separate verification
+tools and temperature libraries.
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

@@ -7,7 +7,7 @@ import re
 import subprocess
 import time
 
-from checks.common import ROOT, job_budget, write_json
+from checks.common import ROOT, job_budget, write_json, single_thread_env
 from checks.models.junction.check import ALLOWANCE, variant
 from checks.cells.junction_geometry import compare, drawn_totals
 from env.check_tools import guarded_run
@@ -82,7 +82,7 @@ def sample(cell, text, library, folder, nets):
     (folder/'probe.cir').write_text('\n'.join(lines))
     result = guarded_run([executable('ngspice'), '-n', '-b', 'probe.cir'], cwd=folder,
                          operation=f'{cell.name} junction probe', capture_output=True, text=True,
-                         timeout=JUNCTION_HANG_SECONDS, fresh=(folder/'ac.dat',))
+                         timeout=JUNCTION_HANG_SECONDS, fresh=(folder/'ac.dat',), env=single_thread_env())
     log = result.stdout+result.stderr
     (folder/'ngspice.log').write_text(log)
     assert result.returncode == 0 and not re.search(r'error|fatal|unknown|aborted',log,re.I), cell.name+': junction simulation failed'

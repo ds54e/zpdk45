@@ -14,21 +14,30 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
+import ast
+from collections import deque
+from concurrent.futures import CancelledError, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
+from functools import cache
+from importlib import reload
 import io
+from itertools import chain
 import json
 import multiprocessing
 import os
-from queue import Empty, SimpleQueue
+from threading import Event
 import time
 import tempfile
+import traceback
 import unittest
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTRA_TESTS = ROOT/'dev/tests'
 EXTRA_JOBS = EXTRA_TESTS.parent/'jobs'
 sys.path[:0] = [str(ROOT/'tests'), str(ROOT)]
-from checks.common import job_budget
+from checks.common import ELASTIC_SLOTS_ENV, elastic_job_ceiling, elastic_slot_reader, job_budget
 from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
 from generators.klayout.release import includes, kit_version
 FULL_ONLY = {
@@ -67,26 +76,29 @@ CLASS_FIXTURES = {
     'test_sram_liberty_release.SramMeasuredEvidence',
     'test_sram_family_replay.SramFamilyReplay',
 }
+UNGROUPED_CLASSES = frozenset()
 
-# These jobs have taken more than a minute in recent runs. Start them before
-# the short tests so the remaining queue can finish in parallel.
-LONG_RUNNING_TESTS = (
-    'test_release_selection.ReleaseCommandTests.test_complete_command_checks_its_publication_and_preserves_runner_failure',
-    'test_cell_junction.CellJunctionTests.test_width_corners_grid_and_seeded_joint_points',
+# Start the longest measured groups first to shorten the end of the run.
+LONG_RUNNING_GROUPS = (
+    'test_release_selection.ReleaseCommandTests.'
+    'test_complete_command_checks_its_publication_and_preserves_runner_failure',
     'test_release_selection.ReleaseCommandTests.test_pages_and_installed_caches_across_version_changes',
-    'test_release_selection.ReleaseCommandTests.test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
-    'test_release_selection.ReleaseCommandTests.test_saved_rows_follow_their_check_inputs',
+    'test_release_selection.ReleaseCommandTests.'
+    'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
     'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
+    'test_cell_junction.CellJunctionTests.test_width_corners_grid_and_seeded_joint_points',
+    'test_release_selection.ReleaseCommandTests.test_saved_rows_follow_their_check_inputs',
     'test_installed_liberty.InstalledLiberty.test_all_readers_accept_both_complete_final_releases',
     'test_release_selection.ReleaseCommandTests.test_selectable_kits_build_round_trip_and_refuse_other_versions',
     'test_io_cells.IOCells.test_supply_pad_resistance_mesh_converges',
 )
-START_PRIORITY = {name: index for index, name in enumerate(LONG_RUNNING_TESTS)}
+# Keep the legacy method-only names available to callers.
+LONG_RUNNING_TESTS = tuple(name for name in LONG_RUNNING_GROUPS if name.count('.') == 2)
+START_PRIORITY = {name: index for index, name in enumerate(LONG_RUNNING_GROUPS) if name in LONG_RUNNING_TESTS}
+GROUP_PRIORITY = {name: index for index, name in enumerate(LONG_RUNNING_GROUPS)}
 
-# Bound the longest submitted group, including shared setup and teardown.
-# With two processes, the publication fixture took up to 277.6 s in
-# normal runs and 590 s under load. Round the loaded basis up to 600 s.
-LONGEST_GROUP_SECONDS = {'fast': 600, 'full': 600}
+# Loaded measurements include class setup and teardown.
+LONGEST_GROUP_SECONDS = {'fast': 600, 'full': 1200}
 
 
 def flatten(suite):
@@ -97,40 +109,115 @@ def flatten(suite):
             yield test
 
 
-def plan(mode):
-    ids = [t.id() for t in flatten(unittest.defaultTestLoader.discover(str(ROOT/'tests')))]
-    selected = kit_version()
-    ids = [name for name in ids if includes('tests/'+name.split('.')[0]+'.py', selected)]
-    if EXTRA_TESTS.is_dir():
-        extra = unittest.TestLoader().discover(str(EXTRA_TESTS))
-        ids.extend(t.id() for t in flatten(extra))
-    missing = (FULL_ONLY | SHARDED) - set(ids)
-    if missing:
-        raise ValueError('Test partition refers to missing tests: '+str(sorted(missing)))
-    return [(identity, index, 4 if identity in SHARDED else 1)
-            for identity in ids if mode == 'full' or identity not in FULL_ONLY
-            for index in range(4 if identity in SHARDED else 1)]
+@cache
+def may_have_mode_decorator(path):
+    source = path.read_text(encoding='utf-8')
+    if not any(token in source for token in ('ZPDK45_TEST_MODE', 'skipIf', 'skipUnless')):
+        return False
+    # A conditional skip may read the mode through an imported helper.
+    return any(
+        'ZPDK45_TEST_MODE' in ast.unparse(decorator)
+        or (isinstance(decorator, ast.Call)
+            and ast.unparse(decorator.func).rsplit('.', 1)[-1] in {'skipIf', 'skipUnless'})
+        for node in ast.walk(ast.parse(source))
+        for decorator in getattr(node, 'decorator_list', ())
+    )
 
 
-def group_jobs(jobs):
+def discovered_modules():
+    prefixes = (str(ROOT/'tests') + os.sep, str(EXTRA_TESTS) + os.sep)
+    return {name for name, module in sys.modules.copy().items()
+            if (getattr(module, '__file__', None) or '').startswith(prefixes)}
+
+
+@contextmanager
+def test_imports(mode, names=None):
+    # Forked processes inherit the discovered modules. Refresh mode-sensitive
+    # decorators only when an in-process caller needs a different import mode.
+    loaded = discovered_modules() if names is None else names & sys.modules.keys()
+    for name in loaded:
+        module = sys.modules[name]
+        if module is None or getattr(module, '_zpdk45_import_mode', None) == mode:
+            continue
+        path = Path(getattr(module, '__file__', None) or '')
+        if path.suffix == '.py' and path.is_file() and may_have_mode_decorator(path):
+            reload(module)
+        module._zpdk45_import_mode = mode
+    yield
+    imported = discovered_modules() if names is None else names & sys.modules.keys()
+    for name in imported - loaded:
+        if sys.modules[name] is not None:
+            sys.modules[name]._zpdk45_import_mode = mode
+
+
+def has_custom_class_fixture(test_cls):
+    for name in ('setUpClass', 'tearDownClass'):
+        fixture = getattr(test_cls, name)
+        default = getattr(unittest.TestCase, name)
+        if getattr(fixture, '__func__', fixture) is not getattr(default, '__func__', default):
+            return True
+    return False
+
+
+def discover_class_fixtures(tests):
+    return {test.id().rpartition('.')[0] for test in tests
+            if has_custom_class_fixture(type(test))} - UNGROUPED_CLASSES
+
+
+def plan(mode, *, class_fixtures=None):
+    previous = os.environ.get('ZPDK45_TEST_MODE')
+    os.environ['ZPDK45_TEST_MODE'] = mode
+    try:
+        with test_imports(mode):
+            tests = list(flatten(unittest.defaultTestLoader.discover(str(ROOT/'tests'))))
+            selected = kit_version()
+            tests = [test for test in tests if includes('tests/'+test.id().split('.')[0]+'.py', selected)]
+            if EXTRA_TESTS.is_dir():
+                extra = unittest.TestLoader().discover(str(EXTRA_TESTS))
+                tests.extend(flatten(extra))
+            if class_fixtures is not None:
+                class_fixtures.update(discover_class_fixtures(tests))
+            ids = [test.id() for test in tests]
+        missing = (FULL_ONLY | SHARDED) - set(ids)
+        if missing:
+            raise ValueError('Test partition refers to missing tests: '+str(sorted(missing)))
+        return [(identity, index, 4 if identity in SHARDED else 1)
+                for identity in ids if mode == 'full' or identity not in FULL_ONLY
+                for index in range(4 if identity in SHARDED else 1)]
+    finally:
+        if previous is None:
+            os.environ.pop('ZPDK45_TEST_MODE', None)
+        else:
+            os.environ['ZPDK45_TEST_MODE'] = previous
+
+
+def group_jobs(jobs, *, class_fixtures=None):
     """Keep shared fixtures together and submit long jobs before the short ones."""
     groups = []
     classes = {}
+    fixtures = (CLASS_FIXTURES | set(class_fixtures or ())) - UNGROUPED_CLASSES
     for job in jobs:
         class_name = job[0].rpartition('.')[0]
-        if class_name in CLASS_FIXTURES and job[1:] == (0, 1):
+        if class_name in fixtures and job[1:] == (0, 1):
             if class_name not in classes:
                 classes[class_name] = []
                 groups.append(classes[class_name])
             classes[class_name].append(job)
         else:
             groups.append([job])
+    for group in classes.values():
+        group.sort()
 
     def priority(group):
         name = group[0][0]
+        fallback = len(GROUP_PRIORITY)
+        measured = min(GROUP_PRIORITY.get(name.rpartition('.')[0], fallback),
+                       *(GROUP_PRIORITY.get(identity, fallback) for identity, _, _ in group))
+        if measured < fallback:
+            return measured
         if name in FULL_ONLY or name in SHARDED or len(group) > 1:
-            return len(START_PRIORITY)
-        return START_PRIORITY.get(name, len(START_PRIORITY) + 1)
+            return fallback
+        return fallback + 1
 
     return sorted(groups, key=priority)
 
@@ -144,7 +231,9 @@ def execute(job, mode):
     set_test_environment(mode, index, count)
     output = io.StringIO()
     start = time.monotonic()
-    result = unittest.TextTestRunner(stream=output).run(unittest.defaultTestLoader.loadTestsFromName(identity))
+    with test_imports(mode, {identity.rsplit('.', 2)[0]}):
+        tests = unittest.defaultTestLoader.loadTestsFromName(identity)
+    result = unittest.TextTestRunner(stream=output).run(tests)
     return dict(test=identity, shard=index, status='pass' if result.wasSuccessful() else 'fail',
                 wall_seconds=round(time.monotonic()-start,3), output=output.getvalue())
 
@@ -207,7 +296,8 @@ def execute_group(jobs, mode):
     set_test_environment(mode, index, count)
     start = time.monotonic()
     names = [identity for identity, _, _ in jobs]
-    tests = list(flatten(unittest.defaultTestLoader.loadTestsFromNames(names)))
+    with test_imports(mode, {name.rsplit('.', 2)[0] for name in names}):
+        tests = list(flatten(unittest.defaultTestLoader.loadTestsFromNames(names)))
     if [test.id() for test in tests] != names or len({type(test) for test in tests}) != 1:
         # Keep the original unittest reports when a name cannot be loaded.
         return [execute(job, mode) for job in jobs]
@@ -216,17 +306,36 @@ def execute_group(jobs, mode):
     unittest.TestSuite(tests).run(result)
     tail = time.monotonic() - result.last_stop
     result.record_fixtures()
+    test_class = type(tests[0])
+    setup_fixtures = {
+        f'setUpClass ({test_class.__module__}.{test_class.__qualname__})',
+        f'setUpModule ({test_class.__module__})',
+    }
+    setup_skipped = any(test.id() in setup_fixtures for test, _ in result.skipped)
     # The first method includes setup. Charge teardown to the last method,
     # or put all fixture time on the first row if setup prevented execution.
-    tail_row = len(tests) - 1 if result.methods else 0
+    tail_test = next(reversed(result.methods), id(tests[0]))
     rows = []
-    for position, (identity, test) in enumerate(zip(names, tests, strict=True)):
-        seconds, failed, output = result.methods.get(id(test), (0, False, ''))
-        if position == tail_row:
+    for job, test in zip(jobs, tests, strict=True):
+        test_id = id(test)
+        method = result.methods.get(test_id)
+        if method is None and result.shouldStop and not (result.fixture_failed or setup_skipped):
+            row = execute(job, mode)
+            seconds = row['wall_seconds']
+        else:
+            if method is None:
+                seconds = 0
+                failed = not (result.fixture_failed or setup_skipped)
+                output = 'ERROR: Test did not run\n' if failed else ''
+            else:
+                seconds, failed, output = method
+            status = 'fail' if failed or result.fixture_failed else 'pass'
+            row = dict(test=job[0], shard=index, status=status,
+                       output=f'{status.upper()}: {job[0]}\n{output}{result.fixture_output}')
+        if test_id == tail_test:
             seconds += tail
-        status = 'fail' if failed or result.fixture_failed else 'pass'
-        rows.append(dict(test=identity, shard=index, status=status, wall_seconds=round(seconds, 3),
-                         output=f'{status.upper()}: {identity}\n{output}{result.fixture_output}'))
+        row['wall_seconds'] = round(seconds, 3)
+        rows.append(row)
     return rows
 
 
@@ -236,6 +345,15 @@ def progress_timeout(mode, processes):
     return 3 * LONGEST_GROUP_SECONDS[mode] * max(1, 2 / processes)
 
 
+def group_timeout(mode, processes):
+    """Bound the time an individual group can occupy a process slot."""
+    multiplier = 3 if mode == 'fast' else 2
+    return multiplier * LONGEST_GROUP_SECONDS[mode] * max(1, 2 / processes)
+
+
+default_group_timeout = group_timeout
+
+
 def shutdown_pool(pool, timeout, prior_children, *, abort):
     # Python 3.12 has no public API to terminate the pool processes. Retain
     # them and the manager before shutdown clears the executor's references.
@@ -243,10 +361,12 @@ def shutdown_pool(pool, timeout, prior_children, *, abort):
     manager = pool._executor_manager_thread
     pool.shutdown(wait=False, cancel_futures=abort)
     if manager is None:
+        stop_adopted_children(prior_children)
         return ''
     if not abort:
         manager.join(timeout)
         if not manager.is_alive():
+            stop_adopted_children(prior_children)
             return ''
     child_pids = {child.pid for child in children}
     stop_process_trees({child.pid for child in children if child.exitcode is None})
@@ -255,52 +375,188 @@ def shutdown_pool(pool, timeout, prior_children, *, abort):
     manager.join(5)
     if manager.is_alive():
         raise TimeoutError('Test runner could not reap its stopped processes')
+    stop_adopted_children(prior_children)
     return '' if abort else f'Test processes hung during shutdown after {timeout:g} seconds'
 
 
-def collect_jobs(mode, jobs, processes, timeout):
-    completed = SimpleQueue()
-    pending = {}
-    rows = []
-    error = ''
-    prior_children = process_children(os.getpid())
-    pool = ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context('fork'),
-                               initializer=enable_child_reaping)
+def write_result(path, record):
+    temporary = path.with_name(f'.{path.name}-{uuid4().hex}.tmp')
+    # Exclusive creation applies the process umask without changing it.
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     try:
-        for group in group_jobs(jobs):
-            future = pool.submit(execute_group, group, mode)
-            pending[future] = group
-            future.add_done_callback(completed.put)
-        while pending:
-            try:
-                future = completed.get(timeout=timeout)
-            except Empty:
-                # The future can finish just before its manager invokes the
-                # callback. Take that result before declaring a hang.
-                future = next((job for job in pending if job.done()), None)
-                if future is None:
-                    outstanding = [f'{name} [{index}]' for group in pending.values()
-                                   for name, index, _ in group]
-                    error = f'{mode} test runner hung after {timeout:g} seconds without a completed job'
-                    print(f'{error}. Outstanding jobs: {", ".join(outstanding)}', flush=True)
-                    break
-            if future not in pending:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(record, stream, indent=2, allow_nan=False, sort_keys=True)
+            stream.write('\n')
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def row_identity(row):
+    return row['test'], row['shard']
+
+
+def failure_details(row):
+    return {key: row[key] for key in ('test', 'shard', 'wall_seconds', 'output')}
+
+
+def initialize_worker():
+    # Tests and product code keep the same default for their own pools.
+    multiprocessing.set_start_method('fork', force=True)
+    enable_child_reaping()
+    # Keep this runner's grant out of checks launched by tests.
+    os.environ.pop(ELASTIC_SLOTS_ENV, None)
+
+
+def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=None, group_timeout=None,
+                 class_fixtures=None, partial_out=None, poll_interval=1.0, stats=None):
+    if poll_interval <= 0:
+        raise ValueError('Test runner poll interval must be positive')
+    if ceiling is None:
+        ceiling = processes
+    if slot_budget is None:
+        slot_budget = lambda: processes
+    per_group_limit = default_group_timeout(mode, processes) if group_timeout is None else group_timeout
+    completed = Event()
+    queue = deque(group_jobs(jobs, class_fixtures=class_fixtures))
+    total_jobs = sum(map(len, queue))
+    in_flight = {}
+    rows = []
+    failures = []
+    error = ''
+    worker_failed = False
+    start = last_progress = time.monotonic()
+    peak_processes = processes
+
+    def report_failure(message, completed_jobs):
+        if partial_out is None:
+            return
+        write_result(partial_out, dict(name=f'{mode}-tests', status='failing', completed_jobs=completed_jobs,
+                     total_jobs=total_jobs, failed_jobs=len(failures), wall_seconds=round(time.monotonic()-start, 3),
+                     error=message, failures=sorted(failures, key=row_identity)))
+        print(f'partial-failure: {len(failures)} failed ({completed_jobs}/{total_jobs} done); '
+              f'see {partial_out.name}', flush=True)
+
+    def drain_completed():
+        nonlocal error, last_progress, worker_failed
+        group_failed = False
+        for future in tuple(in_flight):
+            if not future.done():
                 continue
-            del pending[future]
-            for row in future.result():
-                rows.append(row)
+            group, started_at = in_flight.pop(future)
+            exception = CancelledError('Test group was cancelled') if future.cancelled() else future.exception()
+            if exception is None:
+                group_rows = future.result()
+            else:
+                worker_failed = True
+                if isinstance(exception, BrokenProcessPool) and not error:
+                    error = f'{mode} test process pool interrupted: {exception}'
+                detail = ''.join(traceback.format_exception(exception))
+                elapsed = round(time.monotonic()-started_at, 3)
+                group_rows = [dict(test=name, shard=index, status='fail', output=detail, wall_seconds=elapsed)
+                              for name, index, _ in group]
+            last_progress = time.monotonic()
+            rows.extend(group_rows)
+            for row in group_rows:
                 print(f"{row['status']}: {row['test']} [{row['shard']}] {row['wall_seconds']:.3f}s", flush=True)
                 if row['status'] != 'pass':
                     print(row['output'], flush=True)
-    except BaseException:
-        shutdown_pool(pool, timeout, prior_children, abort=True)
-        raise
-    shutdown_error = shutdown_pool(pool, timeout, prior_children, abort=bool(error))
-    for group in pending.values():
-        rows.extend(dict(test=name, shard=index, status='fail', output=f'{error}: {name} [{index}]')
-                    for name, index, _ in group)
+                    failures.append(failure_details(row))
+                    group_failed = True
+        if group_failed:
+            report_failure(error, len(rows))
+
+    def record_abort(message):
+        drain_completed()
+        # Reporting one result can give other futures time to finish.
+        while any(future.done() for future in in_flight):
+            drain_completed()
+        completed_jobs = len(rows)
+        outstanding = []
+        now = time.monotonic()
+        for group, started_at in chain(in_flight.values(), ((group, None) for group in queue)):
+            elapsed = 0 if started_at is None else round(now-started_at, 3)
+            for name, index, _ in group:
+                job = f'{name} [{index}]'
+                detail = f'{message}: {job}' if started_at is not None else f'{message}: {job} not started'
+                row = dict(test=name, shard=index, status='fail', output=detail, wall_seconds=elapsed)
+                rows.append(row)
+                failures.append(failure_details(row))
+                outstanding.append(job)
+        print(f'{message}. Outstanding jobs: {", ".join(outstanding)}', flush=True)
+        report_failure(message, completed_jobs)
+
+    enable_child_reaping()
+    elastic = ceiling > processes
+    # Fork starts every process on the first submit in CPython 3.12. Spawn
+    # lets the pool grow as the grant increases.
+    context = multiprocessing.get_context('spawn' if elastic else 'fork')
+    pool = ProcessPoolExecutor(max_workers=ceiling, mp_context=context,
+                               initializer=initialize_worker)
+    # The spawn context may start a shared resource tracker during pool setup.
+    prior_children = process_children(os.getpid())
+    abort = True
+    try:
+        while queue or in_flight:
+            try:
+                allowed = min(ceiling, slot_budget())
+            except ValueError as exc:
+                record_abort(str(exc))
+                raise
+            peak_processes = max(peak_processes, allowed)
+            while queue and len(in_flight) < allowed:
+                group = queue[0]
+                if elastic:
+                    pool._max_workers = len(in_flight) + 1
+                started_at = time.monotonic()
+                try:
+                    future = pool.submit(execute_group, group, mode)
+                except BrokenProcessPool as exc:
+                    error = f'{mode} test process pool interrupted: {exc}'
+                    break
+                queue.popleft()
+                in_flight[future] = (group, started_at)
+                if elastic:
+                    # The manager can publish an idle credit during submit.
+                    # Fill the requested capacity even if submit reused it.
+                    with pool._shutdown_lock:
+                        while not pool._shutdown_thread and len(pool._processes) < len(in_flight):
+                            pool._spawn_process()
+                            pool._executor_manager_thread_wakeup.wakeup()
+                future.add_done_callback(lambda _: completed.set())
+
+            completed.clear()
+            drain_completed()
+            if error:
+                record_abort(error)
+                break
+            now = time.monotonic()
+            running = [(group, now-started_at) for future, (group, started_at) in in_flight.items()
+                       if not future.done()]
+            hung = [f'{name} [{index}] ({elapsed:.1f}s)' for group, elapsed in running
+                    if elapsed >= per_group_limit for name, index, _ in group]
+            remaining_progress = timeout - (now - last_progress)
+            if hung:
+                error = f'{mode} test group hung after {per_group_limit:g} seconds: {", ".join(hung)}'
+            elif remaining_progress <= 0 and len(running) == len(in_flight):
+                error = f'{mode} test runner hung after {timeout:g} seconds without a completed job'
+            if error:
+                record_abort(error)
+                break
+
+            if not in_flight or (queue and len(in_flight) < allowed):
+                continue
+            remaining_group = min((per_group_limit-elapsed for _, elapsed in running), default=poll_interval)
+            wait_s = min(poll_interval, max(0.05, min(remaining_progress, remaining_group)))
+            completed.wait(wait_s)
+        abort = bool(error) or worker_failed
+    finally:
+        shutdown_error = shutdown_pool(pool, timeout, prior_children, abort=abort)
     if shutdown_error:
         print(shutdown_error, flush=True)
+        report_failure(shutdown_error, len(rows))
+    if stats is not None:
+        stats['peak_processes'] = peak_processes
     return rows, error or shutdown_error
 
 
@@ -310,25 +566,40 @@ def run():
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     processes = job_budget()
-    enable_child_reaping()
+    ceiling = elastic_job_ceiling()
+    current_budget = elastic_slot_reader(processes, ceiling)
+    current_budget()
     start = time.monotonic()
     scratch = ROOT/'build/tmp'
-    scratch.mkdir(parents=True, exist_ok=True)
+    scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.environ['TMPDIR'] = str(scratch)
     tempfile.tempdir = str(scratch)
-    jobs = plan(args.mode)
-    rows, error = collect_jobs(args.mode, jobs, processes, progress_timeout(args.mode, processes))
-    seconds = time.monotonic()-start
-    passed = not error and all(r['status']=='pass' for r in rows)
+    os.environ['ZPDK45_TEST_MODE'] = args.mode
+    class_fixtures = set()
+    jobs = plan(args.mode, class_fixtures=class_fixtures)
     out = args.out or ROOT/f'build/tests-{args.mode}.json'
     out.parent.mkdir(parents=True, exist_ok=True)
+    partial_path = out.with_name(out.name + '.partial')
+    partial_path.unlink(missing_ok=True)
+    stats = {}
+    rows, error = collect_jobs(args.mode, jobs, processes, progress_timeout(args.mode, processes),
+                               ceiling=ceiling, slot_budget=current_budget, class_fixtures=class_fixtures,
+                               partial_out=partial_path, stats=stats)
+    seconds = time.monotonic()-start
+    passed = not error and all(r['status']=='pass' for r in rows)
     result = dict(name='full-tests' if args.mode=='full' else 'fast-tests',
-        status='pass' if passed else 'fail', wall_seconds=round(seconds,3), tool_versions={'python':sys.version.split()[0]},
-        counts={'tests':len({r['test'] for r in rows}), 'processes':processes, 'failed_jobs':sum(r['status']!='pass' for r in rows)},
-        tests=rows)
+        status='pass' if passed else 'fail', wall_seconds=round(seconds,3),
+        tool_versions={'python':sys.version.split()[0]},
+        counts={'tests':len({r['test'] for r in rows}), 'processes':processes,
+                'failed_jobs':sum(r['status']!='pass' for r in rows)},
+        tests=sorted(rows, key=row_identity))
+    if stats['peak_processes'] > processes:
+        result['counts']['peak_processes'] = stats['peak_processes']
     if error:
         result['error'] = error
-    out.write_text(json.dumps(result, indent=2, allow_nan=False)+'\n')
+    write_result(out, result)
+    if not error:
+        partial_path.unlink(missing_ok=True)
     print(f"{args.mode}: {'pass' if passed else 'fail'}; {seconds:.3f} seconds", flush=True)
     return 0 if passed else 1
 

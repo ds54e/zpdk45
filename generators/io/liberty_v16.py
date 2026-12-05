@@ -18,7 +18,7 @@ from tempfile import mkdtemp
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, job_budget
+from checks.common import ROOT, job_budget, single_thread_env
 from checks.contract_core import is_sha256
 from checks.io import routed_prototype as routed
 from checks.io.dual_domain_switching import (
@@ -260,7 +260,7 @@ def simulate(context, work, arc, slew, load, bias_high=None):
     try:
         result = subprocess.run([context.tool, '-n', '-Dno_spinit', '-b', 'bench.cir'], cwd=work,
                                 capture_output=True, text=True, timeout=300,
-                                env={**os.environ, 'OMP_NUM_THREADS': '1'})
+                                env=single_thread_env())
         log = result.stdout + result.stderr
         (work/'ngspice.log').write_text(log)
         tables = ['tran'] if trace.is_file() else []

@@ -24,6 +24,7 @@ _APPROVED = {
     'high': (Decimal('1.10'), Decimal('1.15'), Decimal('1.05')),
 }
 _APPROVED_ELBOW = Decimal('0.386')
+_VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 _METADATA = {
     'schema_version': 1,
     'release': RELEASE,
@@ -124,18 +125,45 @@ def parse_corners(data, path):
         raise ValueError(f'{path}: {exc}') from exc
 
 
-def load_corner(selector, *, kit_root, temperature_c=REFERENCE_TEMPERATURE_C):
+def load_corner(selector, *, kit_root, temperature_c=REFERENCE_TEMPERATURE_C, selected_version=None):
     """Read one row from the supplied kit's table, with no checkout fallback."""
+    checkout_root = Path(__file__).resolve().parents[2]
+    return _load_corner(selector, kit_root=kit_root, checkout_root=checkout_root,
+                        temperature_c=temperature_c, selected_version=selected_version)
+
+
+def _load_corner(selector, *, kit_root, checkout_root, temperature_c=REFERENCE_TEMPERATURE_C,
+                 selected_version=None):
     kit_root = Path(kit_root)
     marker = kit_root / 'tech/kit.json'
+    checkout_marker = checkout_root / 'tech/kit.json'
+    error = f'{marker}: {FILENAME} requires kit release {RELEASE} or later matching the checkout'
     try:
-        metadata = _decode(marker.read_bytes())
-    except (ValueError, InvalidOperation) as exc:
-        raise ValueError(f'{marker}: {exc}') from exc
-    version = metadata.get('version') if isinstance(metadata, dict) else None
-    if (not isinstance(version, str) or not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version)
-            or tuple(map(int, version.split('.'))) < tuple(map(int, RELEASE.split('.')))):
-        raise ValueError(f'{marker}: {FILENAME} requires kit release {RELEASE} or later')
+        metadata = _decode(marker.read_bytes()) if marker.is_file() else None
+        checkout = (metadata if marker.resolve() == checkout_marker.resolve()
+                    else _decode(checkout_marker.read_bytes()))
+        checkout_version = checkout.get('version') if isinstance(checkout, dict) else None
+    except (OSError, ValueError, InvalidOperation, RuntimeError) as exc:
+        raise ValueError(error) from exc
+    if (not isinstance(checkout_version, str)
+            or not _VERSION.fullmatch(checkout_version)
+            or tuple(map(int, checkout_version.split('.'))) < (1, 4)
+            or not isinstance(metadata, dict)
+            or (selected_version is not None and selected_version != checkout_version)):
+        raise ValueError(error)
+    if metadata.get('version') != checkout_version:
+        raise ValueError(f'{error}. The installed kit release differs from the checkout. '
+                         'Build the selected kit with make pdk.')
+    # Match release.selectable_versions without importing the checkout reader.
+    for config in (checkout, metadata):
+        if 'components' not in config and 'selectable_versions' not in config:
+            continue
+        pair = config.get('selectable_versions')
+        if (not isinstance(pair, list) or len(pair) != 2
+                or not all(isinstance(tag, str) and _VERSION.fullmatch(tag) for tag in pair)
+                or tuple(map(int, pair[0].split('.'))) >= tuple(map(int, pair[1].split('.')))
+                or checkout_version not in pair):
+            raise ValueError(error)
     if temperature_c != REFERENCE_TEMPERATURE_C:
         raise ValueError(f'{FILENAME}: only {REFERENCE_TEMPERATURE_C} °C is supported')
     if not isinstance(selector, str) or selector not in _APPROVED:

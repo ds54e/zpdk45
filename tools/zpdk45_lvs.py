@@ -43,6 +43,10 @@ Separately drawn p-wells in two ground domains stay separate unless wired
 together.
 
 Exit codes: 0 match, 1 mismatch, 2 input/tool error.
+Batch mode takes an array of {id, layout, netlist, cell, report} objects, with
+paths relative to the working directory. It uses the connectivity and drawn
+device comparison of --netlist and records match, mismatch or error for each
+entry, in manifest order.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -62,7 +66,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-from tools.zpdk45_drc import CLIError, Parser, add_timeout_argument, invoke, run_tool
+from tools.zpdk45_drc import CLIError, Parser, add_timeout_argument, batch_manifest, invoke, run_batch, run_tool
 from generators.klayout.manifest import check_version, validate_manifest, executable as tool_executable
 
 
@@ -308,8 +312,49 @@ def run(layout, source, report, application, public=None, *, kit=None, routed_in
     if not report.is_file() or not report.stat().st_size:
         raise CLIError('KLayout did not write a nonempty fresh report')
     code = outcome(result.stdout, mixed=public is not None or routed_input is not None)
-    print('LVS: ' + ('match' if code == 0 else 'mismatch') + ' (connectivity and drawn device parameters)')
+    print(lvs_message('match' if code == 0 else 'mismatch'))
     return code
+
+
+def lvs_message(status):
+    return f'LVS: {status} (connectivity and drawn device parameters)'
+
+
+def parse_netlist(netlist, cell, kit):
+    netlist_ref = netlist_parser()
+    try:
+        text = Path(netlist).read_text()
+        with technology_diagnostic(ROOT):
+            spec, ignored = netlist_ref.parse_hierarchical(text, cell, kit=kit)
+    except ValueError as error:
+        raise CLIError(str(error)) from None
+    for line in ignored:
+        # Print the ignored card kind only: include paths may be private.
+        print('Ignored external card: '+line.split()[0].lower(), file=sys.stderr)
+    return netlist_ref.dumps(spec)
+
+
+def lvs_batch_setup(work, tools, *, kit, timeout):
+    # Plain-netlist LVS uses the default extraction deck and reference helper.
+    script = deck(work)
+    helper = script.with_name('zpdk45_reference.py')
+
+    def prepare(entry, case):
+        source, native = case/'reference.json', case/'reference.native'
+        source.write_text(parse_netlist(entry['netlist'], entry['cell'], kit))
+        reference(source)
+        prepare_reference(helper, source, native, tools, timeout=timeout)
+        return native
+
+    def verify(report, failed, stdout, _stderr):
+        if failed:
+            raise CLIError('KLayout application failed')
+        if not report.is_file() or not report.stat().st_size:
+            raise CLIError('KLayout did not write a nonempty fresh report')
+        code = outcome(stdout)
+        return code, 'mismatch' if code else 'match'
+
+    return script, prepare, verify
 
 
 def _extraction_nodes(text):
@@ -1082,8 +1127,10 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
 def main(argv=None):
     parser = Parser(description=__doc__, prog='zpdk45_lvs.py',
                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--layout', required=True)
-    group = parser.add_mutually_exclusive_group(required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--layout')
+    mode.add_argument('--batch', metavar='MANIFEST', help='Compare a JSON manifest of layouts (requires --summary)')
+    group = parser.add_mutually_exclusive_group()
     group.add_argument('--reference')
     group.add_argument('--netlist')
     group.add_argument('--mixed-netlist',
@@ -1094,11 +1141,25 @@ def main(argv=None):
     parser.add_argument('--netgen', help='Pinned netgen executable for routed LVS')
     parser.add_argument('--netgen-setup', help='Shipped setup for the selected routed MOS classes')
     parser.add_argument('--cell')
-    parser.add_argument('--report', required=True)
+    parser.add_argument('--report')
+    parser.add_argument('--summary', metavar='OUT', help='Write ordered batch outcomes to this JSON file')
     parser.add_argument('--klayout', default=tool_executable('klayout'))
     add_timeout_argument(parser)
     try:
         args = parser.parse_args(argv)
+        references = (args.reference, args.netlist, args.mixed_netlist, args.routed_netlist)
+        if args.batch is not None:
+            incompatible = (*references, args.report, args.cell, args.netgen, args.netgen_setup)
+            if args.summary is None or args.routed_io_prototype or any(value is not None for value in incompatible):
+                parser.error('Invalid batch arguments')
+            entries, summary = batch_manifest(args.batch, args.summary, lvs=True)
+
+            def setup(work, tools):
+                return lvs_batch_setup(work, tools, kit=selected_kit(), timeout=args.timeout)
+
+            return run_batch(entries, summary, args.klayout, setup, timeout=args.timeout)
+        elif args.report is None or args.summary is not None or all(value is None for value in references):
+            parser.error('Invalid single-layout arguments')
         try:
             kit = selected_kit()
         except ValueError as error:
@@ -1117,19 +1178,10 @@ def main(argv=None):
         if args.netlist:
             if report_aliases_input(Path(args.report).resolve(), Path(args.netlist).resolve()):
                 raise CLIError('Report must differ from netlist')
-            netlist_ref = netlist_parser()
-            try:
-                text = Path(args.netlist).read_text()
-                with technology_diagnostic(ROOT):
-                    spec, ignored = netlist_ref.parse_hierarchical(text, args.cell, kit=kit)
-            except ValueError as error:
-                raise CLIError(str(error)) from None
-            for line in ignored:
-                # Print the ignored card kind only: include paths may be private.
-                print('Ignored external card: '+line.split()[0].lower(), file=sys.stderr)
+            prepared = parse_netlist(args.netlist, args.cell, kit)
             with tempfile.TemporaryDirectory(prefix='zpdk45-spice-') as directory:
                 source = Path(directory)/'reference.json'
-                source.write_text(netlist_ref.dumps(spec))
+                source.write_text(prepared)
                 return run(args.layout, source, args.report, args.klayout, timeout=args.timeout)
         return run(args.layout, args.reference, args.report, args.klayout, timeout=args.timeout)
     except CLIError as error:

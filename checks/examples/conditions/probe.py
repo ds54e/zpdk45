@@ -11,7 +11,7 @@ import re
 import subprocess
 from tempfile import mkdtemp
 
-from checks.common import ROOT
+from checks.common import ROOT, single_thread_env
 from checks.models import libraries
 from examples.analog.schematic import CORNERS
 from models.corner.loader import amplitudes, offsets
@@ -163,7 +163,7 @@ def simulate(executable, work, label, deck):
         process = subprocess.run([executable, '-n', '-Dno_spinit', '-b', payload.name],
                                  cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, text=True, timeout=300,
-                                 env=dict(os.environ, TMPDIR=str(directory), LC_ALL='C', OMP_NUM_THREADS='1'))
+                                 env=single_thread_env(extra={'TMPDIR': str(directory), 'LC_ALL': 'C'}))
     except subprocess.TimeoutExpired as exc:
         log.write_bytes(exc.stdout or b'')
         raise ReadbackError('SIMULATOR_TIMEOUT', label) from exc

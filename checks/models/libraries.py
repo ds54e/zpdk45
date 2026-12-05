@@ -26,7 +26,7 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-from checks.common import job_budget
+from checks.common import job_budget, single_thread_env
 from checks.mixed.execution import child_process, invocation, timed_run
 from models.corner.loader import CORNERS, amplitudes, offsets
 from models.mc.generate import CORNERS as MC_CORNERS
@@ -415,7 +415,7 @@ class Runner:
             process = timed_run([str(self.executable), '-n', '-b', str(directory/'driver.cir')],
                                 directory/'ngspice.log', case=case.name, mode=case.category, tool='ngspice',
                                 cwd=case.cwd or directory, text=True, capture_output=True,
-                                env=dict(os.environ, TMPDIR=str(directory)), timeout=self.timeout)
+                                env=single_thread_env(extra={'TMPDIR': str(directory)}), timeout=self.timeout)
         except subprocess.TimeoutExpired as exc:
             raise CouldNotRun(f'could not run {case.name}: simulator timeout after {self.timeout:g} s') from exc
         log = process.stdout+process.stderr
@@ -1312,7 +1312,8 @@ def passive_load_times(runner, library_dir):
             result = timed_run([str(runner.executable), '-n', '-Dno_spinit', '-b', entry],
                                directory/'ngspice.log', case=name, mode='passive-source-op', tool='ngspice',
                                cwd=directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, env=dict(os.environ, TMPDIR=str(directory)), timeout=runner.timeout)
+                               text=True, timeout=runner.timeout,
+                               env=single_thread_env(extra={'TMPDIR': str(directory)}))
         except subprocess.TimeoutExpired as exc:
             runner.could_not_run.append(name)
             raise CouldNotRun(f'could not run {name}: simulator timeout after {runner.timeout:g} s') from exc
@@ -1370,7 +1371,7 @@ def timed_load(runner, library, section, name):
                       '\necho zpdk45_load_complete\nquit\n.endc\n.end\n')
     try:
         code, cpu, wall = cpu_process([str(runner.executable), '-n', '-b', str(driver)],
-            directory/'ngspice.log', runner.timeout, dict(os.environ, TMPDIR=str(directory)))
+            directory/'ngspice.log', runner.timeout, single_thread_env(extra={'TMPDIR': str(directory)}))
     except subprocess.TimeoutExpired as exc:
         runner.could_not_run.append(name)
         raise CouldNotRun(f'could not run {name}: simulator timeout after {runner.timeout:g} s') from exc

@@ -106,7 +106,7 @@ IR drop on a representative grid and simulate a stand-alone extracted regulator.
 """
 
 [[blocks]]
-when = "release_15"
+when = "release_15_to_20"
 text = """
 | 2.1 (planned) | Verification foundation: sealed artifact dependency tracking, tiered \
 and batched check execution, a device qualification matrix with −40 °C to 125 °C \
@@ -115,6 +115,21 @@ wire-capacitance correlation, hierarchical parasitic ownership rules, power-doma
 ERC and an explicit four-terminal Kelvin interconnect coupon | Audit device \
 qualification boundaries and extraction uncertainty in one table and catch \
 cross-domain power errors or double-counted parasitics automatically |
+"""
+
+[[blocks]]
+when = "release_21"
+text = """
+| 2.1 | Source-tree artifact verification, batched cell DRC and LVS, an adjustable check runner, \
+a device qualification matrix, typical-corner temperature libraries, wire-capacitance correlation, \
+multidomain power checks and a four-terminal Kelvin coupon. `make pdk` installs the same base kit \
+as in 2.0. | [Temperature model limits](limits.md#version-21-typical-corner-temperature-models) · \
+[2.1 release notes](release-notes.md#21) |
+"""
+
+[[blocks]]
+when = "release_15"
+text = """
 | 2.2 (planned) | Consolidated physical standard-cell update (mirrored high-density \
 rows with end-of-row and macro-edge taps and IR/EM checks), clock-gating, antenna, \
 decap and hold-delay cells with scan-insertion support, high-threshold cell variants, \

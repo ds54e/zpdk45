@@ -22,7 +22,7 @@ from env.python_requirement import require_python
 if __name__ == '__main__':
     require_python()
 
-from checks.common import ROOT, write_json
+from checks.common import ROOT, single_thread_env, write_json
 from checks.models.grid.readers import convergence
 from examples.analog.layout import build as analog
 from generators.digital.platform.choices import ROUTE_VIA_PREFIX
@@ -585,7 +585,7 @@ def field_caps(nets, tech, store, corner, substrate, partition=None, *, excluded
         log = partition.with_suffix('.field.log')
         run = command([python, '-c', field, inputs, output, store], log,
                       timeout=native_timeout(request['section_limit']),
-                      extra_env=dict(OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1'))
+                      extra_env=single_thread_env({}))
         if run.returncode:
             raise ValueError(f'Field extraction failed. See {log}')
         solved = json.loads(output.read_bytes())
@@ -1599,7 +1599,7 @@ def ngspice_op(tool, model_dir, text, work):
     op = work/'op.dat'
     op.unlink(missing_ok=True)
     result = command([tool, '-n', '-Dno_spinit', '-b', 'op.cir'], work/'ngspice.log', cwd=work,
-                     timeout=300, extra_env={'OMP_NUM_THREADS': '1'})
+                     timeout=300, extra_env=single_thread_env({}))
     log = result.stdout + result.stderr
     if result.returncode < 0 or re.search(
             r'segmentation fault|core dumped|internal (?:error|fatal)|assertion .*failed|'

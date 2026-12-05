@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, CheckFailure, main
+from checks.common import ROOT, CheckFailure, main, single_thread_env
 from generators.klayout.release import kit_version
 from models.fit.thkox import inputs, nominal, records
 
@@ -311,10 +311,11 @@ def ac13_probe(work, prefix, polarity, verify_fit=False):
     from models.fit.thkox.ac13.inputs import RUN_ROOT
     from models.fit.thkox.ac13.search import CONTINUITY_LIMIT, LENGTHS
 
+    env = single_thread_env(extra={'TOOLS_PREFIX': str(prefix)})
     receipts = {}
     for mode in ('defaults', 'identity'):
         cmd = [sys.executable, '-B', '-m', 'models.fit.thkox.ac13', '--mode', mode, '--polarity', polarity]
-        proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+        proc = subprocess.run(cmd, cwd=ROOT, env=env,
                               capture_output=True, text=True)
         (work / f'ac13-{polarity}-{mode}.log').write_text(proc.stdout + proc.stderr)
         if proc.returncode:
@@ -356,7 +357,7 @@ def ac13_probe(work, prefix, polarity, verify_fit=False):
     # Compare receipts outside the clean-room child. That child cannot read
     # the legacy fit tree, including the independently simulated defaults.
     cmd = [sys.executable, '-B', '-m', 'models.fit.thkox', '--mode', 'defaults', '--polarity', polarity]
-    proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+    proc = subprocess.run(cmd, cwd=ROOT, env=env,
                           capture_output=True, text=True)
     (work / f'ac13-{polarity}-nominal-defaults.log').write_text(proc.stdout + proc.stderr)
     reported = Path(proc.stdout.strip())
@@ -371,7 +372,7 @@ def ac13_probe(work, prefix, polarity, verify_fit=False):
     replay_counts = {}
     if verify_fit:
         cmd = [sys.executable, '-B', '-m', 'models.fit.thkox.ac13.replay', '--polarity', polarity, '--check']
-        proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+        proc = subprocess.run(cmd, cwd=ROOT, env=env,
                               capture_output=True, text=True)
         (work / f'ac13-{polarity}-replay.log').write_text(proc.stdout + proc.stderr)
         if proc.returncode:
@@ -403,6 +404,7 @@ def run(work):
     prefix = Path(os.environ.get('TOOLS_PREFIX', ROOT / 'build/tools')).resolve()
     if not (prefix / 'bin/ngspice').is_file():
         raise FileNotFoundError('missing prefix program: ngspice')
+    env = single_thread_env(extra={'TOOLS_PREFIX': str(prefix)})
     counts = dict(reproduced_fits=0, nominal_rows=0, detected_threshold_shifts=0,
                   rejected_missing_crossings=0, raw_comparisons=0,
                   rejected_duplicate_nominal_rows=0, rejected_incomplete_shifted_lists=0,
@@ -412,7 +414,7 @@ def run(work):
     errors, versions = [], {}
     for polarity in ('n', 'p'):
         cmd = [sys.executable, '-B', '-m', 'models.fit.thkox', '--mode', 'replay', '--polarity', polarity]
-        proc = subprocess.run(cmd, cwd=ROOT, env={**os.environ, 'TOOLS_PREFIX': str(prefix)},
+        proc = subprocess.run(cmd, cwd=ROOT, env=env,
                               capture_output=True, text=True)
         (work / f'{polarity}.log').write_text(proc.stdout + proc.stderr)
         if proc.returncode:

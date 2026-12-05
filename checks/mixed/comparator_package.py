@@ -18,7 +18,7 @@ from env.python_requirement import require_python
 if __name__ == '__main__':
     require_python()
 
-from checks.common import ROOT, command, write_json
+from checks.common import ROOT, command, single_thread_env, write_json
 from checks.examples import waveforms
 from checks.examples.check import comparator_fault
 from checks.sram.abstract.check import read_lef
@@ -521,7 +521,7 @@ def trip_bench(work, spice, kit, *, bench, vin=None, crossed=False):
         text = comparator_fault(text, 'inputs_exchanged')
     (directory/'bench.cir').write_text(text)
     proc = subprocess.run([executable('ngspice'), '-n', '-b', 'bench.cir'], cwd=directory,
-                          env=dict(os.environ, OMP_NUM_THREADS='1'), capture_output=True,
+                          env=single_thread_env(), capture_output=True,
                           text=True, timeout=30)
     output = proc.stdout + '\n' + proc.stderr
     (directory/'ngspice.log').write_text(output)

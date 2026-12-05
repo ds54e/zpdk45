@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, main
+from checks.common import ROOT, main, single_thread_env
 from checks.mixed.execution import timed_command, timed_run
 from checks.io.spice import bind_models
 from examples.sram.bit.bench import pulse
@@ -63,7 +63,7 @@ def transient(work, name, schematic, operations, *, crossed_data=False):
         'save ' + ' '.join(probes), f'tran 4p {stop}p 0 4p',
         f'wrdata {data_path.name} ' + ' '.join(probes), 'quit', '.endc', '.end', '']))
     timed_command([executable('ngspice'), '-n', '-b', deck.name], work/(name+'.log'),
-                  mode='array', cwd=work, timeout=DECK_HANG_GUARD_S)
+                  mode='array', cwd=work, timeout=DECK_HANG_GUARD_S, extra_env=single_thread_env({}))
     times, volts = load_samples(data_path, 'time', probes, 0, stop*1e-12)
     return [t*1e12 for t in times], {n: volts[p] for n, p in zip(nodes, probes, strict=True)}
 

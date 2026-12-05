@@ -4,7 +4,6 @@
 """Check the typical converter, its die layout and its published corner readings."""
 from functools import partial
 import json
-import os
 import re
 from pathlib import Path
 import subprocess
@@ -16,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, CheckFailure, checkout_path, command, main, write_json
+from checks.common import ROOT, CheckFailure, checkout_path, command, main, single_thread_env, write_json
 from checks.digital.paths.spice import Simulator
 from checks.digital.ramp.check import HOLD_NETS
 from checks.mixed import converter, corners, layout_check
@@ -40,19 +39,11 @@ class SimulationTimeout(TimeoutError):
     """The simulator was still running at the hang deadline."""
 
 
-def simulate(argv, directory, log, *, timeout=NGSPICE_TIMEOUT_S, omp_thread_limit=None, mode='transient', case=None):
+def simulate(argv, directory, log, *, timeout=NGSPICE_TIMEOUT_S, omp_thread_limit=1, mode='transient', case=None):
     """Record the Linux wait4 peak RSS of this ngspice process, including on failure."""
     case = case or '/'.join(directory.parts[-2:])
     started = time.monotonic()
-    env = {**os.environ, 'OMP_NUM_THREADS': '1'}
-    if omp_thread_limit is not None:
-        try:
-            inherited_limit = int(env.get('OMP_THREAD_LIMIT', ''))
-        except ValueError:
-            inherited_limit = omp_thread_limit
-        if inherited_limit > 0:
-            omp_thread_limit = min(omp_thread_limit, inherited_limit)
-        env['OMP_THREAD_LIMIT'] = str(omp_thread_limit)
+    env = single_thread_env(omp_thread_limit=omp_thread_limit)
     with log.open('w') as output, child_process(
             argv, started=started, timeout=timeout, interval=.05,
             cwd=directory, stdout=output, stderr=subprocess.STDOUT, env=env) as process:

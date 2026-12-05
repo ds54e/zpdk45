@@ -5,7 +5,7 @@ from bisect import bisect_left
 from math import isfinite
 import re
 
-from env.check_tools import guarded_command
+from checks.common import guarded_spice_command
 from generators.io.views import LIBRARY
 from generators.klayout.manifest import executable
 
@@ -80,8 +80,8 @@ class Spice:
                         'set wr_singlescale\nset wr_vecnames\nset numdgt=15\n'
                         f'{saved}{analysis}\nwrdata {data.name} ' + ' '.join(signals) +
                         '\nquit\n.endc\n.end\n')
-        result = guarded_command([executable('ngspice'), '-n', '-b', deck.name], self.work/f'{name}.log',
-                                 cwd=self.work, timeout=PAD_SPICE_HANG_SECONDS, fresh=(data,))
+        result = guarded_spice_command([executable('ngspice'), '-n', '-b', deck.name], self.work/f'{name}.log',
+                                       cwd=self.work, timeout=PAD_SPICE_HANG_SECONDS, fresh=(data,))
         log = result.stdout + result.stderr
         assert not re.search(r'error|failed|aborted|timestep too small', log, re.I), (
             f'{name}: ngspice reported a failed analysis')

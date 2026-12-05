@@ -5,10 +5,11 @@ Project measurement conventions: 50% delay, 20--80% transition, 20% delay
 increase for constraints, a 512 ps partner margin, and a 4 fF constraint load.
 """
 import math
-import os
 from pathlib import Path
 import re
 import subprocess
+
+from checks.common import single_thread_env
 
 
 def checked_netlist(text):
@@ -79,7 +80,7 @@ class Oracle:
         with (self.directory/(label+'.log')).open('w') as log:
             result = subprocess.run([str(self.binary), '-n', '-b', path.name], cwd=self.directory,
                 stdout=log, stderr=subprocess.STDOUT, timeout=900,
-                env={**os.environ, 'OMP_NUM_THREADS':'1', 'OPENBLAS_NUM_THREADS':'1'})
+                env=single_thread_env())
         self.count += 1
         if result.returncode: raise ValueError('Independent native execution failed: '+label)
         raw = self.directory/(label+'.dat')

@@ -5,14 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for [release 2.0](../release-notes.md#20).
-`make pdk` installs the same base 650-file kit as in 1.7. Use the source-tree
-single-die verification tool to check bus connectivity on a separate abstract
-banked IO floorplan and run DRC and LVS on the routed dual-domain die.
-The IR-drop check uses a representative supply grid, and the regulator
-simulation couples that grid to the stand-alone extracted regulator. Neither
-result applies to the routed die. The standalone flow runs separately from
-`make check`.
+This checkout is for [release 2.1](../release-notes.md#21).
+`make pdk` installs the same base 650-file kit as in 2.0. The source tree
+provides additional verification tools and separately published
+[typical-corner temperature libraries](../limits.md#version-21-typical-corner-temperature-models)
+for high-threshold and thick-oxide transistors.
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout

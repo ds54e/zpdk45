@@ -5,6 +5,56 @@ SPDX-License-Identifier: Apache-2.0
 
 # Product decisions
 
+- **Version 2.1 typical-corner temperature targets for high-threshold and thick-oxide transistors
+  (2026-12-03).** The frozen project targets use six fit temperatures
+  (−40, −10, 27, 40, 70 and 125 °C), four holdout temperatures
+  (0, 60, 85 and 100 °C) and a diagnostic grid of −40, 25, 27, 40, 85,
+  100 and 125 °C. Only 25 °C is exclusive to the diagnostic grid. The bounded
+  fit varies `kt1`, `ute`, `at`, `ua1` and `ub1`. The project floors
+  for the calculated saturation-velocity zero temperature are 150 °C for
+  high-threshold and 350 °C for thick-oxide. The fitted values exceed
+  750 °C and 400 °C, respectively.
+
+  The project accepts these current ratios relative to the same device at
+  27 °C. On-current decreases across the grid.
+
+  | Temperature (°C) | High-threshold on-current | Thick-oxide on-current | Off-current, both families |
+  | ---: | ---: | ---: | ---: |
+  | −40 | 1.02–1.22 | 1.20–1.65 | 0.005–0.35 |
+  | −10 | — | — | 0.02–0.55 |
+  | 0 | — | — | 0.05–0.70 |
+  | 27 | — | — | 0.99–1.01 |
+  | 40 | — | — | 1.1–4.5 |
+  | 60 | — | — | 1.5–12 |
+  | 70 | — | — | 1.8–20 |
+  | 85 | 0.84–0.97 | 0.78–0.96 | 2.5–35 |
+  | 100 | 0.82–0.96 | 0.75–0.94 | 3.5–65 |
+  | 125 | 0.80–0.95 | 0.72–0.92 | 5–150 |
+
+  The default ngspice minimum conductance of `gmin = 1e-12 S` sets the
+  off-current floor for `nfet_thkox` and `pfet_thkox` at −40 °C. Lowering it requires
+  resealing the targets. The first contract version covers one nominal
+  geometry per family at the typical corner. The next contract version
+  will address holdout checks at other geometries, the slow and fast
+  corners, and numeric zero-temperature-coefficient targets at the slow
+  corner.
+
+  `models/fit/v21_temp/zpdk45_hvt.lib` qualifies the bare `nfet_hvt` and
+  `pfet_hvt` models directly. The `_x` subcircuits in `models/lib/zpdk45_hvt_x.lib`
+  embed their own model cards and continue to use them even when the version 2.1
+  temperature library is loaded. The `nfet_thkox_x` and `pfet_thkox_x` subcircuits in
+  `models/fit/v21_temp/zpdk45_thkox.lib` use that library’s updated temperature cards.
+  Publication preserves the version 1.2–1.6 libraries byte for byte.
+  At 27 °C, the published devices reproduce the shipped DC results exactly.
+  The bare-device high-threshold inverter and the thick-oxide subcircuit
+  inverter each reproduce their shipped switching voltage at 27 °C.
+  The pinned tools reproduce the fit with four fixed starts beginning at
+  seed 0. If a tool change alters convergence, review the contract before
+  changing the seed sequence.
+  [Target checksums](../models/targets/v21_temp/SHA256SUMS) ·
+  [Published checksums](../models/fit/v21_temp/SHA256SUMS) ·
+  [Measured model limits](limits.md)
+
 <a name="wire-corners-and-spiral-bends"></a>
 
 - **Wire corners and spiral bends for 1.4 (2026-11-28).** The project approved

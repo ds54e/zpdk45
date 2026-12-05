@@ -174,7 +174,7 @@ def kit_with_bounds(kit, contract, propagation, freeze, collection):
 
 
 class ReplayTests(unittest.TestCase):
-    def test_ngspice_thread_limit_is_optional_and_child_only(self):
+    def test_ngspice_thread_limit_defaults_to_one_and_is_child_only(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         with (patch.object(sweep, 'executable', return_value='ngspice'),
               patch.object(sweep, 'simulate', wraps=mixed.simulate) as simulate,
@@ -188,15 +188,14 @@ class ReplayTests(unittest.TestCase):
                     ('1', {'omp_thread_limit': 2}, '1'),
                     ('0', {'omp_thread_limit': 1}, '1'),
                     ('invalid', {'omp_thread_limit': 1}, '1'),
-                    (None, {}, None),
-                    ('8', {}, '8')):
+                    (None, {}, '1'),
+                    ('8', {}, '1')):
                 with self.subTest(inherited=inherited, options=options):
                     parent = {'OMP_NUM_THREADS': '4', 'OMP_DYNAMIC': 'TRUE'}
                     if inherited is not None:
                         parent['OMP_THREAD_LIMIT'] = inherited
-                    child = dict(parent, OMP_NUM_THREADS='1')
-                    if expected is not None:
-                        child['OMP_THREAD_LIMIT'] = expected
+                    child = dict(parent, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1',
+                                 OMP_THREAD_LIMIT=expected)
                     with patch.dict(os.environ, parent, clear=True):
                         sweep.ngspice(directory, 'bench.cir', timeout=60, **options)
                         self.assertEqual(dict(os.environ), parent)

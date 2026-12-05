@@ -17,7 +17,7 @@ from math import isfinite
 import os
 import re
 
-from checks.common import ROOT, CheckFailure, job_budget, main, write_json
+from checks.common import ROOT, CheckFailure, guarded_spice_command, job_budget, main, write_json
 from checks.io import segmented
 from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules, plate_label,
                                 rail_pair, ring, short_core_to_ground, single_supply_core_cut,
@@ -259,8 +259,8 @@ def clamp_voltage(out, pdk, library):
     bench.write_text(f'IO clamp current sweep\n.lib "{model}" typ\n.include "{cdl}"\n'
                      'VDD VDD 0 1\nXANA 0 VDD ANA IO_ANA\nIDRIVE 0 ANA 0\n'
                      '.temp 27\n.dc IDRIVE -1u 1u 1u\n.print dc v(ANA)\n.end\n')
-    result = guarded_command([executable('ngspice'), '-n', '-b', bench], out/'clamp.log',
-                             cwd=out, timeout=CLAMP_HANG_SECONDS)
+    result = guarded_spice_command([executable('ngspice'), '-n', '-b', bench], out/'clamp.log',
+                                   cwd=out, timeout=CLAMP_HANG_SECONDS)
     return read_clamp_table(result.stdout)
 
 

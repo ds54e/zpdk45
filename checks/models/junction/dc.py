@@ -16,7 +16,7 @@ import subprocess
 from models.fit.config import model
 from models.fit.run import parse_library
 from models.corner.loader import amplitudes, offsets, CORNERS
-from checks.common import write_json
+from checks.common import write_json, single_thread_env
 
 ROOT = Path(__file__).resolve().parents[3]
 JUNCTION_CURRENTS = ('jss','jsd','jsws','jswd','jswgs','jswgd')
@@ -138,7 +138,8 @@ def run(executable, work):
         (directory/'probe.cir').write_text('\n'.join(lines))
         path = directory/'dc.dat'
         path.unlink(missing_ok=True)
-        result = subprocess.run([str(executable),'-n','-b','probe.cir'],cwd=directory,capture_output=True,text=True)
+        result = subprocess.run([str(executable), '-n', '-b', 'probe.cir'], cwd=directory,
+                                capture_output=True, text=True, env=single_thread_env())
         log = result.stdout+result.stderr
         (directory/'ngspice.log').write_text(log)
         if result.returncode or re.search(r'error|fatal|unknown|aborted',log,re.I):

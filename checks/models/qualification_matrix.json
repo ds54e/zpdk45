@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "devices": {
+    "nfet_core": {
+      "spice_model": "nfet_core",
+      "qualification_status": "qualified",
+      "corners": ["tt", "ss", "ff"],
+      "temperatures_c": [-40, 27, 125],
+      "temperature_range_c": [-40, 125],
+      "max_v": 1.10,
+      "nominal_v": 1.00,
+      "libraries": {
+        "tt": ["zpdk45.lib"],
+        "ss": ["zpdk45_corner.lib"],
+        "ff": ["zpdk45_corner.lib"]
+      }
+    },
+    "pfet_core": {
+      "spice_model": "pfet_core",
+      "qualification_status": "qualified",
+      "corners": ["tt", "ss", "ff"],
+      "temperatures_c": [-40, 27, 125],
+      "temperature_range_c": [-40, 125],
+      "max_v": 1.10,
+      "nominal_v": 1.00,
+      "libraries": {
+        "tt": ["zpdk45.lib"],
+        "ss": ["zpdk45_corner.lib"],
+        "ff": ["zpdk45_corner.lib"]
+      }
+    },
+    "nfet_hvt": {
+      "spice_model": "nfet_hvt",
+      "spice_wrapper": "nfet_hvt_x",
+      "qualification_status": "tt_nominal_only",
+      "corners": ["tt"],
+      "temperatures_c": [27],
+      "temperature_range_c": [27, 27],
+      "max_v": 1.10,
+      "nominal_v": 1.00,
+      "libraries": {
+        "tt": ["zpdk45_hvt.lib", "zpdk45_hvt_x.lib"]
+      },
+      "unqualified_gaps": ["ss/ff corners", "-40 C and 125 C temperature parameters (kt1/ute/at)"]
+    },
+    "pfet_hvt": {
+      "spice_model": "pfet_hvt",
+      "spice_wrapper": "pfet_hvt_x",
+      "qualification_status": "tt_nominal_only",
+      "corners": ["tt"],
+      "temperatures_c": [27],
+      "temperature_range_c": [27, 27],
+      "max_v": 1.10,
+      "nominal_v": 1.00,
+      "libraries": {
+        "tt": ["zpdk45_hvt.lib", "zpdk45_hvt_x.lib"]
+      },
+      "unqualified_gaps": ["ss/ff corners", "-40 C and 125 C temperature parameters (kt1/ute/at)"]
+    },
+    "nfet_thkox": {
+      "spice_model": "nfet_thkox",
+      "spice_wrapper": "nfet_thkox_x",
+      "qualification_status": "tt_nominal_only",
+      "corners": ["tt"],
+      "temperatures_c": [25, 27],
+      "temperature_range_c": [25, 27],
+      "max_v": 1.80,
+      "nominal_v": 1.80,
+      "libraries": {
+        "tt": ["models/fit/thkox/ac13/zpdk45_thkox.lib"]
+      },
+      "unqualified_gaps": ["ss/ff corners", "-40 C and 125 C temperature qualification (high-T convergence/fit)"]
+    },
+    "pfet_thkox": {
+      "spice_model": "pfet_thkox",
+      "spice_wrapper": "pfet_thkox_x",
+      "qualification_status": "tt_nominal_only",
+      "corners": ["tt"],
+      "temperatures_c": [25, 27],
+      "temperature_range_c": [25, 27],
+      "max_v": 1.80,
+      "nominal_v": 1.80,
+      "libraries": {
+        "tt": ["models/fit/thkox/ac13/zpdk45_thkox.lib"]
+      },
+      "unqualified_gaps": ["ss/ff corners", "-40 C and 125 C temperature qualification (high-T convergence/fit)"]
+    }
+  }
+}

@@ -20,7 +20,7 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
-from checks.common import write_json, job_budget
+from checks.common import write_json, job_budget, single_thread_env
 from checks.mixed.execution import child_process, invocation, timed_run
 from checks.models.grid import capacitance, decks, readers, facts
 
@@ -113,7 +113,7 @@ class Simulator:
                             timeout=self.timeout, tool='ngspice', started=started) as row, \
                     log.open('w') as output, child_process(
                         argv, started=started, timeout=self.timeout, cwd=directory, stdout=output, stderr=subprocess.STDOUT,
-                        env={**os.environ, 'SPICE_ASCIIRAWFILE': '1'}) as process:
+                        env=single_thread_env(extra={'SPICE_ASCIIRAWFILE': '1'})) as process:
                 pids = (process.supervisor_pid, process.pid)
                 with self.lock:
                     self.active.update(pids)

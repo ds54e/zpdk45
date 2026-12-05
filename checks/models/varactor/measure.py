@@ -9,7 +9,7 @@ import re
 import subprocess
 from tempfile import mkdtemp
 
-from checks.common import ROOT
+from checks.common import ROOT, single_thread_env
 from checks.mixed.execution import timed_run
 from models.passive.varactor import FREQUENCY
 
@@ -29,7 +29,7 @@ def _invoke(out, text, *, refusal=False):
     (work/'bench.cir').write_text(text)
     result = timed_run([simulator(), '-n', '-b', 'bench.cir'], work/'ngspice.log',
                        case=out.name, mode='varactor-refusal' if refusal else 'varactor',
-                       cwd=work, capture_output=True, text=True, timeout=DECK_HANG_GUARD_S)
+                       cwd=work, capture_output=True, text=True, timeout=DECK_HANG_GUARD_S, env=single_thread_env())
     log = result.stdout+'\n'+result.stderr
     (work/'ngspice.log').write_text(log)
     if result.returncode < 0:

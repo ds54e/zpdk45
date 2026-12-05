@@ -8,6 +8,7 @@ The area-only and extended netlists are produced from the same layout audit.
 from pathlib import Path
 from env.check_tools import guarded_run
 
+from checks.common import single_thread_env
 from checks.examples import waveforms
 from examples.analog.sim import benches, netlist
 from generators.klayout.manifest import executable
@@ -45,7 +46,7 @@ def run(folder):
             (work/'bench.cir').write_text(deck)
             process=guarded_run([executable('ngspice'), '-b', 'bench.cir'], cwd=work,
                                 operation=f'{bench} post-layout {mode}', capture_output=True,
-                                text=True, timeout=POST_LAYOUT_HANG_SECONDS)
+                                text=True, timeout=POST_LAYOUT_HANG_SECONDS, env=single_thread_env())
             log=process.stdout+'\n'+process.stderr
             (work/'run.log').write_text(log)
             data=(work/'wave.dat').read_text() if (work/'wave.dat').exists() else ''

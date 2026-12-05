@@ -14,7 +14,7 @@ from shutil import copyfileobj
 from tempfile import mkdtemp, TemporaryFile
 import time
 
-from checks.common import ROOT, job_budget, write_json
+from checks.common import ROOT, job_budget, write_json, single_thread_env
 from env.check_tools import guarded_run
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.flow.run import sha
@@ -56,12 +56,13 @@ class NativeCommands:
 
     def __call__(self, command, cwd, log, timeout=PATH_COMMAND_HANG_SECONDS):
         start = time.monotonic()
+        env = single_thread_env(self.env) if Path(command[0]).name == 'ngspice' else self.env
         row = dict(command=list(map(str, command)), cwd=str(cwd), log=str(log),
                    start_load=os.getloadavg(), exit_status=None)
         try:
             with TemporaryFile(dir=log.parent) as stream:
                 result = guarded_run(command, operation=f'Path comparison {log.stem}',
-                                     cwd=cwd, env=self.env, stdout=stream,
+                                     cwd=cwd, env=env, stdout=stream,
                                      stderr=subprocess.STDOUT, timeout=timeout)
                 stream.seek(0)
                 with log.open('wb') as finished:

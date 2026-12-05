@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "device": "pfet_thkox",
+  "supply_v": 1.8,
+  "length_nm": 180,
+  "width_nm": 1000,
+  "fit_temperatures_c": [-40, -10, 27, 40, 70, 125],
+  "holdout_temperatures_c": [0, 60, 85, 100],
+  "param_bounds": {
+    "kt1": [-0.65, -0.15],
+    "ute": [-2.2, -1.0],
+    "at": [500, 7200],
+    "ua1": [-5e-09, 5e-09],
+    "ub1": [-5e-18, 5e-18]
+  },
+  "targets": {
+    "-40": {
+      "ioff_ratio_range": [0.005, 0.35],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0,
+      "ion_ratio_range": [1.2, 1.65]
+    },
+    "-10": {
+      "ioff_ratio_range": [0.02, 0.55],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0
+    },
+    "27": {
+      "ioff_ratio_range": [0.99, 1.01],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0
+    },
+    "40": {
+      "ioff_ratio_range": [1.1, 4.5],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0
+    },
+    "70": {
+      "ioff_ratio_range": [1.8, 20.0],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0
+    },
+    "125": {
+      "ioff_ratio_range": [5.0, 150.0],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0,
+      "ion_ratio_range": [0.72, 0.92]
+    }
+  },
+  "holdout_targets": {
+    "0": {
+      "ioff_ratio_range": [0.05, 0.7],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0
+    },
+    "60": {
+      "ioff_ratio_range": [1.5, 12.0],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0
+    },
+    "85": {
+      "ioff_ratio_range": [2.5, 35.0],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0,
+      "ion_ratio_range": [0.78, 0.96]
+    },
+    "100": {
+      "ioff_ratio_range": [3.5, 65.0],
+      "vth_slope_range_v_per_c": [-0.0014, -0.00035],
+      "ion_monotonic_tt": true,
+      "vsat_zero_min_c": 350.0,
+      "ion_ratio_range": [0.75, 0.94]
+    }
+  }
+}

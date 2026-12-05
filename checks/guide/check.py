@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import CheckFailure, ROOT, job_budget, main, write_json
+from checks.common import CheckFailure, ROOT, job_budget, main, single_thread_env, write_json
 from checks.digital.simulation import rising_samples
 from checks.examples import waveforms
 from checks.examples.hvt_inverter import measure as hvt_measure
@@ -91,7 +91,9 @@ def shell_blocks(blocks, source, logs, prefix, deadline, section_store=None, *,
     current_block = logs/'current-block'
     if phase_updates is not None:
         phase_updates.send(('shell', current_block))
-    shell = []
+    # Guide blocks share a shell with the digital flows. Cap only the simulator.
+    thread_settings = ' '.join(f'{name}={value}' for name, value in single_thread_env({}).items())
+    shell = [f'ngspice() {{ {thread_settings} command ngspice "$@"; }}']
     for label, commands in blocks:
         script = logs/(label+'.sh')
         script.write_text(commands, encoding='utf-8')

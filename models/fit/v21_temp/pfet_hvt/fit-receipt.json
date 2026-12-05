@@ -1,0 +1,363 @@
+{
+  "schema_version": 1,
+  "target_spec_sha256": "80bce7b44323a1a52263d2d5f5886d19e10bc5dd8043eae5edfb20b03e44fef3",
+  "starts": 4,
+  "max_nfev": 30,
+  "base_library_sha256": "8c7365fbc70882e49ef89d01cc1eaa99d61b4209107fb0c01f67778eaf3a303a",
+  "candidate_library_sha256": "a8de1c64f4a0a5b514be247ff0c8dc7f6c63e867283b42d0a08c26e7256a9e69",
+  "fitted_params": {
+    "kt1": -0.171609122782,
+    "ute": -1.47721512226,
+    "at": 30640.5384716,
+    "ua1": 6.93465951413e-10,
+    "ub1": -1.13501989123e-18
+  },
+  "nominal_27c_max_rel_delta": 0.0,
+  "fit_metrics": [
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.00034462541362353764,
+      "ioff_a": 1.3104647034482871e-10,
+      "vth_v": 0.36241992572086357,
+      "returncode": 0,
+      "temperature_c": -40.0,
+      "vth_slope_v_per_c": -0.0006810151923512224,
+      "ioff_ratio": 0.06554729246925231,
+      "ion_ratio": 1.1334578889087705,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.00032438712239084673,
+      "ioff_a": 5.238599048363728e-10,
+      "vth_v": 0.33977772109763466,
+      "returncode": 0,
+      "temperature_c": -10.0,
+      "vth_slope_v_per_c": -0.0006212381963325133,
+      "ioff_ratio": 0.2620261217632972,
+      "ion_ratio": 1.0668950355935327,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.0003040478318566591,
+      "ioff_a": 1.9992659560469494e-09,
+      "vth_v": 0.31679190783333167,
+      "returncode": 0,
+      "temperature_c": 27.0,
+      "vth_slope_v_per_c": -0.0005507201089566047,
+      "ioff_ratio": 1.0,
+      "ion_ratio": 1.0,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.0002978452387761615,
+      "ioff_a": 2.974713692684191e-09,
+      "vth_v": 0.3096325464168958,
+      "returncode": 0,
+      "temperature_c": 40.0,
+      "vth_slope_v_per_c": -0.0005507201089566047,
+      "ioff_ratio": 1.4879029394197991,
+      "ion_ratio": 0.9795999430661233,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.00028498934982222124,
+      "ioff_a": 6.6525824207038825e-09,
+      "vth_v": 0.2943231497102301,
+      "returncode": 0,
+      "temperature_c": 70.0,
+      "vth_slope_v_per_c": -0.0005225292586767805,
+      "ioff_ratio": 3.3275124805594687,
+      "ion_ratio": 0.9373174874556488,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.0002653148348085041,
+      "ioff_a": 2.1380950934413497e-08,
+      "vth_v": 0.2690169075067932,
+      "returncode": 0,
+      "temperature_c": 125.0,
+      "vth_slope_v_per_c": -0.0004875000033320253,
+      "ioff_ratio": 10.694400547233347,
+      "ion_ratio": 0.8726088694280993,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    }
+  ],
+  "holdout_metrics": [
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.000318447528268726,
+      "ioff_a": 7.789239767070309e-10,
+      "vth_v": 0.3331069516509618,
+      "returncode": 0,
+      "temperature_c": 0.0,
+      "vth_slope_v_per_c": -0.0006042608821344504,
+      "ioff_ratio": 0.38960498194405263,
+      "ion_ratio": 1.0473599707129486,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.00028907135755757986,
+      "ioff_a": 5.167651957794051e-09,
+      "vth_v": 0.2992641626076072,
+      "returncode": 0,
+      "temperature_c": 60.0,
+      "vth_slope_v_per_c": -0.0005311437947189236,
+      "ioff_ratio": 2.584774647997206,
+      "ion_ratio": 0.9507430320827291,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.0002791960574663483,
+      "ioff_a": 9.46952553217555e-09,
+      "vth_v": 0.28714180853520793,
+      "returncode": 0,
+      "temperature_c": 85.0,
+      "vth_slope_v_per_c": -0.0005112086085883402,
+      "ioff_ratio": 4.736501166107574,
+      "ion_ratio": 0.9182636026754273,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    },
+    {
+      "converged": true,
+      "error_summary": "",
+      "ion_a": 0.0002737499583050899,
+      "ioff_a": 1.3110896501026853e-08,
+      "vth_v": 0.2802017028289001,
+      "returncode": 0,
+      "temperature_c": 100.0,
+      "vth_slope_v_per_c": -0.0005012356849922131,
+      "ioff_ratio": 6.557855127464075,
+      "ion_ratio": 0.9003516211033109,
+      "ion_monotonic_tt": true,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_targets": []
+    }
+  ],
+  "gate_verdict": {
+    "device": "pfet_hvt",
+    "status": "pass",
+    "reasons": [],
+    "metrics": {
+      "supply_v": 1.0,
+      "vsat_eff_m_s": 75758.33885680701,
+      "t_vsat_zero_c": 769.1170299910605,
+      "failed_temperatures_c": [],
+      "vth_intervals_v_per_c": [
+        {
+          "lo_c": -40.0,
+          "hi_c": 25.0,
+          "slope": -0.0006843736973810022
+        },
+        {
+          "lo_c": 25.0,
+          "hi_c": 27.0,
+          "slope": -0.0005718637788833802
+        },
+        {
+          "lo_c": 27.0,
+          "hi_c": 40.0,
+          "slope": -0.0005507201089566047
+        },
+        {
+          "lo_c": 40.0,
+          "hi_c": 85.0,
+          "slope": -0.0004997941751486194
+        },
+        {
+          "lo_c": 85.0,
+          "hi_c": 100.0,
+          "slope": -0.00046267371375385466
+        },
+        {
+          "lo_c": 100.0,
+          "hi_c": 125.0,
+          "slope": -0.00044739181288427687
+        }
+      ],
+      "ioff_ordered": true,
+      "ion_intervals_a_per_c": [
+        {
+          "lo_c": -40.0,
+          "hi_c": -10.0,
+          "slope": -6.746097077563636e-07
+        },
+        {
+          "lo_c": -40.0,
+          "hi_c": 25.0,
+          "slope": -6.08991156362129e-07
+        },
+        {
+          "lo_c": -40.0,
+          "hi_c": 27.0,
+          "slope": -6.056355487593816e-07
+        },
+        {
+          "lo_c": -40.0,
+          "hi_c": 40.0,
+          "slope": -5.847521855922021e-07
+        },
+        {
+          "lo_c": -40.0,
+          "hi_c": 85.0,
+          "slope": -5.234348492575147e-07
+        },
+        {
+          "lo_c": -40.0,
+          "hi_c": 100.0,
+          "slope": -5.062532522746267e-07
+        },
+        {
+          "lo_c": -40.0,
+          "hi_c": 125.0,
+          "slope": -4.806701746365668e-07
+        },
+        {
+          "lo_c": -10.0,
+          "hi_c": 0.0,
+          "slope": -5.939594122120748e-07
+        },
+        {
+          "lo_c": 0.0,
+          "hi_c": 25.0,
+          "slope": -5.362615923490692e-07
+        },
+        {
+          "lo_c": 25.0,
+          "hi_c": 27.0,
+          "slope": -4.965783016700907e-07
+        },
+        {
+          "lo_c": 25.0,
+          "hi_c": 40.0,
+          "slope": -4.797166455891855e-07
+        },
+        {
+          "lo_c": 25.0,
+          "hi_c": 85.0,
+          "slope": -4.3074884989418253e-07
+        },
+        {
+          "lo_c": 25.0,
+          "hi_c": 100.0,
+          "slope": -4.172137353987914e-07
+        },
+        {
+          "lo_c": 25.0,
+          "hi_c": 125.0,
+          "slope": -3.9726153651495136e-07
+        },
+        {
+          "lo_c": 27.0,
+          "hi_c": 40.0,
+          "slope": -4.771225446536617e-07
+        },
+        {
+          "lo_c": 27.0,
+          "hi_c": 85.0,
+          "slope": -4.2847886879846154e-07
+        },
+        {
+          "lo_c": 27.0,
+          "hi_c": 100.0,
+          "slope": -4.1503936372012566e-07
+        },
+        {
+          "lo_c": 27.0,
+          "hi_c": 125.0,
+          "slope": -3.952346637566832e-07
+        },
+        {
+          "lo_c": 40.0,
+          "hi_c": 60.0,
+          "slope": -4.386940609290809e-07
+        },
+        {
+          "lo_c": 40.0,
+          "hi_c": 85.0,
+          "slope": -4.144262513291815e-07
+        },
+        {
+          "lo_c": 40.0,
+          "hi_c": 100.0,
+          "slope": -4.0158800785119284e-07
+        },
+        {
+          "lo_c": 40.0,
+          "hi_c": 125.0,
+          "slope": -3.827106349136159e-07
+        },
+        {
+          "lo_c": 60.0,
+          "hi_c": 70.0,
+          "slope": -4.0820077353586106e-07
+        },
+        {
+          "lo_c": 70.0,
+          "hi_c": 85.0,
+          "slope": -3.862194903915293e-07
+        },
+        {
+          "lo_c": 85.0,
+          "hi_c": 100.0,
+          "slope": -3.6307327741722684e-07
+        },
+        {
+          "lo_c": 85.0,
+          "hi_c": 125.0,
+          "slope": -3.4703056644610466e-07
+        },
+        {
+          "lo_c": 100.0,
+          "hi_c": 125.0,
+          "slope": -3.3740493986343136e-07
+        }
+      ],
+      "nominal_anchor_drift": {
+        "ion_a": 0.0,
+        "vth_v": 0.0,
+        "ioff_a": 0.0
+      }
+    },
+    "gate_role": "necessary_diagnostic_screen_only",
+    "provisional_thresholds_pending_spec": true,
+    "nominal_anchor_checked": true
+  },
+  "tool_versions": {
+    "ngspice": "44.2",
+    "scipy": "1.18.1"
+  }
+}

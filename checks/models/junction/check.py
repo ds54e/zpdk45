@@ -16,7 +16,7 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[3]
-from checks.common import main, write_json
+from checks.common import main, write_json, single_thread_env
 from checks.mixed.execution import timed_run
 from checks.models.junction.layout import measure
 from models.fit.junction_geometry import dimensions, instance_terms
@@ -184,7 +184,8 @@ def sample(executable, work, row, form, tag='normal', section='tt', multiplier=1
     (folder/'probe.cir').write_text('\n'.join(lines))
     path = folder/'ac.dat'
     path.unlink(missing_ok=True)
-    run = subprocess.run([str(executable), '-n', '-b', 'probe.cir'], cwd=folder, capture_output=True, text=True)
+    run = subprocess.run([str(executable), '-n', '-b', 'probe.cir'], cwd=folder,
+                         capture_output=True, text=True, env=single_thread_env())
     log = run.stdout+run.stderr
     (folder/'ngspice.log').write_text(log)
     if run.returncode or re.search(r'error|fatal|unknown|aborted', log, re.I):

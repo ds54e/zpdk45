@@ -10,13 +10,12 @@ import argparse
 from dataclasses import dataclass
 import json
 import math
-import os
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import mkdtemp
 
-from checks.common import ROOT
+from checks.common import ROOT, single_thread_env
 from checks.examples.conditions import probe
 from checks.examples.ldo import measure
 from checks.examples.ldo.post_layout import extraction
@@ -184,8 +183,7 @@ def acquire(fixture, condition, series, esr, cout, load_a=None):
             invocation = subprocess.run(
                 [fixture.simulator, '-n', '-Dno_spinit', '-b', 'circuit.cir'],
                 cwd=directory, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                timeout=300, env=dict(os.environ, LC_ALL='C', OMP_NUM_THREADS='1',
-                                      TMPDIR=str(directory)))
+                timeout=300, env=single_thread_env(extra={'LC_ALL': 'C', 'TMPDIR': str(directory)}))
         diagnostics = log.read_text()
         probe.require_success(invocation.returncode, diagnostics)
         counts = measure._batch_log(invocation.returncode, diagnostics, token,

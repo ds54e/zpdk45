@@ -37,15 +37,17 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 2.0, predictive only.** `make pdk` installs the same base 650-file
-kit as in 1.7. The source tree adds checks for a separate abstract banked IO
-floorplan and DRC and LVS for the assembled dual-domain die. IR-drop and
-stand-alone extracted regulator checks use a separate representative supply
-grid. The assembled die's minimum-width supply wiring is too resistive for the
-assumed supply currents, so those results do not apply to the routed die.
-These standalone checks run separately from the 60 core checks in `make check`.
+**Release 2.1, predictive only.** `make pdk` installs the same base 650-file
+kit as in 2.0. The source tree adds an artifact dependency ledger, batched
+cell DRC and LVS, a check runner that adjusts to available process slots,
+and a device qualification matrix. Separate verification covers
+wire-capacitance correlation, multidomain power electrical rule checks
+and a four-terminal Kelvin interconnect coupon. The typical-corner
+high-threshold and thick-oxide libraries for −40 °C to 125 °C are in
+`models/fit/v21_temp/`. The standalone tools and checks run separately
+from the 60 core checks in `make check`.
 [Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
-[Release notes](docs/release-notes.md#20) · [Check results](docs/status.md)
+[Release notes](docs/release-notes.md#21) · [Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

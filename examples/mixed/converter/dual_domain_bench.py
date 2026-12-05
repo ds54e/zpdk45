@@ -20,6 +20,7 @@ from env.python_requirement import require_python
 if __name__ == '__main__':
     require_python()
 
+from checks.common import single_thread_env
 from checks.digital.paths.spice import Trace, pwl, ramp, shifted
 from checks.io import routed_prototype
 from checks.io.dual_domain_switching import MAX_STEP_NS, SETTLE_NS, THIN_MAX_V, pinned_ngspice
@@ -96,7 +97,7 @@ def stage_models(kit, work, conditions, thick):
 def native(argv, work, log, timeout):
     with (work/log).open('w') as stream:
         result = subprocess.run(argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
-                                env={**os.environ, 'OMP_NUM_THREADS': '1'}, timeout=timeout)
+                                env=single_thread_env(), timeout=timeout)
     if result.returncode:
         raise ValueError(f'{Path(argv[0]).name} exited {result.returncode}, see {log}')
 

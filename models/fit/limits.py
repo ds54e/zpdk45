@@ -1847,6 +1847,64 @@ def sram_timing_lines(root, collection=None):
     return lines + sram_measured_lines(record, contract)
 
 
+def v21_temp_lines(root):
+    receipt = json.loads((root / 'models/fit/v21_temp/publication-receipt.json').read_text())
+    devices = receipt['devices']
+    first = next(iter(devices.values()))
+    dense = first['dense_sweep']
+    cold, hot = (point['temperature_c'] for point in first['endpoint_ratios'])
+    nominal = receipt['nominal_temperature_c']
+    rows = len(first['contract_temperatures_c'])
+    fit, holdout = (len(first[key]) for key in ('fit_temperatures_c', 'holdout_temperatures_c'))
+    delta = max(row['nominal_27c_max_rel_delta'] for row in devices.values())
+    spice = receipt['tool_versions']['ngspice']
+    lines = [
+        f'## Version {receipt["model_release"]} typical-corner temperature models', '',
+        'The predictive high-threshold and thick-oxide model libraries are published',
+        f'separately for version {receipt["model_release"]}. The installed libraries for earlier releases',
+        'retain their existing operating limits.', '',
+        '`models/fit/v21_temp/zpdk45_hvt.lib` qualifies the bare `nfet_hvt` and',
+        '`pfet_hvt` models directly. The `_x` subcircuits in `models/lib/zpdk45_hvt_x.lib`',
+        'embed their own model cards and continue to use them even when the version 2.1',
+        'temperature library is loaded. The `nfet_thkox_x` and `pfet_thkox_x` subcircuits in',
+        '`models/fit/v21_temp/zpdk45_thkox.lib` use that library’s updated temperature cards.', '',
+        f'All {len(devices)} devices passed the {rows}-point contract and diagnostic checks in',
+        f'ngspice {spice} using {fit} fit temperatures and {holdout} held-out temperatures.',
+        f'At {nominal:g} °C, the maximum relative change in on-current, off-current and',
+        f'threshold voltage was {delta:.1f}. All {dense["points"]} points from {dense["low_c"]:g} to',
+        f'{dense["high_c"]:g} °C converged. On-current and threshold magnitude decreased',
+        'and off-current increased at every step.', '',
+        f'Current ratios use each device’s value at {nominal:g} °C.',
+        'The default ngspice minimum conductance (`gmin = 1e-12 S`) sets the',
+        f'off-current floor for `nfet_thkox` and `pfet_thkox` at {cold:g} °C.',
+        'The calculated saturation-velocity zero temperature is an extrapolation.',
+        '',
+        f'| Device | On {cold:g} °C | On {hot:g} °C | Off {cold:g} °C | Off {hot:g} °C | Vsat zero (°C) |',
+        '| --- | ---: | ---: | ---: | ---: | ---: |',
+    ]
+    for device, row in devices.items():
+        low, high = row['endpoint_ratios']
+        lines.append(
+            f'| `{device}` | {low["ion_ratio"]:.6g} | {high["ion_ratio"]:.6g} | '
+            f'{low["ioff_ratio"]:.6g} | {high["ioff_ratio"]:.6g} | {row["t_vsat_zero_c"]:.6g} |'
+        )
+    lines += ['', 'The high-threshold inverter uses the bare devices. The thick-oxide inverter',
+              'uses the subcircuits in the published thick-oxide library. The switching voltage',
+              'is the point where the input and output voltages are equal.',
+              '', '| Family | Supply (V) | Temperature (°C) | Switching voltage (V) |',
+              '| --- | ---: | ---: | ---: |']
+    for family, label in (('hvt', 'High-threshold'), ('thkox', 'Thick-oxide')):
+        inverter = receipt['inverters'][family]
+        for point in inverter['switching_thresholds']:
+            lines.append(f'| {label} | {inverter["supply_v"]:g} | {point["temperature_c"]:g} | {point["vm_v"]:.9g} |')
+    lines += ['', 'These checks cover one nominal geometry per family at the typical corner.',
+              'The table below gives the drawn size and supply of the individual devices.',
+              '', '| Device | Length (nm) | Width (nm) | Supply (V) |', '| --- | ---: | ---: | ---: |']
+    for device, row in devices.items():
+        lines.append(f'| `{device}` | {row["length_nm"]:g} | {row["width_nm"]:g} | {row["supply_v"]:g} |')
+    return lines + ['', '[Model libraries and checksums](../models/fit/v21_temp/SHA256SUMS)', '']
+
+
 def render(root=ROOT, *, sram_timing=None):
     from generators.klayout.lvs import ROUTED_IO_SETUP
     from generators.klayout.release import device_contracts
@@ -2319,6 +2377,8 @@ def render(root=ROOT, *, sram_timing=None):
         selected = '.'.join(map(str, selection.version))
         lines += [f'The source tree includes {items}, which release {selected} omits '
                   'and which cannot be used with it.', '']
+    if selection.version >= (2, 1) and (root / 'models/fit/v21_temp/publication-receipt.json').is_file():
+        lines += v21_temp_lines(root)
     return '\n'.join(lines)
 
 

@@ -1,0 +1,362 @@
+{
+  "schema_version": 1,
+  "model_release": "2.1",
+  "corner": "tt",
+  "nominal_temperature_c": 27.0,
+  "starts": 4,
+  "max_nfev": 30,
+  "seed_indices": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "tool_versions": {
+    "ngspice": "44.2",
+    "scipy": "1.18.1"
+  },
+  "omp_thread_limit": 1,
+  "target_manifest_sha256": "9b135d50e788d7ecbdebb8c9f2f809c14e60ea2ffe6fcdc50029865d8ab2e511",
+  "fit_inputs": {
+    "models/targets/v21_temp/nfet_hvt.json": {
+      "target_spec_sha256": "de2b916ded2b291b308c574e4dbbeb6e8310cc07bb4ad047da92a3acb1acb4ec"
+    },
+    "models/targets/v21_temp/pfet_hvt.json": {
+      "target_spec_sha256": "80bce7b44323a1a52263d2d5f5886d19e10bc5dd8043eae5edfb20b03e44fef3"
+    },
+    "models/targets/v21_temp/nfet_thkox.json": {
+      "target_spec_sha256": "de3241283c43d8e130a902f8d6089eb694d6476b79652f13ed696534e4735ff1"
+    },
+    "models/targets/v21_temp/pfet_thkox.json": {
+      "target_spec_sha256": "c679b872a0b27cb6150217b5c99521b4e8dff5bf9df1a249371747c55072e00e"
+    },
+    "checks/models/qualification_matrix.json": {
+      "file_sha256": "75701dc0cc703506c24b6be6638781ff495462cd5088db747a001ce3328b9493"
+    },
+    "tools/v21_temp_autofit.py": {
+      "file_sha256": "324d991950e614db8913aeb14a00cde9d145a4865c44d1b6b28ec5e4e7e75ec8"
+    }
+  },
+  "base_libraries": {
+    "models/lib/zpdk45_hvt.lib": {
+      "base_library_sha256": "8c7365fbc70882e49ef89d01cc1eaa99d61b4209107fb0c01f67778eaf3a303a"
+    },
+    "models/fit/thkox/ac13/zpdk45_thkox.lib": {
+      "base_library_sha256": "c8f96e4de5f7c25731c4b2243a8a4b70bf1e41731e1619331dd77af5a66ffd20"
+    },
+    "models/lib/zpdk45_thkox.lib": {
+      "base_library_sha256": "c2a57ecfb229fb9d866404fc127c6dec0a3056ce94e22953cd98a6b33edaffb8"
+    },
+    "models/lib/zpdk45_hvt_x.lib": {
+      "base_library_sha256": "735e8b38b0c82cda2f95201237679a13f38b0a9587097fa2c3da864179902b34"
+    }
+  },
+  "artifacts": {
+    "nfet_hvt/fit-receipt.json": {
+      "file_sha256": "1baaa5f2d71d1ea9ceded7133352c04a9c75bcc35fa82578bf1a19caccc0a82d"
+    },
+    "nfet_thkox/fit-receipt.json": {
+      "file_sha256": "2f7b1d2a17222d7a626f82821acd9beb2fa037d5f369b32c7c6d00d69de82819"
+    },
+    "pfet_hvt/fit-receipt.json": {
+      "file_sha256": "63f144ef95a8c5b8e0623549b176c6888bf97015f5d140e7c48519220bd2bfdc"
+    },
+    "pfet_thkox/fit-receipt.json": {
+      "file_sha256": "22266238c4ff6ee25bc2620403efeb4a3b1b922a9f935839479ee901a7515abb"
+    },
+    "zpdk45_hvt.lib": {
+      "file_sha256": "48751004aaf1aa013619596a46f6a140d748642feb2384671fd3a64ed9e2bee4"
+    },
+    "zpdk45_thkox.lib": {
+      "file_sha256": "1da925f67ddb10a7130ad88648c1c5f0fb17ca7d6c2e63cb97d866a36b34d89c"
+    }
+  },
+  "devices": {
+    "nfet_hvt": {
+      "supply_v": 1.0,
+      "length_nm": 50.0,
+      "width_nm": 1000.0,
+      "nominal_27c_max_rel_delta": 0.0,
+      "t_vsat_zero_c": 1149.4916706991667,
+      "vsat_zero_min_c": 150.0,
+      "dense_sweep": {
+        "points": 77,
+        "low_c": -40.0,
+        "high_c": 125.0,
+        "converged": 77,
+        "vsat_aborts": 0,
+        "ion_decreasing": true,
+        "vth_decreasing": true,
+        "ioff_increasing": true
+      },
+      "fit_temperatures_c": [
+        -40.0,
+        -10.0,
+        27.0,
+        40.0,
+        70.0,
+        125.0
+      ],
+      "holdout_temperatures_c": [
+        0.0,
+        60.0,
+        85.0,
+        100.0
+      ],
+      "contract_temperatures_c": [
+        -40.0,
+        -10.0,
+        0.0,
+        25.0,
+        27.0,
+        40.0,
+        60.0,
+        70.0,
+        85.0,
+        100.0,
+        125.0
+      ],
+      "failed_targets": [],
+      "gate": {
+        "status": "pass",
+        "reasons": []
+      },
+      "endpoint_ratios": [
+        {
+          "temperature_c": -40.0,
+          "ion_ratio": 1.0611189916815684,
+          "ioff_ratio": 0.04749086188864001
+        },
+        {
+          "temperature_c": 125.0,
+          "ion_ratio": 0.9132262312812413,
+          "ioff_ratio": 13.718494961058814
+        }
+      ]
+    },
+    "pfet_hvt": {
+      "supply_v": 1.0,
+      "length_nm": 50.0,
+      "width_nm": 1000.0,
+      "nominal_27c_max_rel_delta": 0.0,
+      "t_vsat_zero_c": 769.1170299910605,
+      "vsat_zero_min_c": 150.0,
+      "dense_sweep": {
+        "points": 77,
+        "low_c": -40.0,
+        "high_c": 125.0,
+        "converged": 77,
+        "vsat_aborts": 0,
+        "ion_decreasing": true,
+        "vth_decreasing": true,
+        "ioff_increasing": true
+      },
+      "fit_temperatures_c": [
+        -40.0,
+        -10.0,
+        27.0,
+        40.0,
+        70.0,
+        125.0
+      ],
+      "holdout_temperatures_c": [
+        0.0,
+        60.0,
+        85.0,
+        100.0
+      ],
+      "contract_temperatures_c": [
+        -40.0,
+        -10.0,
+        0.0,
+        25.0,
+        27.0,
+        40.0,
+        60.0,
+        70.0,
+        85.0,
+        100.0,
+        125.0
+      ],
+      "failed_targets": [],
+      "gate": {
+        "status": "pass",
+        "reasons": []
+      },
+      "endpoint_ratios": [
+        {
+          "temperature_c": -40.0,
+          "ion_ratio": 1.1334578889087705,
+          "ioff_ratio": 0.06554729246925231
+        },
+        {
+          "temperature_c": 125.0,
+          "ion_ratio": 0.8726088694280993,
+          "ioff_ratio": 10.694400547233347
+        }
+      ]
+    },
+    "nfet_thkox": {
+      "supply_v": 1.8,
+      "length_nm": 180.0,
+      "width_nm": 1000.0,
+      "nominal_27c_max_rel_delta": 0.0,
+      "t_vsat_zero_c": 464.1951043348115,
+      "vsat_zero_min_c": 350.0,
+      "dense_sweep": {
+        "points": 77,
+        "low_c": -40.0,
+        "high_c": 125.0,
+        "converged": 77,
+        "vsat_aborts": 0,
+        "ion_decreasing": true,
+        "vth_decreasing": true,
+        "ioff_increasing": true
+      },
+      "fit_temperatures_c": [
+        -40.0,
+        -10.0,
+        27.0,
+        40.0,
+        70.0,
+        125.0
+      ],
+      "holdout_temperatures_c": [
+        0.0,
+        60.0,
+        85.0,
+        100.0
+      ],
+      "contract_temperatures_c": [
+        -40.0,
+        -10.0,
+        0.0,
+        25.0,
+        27.0,
+        40.0,
+        60.0,
+        70.0,
+        85.0,
+        100.0,
+        125.0
+      ],
+      "failed_targets": [],
+      "gate": {
+        "status": "pass",
+        "reasons": []
+      },
+      "endpoint_ratios": [
+        {
+          "temperature_c": -40.0,
+          "ion_ratio": 1.3711737587877064,
+          "ioff_ratio": 0.2830174035212374
+        },
+        {
+          "temperature_c": 125.0,
+          "ion_ratio": 0.8336971338568777,
+          "ioff_ratio": 37.53167798518223
+        }
+      ]
+    },
+    "pfet_thkox": {
+      "supply_v": 1.8,
+      "length_nm": 180.0,
+      "width_nm": 1000.0,
+      "nominal_27c_max_rel_delta": 0.0,
+      "t_vsat_zero_c": 415.0489462964154,
+      "vsat_zero_min_c": 350.0,
+      "dense_sweep": {
+        "points": 77,
+        "low_c": -40.0,
+        "high_c": 125.0,
+        "converged": 77,
+        "vsat_aborts": 0,
+        "ion_decreasing": true,
+        "vth_decreasing": true,
+        "ioff_increasing": true
+      },
+      "fit_temperatures_c": [
+        -40.0,
+        -10.0,
+        27.0,
+        40.0,
+        70.0,
+        125.0
+      ],
+      "holdout_temperatures_c": [
+        0.0,
+        60.0,
+        85.0,
+        100.0
+      ],
+      "contract_temperatures_c": [
+        -40.0,
+        -10.0,
+        0.0,
+        25.0,
+        27.0,
+        40.0,
+        60.0,
+        70.0,
+        85.0,
+        100.0,
+        125.0
+      ],
+      "failed_targets": [],
+      "gate": {
+        "status": "pass",
+        "reasons": []
+      },
+      "endpoint_ratios": [
+        {
+          "temperature_c": -40.0,
+          "ion_ratio": 1.463844190661674,
+          "ioff_ratio": 0.17988257038265146
+        },
+        {
+          "temperature_c": 125.0,
+          "ion_ratio": 0.79524121805793,
+          "ioff_ratio": 27.134191182885242
+        }
+      ]
+    }
+  },
+  "inverters": {
+    "hvt": {
+      "supply_v": 1.0,
+      "nominal_27c_delta_v": 0.0,
+      "switching_thresholds": [
+        {
+          "temperature_c": -40,
+          "vm_v": 0.4811912370684582
+        },
+        {
+          "temperature_c": 27,
+          "vm_v": 0.48347317974274384
+        },
+        {
+          "temperature_c": 125,
+          "vm_v": 0.4864467654349574
+        }
+      ]
+    },
+    "thkox": {
+      "supply_v": 1.8,
+      "nominal_27c_delta_v": 0.0,
+      "switching_thresholds": [
+        {
+          "temperature_c": -40,
+          "vm_v": 0.7887981080005233
+        },
+        {
+          "temperature_c": 27,
+          "vm_v": 0.7815882313553941
+        },
+        {
+          "temperature_c": 125,
+          "vm_v": 0.7717776458881822
+        }
+      ]
+    }
+  }
+}

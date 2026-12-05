@@ -5,6 +5,7 @@ import math
 import re
 import subprocess
 
+from checks.common import single_thread_env
 from checks.mixed.execution import timed_run
 from .equations import PROBE_OHM
 
@@ -51,7 +52,8 @@ set numdgt=16
     log = deck.with_suffix('.log')
     result = timed_run([exe, '-n', '-b', deck.name], log, case='/'.join((*directory.parts[-2:], name)),
                        mode='noise', tool='ngspice', cwd=directory, text=True,
-                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=DECK_HANG_GUARD_S)
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       timeout=DECK_HANG_GUARD_S, env=single_thread_env())
     log.write_text(result.stdout)
     if result.returncode or re.search(r'(?im)\berror\b|\bfatal\b|aborted|no such vector|unknown parameter|'
                                       r'unrecognized parameter|redefinition of', result.stdout):

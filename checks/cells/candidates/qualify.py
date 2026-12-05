@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 from checks.cells.fixtures import moved_pin
 from checks.cells.views import check_views
-from checks.common import ROOT, write_json
-from env.check_tools import guarded_command, guarded_run
+from checks.common import ROOT, guarded_spice_command, write_json
+from env.check_tools import guarded_run
 from .drive import compare
 from .routing import route
 from .scan import scan_storage
@@ -97,8 +97,9 @@ def simulate(name, views, work):
               'op', 'wrdata levels.dat '+' '.join(probes), 'quit', '.endc', '.end', '']
     (work/'logic.cir').write_text('\n'.join(lines))
     path = work/'levels.dat'
-    result = guarded_command([executable('ngspice'), '-n', '-b', 'logic.cir'], work/'ngspice.log',
-                             cwd=work, operation=f'{name} candidate logic', timeout=LOGIC_HANG_SECONDS, fresh=(path,))
+    result = guarded_spice_command([executable('ngspice'), '-n', '-b', 'logic.cir'], work/'ngspice.log',
+                                   cwd=work, operation=f'{name} candidate logic', timeout=LOGIC_HANG_SECONDS,
+                                   fresh=(path,))
     assert not re.search(r'error|fatal|aborted', result.stdout+result.stderr, re.I), 'DC analysis failed'
     header, row = path.read_text().splitlines()
     assert header.split()[1:] == probes, 'Unexpected ngspice output vectors'

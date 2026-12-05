@@ -183,6 +183,62 @@ class CheckoutTests(unittest.TestCase):
                         self.assertEqual((dest/name).read_bytes(), (indexed/name).read_bytes())
 
 
+class StrictJSONTests(unittest.TestCase):
+    INVALID_VALUES = (
+        ('{"nested": {"key": 0, "key": 1}}', 'duplicate key'),
+        ('NaN', 'unsupported JSON constant'),
+        ('Infinity', 'unsupported JSON constant'),
+        ('-Infinity', 'unsupported JSON constant'),
+        ('1e999', 'non-finite JSON number'),
+        ('-1e999', 'non-finite JSON number'),
+    )
+
+    def test_read_requires_finite_numbers_and_unique_keys(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/'kit.json'
+        path.write_text('{"value": 1.25e2}')
+        self.assertEqual(release.read(path), {'value': 125.0})
+        for value, error in self.INVALID_VALUES:
+            with self.subTest(value=value):
+                path.write_text('{"value": ' + value + '}')
+                with self.assertRaisesRegex(ValueError, rf'kit\.json: invalid JSON: {error}'):
+                    release.read(path)
+
+    def test_excessive_nesting_is_invalid_json(self):
+        depth = 10_000
+        with self.assertRaisesRegex(ValueError, 'JSON nesting too deep'):
+            release.loads_strict('[' * depth + '0' + ']' * depth, source='fixture')
+
+    def test_publication_reads_results_strictly(self):
+        from checks import run_all as runner
+        from generators.klayout import set_version
+
+        for value, error in self.INVALID_VALUES:
+            with self.subTest(value=value):
+                raw = ('{"probe": ' + value + '}').encode()
+                with patch.object(runner, 'read_staged', return_value=raw):
+                    with self.assertRaisesRegex(ValueError, f'results.json: invalid JSON: {error}'):
+                        set_version.result_inputs(b'', runner, directory=object(), publishing=True)
+
+    def test_projection_reads_each_source_and_overlay_strictly(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory, overlay = root/'tech', root/'overlay'
+        shutil.copytree(release.ROOT/'tech', directory)
+        shutil.copytree(directory, overlay)
+        overlay_files = ('layers.json', 'rules.json', 'stack.json')
+        for location, files in ((directory, release.TECH_FILES), (overlay, overlay_files)):
+            kwargs = {'overlay': overlay} if location == overlay else {}
+            release.Projection(directory, **kwargs)
+            for name in files:
+                path = location/name
+                original = path.read_text().rstrip()
+                for value, error in self.INVALID_VALUES:
+                    with self.subTest(location=location.name, name=name, value=value):
+                        path.write_text(original.removesuffix('}') + ', "probe": ' + value + '}')
+                        with self.assertRaisesRegex(ValueError, rf'{location.name}/{re.escape(name)}: invalid JSON: {error}'):
+                            release.Projection(directory, **kwargs)
+                path.write_text(original)
+
+
 class SelectionTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -348,7 +404,8 @@ class SelectionTests(unittest.TestCase):
                 ('devices/unmarked.json', range_document, 'missing or unrecognized release'),
                 (LOADED_RANGE, dict(range_document, release='unknown'), 'unrecognized release'),
                 (LOADED_RANGE, dict(mode=range_document['mode'], devices=[]), 'not a range declaration'),
-                (LOADED_RANGE, dict(range_document, name='loaded_range'), 'matches both a device and a range declaration'),
+                (LOADED_RANGE, dict(range_document, name='loaded_range'),
+                 'matches both a device and a range declaration'),
                 ('devices/hvt/nfet_hvt.json', dict(name='pfet_hvt', release=NEWER), 'differs from its filename')):
             with self.subTest(path=path, reason=reason):
                 file = self.root/path
@@ -712,7 +769,7 @@ with (patch.object(runner, 'run_checks', return_value=rows),
         table = runner.render(rows, seconds, 2).encode()
         staged.write_bytes(table)
         record = dict(schema_version=runner.RESULTS_SCHEMA_VERSION, results=rows, wall_seconds=seconds,
-                      process_budget=2, exit_code=0, input_digests=inputs,
+                      process_budget=2, exit_code=0, input_digests=inputs, cold=True, reused_checks=[],
                       status_sha256=sha256(table).hexdigest())
         failed = [dict(row, status='fail') if row['name'] == 'drc' else row for row in rows]
         drc = next(row for row in failed if row['name'] == 'drc')
@@ -732,6 +789,19 @@ with (patch.object(runner, 'run_checks', return_value=rows),
                     set_version.publish_status()
                 self.assertEqual(status.read_bytes(), b'previous report')
                 self.assertEqual(companion.read_bytes(), b'previous publication')
+
+        for flag in (True, 0, 'false', None):
+            with self.subTest(inputs_changed_during_run=flag):
+                results.write_text(json.dumps(dict(record, inputs_changed_during_run=flag)))
+                with self.assertRaisesRegex(ValueError, 'inputs or tools changed during the run'):
+                    set_version.publish_status()
+                with self.assertRaisesRegex(ValueError, 'inputs or tools changed during the run'):
+                    set_version.result_inputs(table, runner, require_current=True)
+                self.assertEqual(status.read_bytes(), b'previous report')
+                self.assertEqual(companion.read_bytes(), b'previous publication')
+        results.write_text(json.dumps(dict(record, inputs_changed_during_run=False)))
+        self.assertEqual(set_version.result_inputs(table, runner, require_current=True),
+                         set_version.bind_inputs(table, inputs))
 
         without_exit = dict(record)
         del without_exit['exit_code']
@@ -861,38 +931,51 @@ with (patch.object(Path, 'replace', interrupt),
                                                runner.CHECKS, runner.render)
         self.assertIn(f'| {runner.CHECKS["drc"]} | not run |'.encode(), promoted)
 
-        # Validate both historical policies against the bytes they published.
-        del record['schema_version']
+        published = snapshot()
+        markerless = {key: value for key, value in record.items() if key not in ('cold', 'reused_checks')}
+        for markers in ({}, dict(cold=True), dict(reused_checks=[])):
+            with self.subTest(markers=markers):
+                results.write_text(json.dumps(dict(markerless, **markers)))
+                with self.assertRaisesRegex(ValueError, 'Status publication requires cold check results'):
+                    set_version.publish_status()
+                self.assertEqual(set_version.result_inputs(failed_table, runner), bound)
+                self.assertEqual(snapshot(), published)
+
+        # Authenticate the bytes from both historical timing policies.
+        legacy = dict(markerless)
+        del legacy['schema_version']
         for budget, verdict in ((1800, 'over budget'), (3600, 'within budget')):
             with self.subTest(legacy_budget=budget):
                 timing = b'- Total wall time: 2000.0 seconds; process budget: 2.\n'
                 footer = f'- Run time budget ({budget} seconds): {verdict}.\n'.encode()
                 original = failed_table.replace(
                     b'- Total wall time: 3601.0 seconds; process budget: 2.\n', timing + footer)
-                record.update(wall_seconds=2000, budget_seconds=budget, over_budget=budget == 1800,
+                legacy.update(wall_seconds=2000, budget_seconds=budget, over_budget=budget == 1800,
                               status_sha256=sha256(original).hexdigest())
-                results.write_text(json.dumps(record))
+                results.write_text(json.dumps(legacy))
                 staged.write_bytes(original)
-                with self.assertRaisesRegex(ValueError, 'Expected the current check results format'):
-                    set_version.publish_status(runner_exit=1, require_staged=True)
+                with self.assertRaisesRegex(ValueError, 'Status publication requires cold check results'):
+                    set_version.publish_status(runner_exit=1)
+                expected_inputs = set_version.bind_inputs(original, inputs)
+                self.assertEqual(set_version.result_inputs(original, runner), expected_inputs)
                 if budget == 1800:
                     with self.assertRaisesRegex(ValueError, 'Invalid run timing or budget'):
-                        set_version.publish_status(runner_exit=1)
+                        set_version.result_inputs(original, runner, staged=True)
                 else:
-                    self.assertEqual(set_version.publish_status(runner_exit=1)[0], original)
+                    self.assertEqual(set_version.result_inputs(original, runner, staged=True), expected_inputs)
+
+                results.write_text(json.dumps(dict(legacy, cold=True, reused_checks=[])))
+                with self.assertRaisesRegex(ValueError, 'Expected the current check results format'):
+                    set_version.publish_status(runner_exit=1, require_staged=True)
                 staged.unlink()
-                status.write_bytes(original)
                 with self.assertRaises(FileNotFoundError):
                     set_version.publish_status(runner_exit=1, require_staged=True)
-                for damage in (dict(over_budget=not record['over_budget']), dict(wall_seconds=2001),
+                for damage in (dict(over_budget=not legacy['over_budget']), dict(wall_seconds=2001),
                                dict(exit_code=0), dict(status_sha256='0' * 64)):
-                    results.write_text(json.dumps(dict(record, **damage)))
+                    results.write_text(json.dumps(dict(legacy, **damage)))
                     with self.assertRaises(ValueError):
-                        set_version.publish_status(runner_exit=1)
-                results.write_text(json.dumps(record))
-                self.assertEqual(set_version.publish_status(runner_exit=1)[0], original)
-                self.assertEqual(set_version.read_companion(companion)['input_digests'],
-                                 set_version.bind_inputs(original, inputs))
+                        set_version.result_inputs(original, runner)
+                self.assertEqual(snapshot(), published)
 
     def test_switch_failure_restores_originals_and_removes_new_archive_files(self):
         from generators.klayout import set_version
@@ -1457,8 +1540,8 @@ with patch.object(runner, 'run_checks', return_value=rows):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['1.7', '2.0'])
-        self.assertIn('1.6', REFUSED_VERSIONS)
+        self.assertEqual(pair, ['2.0', '2.1'])
+        refused_versions = (*REFUSED_VERSIONS, '1.7', '1.2')
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)
         for tag in pair:
@@ -1471,7 +1554,7 @@ with patch.object(runner, 'run_checks', return_value=rows):
 
         def refusals():
             before = self.selection_state(root)
-            for tag in (*REFUSED_VERSIONS, '1.2'):
+            for tag in refused_versions:
                 with self.subTest(refused=tag, populated=archive.exists()):
                     result = subprocess.run(['make', 'kit-version', f'VERSION={tag}', f'PYTHON={sys.executable}'],
                                             cwd=root, capture_output=True, text=True)
@@ -1553,7 +1636,8 @@ def interrupt(path, *args, **kwargs):
 with patch.object(Path, 'unlink', interrupt):
     set_version._set_version(target)
 """
-        result = subprocess.run([sys.executable, '-B', '-c', script, FUTURE, OLDER], cwd=root, capture_output=True, text=True)
+        result = subprocess.run([sys.executable, '-B', '-c', script, FUTURE, OLDER], cwd=root,
+                                capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('KeyboardInterrupt: interrupted obsolete archive cleanup', result.stderr)
         self.assertEqual(self.selection_state(root), before)
@@ -2085,13 +2169,16 @@ subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
                   patch.object(subprocess, 'run', switch), self.assertRaisesRegex(ValueError, message)):
                 set_version.verify_status(*pair)
 
-        # A successful runner must still return a failing command if its
-        # inputs change after the runner takes its measurement snapshot.
+        # Changing inputs during measurement invalidates the run even when every row passes.
         stale = check('change input')
         self.assertNotEqual(stale.returncode, 0)
-        self.assertIn('Check result digests do not match the checkout inputs', stale.stderr)
-        rows = json.loads(results.read_bytes())['results']
-        self.assertTrue(all(row['status'] == 'pass' for row in rows))
+        self.assertIn('inputs or tools changed during the run', stale.stderr)
+        mutated = json.loads(results.read_bytes())
+        self.assertTrue(all(row['status'] == 'pass' for row in mutated['results']))
+        self.assertEqual(mutated['exit_code'], 1)
+        self.assertIs(mutated['cold'], False)
+        self.assertIs(mutated['inputs_changed_during_run'], True)
+        self.assertNotIn('reuse_input_digests', mutated)
         archive = root/'build/release-status'/f'{starting_version}.md'
         files = (status, companion, archive, archive.with_suffix('.toml'))
         self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import CheckFailure, job_budget, main, write_json
+from checks.common import CheckFailure, capped_omp_thread_limit, job_budget, main, write_json
 from checks.digital.power import fixture, functional, sta
 from generators.digital.liberty.characterize.release import filename
 from generators.digital.liberty.config import CORNERS, ROOT
@@ -45,7 +45,8 @@ def power_check(work, timing=ROOT/'liberty', pilot=None):
     specs = plan(PILOT)
     if pilot is None:
         pilot = work/'pilot'
-        run.run(pilot, timing, binary, specs, CORNERS, jobs)
+        with capped_omp_thread_limit(bench.ENV):
+            run.run(pilot, timing, binary, specs, CORNERS, jobs)
     identities = record.binding(timing, binary, specs)
     pieces_dir = pilot/'pieces'
     pieces = record.campaign(pieces_dir, specs, identities, False)
@@ -135,7 +136,8 @@ def power_check(work, timing=ROOT/'liberty', pilot=None):
         spec = plan((name,))[name]
         target = work/'ties'/name/corner
         bench.prepare(target, name, corner)
-        result, _ = bench.static(target, binary, name, spec, corner, {}, int(name == 'TIEHI'))
+        with capped_omp_thread_limit(bench.ENV):
+            result, _ = bench.static(target, binary, name, spec, corner, {}, int(name == 'TIEHI'))
         tie_results.append(dict(name=name, corner=corner, **result))
     write_json(work/'ties.json', tie_results)
 

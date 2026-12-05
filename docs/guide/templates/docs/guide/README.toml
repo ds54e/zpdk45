@@ -8,7 +8,18 @@ text = '''
 '''
 
 [[blocks]]
-when = "release_20"
+when = "release_21"
+text = '''
+This checkout is for [release 2.1](../release-notes.md#21).
+`make pdk` installs the same base 650-file kit as in 2.0. The source tree
+provides additional verification tools and separately published
+[typical-corner temperature libraries](../limits.md#version-21-typical-corner-temperature-models)
+for high-threshold and thick-oxide transistors.
+
+'''
+
+[[blocks]]
+when = "release_20_only"
 text = '''
 This checkout is for [release 2.0](../release-notes.md#20).
 `make pdk` installs the same base 650-file kit as in 1.7. Use the source-tree

@@ -20,7 +20,7 @@ from checks.examples.conditions.check import control_result, references_for
 from checks.examples.ldo import measure
 from examples.analog.ldo import bench, generate
 from examples.analog.sim import netlist
-from generators.klayout.release import kit_version
+from generators.klayout.release import kit_version, read, selectable_versions
 from models.passive.generate import Inputs
 
 
@@ -198,9 +198,20 @@ def native_controls(points, rows, readbacks, references, resistances):
 def run(work):
     kit = (ROOT/'build/pdk').resolve()
     selected_release = kit_version()
-    if (selected_release < (1, 4) or not (kit/'tech/kit.json').is_file()
-            or kit_version(kit/'tech') != selected_release):
-        raise ValueError('select and install kit 1.4 with make pdk')
+    marker = kit/'tech/kit.json'
+    error = 'select and install kit 1.4 or later with make pdk'
+    try:
+        metadata = read(marker) if marker.is_file() else None
+    except (OSError, ValueError) as exc:
+        raise ValueError(error) from exc
+    if (selected_release < (1, 4) or not isinstance(metadata, dict)
+            or metadata.get('version') != '.'.join(map(str, selected_release))):
+        raise ValueError(error)
+    if 'components' in metadata or 'selectable_versions' in metadata:
+        try:
+            selectable_versions(metadata)
+        except ValueError as exc:
+            raise ValueError(error) from exc
     if any(not (kit/path).resolve().is_relative_to(kit) for path in (SPEC, DESIGN, NETLIST)):
         raise ValueError('LDO_INPUT_OUTSIDE_INSTALLATION')
     if (kit/DESIGN).read_bytes() != (ROOT/DESIGN).read_bytes():

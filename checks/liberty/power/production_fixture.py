@@ -8,6 +8,7 @@ import math
 import re
 import subprocess
 
+from checks.common import single_thread_env
 from checks.digital.power import fixture, sta
 from checks.liberty.oracle import checked_netlist, integral, interpolate
 from generators.digital.liberty.config import CORNERS, FINAL_CELLS, ROOT, logic_value
@@ -239,8 +240,8 @@ def meter(folder, binary, corner, mode, loads):
     data = folder/'cycle.dat'
     data.unlink(missing_ok=True)
     with (folder/'fixture.log').open('w') as log:
-        subprocess.run([str(binary), '-n', '-b', 'fixture.cir'], cwd=folder, env=bench.ENV,
-                       stdout=log, stderr=subprocess.STDOUT, timeout=120, check=True)
+        subprocess.run([str(binary), '-n', '-b', 'fixture.cir'], cwd=folder,
+                       env=single_thread_env(bench.ENV), stdout=log, stderr=subprocess.STDOUT, timeout=120, check=True)
     raw = data.read_bytes()
     wave = [tuple(map(float, row.split())) for row in raw.splitlines()]
     columns = 1+len(NETS)+len(INSTANCES)+len(LINKS)
@@ -320,7 +321,7 @@ def settled_leakage(folder, binary, corner, meters):
               'quit', '.endc', '.end', '']
     deck = '\n'.join(lines)
     (folder/'static.cir').write_text(deck)
-    proc = subprocess.run([str(binary), '-n', '-b', 'static.cir'], cwd=folder, env=bench.ENV,
+    proc = subprocess.run([str(binary), '-n', '-b', 'static.cir'], cwd=folder, env=single_thread_env(bench.ENV),
                           text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
     (folder/'static.log').write_text(proc.stdout)
     pairs = re.findall(r'(?m)^\s*((?:leak|level)\d+)\s*=\s*(\S+)', proc.stdout)

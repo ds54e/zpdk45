@@ -108,6 +108,16 @@ separately from `make check`.
 '''
 
 [[blocks]]
+when = "release_21"
+text = '''
+
+If the version field reads `2.1`, you are using Release 2.1. `make pdk`
+installs the same base 650-file kit as in 2.0. The
+[release notes](../release-notes.md#21) describe the separate verification
+tools and temperature libraries.
+'''
+
+[[blocks]]
 text = '''
 
 The kit includes 53 standard cells and six Liberty files, a minimum and

@@ -5,6 +5,7 @@ from decimal import Decimal
 import math
 import subprocess
 
+from checks.common import single_thread_env
 from checks.mixed.execution import timed_run
 from checks.models.grid.readers import convergence
 from checks.models.thkox import criteria
@@ -128,7 +129,7 @@ def execute(executable, directory, text):
     (directory / 'bench.cir').write_text(text)
     proc = timed_run([str(executable), '-n', '-Dno_spinit', '-b', 'bench.cir'],
                      directory/'ngspice.log', case=directory.name, mode='thick-oxide', tool='ngspice',
-                     cwd=directory, capture_output=True, text=True, timeout=DECK_HANG_GUARD_S)
+                     cwd=directory, capture_output=True, text=True, timeout=DECK_HANG_GUARD_S, env=single_thread_env())
     log = proc.stdout + proc.stderr
     (directory / 'ngspice.log').write_text(log)
     if proc.returncode < 0:

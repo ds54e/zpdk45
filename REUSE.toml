@@ -2,6 +2,17 @@
 # SPDX-License-Identifier: Apache-2.0
 version = 1
 
+[[annotations]]
+path = [
+    "models/fit/v21_temp/zpdk45_hvt.lib",
+    "models/fit/v21_temp/SHA256SUMS",
+    "models/fit/v21_temp/publication-receipt.json",
+    "models/fit/v21_temp/*/fit-receipt.json",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # These sources have recorded identities. Add their headers when their
 # qualification, characterization or observation records are next regenerated.
 [[annotations]]
@@ -50,6 +61,7 @@ path = [
     "checks/top/fixture.json",
     "checks/models/grid/*.json",
     "checks/models/junction/facts.json",
+    "checks/models/qualification_matrix.json",
     "checks/models/tt_targets.expected.json",
     "checks/pex/*.json",
     "checks/pex/complete_reference.json.gz",
@@ -88,6 +100,8 @@ path = [
     "models/targets/thkox/SHA256SUMS",
     "models/targets/thkox/ac13/*.json",
     "models/targets/thkox/ac13/SHA256SUMS",
+    "models/targets/v21_temp/*.json",
+    "models/targets/v21_temp/SHA256SUMS",
     "sources/almalinux-9-container.json",
     "sources/arxiv-1811-09987.json",
     "sources/arxiv-1811-11497.json",

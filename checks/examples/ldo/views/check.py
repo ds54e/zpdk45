@@ -18,7 +18,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from checks.common import CheckFailure, ROOT, main
+from checks.common import CheckFailure, ROOT, main, single_thread_env
 from checks.examples.ldo import measure
 from env.lock import load_lock
 from examples.analog import schematic
@@ -150,13 +150,24 @@ def qualification(kit, work, env, design, spec, counts, measurements):
 
 
 def relocate(source, work):
-    selected = release.kit_version()
+    selected_release = release.kit_version()
     marker = source/'tech/kit.json'
-    if selected < RELEASE or not marker.is_file() or release.read(marker).get('version') != '.'.join(map(str, selected)):
-        raise ValueError('select and install kit 1.4 or later with make pdk')
+    error = 'select and install kit 1.4 or later with make pdk'
+    try:
+        metadata = release.read(marker) if marker.is_file() else None
+    except (OSError, ValueError) as exc:
+        raise ValueError(error) from exc
+    if (selected_release < RELEASE or not isinstance(metadata, dict)
+            or metadata.get('version') != '.'.join(map(str, selected_release))):
+        raise ValueError(error)
+    if 'components' in metadata or 'selectable_versions' in metadata:
+        try:
+            release.selectable_versions(metadata)
+        except ValueError as exc:
+            raise ValueError(error) from exc
     owners = release.checkout_ownership()
-    required = owners.required_installed(selected, source=str(EXAMPLE/'bench.py'))
-    required.update(owners.required_installed(selected, source=str(EXAMPLE/'generate.py')))
+    required = owners.required_installed(selected_release, source=str(EXAMPLE/'bench.py'))
+    required.update(owners.required_installed(selected_release, source=str(EXAMPLE/'generate.py')))
     kit = shutil.copytree(source, work/'relocated-kit')
     for name in sorted(required):
         if not (kit/name).is_file():
@@ -192,7 +203,7 @@ if run.score.failed_checks:
     path = work/'relocated-tt.spice'
     path.write_text(circuit)
     proc = subprocess.run([sys.executable, '-I', '-B', '-c', program, path, TOP, work],
-                          cwd=kit, env=env, capture_output=True, text=True)
+                          cwd=kit, env=single_thread_env(env), capture_output=True, text=True)
     (work/'relocated-bench.log').write_text(proc.stdout+'\n'+proc.stderr)
     if proc.returncode:
         raise RuntimeError('installed bench could not qualify its own kit; see relocated-bench.log')

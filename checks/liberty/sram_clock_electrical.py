@@ -4,7 +4,7 @@ import json
 import math
 
 from checks.cells.candidates.sram_clock import CENTERS_PS, pulse_metrics
-from checks.common import ROOT, command, write_json
+from checks.common import ROOT, command, write_json, single_thread_env
 from checks.liberty.oracle import Oracle, checked_netlist, validate_samples
 from checks.liberty.sram_clock_load import EDGES, MASTER, clock_model, read_clock_pins
 from checks.sram.core.check import extract_loads, physical
@@ -112,7 +112,8 @@ def driven_sram(work, wire_ff):
         path.write_text(deck)
         samples_path = work/(label+'.dat')
         samples_path.unlink(missing_ok=True)
-        command([binary, '-n', '-b', path.name], work/(label+'.log'), cwd=work, timeout=300)
+        command([binary, '-n', '-b', path.name], work/(label+'.log'),
+                cwd=work, timeout=300, extra_env=single_thread_env({}))
         samples = [tuple(map(float, line.split())) for line in samples_path.read_text().splitlines()]
         validate_samples(samples, stop=2.5e-9)
         try:

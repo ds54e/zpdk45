@@ -23,12 +23,10 @@ READERS = (MODULE, 'generators/pex/layout_ports.py', 'generators/pex/corners.py'
 def selected_corner(kit, selector, root=ROOT):
     """Verify the installed inputs against the checkout used by the solvers."""
     try:
-        corner = corners.load_corner(selector, kit_root=kit)
-        projection = release.Projection(root/'tech')
-        if projection.version < release.version(corners.RELEASE):
-            raise ValueError(f'layout extraction requires checkout release {corners.RELEASE} or later')
-        if release.kit_version(kit/'tech') != projection.version:
-            raise ValueError('installed kit release differs from the checkout. Build the selected kit with make pdk.')
+        selected_release = release.kit_version(root/'tech')
+        corner = corners._load_corner(selector, kit_root=kit, checkout_root=root,
+                                      selected_version='.'.join(map(str, selected_release)))
+        projection = release.Projection(root/'tech', selected=selected_release)
         for name, expected in projection.data.items():
             if release.read(kit/'tech'/name) != expected:
                 raise ValueError(f'stale installed technology: tech/{name}')

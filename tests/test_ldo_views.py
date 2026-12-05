@@ -229,6 +229,82 @@ exit 1""")
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_run_reports_the_selected_release(self):
+        BUILD.mkdir(exist_ok=True)
+        work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=BUILD)))
+        kit = work/'relocated-kit'
+        marker = kit/'tech/kit.json'
+        marker.parent.mkdir(parents=True)
+        with (patch.object(check, 'executable', return_value=sys.executable),
+              patch.object(check, 'relocate', return_value=(kit, SPEC)),
+              patch.object(generate, 'load_design'),
+              patch.object(check, 'native_version'),
+              patch.object(check, 'qualification', return_value=({}, ['stub qualification failure']))):
+            for version in ('1.4', '1.5'):
+                with self.subTest(version=version):
+                    marker.write_text(json.dumps({'version': version}))
+                    with self.assertRaisesRegex(common.CheckFailure, 'stub qualification failure') as failure:
+                        check.run(work)
+                    self.assertEqual(failure.exception.measurements['release'], version)
+
+    def test_relocation_requires_a_canonical_matching_installed_release(self):
+        BUILD.mkdir(exist_ok=True)
+        work = Path(self.enterContext(tempfile.TemporaryDirectory(dir=BUILD)))
+        source = work/'source'
+        marker = source/'tech/kit.json'
+        marker.parent.mkdir(parents=True)
+        error = '^select and install kit 1.4 or later with make pdk$'
+
+        with patch.object(check.shutil, 'copytree', side_effect=RuntimeError('copy selected kit')) as copy:
+            for selected, invalid in (
+                ((1, 4), ('v1.4', '1.04', '01.4', '１.４', '1.5')),
+                ((1, 5), ('v1.5', '1.05', '01.5', '１.５', '1.4')),
+            ):
+                with patch.object(release, 'kit_version', return_value=selected):
+                    marker.write_text(json.dumps({'version': '.'.join(map(str, selected))}))
+                    with self.subTest(accepted=selected), self.assertRaisesRegex(RuntimeError, '^copy selected kit$'):
+                        check.relocate(source, work)
+                    copy.assert_called_once_with(source, work/'relocated-kit')
+                    copy.reset_mock()
+
+                    documents = ([], 123, None, {}, *({'version': value} for value in (*invalid, 1.4, None, True)))
+                    for document in documents:
+                        with self.subTest(selected=selected, document=document), self.assertRaisesRegex(ValueError, error):
+                            marker.write_text(json.dumps(document))
+                            check.relocate(source, work)
+                    with self.assertRaisesRegex(ValueError, error):
+                        marker.write_bytes(b'{')
+                        check.relocate(source, work)
+                    marker.unlink()
+                    with self.assertRaisesRegex(ValueError, error):
+                        check.relocate(source, work)
+                    marker.mkdir()
+                    with self.assertRaisesRegex(ValueError, error):
+                        check.relocate(source, work)
+                    marker.rmdir()
+
+            with patch.object(release, 'kit_version', return_value=(1, 4)):
+                for raw in (
+                    '{"version": "1.4", "selectable_versions": ["1.2", "1.3"]}',
+                    '{"version": "1.4", "components": []}',
+                    '{"version": "1.4", "selectable_versions": ["1.4", "1.04"]}',
+                    '{"version": "1.4", "selectable_versions": ["1.4", "1.3"]}',
+                    '{"version": "1.5", "version": "1.4"}',
+                    '{"version": "1.4", "version": "1.4"}',
+                    '{"version": "1.4", "interface": {"name": "first", "name": "second"}}',
+                    '{"version":"1.4","x":NaN}',
+                    '{"version":"1.4","x":Infinity}',
+                    '{"version":"1.4","x":-Infinity}',
+                ):
+                    with self.subTest(marker=raw), self.assertRaisesRegex(ValueError, error):
+                        marker.write_text(raw)
+                        check.relocate(source, work)
+
+            with patch.object(release, 'kit_version', return_value=(1, 3)), self.assertRaisesRegex(ValueError, error):
+                marker.write_text('{"version":"1.3"}')
+                check.relocate(source, work)
+            copy.assert_not_called()
+
     def test_regulator_views_are_installed_and_removed_at_the_selected_release(self):
         owners = release.checkout_ownership()
         generator = 'examples/analog/ldo/generate.py'

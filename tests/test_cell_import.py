@@ -26,7 +26,7 @@ from checks.cells.fixtures import row, swapped_input, three_fingers, moved_pin
 from checks.cells.oracle import check_lef
 from checks.techlef.check import mutations
 from checks.techlef.oracle import check_lef as check_tech
-import test_stdcells
+from tests import test_stdcells
 
 
 class CellImportTests(unittest.TestCase):

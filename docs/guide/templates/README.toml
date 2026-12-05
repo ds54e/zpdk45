@@ -61,7 +61,24 @@ The published digital library has
 '''
 
 [[blocks]]
-when = "release_20"
+when = "release_21"
+text = '''
+**Release 2.1, predictive only.** `make pdk` installs the same base 650-file
+kit as in 2.0. The source tree adds an artifact dependency ledger, batched
+cell DRC and LVS, a check runner that adjusts to available process slots,
+and a device qualification matrix. Separate verification covers
+wire-capacitance correlation, multidomain power electrical rule checks
+and a four-terminal Kelvin interconnect coupon. The typical-corner
+high-threshold and thick-oxide libraries for −40 °C to 125 °C are in
+`models/fit/v21_temp/`. The standalone tools and checks run separately
+from the 60 core checks in `make check`.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#21) · [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_20_only"
 text = '''
 **Release 2.0, predictive only.** `make pdk` installs the same base 650-file
 kit as in 1.7. The source tree adds checks for a separate abstract banked IO

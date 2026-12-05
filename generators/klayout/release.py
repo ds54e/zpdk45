@@ -61,11 +61,39 @@ def checked_release(tag, name):
     return tag
 
 
-def read(path):
+def _unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate key {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(token):
+    raise ValueError(f"unsupported JSON constant {token!r}")
+
+
+def _finite_float(token):
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite JSON number {token!r}")
+    return value
+
+
+def loads_strict(text, *, source):
+    """Decode JSON with finite numbers and unique keys in every object."""
     try:
-        return json.loads(path.read_bytes())
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ValueError(f"{path}: invalid JSON: {exc}") from exc
+        return json.loads(text, object_pairs_hook=_unique_keys,
+                          parse_constant=_reject_constant, parse_float=_finite_float)
+    except RecursionError as exc:
+        raise ValueError('JSON nesting too deep') from exc
+    except ValueError as exc:
+        raise ValueError(f"{source}: invalid JSON: {exc}") from exc
+
+
+def read(path):
+    return loads_strict(path.read_bytes(), source=path)
 
 
 THKOX_BASES = {"nfet_thkox", "pfet_thkox"}
@@ -350,13 +378,13 @@ class Projection:
         directory = Path(directory)
         self.directory = overlay or directory
         self.version = kit_version(self.directory) if selected is None else selected
-        self.data = {name: json.loads((directory / name).read_text())
+        self.data = {name: read(directory / name)
                      for name in TECH_FILES if name != "thkox.json"}
         if overlay is not None:
             for name in ("layers.json", "rules.json", "stack.json"):
-                self.data[name] = json.loads((overlay/name).read_bytes())
+                self.data[name] = read(overlay / name)
         policy = directory / "thkox.json"
-        oxide = json.loads((policy if policy.exists() else ROOT / "tech/thkox.json").read_text())
+        oxide = read(policy if policy.exists() else ROOT / "tech/thkox.json")
         if version(oxide.get("release")) is None:
             raise ValueError("Invalid oxide policy release")
         self.oxide = uses_oxide(directory, self.version)

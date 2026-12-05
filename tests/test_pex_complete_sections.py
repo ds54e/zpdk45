@@ -118,10 +118,13 @@ class CompleteSectionsTests(unittest.TestCase):
 
         name = 'pex/complete'
         def invoke(argv, *, env, **kwargs):
+            self.assertEqual(argv[1:3], ['-c', run_all.CHECK_WATCHDOG])
             self.assertNotIn('ZPDK45_PEX_SECTION_STORE', env)
             self.assertNotIn('ZPDK45_CHECK_SECTION_STORE', env)
             result = dict(name=name, status='pass', counts={}, tool_versions={}, wall_seconds=0)
             Path(argv[-1]).write_text(json.dumps(result))
+            (report_fd,) = kwargs['pass_fds']
+            os.write(report_fd, b'0\n{"returncode": 0}\n')
             return subprocess.CompletedProcess(argv, 0, '', '')
 
         with tempfile.TemporaryDirectory() as directory:

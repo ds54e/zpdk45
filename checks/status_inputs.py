@@ -5,7 +5,6 @@ from fnmatch import fnmatchcase
 from functools import cache
 from hashlib import sha256
 from io import BytesIO
-import json
 import os
 from pathlib import Path
 import stat
@@ -13,7 +12,7 @@ import tarfile
 import zlib
 from checks.models.noise.verify_source import CACHED_ARCHIVE, verify
 from checks.sram.timing.inputs import INSTALLED, SOURCE, receipt_identities
-from generators.sram.liberty_release import _unique_fields
+from generators.klayout.release import loads_strict
 
 
 SRAM_TIMING_CHECKS = frozenset({'sram/timing', 'sram/timing/samples'})
@@ -23,7 +22,7 @@ STATUS_OUTPUTS = frozenset({'docs/status.md', STATUS_INPUTS})
 
 
 def _release_record(raw, entries):
-    record = json.loads(raw, object_pairs_hook=_unique_fields)
+    record = loads_strict(raw, source='SRAM Liberty record')
     views = {entry['filename'] for entry in record['files']}
     if (not views or any(not isinstance(name, str) or not name.endswith('.lib') for name in views)
             or {path.name for path in entries} != views | {'record.json'}):
@@ -56,7 +55,8 @@ def installed_digest(kit, *, read_bytes=None):
                 raw = read_bytes(path)
                 if path == liberty/'record.json':
                     _release_record(raw, entries)
-                contents = b'file:' + raw
+                kind = b'executable\0' if mode & stat.S_IXUSR else b'file\0'
+                contents = kind + raw
             else:
                 raise ValueError(f'Unsupported installed file type: {path.name}')
             digest.update(bytes(path.relative_to(kit)) + b'\0' + sha256(contents).digest())
@@ -83,9 +83,10 @@ def selected_install(root, marker, *, read_bytes=None):
     try:
         if not kit.is_dir():
             return None
+        marker_path = root/'tech/kit.json'
         if marker is None:
-            marker = read_bytes(root/'tech/kit.json')
-        receipt = install_receipt(root, json.loads(marker)['version'])
+            marker = read_bytes(marker_path)
+        receipt = install_receipt(root, loads_strict(marker, source=marker_path)['version'])
         if not receipt.is_file():
             return None
         expected = read_bytes(receipt)
@@ -111,7 +112,7 @@ def noise_archive_matches(archive, record, read_bytes):
             return True
         if not archive.is_file():
             return False
-        verify(_ArchiveSnapshot(read_bytes(archive)), json.loads(read_bytes(record)))
+        verify(_ArchiveSnapshot(read_bytes(archive)), loads_strict(read_bytes(record), source=record))
         return True
     except (OSError, EOFError, ValueError, KeyError, TypeError, tarfile.TarError, zlib.error):
         return False
@@ -236,7 +237,8 @@ def input_digests(root, names, *, marker=None):
             # Keep the ordinary file digest for every neighboring source file.
             return None if path.is_file() and is_archive(path) else digest(path)
         elif path.is_file():
-            result.update(b'executable\0' if path.stat().st_mode & 0o111 else b'file\0')
+            mode = path.stat().st_mode
+            result.update(b'executable\0' if mode & stat.S_IXUSR else b'file\0')
             result.update(read_bytes(path))
         else:
             result.update(b'missing\0')

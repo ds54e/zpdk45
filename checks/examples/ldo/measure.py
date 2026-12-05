@@ -364,8 +364,10 @@ def _run_batch(spec, case, acquisition, circuit, cell, library_dir, simulator, v
     (directory/'bench.cir').write_text(
         bench.deck(spec, case, acquisition, circuit, cell, library_dir, token), encoding='utf-8')
     start = time.monotonic()
-    process = subprocess.run([simulator, '-n', '-b', 'bench.cir'], cwd=directory,
-                             env={**os.environ, 'LC_ALL': 'C', 'TMPDIR': str(directory)},
+    # This bench is also installed as a standalone scorer with its own imports.
+    env = dict(os.environ, LC_ALL='C', TMPDIR=str(directory), OMP_NUM_THREADS='1',
+               OMP_THREAD_LIMIT='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    process = subprocess.run([simulator, '-n', '-b', 'bench.cir'], cwd=directory, env=env,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     seconds = time.monotonic()-start
     log = process.stdout

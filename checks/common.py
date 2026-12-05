@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Small shared result protocol for local native checks."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,44 @@ import traceback
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT/'build/checks'
 ELASTIC_SLOTS_ENV = 'ZPDK45_ELASTIC_SLOTS'
+
+
+def single_thread_env(base=None, *, extra=None, omp_thread_limit=1):
+    """Pin OpenMP and BLAS threads without loosening an inherited cap."""
+    env = dict(os.environ if base is None else base)
+    if extra:
+        env.update(extra)
+    env['OMP_NUM_THREADS'] = '1'
+    env['OPENBLAS_NUM_THREADS'] = '1'
+    env['MKL_NUM_THREADS'] = '1'
+    if omp_thread_limit is not None:
+        limit = int(omp_thread_limit)
+        if limit <= 0:
+            raise ValueError('omp_thread_limit must be positive')
+        try:
+            inherited = int(env.get('OMP_THREAD_LIMIT', ''))
+        except ValueError:
+            inherited = limit
+        if inherited > 0:
+            limit = min(limit, inherited)
+        env['OMP_THREAD_LIMIT'] = str(limit)
+    return env
+
+
+@contextmanager
+def capped_omp_thread_limit(env=None):
+    """Temporarily cap OpenMP for a launcher that reads a shared environment."""
+    env = os.environ if env is None else env
+    key = 'OMP_THREAD_LIMIT'
+    previous = env.get(key)
+    env[key] = '1'
+    try:
+        yield
+    finally:
+        if previous is None:
+            env.pop(key, None)
+        else:
+            env[key] = previous
 
 
 def job_budget():
@@ -119,13 +158,31 @@ def error_summary(error):
     return first + (f'; {len(lines)-1} further errors' if len(lines)>1 else '')
 
 
-def command(argv, log, **kwargs):
-    result = subprocess.run([str(a) for a in argv], capture_output=True, text=True,
-                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, **kwargs)
+def _log_command(log, result):
     Path(log).write_text(result.stdout+'\n'+result.stderr)
     if result.returncode:
         raise RuntimeError('Native command failed; see '+checkout_path(log))
+
+
+def command(argv, log, *, extra_env=None, **kwargs):
+    result = subprocess.run([str(a) for a in argv], capture_output=True, text=True,
+                            env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen', **(extra_env or {})}, **kwargs)
+    _log_command(log, result)
     return result
+
+
+def guarded_spice_command(argv, log, *, timeout, operation=None, validate=None, **options):
+    """Run ngspice with the watchdog and validate its outputs before accepting them."""
+    from env.check_tools import guarded_run
+
+    def check_result(result):
+        _log_command(log, result)
+        if validate is not None:
+            validate(result)
+
+    return guarded_run(argv, operation=operation or Path(log).stem, timeout=timeout, capture_output=True,
+                       text=True, env=single_thread_env(extra={'QT_QPA_PLATFORM': 'offscreen'}),
+                       validate=check_result, **options)
 
 
 def main(name, run):

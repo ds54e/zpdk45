@@ -11,6 +11,7 @@ require_python()
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 import importlib.metadata
+import json
 import os
 import re
 import subprocess
@@ -22,6 +23,7 @@ from generators.digital.stdcells.gds import write_gds
 from generators.klayout import generate
 from generators.klayout.manifest import executable, validate_manifest, check_python, check_version
 from tools.zpdk45_drc import report_counts, report_complete
+from tools.zpdk45_lvs import lvs_message
 from checks.cells.candidates.routing import route
 from checks.cells.fixtures import row, swapped_input, three_fingers, moved_pin
 from checks.cells.oracle import check_lef
@@ -66,20 +68,102 @@ def execute_layout(job, out, deck, doc):
                          timeout=CELL_LAYOUT_HANG_SECONDS, fresh=(report,), expected_exit=int(control),
                          env={**os.environ,'QT_QPA_PLATFORM':'offscreen'})
     (out/(identity+'-'+kind+'.log')).write_text(result.stdout+'\n'+result.stderr)
-    assert result.returncode == int(control), '. '.join((
-        f'{identity}: unexpected {kind} exit', *rejected_output_notes(report, relative_to=ROOT)))
-    assert report.is_file() and report.stat().st_size, identity+': missing report'
+    try:
+        return validate_layout(job, report, deck, doc, result.returncode, result.stdout)
+    except RuntimeError as error:
+        # Preserve the single-case helper's check failure contract.
+        raise AssertionError(str(error)) from error
+
+
+def validate_layout(job, report, deck, doc, returncode, stdout):
+    kind, identity, _, _, _, control = job
+    if returncode != int(control):
+        raise RuntimeError('. '.join((
+            f'{identity}: unexpected {kind} exit', *rejected_output_notes(report, relative_to=ROOT))))
+    if not report.is_file() or not report.stat().st_size:
+        raise RuntimeError(f'{identity}: missing report')
     warnings = 0
     if kind == 'drc':
         report_complete(report,deck,doc)
         markers, density = report_counts(report,doc)
         violations = {k:v for k,v in markers.items() if v and k not in density}
-        assert (set(violations)=={'POLY.2'} if control else not violations), (identity,violations)
+        if set(violations) != ({'POLY.2'} if control else set()):
+            raise RuntimeError(f'{identity}: unexpected DRC violations {violations}')
         warnings = sum(v for k,v in markers.items() if k in density)
     else:
         expected = 'LVS: mismatch' if control else 'LVS: match'
-        assert expected in result.stdout, identity+': missing LVS result'
+        if expected not in stdout:
+            raise RuntimeError(f'{identity}: missing LVS result')
     return dict(kind=kind, identity=identity, control=control, density_warnings=warnings)
+
+
+def layout_batches(jobs, budget):
+    for kind in ('drc', 'lvs'):
+        selected = sorted((job for job in jobs if job[0] == kind), key=lambda job: job[1])
+        slots = min(budget, len(selected))
+        for index in range(slots):
+            yield kind, index, selected[index::slots]
+
+
+def execute_layout_batch(kind, index, jobs, out, deck, doc):
+    """Supervise each batch process and retain its reports."""
+    manifest = out/f'{kind}-batch-{index}.json'
+    summary = out/f'{kind}-batch-{index}-summary.json'
+    suffix = '.lyrdb' if kind == 'drc' else '.lvsdb'
+    entries = []
+    for _, identity, master, layout, netlist, _ in jobs:
+        entry = dict(id=identity, layout=str(layout), report=str(out/(identity+suffix)))
+        if kind == 'lvs':
+            entry.update(netlist=str(netlist), cell=master)
+        entries.append(entry)
+    write_json(manifest, entries)
+    reports = [Path(entry['report']) for entry in entries]
+    # The watchdog can keep rejected outputs, but must never restore old reports.
+    for report in reports:
+        report.unlink(missing_ok=True)
+    operation = f'{kind.upper()} cell batch {index}'
+    statuses = ('clean', 'violation', 'error') if kind == 'drc' else ('match', 'mismatch', 'error')
+    outcomes = {}
+
+    def read_summary(result):
+        (out/f'{kind}-batch-{index}.log').write_text(result.stdout+'\n'+result.stderr)
+        if not summary.is_file():
+            raise RuntimeError(f'{operation}: missing fresh summary')
+        rows = json.loads(summary.read_text())
+        if not isinstance(rows, list) or len(rows) != len(entries):
+            raise RuntimeError(f'{operation}: incomplete summary')
+        for entry, row in zip(entries, rows, strict=True):
+            if (not isinstance(row, dict) or set(row) != {'id', 'status', 'returncode', 'report', 'error'}
+                    or row['id'] != entry['id'] or row['report'] != entry['report']):
+                raise RuntimeError(f'{operation}: wrong entry')
+            code = row['returncode']
+            if type(code) is not int or not 0 <= code <= 2 or row['status'] != statuses[code]:
+                raise RuntimeError(f'{operation}: invalid entry outcome')
+            error = row['error']
+            if not (isinstance(error, str) and error if code == 2 else error is None):
+                raise RuntimeError(f'{operation}: invalid error')
+            outcomes[row['id']] = row
+        if result.returncode != max(row['returncode'] for row in rows):
+            raise RuntimeError(f'{operation}: unexpected batch exit')
+
+    argv = [executable('python'), ROOT/'tools'/f'zpdk45_{kind}.py', '--batch', manifest, '--summary', summary]
+    guarded_run(argv, operation=operation, capture_output=True, text=True, validate=read_summary,
+                timeout=max(CELL_LAYOUT_HANG_SECONDS, len(jobs)*CELL_LAYOUT_HANG_SECONDS),
+                fresh=(summary, *reports), expected_exit=None, require_outputs=False,
+                env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen', 'OMP_NUM_THREADS': '1'})
+    records = []
+    for job, report in zip(jobs, reports, strict=True):
+        identity = job[1]
+        row = outcomes[identity]
+        try:
+            message = row['error'] or (lvs_message(row['status']) if kind == 'lvs' else row['status'])
+            (out/f'{identity}-{kind}.log').write_text(message+'\n')
+            if row['error'] is not None:
+                raise RuntimeError(f'{identity}: {row["error"]}')
+            records.append(validate_layout(job, report, deck, doc, row['returncode'], message))
+        except Exception as exc:
+            records.append(dict(kind=kind, identity=identity, error=str(exc) or type(exc).__name__))
+    return records
 
 
 def run(out):
@@ -94,7 +178,8 @@ def run(out):
     check_version(road, pins['components']['openroad']['version'])
     versions = {'klayout': version, 'openroad': road}
     counts = dict(cells=len(ALL_NAMES), DRC_clean=0, rows_DRC_clean=0,
-                  LVS_cells_with_devices_matched=0, LVS_rail_only_cells_matched=0, views_matched=0, controls_detected=0, density_warnings=0)
+                  LVS_cells_with_devices_matched=0, LVS_rail_only_cells_matched=0,
+                  views_matched=0, controls_detected=0, density_warnings=0)
     errors = []
     library = ROOT/'build/pdk/libs.ref/zpdk45_std'
     try:
@@ -129,7 +214,8 @@ def run(out):
         ('tie-high-diffusion-area', 'TIEHI', tiehi, false_diffusion, 'TIEHI.Y ANTENNADIFFAREA mismatch'),
         ('swapped-gate-areas', 'MUX2_X1', mux, swapped, 'ANTENNAGATEAREA mismatch'),
     ):
-        assert broken != original, 'LEF control did not change bytes: '+name
+        if broken == original:
+            raise RuntimeError('LEF control did not change bytes: '+name)
         (out/(name+'.lef')).write_text(broken)
         try:
             check_views(library/'gds'/(master+'.gds'), broken,
@@ -144,7 +230,8 @@ def run(out):
     dff_cdl = (library/'cdl/DFF_X1.cdl').read_text()
     swapped_clock_data, changed = re.subn(r'^\.subckt DFF_X1 D CLK ', '.subckt DFF_X1 CLK D ',
                                          dff_cdl, count=1, flags=re.M)
-    assert changed == 1, 'CDL control did not find the DFF_X1 declaration'
+    if changed != 1:
+        raise RuntimeError('CDL control did not find the DFF_X1 declaration')
     (out/'swapped-clock-data.cdl').write_text(swapped_clock_data)
     try:
         check_views(library/'gds/DFF_X1.gds', (library/'lef/DFF_X1.lef').read_text(),
@@ -179,19 +266,22 @@ def run(out):
     doc = generate.load_tech()
     deck = ROOT/'build/pdk/libs.tech/klayout/drc/zpdk45.drc'
 
-    records = []
-    # Each command owns its temporary deck and report. Errors do not suppress
-    # the rest of the library, and only completed checks enter the counts.
-    def attempt(job):
+    # Keep errors local to each job or batch and count only completed checks.
+    def attempt(batch):
+        kind, index, worker_jobs = batch
         try:
-            return execute_layout(job, out, deck, doc)
+            return execute_layout_batch(kind, index, worker_jobs, out, deck, doc)
         except Exception as exc:
-            return dict(kind=job[0],identity=job[1],error=str(exc))
-    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
-        for record in pool.map(attempt,jobs):
-            records.append(record)
-            if 'error' in record:
-                errors.append(record['error']);continue
+            return [dict(kind=kind, identity=job[1], error=str(exc) or type(exc).__name__) for job in worker_jobs]
+    budget = job_budget()
+    with ThreadPoolExecutor(max_workers=budget) as pool:
+        completed = {(record['kind'], record['identity']): record
+                     for batch in pool.map(attempt, layout_batches(jobs, budget)) for record in batch}
+    records = [completed[kind, identity] for kind, identity, *_ in jobs]
+    for record in records:
+        if 'error' in record:
+            errors.append(record['error'])
+        else:
             count_completed(counts, record, cells)
     write_json(out/'cases.json',records)
     with ThreadPoolExecutor(max_workers=job_budget()) as pool:

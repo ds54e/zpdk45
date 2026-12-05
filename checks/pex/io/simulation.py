@@ -6,6 +6,7 @@ import math
 import re
 import subprocess
 
+from checks.common import single_thread_env
 from checks.models.grid.readers import convergence
 from checks.models.thkox import bench
 from generators.pcells.tapvia import Inputs
@@ -121,7 +122,7 @@ def run(binary, work, gds, deck, schematic, kit):
     text, signals, bias = dc_deck(deck, schematic, kit)
     (work/'bench.cir').write_text(text)
     proc = subprocess.run([binary, '-n', '-Dno_spinit', '-b', 'bench.cir'],
-                          cwd=work, capture_output=True, text=True)
+                          cwd=work, capture_output=True, text=True, env=single_thread_env())
     log_path = work/'ngspice.log'
     log_path.write_text(proc.stdout + proc.stderr)
     log = log_path.read_text()

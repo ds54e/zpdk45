@@ -4,6 +4,7 @@
 from hashlib import sha256
 import subprocess
 
+from checks.common import single_thread_env
 from checks.mixed.execution import InvocationTimeout, invocation, run_process
 from models.fit.spice import Deadline, MeasurementError, Simulator
 
@@ -20,6 +21,7 @@ class LiveSimulator(Simulator):
         with invocation(timings/f'{case}.json', command, case=case, mode=self.option,
                         timeout=kwargs['timeout'], tool='ngspice') as row:
             if kind == 'bench':
+                kwargs['env'] = single_thread_env(kwargs.get('env'))
                 row['deck_sha256'] = sha256((kwargs['cwd']/'bench.cir').read_bytes()).hexdigest()
             # Keep the fit's execution records while using the live check's
             # process watchdog for the command itself.

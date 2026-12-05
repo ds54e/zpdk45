@@ -12,26 +12,39 @@ from env.python_requirement import require_python
 require_python()
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from functools import partial
 import argparse
+import csv
 import ctypes
+import fcntl
 from hashlib import sha256
+from importlib import import_module, metadata
 import json
 import math
 import os
+import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import time
 import tempfile
+from uuid import uuid4
+from env import lock
 from generators.klayout import release
-from checks.common import ROOT, BUILD, ELASTIC_SLOTS_ENV, write_json, job_budget, error_summary
-from checks.status_inputs import input_digests
+from checks.common import ROOT, BUILD, ELASTIC_SLOTS_ENV, job_budget, error_summary
+from checks.status_inputs import GIT_ATTRIBUTES, input_digests
+
+# The offline tool scripts also import their sibling modules when run directly.
+sys.path.insert(0, str(Path(lock.__file__).resolve().parent))
+import digital_tools
 
 TOOL_LOCK = ROOT/'env/tools.lock.json'
 RESULTS_SCHEMA_VERSION = 2
+CHECK_LOCK_FD = '_ZPDK45_CHECK_LOCK_FD'
+TOOL_EXECUTABLES = ('ngspice', 'klayout', 'netgen', 'xschem', 'openroad', 'yosys', 'yosys-abc', 'sta', 'python')
 
 CHECKS = {
     'digital/counter': 'Counter: RTL to routed GDS, DRC, LVS and timing',
@@ -202,10 +215,11 @@ SECTION_SECONDS = {
 # Initial limits below 12 slots, at 12–15 slots, and at 16 or more slots.
 # Smaller reservations let the longest checks overlap with layout and other work.
 CHECK_PROCESS_LIMITS = {
-    'sram/timing': (3, 4, 5), 'full-tests': (2, 4, 6), 'liberty': (1, 2, 3),
+    'sram/timing': (3, 5, 8), 'full-tests': (2, 4, 6), 'liberty': (1, 2, 3),
     'pex/complete': (2, 6, 6), 'pex': (2, 6, 6), 'pex/field': (2, 6, 6),
     'models/thkox/installed': (2, 4, 4),
 }
+ELASTIC_CHECKS = ('sram/timing', 'full-tests')
 TWO_PROCESS_CHECKS = {
     'pcells', 'lvs', 'models/libraries', 'models/grid', 'digital/counter',
     'digital/divider', 'digital/fracn', 'digital/librelane', 'digital/platform',
@@ -246,6 +260,9 @@ STANDALONE_SCRIPTS = {
     'checks/liberty/power/check.py',
     'checks/liberty/power/clkbuf.py',
     'checks/liberty/power/production.py',
+    'checks/lvs/power_erc.py',
+    'checks/models/qualification_matrix.py',
+    'checks/pex/kelvin.py',
     'checks/mixed/comparator_compact_pex_check.py',
     'checks/mixed/comparator_package.py',
     'checks/mixed/comparator_pex_check.py',
@@ -259,6 +276,104 @@ STANDALONE_SCRIPTS = {
     'checks/top/v20_power_ir_check.py',
     'checks/top/v20_preflight.py',
     'checks/top/v20_single_die_physical.py',
+}
+
+
+GLOBAL_INPUT_PREFIXES = (
+    'env/tools.lock.json', 'tech/', 'tech/kit.json', 'checks/common.py', 'checks/run_all.py',
+    'checks/status_inputs.py', 'models/lib/', 'env/', 'generators/klayout/pdk.py',
+    'generators/klayout/release.py', 'build/pdk', 'build/pdk/',
+)
+
+# Integrated checks invoke generators and commands transitively. Include their
+# source trees even when the immediate check script uses only the installed kit.
+_KIT_INPUTS = ('devices/', 'generators/', 'models/', 'liberty/', 'sram/', 'tools/')
+_INTEGRATED_INPUTS = _KIT_INPUTS + ('checks/', 'examples/', 'sources/', 'docs/guide/', 'docs/limits.md',
+                                    'LICENSE', 'LICENSES/', 'NOTICE', 'tests/__init__.py',
+                                    'tests/test_sram_abstract.py', 'tests/test_thkox_drc.py',
+                                    'tests/test_thkox_boundary_closure.py')
+_EXECUTION_INPUTS = ('checks/mixed/execution.py', 'checks/mixed/process_watchdog.py')
+_DIGITAL_INPUTS = _KIT_INPUTS + ('checks/cells/', 'checks/digital/', 'checks/drc/', 'checks/liberty/',
+                                 'checks/lvs/', 'checks/techlef/', *_EXECUTION_INPUTS, 'examples/digital/', 'sources/')
+_ANALOG_INPUTS = _KIT_INPUTS + ('checks/drc/', 'checks/lvs/', 'checks/models/', 'checks/schematic/',
+                                *_EXECUTION_INPUTS, 'examples/analog/', 'sources/')
+_PEX_INPUTS = _KIT_INPUTS + ('checks/pex/', 'checks/examples/waveforms.py', *_EXECUTION_INPUTS,
+                             'examples/analog/', 'sources/')
+_PROJECT_INPUTS = _INTEGRATED_INPUTS + ('docs/', 'tests/', GIT_ATTRIBUTES, '.gitignore', 'Makefile',
+                                        'README.md', 'CONTRIBUTING.md', 'REUSE.toml')
+
+_CHECK_DEPENDENCIES = {
+    'digital/counter': _INTEGRATED_INPUTS,
+    'digital/librelane': _PROJECT_INPUTS,
+    'digital/fracn': _INTEGRATED_INPUTS,
+    'digital/divider': _INTEGRATED_INPUTS,
+    'digital/ramp': _INTEGRATED_INPUTS,
+    'mixed': _PROJECT_INPUTS,
+    'digital/platform': _DIGITAL_INPUTS,
+    'fill': _INTEGRATED_INPUTS,
+    'digital/tools': _DIGITAL_INPUTS,
+    'liberty': _DIGITAL_INPUTS,
+    # The cell LVS command imports kit generation and its check helpers.
+    'cells': _INTEGRATED_INPUTS,
+    # Include the IO helpers' schematic, model and routed extraction imports.
+    'io': _DIGITAL_INPUTS + ('checks/io/', 'checks/contract_core.py', 'checks/examples/',
+                             'checks/guide/', 'checks/mixed/', 'checks/models/',
+                             'checks/pex/', 'checks/schematic/', 'checks/sram/', 'checks/top/', 'examples/',
+                             'tests/__init__.py', 'tests/test_sram_abstract.py'),
+    'io/openroad': _DIGITAL_INPUTS + ('checks/io/', 'examples/io/'),
+    'top': _PROJECT_INPUTS,
+    'techlef': _DIGITAL_INPUTS,
+    'drc': _INTEGRATED_INPUTS,
+    'pcells': _INTEGRATED_INPUTS,
+    'lvs': _INTEGRATED_INPUTS,
+    'lvs/io_routed': _INTEGRATED_INPUTS,
+    'pcells/passive': _ANALOG_INPUTS + ('checks/pcells/',),
+    'pcells/technology': _ANALOG_INPUTS + ('checks/pcells/',),
+    'models/libraries': _ANALOG_INPUTS,
+    'models/hvt/nominal': _ANALOG_INPUTS,
+    'models': ('checks/models/', *_EXECUTION_INPUTS, 'models/', 'devices/', 'generators/pcells/', 'sources/'),
+    'models/thkox/installed': _ANALOG_INPUTS,
+    'models/thkox': _ANALOG_INPUTS,
+    'models/varactor': _INTEGRATED_INPUTS,
+    'models/junction': _ANALOG_INPUTS,
+    'models/inductor': _INTEGRATED_INPUTS,
+    'models/grid': ('checks/models/grid/', *_EXECUTION_INPUTS, 'devices/nfet_core.json',
+                    'devices/pfet_core.json', 'devices/cap_mom.json', 'devices/var_nmos.json',
+                    'generators/pcells/', 'models/fit/', 'sources/'),
+    'examples': _ANALOG_INPUTS + ('checks/examples/',),
+    'examples/hvt_inverter': _INTEGRATED_INPUTS,
+    'examples/tank': _INTEGRATED_INPUTS,
+    'examples/conditions': _ANALOG_INPUTS + ('checks/examples/',),
+    'examples/ldo/views': _INTEGRATED_INPUTS,
+    'examples/ldo/conditions': _ANALOG_INPUTS + ('checks/examples/',),
+    'examples/ldo/post_layout': _INTEGRATED_INPUTS,
+    'sram/tile': _INTEGRATED_INPUTS,
+    'sram/functional': _INTEGRATED_INPUTS,
+    'sram/bit': _KIT_INPUTS + ('checks/sram/bit/', *_EXECUTION_INPUTS, 'examples/sram/'),
+    'sram/abstract': _INTEGRATED_INPUTS,
+    'sram/core': _INTEGRATED_INPUTS,
+    'sram/array': _INTEGRATED_INPUTS,
+    'sram/column': _KIT_INPUTS + ('checks/sram/column/', *_EXECUTION_INPUTS, 'examples/sram/'),
+    'sram/timing/samples': _INTEGRATED_INPUTS,
+    'sram/pilot': _INTEGRATED_INPUTS,
+    'sram/timing': _INTEGRATED_INPUTS,
+    'sram/assembled': _KIT_INPUTS + ('checks/sram/assembled/', 'checks/digital/simulation.py',
+                                     *_EXECUTION_INPUTS, 'examples/sram/'),
+    'guide': _PROJECT_INPUTS,
+    'schematic': _ANALOG_INPUTS,
+    'pex': _INTEGRATED_INPUTS,
+    'pex/complete': _PEX_INPUTS,
+    'pex/field': _PEX_INPUTS,
+    'pex/io': _INTEGRATED_INPUTS,
+    'pex/layout_ports': _INTEGRATED_INPUTS,
+    'pex/layout_rc': _INTEGRATED_INPUTS,
+    'pex/post_sim': _INTEGRATED_INPUTS,
+    'kit/inventory': _INTEGRATED_INPUTS,
+}
+# Leave full-tests (checkout-wide inspection) and models/noise (external archive) unmapped.
+CHECK_INPUT_PREFIXES = {
+    name: (script, Path(script).parent.as_posix() + '/', *_CHECK_DEPENDENCIES[name])
+    for name, script in SCRIPTS.items() if name in _CHECK_DEPENDENCIES
 }
 
 
@@ -291,16 +406,233 @@ def exit_code(rows):
     return 0 if all(r['status']=='pass' for r in rows) else 1
 
 
+def valid_duration(value):
+    return type(value) in (int, float) and 0 <= value < math.inf
+
+
 def validate_result(row, name, code):
     statuses = {0: ('pass',), 1: ('fail',), 2: ('fail', 'could not run')}
     if (code not in statuses or not isinstance(row,dict) or row.get('name')!=name
             or row.get('status') not in statuses[code]
             or not isinstance(row.get('counts'),dict) or not isinstance(row.get('tool_versions'),dict)
-            or type(row.get('wall_seconds')) not in (int,float)
-            or not math.isfinite(row['wall_seconds']) or row['wall_seconds']<0
+            or not valid_duration(row.get('wall_seconds'))
             or ('error' in row and not isinstance(row['error'], str))):
         raise ValueError('Invalid result or exit code')
     return dict(row, status='could not run') if code==2 else row
+
+
+def matches_input(path, prefixes):
+    return any(path == prefix or (prefix.endswith('/') and path.startswith(prefix)) for prefix in prefixes)
+
+
+def matching_inputs(inputs, prefixes):
+    return {path: digest for path, digest in inputs.items() if matches_input(path, prefixes)}
+
+
+def selected_tool_fingerprint():
+    """Identify the executable installation and KLayout bindings selected for the checks."""
+    def identity(path, *, executable=True):
+        resolved = path.resolve(strict=True)
+        info = resolved.stat()
+        if not stat.S_ISREG(info.st_mode) or not os.access(resolved, os.X_OK if executable else os.R_OK):
+            raise ValueError('Invalid selected tool file')
+        return (str(resolved), info.st_dev, info.st_ino, info.st_mode, info.st_size,
+                info.st_mtime_ns, info.st_ctime_ns)
+
+    def is_runtime_file(path):
+        return ('__pycache__' not in path.parts and not any(part.endswith('.dist-info') for part in path.parts)
+                and (path.suffix in ('.py', '.pyd', '.so') or
+                     path.suffix != '.pyc' and '.so.' in path.name))
+
+    try:
+        selected = os.environ.get('TOOLS_PREFIX')
+        if not selected:
+            return None
+        prefix = Path(selected).resolve(strict=True)
+        programs = [identity(prefix/'bin'/name) for name in TOOL_EXECUTABLES]
+        # Also identify the installed payloads behind the launchers.
+        for path in (prefix/'libexec/klayout-rpm/usr/bin/klayout', prefix/'lib/netgen/tcl/netgenexec'):
+            if path.parent.is_dir():
+                programs.append(identity(path))
+        image = next(item['sha256'] for item in lock.load_lock(TOOL_LOCK) if item['name'] == 'openroad')
+        digital_tools.verify_programs(prefix, image)
+        runtime = prefix/digital_tools.RUNTIME
+        for name, program in digital_tools.PROGRAMS.items():
+            launcher = (prefix/'bin'/name).resolve(strict=True)
+            if launcher != runtime/program or launcher.read_text() != digital_tools.wrapper(name):
+                raise ValueError('Selected digital tool does not use the installed launcher')
+            programs.append(identity(launcher.with_suffix('.bin')))
+            programs.append(identity(launcher.parent/'.image-loader'))
+        inventory = sha256((runtime/digital_tools.INVENTORY).read_bytes()).hexdigest()
+        wheels = None
+        if 'digital/librelane' in CHECKS:
+            from generators.digital.librelane import install
+
+            directory = install.wheel_directory()
+            wheels = (str(directory), str(directory.resolve(strict=True)), install.verified_wheels(directory),
+                      sha256(install.SOURCE.read_bytes()).hexdigest())
+        interpreter = (sys.prefix, sys.version, identity(Path(sys.executable)))
+        dist = metadata.distribution('klayout')
+        version = dist.version
+        if not isinstance(version, str) or not version.strip():
+            return None
+        dist_path = Path(dist._path).resolve(strict=True)
+        files = {Path(path) for path in getattr(dist, 'files', None) or ()}
+        read_metadata = getattr(dist, 'read_text', None)
+        record = read_metadata('RECORD') if read_metadata is not None else None
+        if record:
+            # importlib.metadata may omit missing files from dist.files.
+            files.update(Path(row[0]) for row in csv.reader(record.splitlines(keepends=True)) if row)
+        if files:
+            payload = {Path(dist.locate_file(path)) for path in files if is_runtime_file(path)}
+        else:
+            db = Path(import_module('klayout.db').__file__)
+            dbcore = Path(import_module('klayout.dbcore').__file__)
+            payload = {db, dbcore}
+            package = dbcore.parent if dbcore.parent.name == 'klayout' else dist_path.parent/'klayout'
+            for directory in (package, package.with_name('klayout.libs')):
+                payload.update(path for path in directory.rglob('*') if is_runtime_file(path.relative_to(directory)))
+        if not payload:
+            return None
+        bindings = (version, str(dist_path), tuple(identity(path, executable=False) for path in sorted(payload)))
+        installation = (str(prefix), interpreter, programs, inventory, wheels, bindings)
+        return sha256(json.dumps(installation).encode()).hexdigest()
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, StopIteration, ImportError, AttributeError,
+            csv.Error):
+        return None
+
+
+def reuse_input_digests(root):
+    """Snapshot the explicit dependency paths without relying on Git metadata."""
+    prefixes = GLOBAL_INPUT_PREFIXES + tuple(prefix for name in CHECKS for prefix in CHECK_INPUT_PREFIXES.get(name, ()))
+    prefixes = frozenset(prefixes)
+    parents = {parent.as_posix() for prefix in prefixes for parent in Path(prefix).parents}
+    digests = {}
+
+    def visit(path, *, optional=False):
+        relative = path.relative_to(root).as_posix()
+        if (relative not in parents and not matches_input(relative, prefixes)
+                and f'{relative}/' not in prefixes):
+            return
+        if (path.name == '__pycache__' or path.suffix == '.pyc') and not relative.startswith('build/pdk/'):
+            return
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            if not optional:
+                raise
+            return
+        if stat.S_ISDIR(mode):
+            if relative == 'build/pdk':
+                digests[relative] = sha256(b'directory').hexdigest()
+            for child in sorted(path.iterdir()):
+                visit(child)
+        elif stat.S_ISREG(mode):
+            if relative == 'build/pdk':
+                raise ValueError('Expected build/pdk to be a directory')
+            kind = b'executable\0' if mode & stat.S_IXUSR else b'file\0'
+            digests[relative] = sha256(kind + path.read_bytes()).hexdigest()
+        else:
+            raise ValueError(f'Unsupported check input: {relative}')
+
+    try:
+        for top in sorted({prefix.split('/')[0] for prefix in prefixes} - {'build'}):
+            visit(root/top, optional=True)
+        if not (root/'build').is_symlink():
+            visit(root/'build/pdk', optional=True)
+        else:
+            return {}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+    return digests
+
+
+def has_known_failures(counts):
+    if isinstance(counts, dict):
+        return any(value != 0 if name.startswith('known') else has_known_failures(value)
+                   for name, value in counts.items())
+    if isinstance(counts, (list, tuple)):
+        return any(has_known_failures(value) for value in counts)
+    return False
+
+
+def valid_digests(digests, *, publication=False):
+    pattern = r'(?:kit:)?[0-9a-f]{64}' if publication else r'[0-9a-f]{64}'
+    return (isinstance(digests, dict) and bool(digests)
+            and all(isinstance(digest, str) and re.fullmatch(pattern, digest) for digest in digests.values()))
+
+
+def input_binding(inputs, snapshot):
+    return sha256(json.dumps((inputs, snapshot), sort_keys=True).encode()).hexdigest()
+
+
+def reusable_rows(path, current, tool_fingerprint):
+    """Return only passing rows whose complete input sets still match."""
+    if not current or tool_fingerprint is None:
+        return {}
+
+    try:
+        if not path.is_file():
+            return {}
+        record = release.read(path)
+        if (type(record['schema_version']) is not int or record['schema_version'] != RESULTS_SCHEMA_VERSION
+                or record['tool_fingerprint'] != tool_fingerprint or type(record['cold']) is not bool
+                or record.get('inputs_changed_during_run', False) is not False
+                or 'budget_seconds' in record or 'over_budget' in record):
+            return {}
+        cold = record['cold']
+        inputs = record['input_digests']
+        previous = record['reuse_input_digests'] if cold else inputs
+        if (not valid_digests(inputs, publication=cold) or (cold and inputs.keys() != CHECKS.keys())
+                or not valid_digests(previous)
+                or record['inputs_sha256'] != input_binding(inputs, previous)
+                or any(not prefix.endswith('/') and prefix != 'build/pdk' and prefix not in current
+                       for prefix in GLOBAL_INPUT_PREFIXES)
+                or matching_inputs(previous, GLOBAL_INPUT_PREFIXES) != matching_inputs(current, GLOBAL_INPUT_PREFIXES)):
+            return {}
+        rows = record['results']
+        if (not isinstance(rows, list) or len(rows) != len(CHECKS) or {row['name'] for row in rows} != CHECKS.keys()
+                or any(row['status'] not in ('pass', 'fail', 'could not run', 'not run')
+                       or not isinstance(row['counts'], dict) or type(row.get('reused', False)) is not bool
+                       or (('wall_seconds' in row or row['status'] in ('pass', 'fail'))
+                           and not valid_duration(row.get('wall_seconds')))
+                       for row in rows)):
+            return {}
+        reused_names = sorted(row['name'] for row in rows if row.get('reused'))
+        seconds, budget, code = record['wall_seconds'], record['process_budget'], record['exit_code']
+        if (record['reused_checks'] != reused_names or (cold and reused_names)
+                or not valid_duration(seconds)
+                or type(budget) is not int or not 1 <= budget <= 64
+                or type(code) is not int or code != exit_code(rows)
+                or record['status_sha256'] != sha256(render(rows, seconds, budget).encode()).hexdigest()):
+            return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError):
+        return {}
+
+    reused = {}
+    for row in rows:
+        name = row['name']
+        if name not in CHECKS or name not in CHECK_INPUT_PREFIXES or SCRIPTS[name] not in current:
+            continue
+        try:
+            validate_result(row, name, 0)
+            limits = row.get('limits', [])
+            if ('error' in row or has_known_failures(row['counts'])
+                    or not isinstance(limits, list) or not all(isinstance(limit, str) for limit in limits)
+                    or any(not str(version).splitlines() for version in row['tool_versions'].values())):
+                continue
+        except (ValueError, OverflowError, RecursionError):
+            continue
+        prefixes = CHECK_INPUT_PREFIXES[name]
+        if matching_inputs(previous, prefixes) == matching_inputs(current, prefixes):
+            reused[name] = dict(row, reused=True, wall_seconds=0.0)
+
+    if {'sram/core', 'sram/functional'} <= CHECKS.keys():
+        # A fresh replay requires the export from this run. Reuse the pair together.
+        if not {'sram/core', 'sram/functional'} <= reused.keys():
+            reused.pop('sram/core', None)
+            reused.pop('sram/functional', None)
+    return reused
 
 
 def summary(row):
@@ -396,13 +728,22 @@ def stop_process_trees(roots, *, reap_roots=False):
 
 
 def stop_adopted_children(exclude=()):
-    stop_process_trees(process_children(os.getpid()).difference(exclude), reap_roots=True)
+    deadline = time.monotonic() + 10
+    while children := process_children(os.getpid()).difference(exclude):
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'Could not reap adopted processes {sorted(children)}')
+        # A child can exit after the snapshot and leave new children for us.
+        stop_process_trees(children, reap_roots=True)
 
 
 class CheckHang(TimeoutError):
     def __init__(self, message, seconds):
         super().__init__(message)
         self.seconds = seconds
+
+
+class WatchdogCleanupError(RuntimeError):
+    """The check may still have live processes and must retain its slots."""
 
 
 def watch_check(timeout, report, argv):
@@ -412,34 +753,38 @@ def watch_check(timeout, report, argv):
     process = subprocess.Popen(argv)
     report.write(f'{process.pid}\n')
     report.flush()
+    timed_out = False
+    cleanup_error = ''
     try:
-        process.wait(timeout=max(0, timeout - (time.monotonic() - started)))
-    except subprocess.TimeoutExpired:
-        if process.poll() is None:
-            cleanup_error = ''
-            try:
+        try:
+            process.wait(timeout=max(0, timeout - (time.monotonic() - started)))
+        except subprocess.TimeoutExpired:
+            if process.poll() is None:
+                timed_out = True
                 stop_process_trees({process.pid})
                 process.wait(timeout=5)
-                # Children orphaned before the timeout were adopted here.
+
+        # Orphans belong to the watchdog after the check exits. Wait until
+        # there are no children left before confirming cleanup.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                pid, _ = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Could not reap check descendants')
+            if not pid:
                 stop_adopted_children()
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                cleanup_error = str(exc)
-            json.dump({'hang': round(time.monotonic() - started, 3),
-                       'cleanup_error': cleanup_error}, report)
-            return
-    # Any surviving children belong to the watchdog after the check exits.
-    # Reap them before reporting completion, regardless of the exit status.
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
-        except ChildProcessError:
-            break
-        if time.monotonic() >= deadline:
-            raise TimeoutError('Could not reap check descendants')
-        if not pid:
-            stop_adopted_children()
-    json.dump({'returncode': process.returncode}, report)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if not timed_out:
+            raise
+        cleanup_error = str(exc) or type(exc).__name__
+    if timed_out:
+        receipt = {'hang': round(time.monotonic() - started, 3), 'cleanup_error': cleanup_error}
+    else:
+        receipt = {'returncode': process.returncode}
+    json.dump(receipt, report)
 
 
 CHECK_WATCHDOG = """
@@ -454,58 +799,64 @@ with open(int(sys.argv[2]), 'w') as report:
 def launch_check(argv, *, name, env, log, timeout):
     # Files let us keep partial output and wait for the check itself even if
     # an outliving descendant inherited its output descriptors.
-    log.parent.mkdir(parents=True, exist_ok=True)
-    with (tempfile.TemporaryFile(dir=log.parent) as stdout,
-          tempfile.TemporaryFile(dir=log.parent) as stderr,
-          tempfile.TemporaryFile(dir=log.parent) as report):
+    with (open_directory(log.parent, create=True) as directory,
+          tempfile.TemporaryFile(dir=f'/proc/self/fd/{directory}') as stdout,
+          tempfile.TemporaryFile(dir=f'/proc/self/fd/{directory}') as stderr,
+          tempfile.TemporaryFile(dir=f'/proc/self/fd/{directory}') as report):
         fd = report.fileno()
         command = [sys.executable, '-c', CHECK_WATCHDOG, str(Path(__file__).resolve().parents[1]),
                    str(fd), str(timeout), *argv]
-        started = time.monotonic()
         diagnostic = ''
         try:
             result = subprocess.run(command, stdout=stdout, stderr=stderr, env=env,
                                     timeout=timeout + 30, pass_fds=(fd,))
-            report.seek(0)
-            launched = report.readline()
-            if not launched:
-                return result.returncode
             try:
-                receipt = json.loads(report.read())
+                report.seek(0)
+                if result.returncode != 0 or not report.readline().strip().isdigit():
+                    raise ValueError('Watchdog did not complete')
+                receipt = release.loads_strict(report.read(), source='check watchdog receipt')
                 if not isinstance(receipt, dict):
                     raise ValueError('Expected a watchdog receipt object')
                 if receipt.keys() == {'returncode'} and type(receipt['returncode']) is int:
                     return receipt['returncode']
                 hang, cleanup_error = receipt.get('hang'), receipt.get('cleanup_error')
                 if (receipt.keys() != {'hang', 'cleanup_error'} or type(cleanup_error) is not str
-                        or type(hang) not in (int, float) or not 0 <= hang < math.inf):
+                        or not valid_duration(hang)):
                     raise ValueError('Invalid watchdog receipt fields')
             except (OSError, ValueError, RecursionError) as exc:
                 diagnostic = f'{name} watchdog exited without confirming check cleanup'
-                raise RuntimeError(diagnostic) from exc
+                raise WatchdogCleanupError(diagnostic) from exc
             diagnostic = f'{name} hung after {timeout:g} seconds'
             if cleanup_error:
-                diagnostic += f'; {cleanup_error}'
+                diagnostic += f'; watchdog could not confirm check cleanup: {cleanup_error}'
+                raise WatchdogCleanupError(diagnostic)
             raise CheckHang(diagnostic, hang)
         except subprocess.TimeoutExpired:
             diagnostic = f'{name} watchdog hung during launch or cleanup'
-            report.seek(0)
-            launched = report.readline().strip()
-            if launched.isdigit() and int(launched) in process_children(os.getpid()):
-                try:
+            try:
+                report.seek(0)
+                launched = report.readline().strip()
+                if launched.isdigit() and int(launched) in process_children(os.getpid()):
                     stop_process_trees({int(launched)}, reap_roots=True)
-                except OSError as exc:
-                    diagnostic += f'; {exc}'
-            raise CheckHang(diagnostic, round(time.monotonic() - started, 3)) from None
+            except OSError as exc:
+                diagnostic += f'; {exc}'
+            raise WatchdogCleanupError(diagnostic) from None
         finally:
-            stdout.seek(0)
-            stderr.seek(0)
-            with log.open('wb') as stream:
-                shutil.copyfileobj(stdout, stream)
-                stream.write(b'\n')
-                shutil.copyfileobj(stderr, stream)
-                if diagnostic:
-                    stream.write(f'\n{diagnostic}\n'.encode())
+            failure = sys.exception()
+            try:
+                stdout.seek(0)
+                stderr.seek(0)
+                with staged_writer(directory, log.name) as stream:
+                    shutil.copyfileobj(stdout, stream)
+                    stream.write(b'\n')
+                    shutil.copyfileobj(stderr, stream)
+                    if diagnostic:
+                        stream.write(f'\n{diagnostic}\n'.encode())
+            except OSError as exc:
+                # A log write failure must not mask unconfirmed process cleanup.
+                if not isinstance(failure, WatchdogCleanupError):
+                    raise
+                failure.add_note(str(exc))
 
 
 def run_one(name, jobs=None, section_store=None, *, elastic_slots=None):
@@ -525,7 +876,7 @@ def run_one(name, jobs=None, section_store=None, *, elastic_slots=None):
         env.pop('ZPDK45_PEX_SECTION_STORE', None)
         env.pop('ZPDK45_CHECK_SECTION_STORE', None)
         env.pop(ELASTIC_SLOTS_ENV, None)
-        if name == 'sram/timing' and elastic_slots is not None:
+        if name in ELASTIC_CHECKS and elastic_slots is not None:
             env[ELASTIC_SLOTS_ENV] = str(elastic_slots)
         if section_store is not None and name in ('pex', 'pex/field', 'guide'):
             env['ZPDK45_CHECK_SECTION_STORE'] = str(section_store)
@@ -534,7 +885,7 @@ def run_one(name, jobs=None, section_store=None, *, elastic_slots=None):
         if code not in (0, 1, 2):
             raise ValueError('Unexpected check exit status '+str(code))
         try:
-            row=validate_result(json.loads(path.read_text()),name,code)
+            row=validate_result(release.read(path),name,code)
         except (OSError, ValueError) as exc:
             raise ValueError('Missing or invalid result; see build/checks logs') from exc
         if row['status']=='could not run' and not row.get('error'):
@@ -661,7 +1012,7 @@ def _write_slot_grant(path, granted, capacity):
             temporary.unlink(missing_ok=True)
 
 
-def run_checks(budget, per_check=None):
+def run_checks(budget, per_check=None, *, reused=None):
     """Run checks within one budget, with optional uniform shares for direct callers."""
     if per_check is None:
         concurrent = division(budget)
@@ -672,13 +1023,18 @@ def run_checks(budget, per_check=None):
         capacity = concurrent * per_check
     available = capacity
     names = check_order()
-    pending = {name: check_share(name, budget) if per_check is None else per_check for name in names}
+    reused = reused or {}
+    pending = {name: check_share(name, budget) if per_check is None else per_check
+               for name in names if name not in reused}
+    if not pending:
+        return [reused[name] for name in names]
     paired = {'sram/core', 'sram/functional'} <= CHECKS.keys()
     with tempfile.TemporaryDirectory(prefix='pex-sections-', dir=BUILD) as store:
         with ThreadPoolExecutor(max_workers=concurrent) as pool:
             futures = {}
             active = {}
-            grant = Path(store)/'sram-timing-slots.json' if per_check is None and 'sram/timing' in pending else None
+            grants = {name: Path(store) / f"{name.replace('/', '-')}-slots.json"
+                      for name in ELASTIC_CHECKS if per_check is None and name in pending}
 
             def replay_after_core(producer, name, jobs, section_store):
                 if producer is None:
@@ -701,57 +1057,196 @@ def run_checks(budget, per_check=None):
                                 and names.index('sram/core') < names.index(name)):
                             continue
                         check = partial(replay_after_core, futures.get('sram/core'))
-                    if name == 'sram/timing' and grant is not None:
-                        _write_slot_grant(grant, share, capacity)
-                        check = partial(check, elastic_slots=grant)
+                    if name in grants:
+                        _write_slot_grant(grants[name], share, capacity)
+                        check = partial(check, elastic_slots=grants[name])
                     future = futures[name] = pool.submit(check, name, share, store)
                     active[future] = share
                     available -= share
                     del pending[name]
-                timing = futures.get('sram/timing')
-                if grant is not None and timing in active:
-                    # Keep enough slots in reserve for every pending check,
-                    # including checks blocked on the core export or pool size.
-                    surplus = available - sum(pending.values())
-                    delta = min(surplus, capacity - active[timing])
-                    if delta > 0:
-                        available -= delta
-                        active[timing] += delta
-                        _write_slot_grant(grant, active[timing], capacity)
+                active_elastic = [(name, futures[name]) for name in grants if futures.get(name) in active]
+                if active_elastic and available > 0:
+                    max_pending = max(pending.values(), default=0)
+                    target_cap = capacity - max_pending
+                    elastic_used = sum(active[future] for _, future in active_elastic)
+                    surplus = min(available, max(0, target_cap - elastic_used))
+                    changed = set()
+                    for _ in range(surplus):
+                        # min breaks ties in ELASTIC_CHECKS order.
+                        name, future = min(active_elastic, key=lambda item: active[item[1]])
+                        available -= 1
+                        active[future] += 1
+                        changed.add(name)
+                    for name, future in active_elastic:
+                        if name in changed:
+                            _write_slot_grant(grants[name], active[future], capacity)
                 if not active:
                     raise RuntimeError(f'No pending check fits in the {capacity}-slot budget: {pending}')
+                assert available + sum(active.values()) == capacity
                 done, _ = wait(active, return_when=FIRST_COMPLETED)
                 for future in done:
                     future.result()  # A watchdog failure must abort before any slot is reused.
                 available += sum(active.pop(future) for future in done)
             assert available == capacity, 'Check scheduler did not return all reserved slots'
-            return [futures[name].result() for name in names]
+            return [reused[name] if name in reused else futures[name].result() for name in names]
+
+
+@contextmanager
+def open_directory(path, *, create=False):
+    """Pin each component of an absolute directory path without following links."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    anchor, *parts = path.absolute().parts
+    fd = os.open(anchor, flags)
+    try:
+        for part in parts:
+            if part == '..':
+                raise ValueError('Parent traversal in staging directory')
+            try:
+                child = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=fd)
+                child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def checkout_lock(build, *, busy='Another check is already running in this checkout'):
+    with open_directory(build, create=True) as directory:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open('complete-check.lock', flags, 0o600, dir_fd=directory), 'a') as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise ValueError('Invalid checkout lock file')
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(busy) from None
+            yield lock
+
+
+@contextmanager
+def staged_writer(directory, name):
+    temporary = f'.{name}-{uuid4().hex}'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(temporary, flags, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            yield stream
+        os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=directory)
+
+
+def write_staged(directory, name, data):
+    with staged_writer(directory, name) as stream:
+        stream.write(data)
+
+
+def read_staged(directory, name):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(name, flags, dir_fd=directory)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f'Expected a regular staging file: {name}')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            return stream.read()
+    finally:
+        os.close(fd)
 
 
 def run(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.parse_args(argv)
+    parser.add_argument('--reuse-clean', type=Path, metavar='PRIOR_RESULTS',
+                        help='reuse clean passing rows with matching inputs for a developer run')
+    args = parser.parse_args(argv)
+    job_budget()
+    build = ROOT/'build'
+    inherited = os.environ.pop(CHECK_LOCK_FD, None)
+    if inherited is not None:
+        with open_directory(build) as directory:
+            lock = os.stat('complete-check.lock', dir_fd=directory, follow_symlinks=False)
+            if not stat.S_ISREG(lock.st_mode) or not os.path.samestat(lock, os.fstat(int(inherited))):
+                raise ValueError('Invalid inherited checkout lock')
+            fcntl.flock(int(inherited), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return run_report(args.reuse_clean)
+    with checkout_lock(build) as lock:
+        if argv is not None:
+            return run_report(args.reuse_clean)
+        from generators.klayout.set_version import run_under_lock
+
+        # Preserve the caller's working directory for relative prefix and prior-report paths.
+        command = [sys.executable, '-B', str(Path(__file__).resolve()), *sys.argv[1:]]
+        return run_under_lock(lock, command, cwd=Path.cwd(), pass_lock=True).returncode
+
+
+def run_report(reuse_path):
+    with open_directory(BUILD, create=True) as directory:
+        return collect_report(reuse_path, directory)
+
+
+def collect_report(reuse_path, directory):
     budget = job_budget()
     enable_child_reaping()
-    BUILD.mkdir(parents=True,exist_ok=True)
-    scratch=BUILD/'tmp';scratch.mkdir(exist_ok=True)
+    scratch = BUILD/'tmp'
+    with open_directory(scratch, create=True):
+        pass
     os.environ['TMPDIR']=str(scratch)
     start=time.monotonic()
-    inputs = input_digests(ROOT, CHECKS)
-    rows = run_checks(budget)
+    cold = reuse_path is None
+    inputs = input_digests(ROOT, CHECKS) if cold else {}
+    reuse_inputs = reuse_input_digests(ROOT)
+    tools = selected_tool_fingerprint()
+    reused = {} if cold else reusable_rows(reuse_path, reuse_inputs, tools)
+    rows = run_checks(budget, reused=reused) if reused else run_checks(budget)
     rows += [dict(name=p, status='not run', counts={}, error='Check script is unregistered') for p in unregistered()]
     rows += [dict(name=p, status='not run', counts={}, error='Registered child script is missing')
              for p in missing_children()]
+    # Changes during measurement invalidate both today's cached passes and the next run's snapshot.
+    post_reuse_inputs = reuse_input_digests(ROOT)
+    post_tools = selected_tool_fingerprint()
+    try:
+        post_inputs = input_digests(ROOT, CHECKS) if cold else {}
+    except OSError:
+        # A file that disappears during the snapshot also makes the run inconclusive.
+        post_inputs = None
+    inputs_changed = reuse_inputs != post_reuse_inputs or inputs != post_inputs or tools != post_tools
+    if inputs_changed:
+        cold = False
+        reuse_inputs = {}
+        reason = 'Inputs or selected tools changed during the run.'
+        print(reason)
+        reason += ' Cached results are inconclusive.'
+        rows = [dict(row, status='could not run', error=reason) if row['name'] in reused else row for row in rows]
     seconds = round(time.monotonic() - start, 3)
     table = render(rows,seconds,budget).encode()
-    (BUILD/'status.md').write_bytes(table)
-    code = exit_code(rows)
-    write_json(BUILD/'results.json',dict(schema_version=RESULTS_SCHEMA_VERSION, results=rows,
-               wall_seconds=seconds, process_budget=budget, exit_code=code,
-               input_digests=inputs, status_sha256=sha256(table).hexdigest()))
+    code = exit_code(rows) or int(inputs_changed)
+    record = dict(schema_version=RESULTS_SCHEMA_VERSION, results=rows, wall_seconds=seconds,
+                  process_budget=budget, exit_code=code, cold=cold, reused_checks=sorted(reused),
+                  input_digests=inputs if cold else reuse_inputs, status_sha256=sha256(table).hexdigest(),
+                  tool_fingerprint=tools, inputs_changed_during_run=inputs_changed)
+    record['inputs_sha256'] = input_binding(record['input_digests'], reuse_inputs)
+    if cold:
+        # Preserve the release publisher's per-check digest format.
+        record['reuse_input_digests'] = reuse_inputs
+    report = (json.dumps(record, indent=2, allow_nan=False)+'\n').encode()
+    write_staged(directory, 'status.md', table)
+    write_staged(directory, 'results.json', report)
     print('\n'.join(summary(r) for r in rows))
+    if reuse_path is not None:
+        print(f'Reused checks: {len(reused)}')
     print(f'Wall time: {seconds:.1f} seconds')
     return code
 
 
-if __name__=='__main__':raise SystemExit(run())
+if __name__ == '__main__':
+    try:
+        sys.exit(run())
+    except (OSError, ValueError, WatchdogCleanupError) as exc:
+        sys.exit(str(exc))

@@ -13,7 +13,7 @@ import sys
 from tempfile import TemporaryFile
 import time
 
-from checks.common import ROOT, checkout_path, write_json
+from checks.common import ROOT, checkout_path, single_thread_env, write_json
 from env.lock import load_lock
 
 
@@ -170,6 +170,8 @@ def run_process(argv, *, timeout, capture_output=False, check=False, stdout=None
 
 
 def timed_run(argv, log, *, mode, timeout, case=None, tool=None, **kwargs):
+    if tool == 'ngspice' and '--version' not in argv and 'env' not in kwargs:
+        kwargs['env'] = single_thread_env()
     log = Path(log)
     with invocation(log.with_suffix('.execution.json'), argv, case=case or log.stem,
                     mode=mode, timeout=timeout, tool=tool) as row:

@@ -47,6 +47,7 @@ LAUNCHES = {
     'checks/pex/complete_cost.py': {'runner': ('runner', 'observed'), 'macro': ()},
     'checks/pex/complete_proof.py': {'runner': ('runner',)},
     'checks/pex/field.py': {'runner': ('runner',)},
+    'checks/pex/kelvin.py': {'macro': ('macro',)},
     'checks/pex/layout_rc/check.py': {'script_path': ('script_path',)},
     'checks/pex/qualification.py': {'runner': ('runner',)},
     'checks/sram/core/check.py': {'script': ('script',)},
@@ -110,13 +111,13 @@ def discovered_launches(root):
     return result
 
 
-def template_variants(node, code=()):
+def template_variants(node, definitions):
     """Keep literal macro source and supply inert values for runtime data."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return (node.value,)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         return tuple(a + b for a, b in itertools.product(
-            template_variants(node.left, code), template_variants(node.right, code)))
+            template_variants(node.left, definitions), template_variants(node.right, definitions)))
     if isinstance(node, ast.JoinedStr):
         parts = []
         for item in node.values:
@@ -129,9 +130,28 @@ def template_variants(node, code=()):
         return (''.join(parts),)
     if isinstance(node, ast.Call) and ast.unparse(node.func) == 'repr':
         return (repr('fixture'),)
-    if isinstance(node, ast.Name) and node.id == 'code' and code:
-        return code
+    if isinstance(node, ast.Name) and node.id in definitions:
+        return definitions[node.id]
     raise ValueError('Unrecognized KLayout macro template: ' + ast.unparse(node))
+
+
+def binding_counts(tree):
+    """Count potential bindings conservatively, including those in nested scopes."""
+    counts = Counter()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name):
+                counts[name] += 1
+            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+                counts[name] += 1
+            case ast.alias(name=name, asname=alias):
+                counts[alias or name.split('.')[0]] += 1
+            case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
+                if name is not None:
+                    counts[name] += 1
+            case ast.MatchMapping(rest=name) if name is not None:
+                counts[name] += 1
+    return counts
 
 
 def generated_runners(root):
@@ -140,6 +160,14 @@ def generated_runners(root):
         if not receivers:
             continue
         tree = ast.parse((root/owner).read_bytes())
+        counts = binding_counts(tree)
+        constants = {target.id: (node.value.value,) for node in tree.body
+                     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                     and isinstance(node.value.value, str)
+                     for target in node.targets if isinstance(target, ast.Name) and counts[target.id] == 1}
+        if counts['*'] or any(ast.unparse(call.func) in {'globals', 'vars'}
+                              for call in ast.walk(tree) if isinstance(call, ast.Call)):
+            constants = {}
         found = set()
         for call in ast.walk(tree):
             if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
@@ -147,12 +175,16 @@ def generated_runners(root):
                     and call.func.value.id in receivers):
                 name = call.func.value.id
                 found.add(name)
-                code = ()
-                if any(isinstance(n, ast.Name) and n.id == 'code' for n in ast.walk(call.args[0])):
-                    code = tuple(text for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                                 and any(isinstance(t, ast.Name) and t.id == 'code' for t in node.targets)
-                                 for text in template_variants(node.value))
-                for number, text in enumerate(template_variants(call.args[0], code), 1):
+                definitions = constants
+                if owner == 'checks/pex/complete_cost.py' and name == 'runner':
+                    # The cost check writes a different macro in each branch.
+                    branches = [node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                                and any(isinstance(t, ast.Name) and t.id == 'code' for t in node.targets)]
+                    if len(branches) != 2 or counts['code'] != len(branches):
+                        raise ValueError(f'{owner}: unrecognized KLayout macro branches')
+                    definitions = {**constants, 'code': tuple(
+                        text for branch in branches for text in template_variants(branch, constants))}
+                for number, text in enumerate(template_variants(call.args[0], definitions), 1):
                     yield f'{owner}:{call.lineno} ({name} macro {number})', text
         if missing := receivers - found:
             raise ValueError(f'Missing KLayout runner source in {owner}: {sorted(missing)}')
@@ -228,6 +260,32 @@ class KLayoutPythonTests(unittest.TestCase):
         with patch.object(shutil, 'which', return_value=None):
             with self.assertRaisesRegex(AssertionError, 'requires python3.9.*pinned KLayout'):
                 interpreter_command(Path('probe.py'))
+
+    def test_shadowed_macro_template_is_refused(self):
+        source = """\
+MACRO = 'pass'
+
+def write(runner):
+    MACRO = 'match x:\\n    case _:\\n        pass'
+    runner.write_text(MACRO)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'producer.py').write_text(source)
+            with patch.dict(LAUNCHES, {'producer.py': {'runner': ('runner',)}}, clear=True):
+                with self.assertRaisesRegex(ValueError, 'Unrecognized KLayout macro template: MACRO'):
+                    list(generated_runners(root))
+
+    def test_module_macro_template_with_ambiguous_bindings_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(LAUNCHES, {'producer.py': {'runner': ('runner',)}}, clear=True):
+                for rebind in ('from helper import *', 'globals()["MACRO"] = "replacement"',
+                               'vars()["MACRO"] = "replacement"'):
+                    with self.subTest(rebind=rebind):
+                        (root/'producer.py').write_text(f"MACRO = 'pass'\n{rebind}\nrunner.write_text(MACRO)\n")
+                        with self.assertRaisesRegex(ValueError, 'Unrecognized KLayout macro template: MACRO'):
+                            list(generated_runners(root))
 
     def test_application_sources_compile_with_python39(self):
         from generators.klayout import pdk

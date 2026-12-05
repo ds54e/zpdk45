@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Result collection fails closed on absent, malformed and contradictory output."""
 from copy import deepcopy
+from concurrent.futures import FIRST_COMPLETED, Future
 from contextlib import redirect_stdout
 from hashlib import sha256
 import io
@@ -9,17 +10,25 @@ import json
 import os
 from pathlib import Path
 from shutil import copytree, ignore_patterns
-from subprocess import TimeoutExpired, run as run_process
+import signal
+from subprocess import Popen, TimeoutExpired, run as run_process
 import sys
 import tempfile
 from threading import Event
+from time import monotonic, sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from checks import run_all as runner
 from checks import common
-from env import check_tools
+from checks.status_inputs import input_digests, installed_digest, record_install
+from env import check_tools, lock
+from generators.digital.librelane import install
 from generators.klayout import set_version
 from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree, fixture_processes
+
+
+INVALID_JSON_VALUES = ('{"key": 0, "key": 1}', 'NaN', 'Infinity', '-Infinity', '1e999', '-1e999')
 
 
 def cpu_limited_argv(argv):
@@ -135,10 +144,171 @@ class ResultTests(unittest.TestCase):
                 self.assertLessEqual(share, max(1, budget // 2))
 
     def test_elastic_checks_keep_initial_process_shares_at_each_budget_tier(self):
-        for name, limits in (('sram/timing', (3, 4, 5)), ('full-tests', (2, 4, 6)), ('liberty', (1, 2, 3))):
+        for name, limits in (('sram/timing', (3, 5, 8)), ('full-tests', (2, 4, 6)), ('liberty', (1, 2, 3))):
             with self.subTest(name=name):
                 self.assertEqual(runner.CHECK_PROCESS_LIMITS[name], limits)
                 self.assertEqual(tuple(runner.check_share(name, budget) for budget in (8, 12, 16)), limits)
+        self.assertEqual(runner.check_share('sram/timing', 20), 8)
+        for budget in range(1, 65):
+            with self.subTest(budget=budget):
+                self.assertLessEqual(runner.check_share('sram/timing', budget), max(1, budget // 2))
+
+    def test_elastic_timing_uses_idle_slots_while_large_check_is_pending(self):
+        budget, concurrent = 20, 12
+        timing, large = 'sram/timing', 'full-tests'
+        names = (timing, *(f'light-{index}' for index in range(28)), large)
+        shares = {name: runner.check_share(name, budget) for name in names}
+        running = {}
+        pending = set(names)
+        allocations = {}
+        timeline = []
+        available = budget
+
+        def grant_slots(path, granted, capacity):
+            nonlocal available
+            self.assertEqual(capacity, budget)
+            # The initial grant precedes the timing submission.
+            if path.name == 'sram-timing-slots.json' and timing in allocations:
+                available -= granted - allocations[timing]
+                allocations[timing] = granted
+                self.assertEqual(available + sum(allocations.values()), budget)
+
+        def submit(check, name, share, store):
+            nonlocal available
+            self.assertLess(len(running), concurrent)
+            self.assertGreaterEqual(available, share)
+            available -= share
+            pending.remove(name)
+            allocations[name] = share
+            running[name] = Future()
+            return running[name]
+
+        def complete_one(active, *, return_when):
+            nonlocal available
+            self.assertEqual(return_when, FIRST_COMPLETED)
+            self.assertEqual(active, {future: allocations[name] for name, future in running.items()})
+            self.assertGreaterEqual(available, 0)
+            self.assertEqual(available + sum(active.values()), budget)
+            largest_pending = max((shares[name] for name in pending), default=0)
+            granted = allocations[timing]
+            self.assertLessEqual(granted, budget - largest_pending)
+            timeline.append((len(pending), largest_pending, granted, available))
+            name = next((name for name in running if name != timing), timing)
+            future = running.pop(name)
+            available += allocations.pop(name)
+            future.set_result(name)
+            return {future}, active.keys() - {future}
+
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(runner, 'BUILD', Path(directory)),
+              patch.object(runner, 'check_order', return_value=names),
+              patch.object(runner, 'ThreadPoolExecutor') as pool,
+              patch.object(runner, '_write_slot_grant', side_effect=grant_slots),
+              patch.object(runner, 'wait', side_effect=complete_one)):
+            pool.return_value.__enter__.return_value.submit.side_effect = submit
+            self.assertEqual(runner.run_checks(budget), list(names))
+            pool.assert_called_once_with(max_workers=concurrent)
+        self.assertEqual(timeline[0], (18, 6, 9, 0))
+        self.assertIn((1, 6, 14, 0), timeline)
+        self.assertIn((0, 0, 14, 0), timeline)
+        self.assertEqual(timeline[-1], (0, 0, 20, 0))
+        self.assertEqual(available, budget)
+
+    def test_multi_elastic_water_filling_and_deadlock_freedom(self):
+        elastic = ('sram/timing', 'full-tests')
+        large = ('large-a', 'large-b')
+        for budget in (8, 12, 16, 20):
+            with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory:
+                names = (*elastic, *large)
+                shares = {name: 6 if name in large else runner.check_share(name, budget) for name in names}
+                pending = dict(shares)
+                running = {}
+                allocations = {}
+                previous = {}
+                started = {}
+                finished_checks = []
+                paths = {}
+                grants = {}
+                joined = []
+                headrooms = []
+                available = budget
+                write_grant = runner._write_slot_grant
+
+                def write(path, slots, capacity):
+                    nonlocal available
+                    name = next(name for name in elastic if path.name == f"{name.replace('/', '-')}-slots.json")
+                    self.assertEqual(capacity, budget)
+                    if name in running:
+                        self.assertGreater(slots, allocations[name])
+                        available -= slots - allocations[name]
+                        allocations[name] = slots
+                        self.assertGreaterEqual(available, 0)
+                        self.assertEqual(available + sum(allocations.values()), budget)
+                    else:
+                        self.assertEqual(slots, shares[name])
+                    paths[name] = path
+                    grants[name] = slots
+                    write_grant(path, slots, capacity)
+
+                def submit(check, name, share, store):
+                    nonlocal available
+                    self.assertEqual(share, pending.pop(name))
+                    self.assertLessEqual(share, available)
+                    if name in elastic:
+                        self.assertEqual(check.keywords['elastic_slots'], paths[name])
+                        self.assertEqual(paths[name].parent, Path(store))
+                    running[name] = Future()
+                    allocations[name] = previous[name] = share
+                    started[name] = len(finished_checks)
+                    available -= share
+                    return running[name]
+
+                def complete_one(active, *, return_when):
+                    nonlocal available
+                    self.assertEqual(return_when, FIRST_COMPLETED)
+                    self.assertEqual(active, {future: allocations[name] for name, future in running.items()})
+                    self.assertEqual(available + sum(active.values()), budget)
+                    self.assertGreaterEqual(available, 0)
+                    headroom = max(pending.values(), default=0)
+                    current = [name for name in elastic if name in running]
+                    if headroom and current:
+                        headrooms.append(headroom)
+                    expected = {name: previous[name] for name in current}
+                    before_growth = sum(expected.values())
+                    free = budget - sum(previous[name] for name in running)
+                    growth = min(free, max(0, budget - headroom - before_growth))
+                    if current:
+                        for _ in range(growth):
+                            expected[min(expected, key=expected.__getitem__)] += 1
+                    for name in current:
+                        self.assertEqual(allocations[name], expected[name])
+                        self.assertEqual(json.loads(paths[name].read_text()),
+                                         dict(granted=allocations[name], max=budget))
+                    if len(current) == 2:
+                        joined.append(tuple(allocations[name] for name in current))
+                    # Release the large checks first when they fit.
+                    finished = next((name for name in running if name in large), current[0] if current else None)
+                    future = running.pop(finished)
+                    available += allocations.pop(finished)
+                    previous.update(allocations)
+                    finished_checks.append(finished)
+                    future.set_result(finished)
+                    return {future}, active.keys() - {future}
+
+                with (patch.object(runner, 'BUILD', Path(directory)),
+                      patch.object(runner, 'check_share', side_effect=lambda name, _: shares[name]),
+                      patch.object(runner, 'check_order', return_value=names),
+                      patch.object(runner, 'ThreadPoolExecutor') as pool,
+                      patch.object(runner, '_write_slot_grant', side_effect=write),
+                      patch.object(runner, 'wait', side_effect=complete_one)):
+                    pool.return_value.__enter__.return_value.submit.side_effect = submit
+                    self.assertEqual(runner.run_checks(budget), list(names))
+                self.assertIn(6, headrooms)
+                self.assertEqual(tuple(started[name] for name in elastic), (0, 0))
+                self.assertEqual(joined[0], tuple(shares[name] for name in elastic))
+                self.assertEqual(joined[-1], (10, 10) if budget == 20 else joined[0])
+                self.assertEqual(grants[elastic[1]], budget)
+                self.assertEqual(available, budget)
 
     def assert_published_section_allowances(self, table):
         names = {label: name for name, label in runner.ALL_CHECKS.items()}
@@ -190,6 +360,9 @@ class ResultTests(unittest.TestCase):
             'checks/liberty/power/check.py',
             'checks/liberty/power/clkbuf.py',
             'checks/liberty/power/production.py',
+        'checks/lvs/power_erc.py',
+        'checks/models/qualification_matrix.py',
+        'checks/pex/kelvin.py',
             'checks/mixed/comparator_compact_pex_check.py',
             'checks/mixed/comparator_package.py',
             'checks/mixed/comparator_pex_check.py',
@@ -205,6 +378,7 @@ class ResultTests(unittest.TestCase):
             'checks/top/v20_single_die_physical.py',
         }
         self.assertEqual(paths, runner.STANDALONE_SCRIPTS)
+        self.assertEqual(len(paths), 34)
         self.assertEqual(len(runner.CHECKS), 60)
         self.assertFalse(paths.intersection(runner.SCRIPTS.values()))
         with patch.object(runner, 'STANDALONE_SCRIPTS', runner.STANDALONE_SCRIPTS - paths):
@@ -341,6 +515,8 @@ class ResultTests(unittest.TestCase):
                (0, dict(good,status='fail'), 'could not run'),
                (1, good, 'could not run'), (2, good, 'could not run'),
                (0, dict(good,counts=[]), 'could not run')]
+        cases.extend((0, json.dumps(good)[:-1] + ', "probe": ' + value + '}', 'could not run')
+                     for value in INVALID_JSON_VALUES)
         for code,payload,status in cases:
             with self.subTest(code=code,payload=payload), tempfile.TemporaryDirectory() as directory:
                 out=Path(directory)
@@ -503,6 +679,45 @@ class ResultTests(unittest.TestCase):
                                  runner.section_timeout(name, common.job_budget()))
                 self.assertIn(name+': pass', output.getvalue())
 
+    def test_child_log_replaces_aliases_without_touching_public_file(self):
+        program = "import sys\nprint('fresh stdout')\nprint('fresh stderr', file=sys.stderr)"
+        child = [sys.executable, '-B', '-c', program]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            public = root/'status.md'
+            public.write_bytes(b'published status\n')
+            logs = root/'checks/digital'
+            logs.mkdir(parents=True)
+            for link in (os.link, os.symlink):
+                with self.subTest(alias=link.__name__):
+                    log = logs/f'{link.__name__}.log'
+                    link(public, log)
+                    with log.open('rb') as previous:
+                        old = os.fstat(previous.fileno())
+                        code = runner.launch_check(child, name='digital/counter', env=os.environ.copy(),
+                                                   log=log, timeout=10)
+                        self.assertEqual(code, 0)
+                        self.assertTrue(os.path.samestat(public.stat(), old))
+                        self.assertEqual(public.stat().st_mtime_ns, old.st_mtime_ns)
+                        self.assertEqual(previous.read(), b'published status\n')
+                        self.assertEqual(public.read_bytes(), b'published status\n')
+                        self.assertFalse(log.is_symlink())
+                        self.assertFalse(os.path.samestat(log.stat(), old))
+                        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+                        self.assertEqual(log.read_bytes(), b'fresh stdout\n\nfresh stderr\n')
+
+    def test_child_log_refuses_symlinked_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            public = root/'docs'
+            public.mkdir()
+            logs = root/'checks'
+            logs.symlink_to(public, target_is_directory=True)
+            with self.assertRaises(OSError):
+                runner.launch_check([sys.executable, '-B', '-c', 'print("child")'], name='fixture',
+                                    env=os.environ.copy(), log=logs/'nested/check.log', timeout=10)
+            self.assertEqual(list(public.iterdir()), [])
+
     def test_completed_native_verdicts_across_old_boundary(self):
         program = """
 import json, os, sys
@@ -641,11 +856,14 @@ else:
             assert_detached_tree_reaped(self, marker)
 
     def test_invalid_watchdog_receipt_blocks_reuse_of_the_slot(self):
-        for payload in (b'', b'{', b'\xff', b'null', b'{}', b'{"returncode": false}', b'{"hang": 1}'):
+        invalid = (b'', b'{', b'\xff', b'null', b'{}', b'{"returncode": false}', b'{"hang": 1}',
+                   b'{"returncode": 2, "returncode": 0}')
+        invalid += tuple(b'{"hang": ' + value.encode() + b', "cleanup_error": ""}'
+                         for value in INVALID_JSON_VALUES)
+        for payload in invalid:
             watchdog = f"""
 import os, sys
 os.write(int(sys.argv[2]), b'123\\n' + {payload!r})
-sys.exit(1)
 """
             with self.subTest(payload=payload), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -660,6 +878,115 @@ sys.exit(1)
                     with self.assertRaisesRegex(RuntimeError, 'sram/timing watchdog exited without confirming'):
                         runner.run_checks(1)
                 self.assertNotIn('Running drc', output.getvalue())
+
+    def test_watchdog_releases_elastic_reservation_only_after_confirmed_cleanup(self):
+        for error, blocked_log in (('', False), ('injected reap failure', False), ('injected reap failure', True)):
+            with self.subTest(error=error, blocked_log=blocked_log), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                script = root/'check.py'
+                script.touch()
+                timing = 'sram/timing'
+                if blocked_log:
+                    (root/f'{timing}.log').mkdir(parents=True)
+                names = (timing, 'drc') if error else (timing,)
+                receipt = json.dumps(dict(hang=1, cleanup_error=error)).encode()
+                watchdog = f'import os, sys; os.write(int(sys.argv[2]), {b"123\n" + receipt!r})'
+                active_reservations = []
+
+                def observe_wait(active, **kwargs):
+                    self.assertEqual(list(active.values()), [20 - (runner.check_share('drc', 20) if error else 0)])
+                    active_reservations.append(active)
+                    return wait_for_checks(active, **kwargs)
+
+                wait_for_checks = runner.wait
+                with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', root),
+                      patch.object(runner, 'CHECKS', dict.fromkeys(names)),
+                      patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
+                      patch.object(runner, 'check_order', return_value=names),
+                      patch.object(runner, 'division', return_value=1),
+                      patch.object(runner, 'wait', side_effect=observe_wait),
+                      patch.object(runner, 'CHECK_WATCHDOG', watchdog), redirect_stdout(io.StringIO()) as output):
+                    if error:
+                        with self.assertRaisesRegex(runner.WatchdogCleanupError, error):
+                            runner.run_checks(20)
+                        self.assertTrue(active_reservations[0])
+                        self.assertNotIn('Running drc', output.getvalue())
+                    else:
+                        row, = runner.run_checks(20)
+                        self.assertEqual(row['status'], 'could not run')
+                        self.assertIn('hung', row['error'])
+                        self.assertEqual(active_reservations, [{}])
+
+    def test_interrupted_developer_run_blocks_cold_run_until_detached_worker_exits(self):
+        with tempfile.TemporaryDirectory() as directory, fixture_processes('interrupted check-dev') as children:
+            root = Path(directory)
+            runner_path = root/'checks/run_all.py'
+            runner_path.parent.mkdir()
+            source = Path(runner.__file__).read_text()
+            entry = source.rindex('\nif __name__')
+            runner_path.write_text(source[:entry] + """
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT/'build/checks'
+CHECKS = {'drc': 'Fixture'}
+SCRIPTS = {'drc': 'check.py'}
+unregistered = missing_children = lambda: []
+input_digests = lambda *args: {}
+""" + source[entry:])
+            build = root/'build/checks'
+            script = """
+import sys, time
+from pathlib import Path
+out = Path(sys.argv[1])
+out.with_suffix('.ready').touch()
+deadline = time.monotonic() + 15
+while not out.with_suffix('.finish').exists():
+    if time.monotonic() >= deadline:
+        raise TimeoutError('fixture subprocess was not released')
+    time.sleep(.01)
+out.write_text('late developer result')
+"""
+            (root/'check.py').write_text(f"""
+import json, os, subprocess, sys
+from pathlib import Path
+out = Path(sys.argv[-1])
+if os.environ.get('FIXTURE_DEVELOPER'):
+    subprocess.run([sys.executable, '-c', {script!r}, str(out)], start_new_session=True, check=True)
+else:
+    out.write_text(json.dumps(dict(name='drc', status='pass', counts={{}}, tool_versions={{}}, wall_seconds=1)))
+""")
+            command = [sys.executable, '-B', str(runner_path)]
+            env = {**os.environ, 'PYTHONPATH': str(common.ROOT), 'PYTHONDONTWRITEBYTECODE': '1', 'ZPDK45_JOBS': '1'}
+            developer = Popen([*command, '--reuse-clean', str(build/'results.json')], cwd=root,
+                              env=dict(env, FIXTURE_DEVELOPER='1'), start_new_session=True)
+            children.append(developer)
+            try:
+                deadline = monotonic() + 10
+                while not (build/'drc.ready').exists():
+                    self.assertIsNone(developer.poll())
+                    self.assertLess(monotonic(), deadline)
+                    sleep(.01)
+                os.killpg(developer.pid, signal.SIGTERM)
+                self.assertEqual(developer.wait(timeout=10), -signal.SIGTERM)
+                busy = run_process(command, cwd=root, env=env, capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(busy.returncode, 0)
+                self.assertIn('Another check is already running', busy.stderr)
+                self.assertFalse((build/'results.json').exists())
+            finally:
+                (build/'drc.finish').touch()
+            deadline = monotonic() + 10
+            while True:
+                try:
+                    with runner.checkout_lock(root/'build'):
+                        break
+                except ValueError:
+                    self.assertLess(monotonic(), deadline)
+                    sleep(.01)
+            self.assertEqual((build/'drc.json').read_text(), 'late developer result')
+            cold = run_process(command, cwd=root, env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(cold.returncode, 0, cold.stderr)
+            record = json.loads((build/'results.json').read_bytes())
+            self.assertIs(record['cold'], True)
+            self.assertEqual(record['results'][0]['status'], 'pass')
 
     def test_weighted_scheduler_waits_for_core_export_before_functional(self):
         names = ('sram/core', 'sram/functional', 'independent')
@@ -755,3 +1082,546 @@ sys.exit(1)
             with self.subTest(name=name):
                 self.assertIn(f'| {name} | {result} | 1.2 | {numbers} |', table.splitlines())
         self.assertIn('10.0 seconds', table)
+
+
+class ReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.build = self.root/'build/checks'
+        self.results = self.build/'results.json'
+        self.enterContext(patch.object(runner, 'ROOT', self.root))
+        self.enterContext(patch.object(runner, 'BUILD', self.build))
+        self.enterContext(patch.object(runner, 'unregistered', return_value=[]))
+        self.enterContext(patch.object(runner, 'missing_children', return_value=[]))
+        self.enterContext(patch.object(runner, 'input_digests', side_effect=lambda root, names: dict.fromkeys(
+            names, 'a' * 64)))
+        # Keep the installed launcher symlinks outside the repository input snapshot.
+        self.prefix = self.root/'tool-prefix'
+        self.enterContext(patch.dict(os.environ, {'ZPDK45_JOBS': '2', 'TOOLS_PREFIX': str(self.prefix)}))
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+        digital = runner.digital_tools
+        for name in set(runner.TOOL_EXECUTABLES) - digital.PROGRAMS.keys():
+            self.write_file(self.prefix/'bin'/name, b'#!/bin/sh\nexit 0\n').chmod(0o755)
+        bindings = self.prefix/'site-packages'
+        dist = bindings/'klayout-0.30.7.dist-info'
+        self.klayout_metadata = self.write_file(dist/'METADATA', b'Name: klayout\nVersion: 0.30.7\n')
+        self.klayout_helper = self.write_file(bindings/'klayout/db/pcell_declaration_helper.py')
+        self.klayout_binary = self.write_file(bindings/'klayout/dbcore.so', b'KLayout binary fixture')
+        modules = {'klayout.db': self.write_file(bindings/'klayout/db/__init__.py'),
+                   'klayout.dbcore': self.klayout_binary}
+        self.enterContext(patch.object(runner.metadata, 'distribution', return_value=runner.metadata.Distribution.at(
+            dist)))
+        self.enterContext(patch.object(runner, 'import_module', side_effect=lambda name: SimpleNamespace(
+            __file__=modules[name])))
+        self.runtime = self.prefix/digital.RUNTIME
+        loader_bytes = b'loader fixture'
+        self.write_file(self.runtime/digital.LOADER, loader_bytes).chmod(0o755)
+        for name, program in digital.PROGRAMS.items():
+            self.write_file(self.runtime/program, f'{name} program fixture'.encode()).chmod(0o755)
+        image = next(item['sha256'] for item in lock.load_lock() if item['name'] == 'openroad')
+        inventory = digital.image_inventory(self.runtime, image)
+        for name, program in digital.PROGRAMS.items():
+            launcher = self.runtime/program
+            launcher.rename(launcher.with_suffix('.bin'))
+            self.write_file(launcher, digital.wrapper(name).encode()).chmod(0o755)
+            self.write_file(launcher.parent/'.image-loader', loader_bytes).chmod(0o755)
+            (self.prefix/'bin'/name).symlink_to(launcher)
+        common.write_json(self.runtime/digital.INVENTORY, inventory)
+        for path in runner.GLOBAL_INPUT_PREFIXES:
+            if not path.endswith('/') and path != 'build/pdk':
+                self.write_file(path)
+
+    def write_file(self, name, contents=b'a'):
+        path = self.root/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(contents)
+        return path
+
+    def select_checks(self, *names):
+        self.enterContext(patch.object(runner, 'CHECKS', dict.fromkeys(names, 'Test check')))
+        for name in names:
+            self.write_file(runner.SCRIPTS[name])
+
+    @staticmethod
+    def pass_row(name):
+        return dict(name=name, status='pass', counts={}, tool_versions={}, wall_seconds=1.5)
+
+    def measure(self, args, *, before_result=None, expected_exit=0):
+        def finish(argv, *, name, **kwargs):
+            if before_result is not None:
+                before_result(name)
+            common.write_json(argv[-1], self.pass_row(name))
+            return 0
+
+        with patch.object(runner, 'launch_check', side_effect=finish) as launch:
+            self.assertEqual(runner.run(args), expected_exit)
+        return json.loads(self.results.read_bytes()), [call.kwargs['name'] for call in launch.call_args_list]
+
+    def write_record_with_rows(self, record, rows):
+        table = runner.render(rows, record['wall_seconds'], record['process_budget']).encode()
+        common.write_json(self.results, dict(record, results=rows, exit_code=runner.exit_code(rows),
+                                             status_sha256=sha256(table).hexdigest()))
+
+    def reuse(self, prior, expected_reruns):
+        record, ran = self.measure(['--reuse-clean', str(prior)])
+        self.assertCountEqual(ran, expected_reruns)
+        self.assertIs(record['cold'], False)
+        reused = sorted(runner.CHECKS.keys() - set(ran))
+        self.assertEqual(record['reused_checks'], reused)
+        self.assertEqual(sorted(row['name'] for row in record['results'] if row.get('reused')), reused)
+        self.assertTrue(all(row['wall_seconds'] == 0.0 for row in record['results'] if row.get('reused')))
+        return record
+
+    def test_cli_reuses_identical_inputs_and_reruns_the_affected_check(self):
+        grid, assembled = 'models/grid', 'sram/assembled'
+        self.select_checks(grid, assembled)
+        fixture = self.write_file('checks/models/grid/fixture.json')
+        cold, ran = self.measure([])
+        self.assertCountEqual(ran, (grid, assembled))
+        self.assertIs(cold['cold'], True)
+        self.assertEqual(cold['reused_checks'], [])
+        self.assertIs(cold['inputs_changed_during_run'], False)
+        self.assertEqual(cold['reuse_input_digests'][fixture.relative_to(self.root).as_posix()],
+                         sha256(b'file\0a').hexdigest())
+        dev = self.reuse(self.results, ())
+        self.assertEqual(dev['input_digests'], cold['reuse_input_digests'])
+        self.reuse(self.results, ())
+        cold, ran = self.measure([])
+        self.assertCountEqual(ran, (grid, assembled))
+        self.assertIs(cold['cold'], True)
+
+        fixture.write_bytes(b'b')
+        self.reuse(self.results, (grid,))
+        fixture.unlink()
+        self.reuse(self.results, (grid,))
+        fixture.write_bytes(b'a')
+        self.reuse(self.results, (grid,))
+
+    def test_executable_bit_invalidates_reuse_and_status_without_umask_drift(self):
+        grid, assembled = 'models/grid', 'sram/assembled'
+        self.select_checks(grid, assembled)
+        relative = runner.SCRIPTS[grid]
+        script = self.root/relative
+        kit = self.root/'installed'
+        installed_script = self.write_file(kit/'script')
+        digests = {}
+        script.chmod(0o644)
+        self.measure([])
+        for mode, reruns in ((0o644, ()), (0o664, ()), (0o640, ()), (0o600, ()),
+                             (0o700, (grid,)), (0o750, ()), (0o775, ()), (0o755, ()),
+                             (0o655, (grid,))):
+            with self.subTest(mode=oct(mode)):
+                script.chmod(mode)
+                self.reuse(self.results, reruns)
+                installed_script.chmod(mode)
+                source = input_digests(self.root, (grid, assembled))
+                snapshot = runner.reuse_input_digests(self.root)
+                digests[mode] = (source[grid], snapshot[relative], installed_digest(kit))
+        for mode in (0o664, 0o640, 0o600, 0o655):
+            self.assertEqual(digests[0o644], digests[mode], oct(mode))
+        for mode in (0o700, 0o750, 0o775):
+            self.assertEqual(digests[0o755], digests[mode], oct(mode))
+        for executable, non_executable in zip(digests[0o755], digests[0o655], strict=True):
+            self.assertNotEqual(executable, non_executable)
+
+    def test_invalid_json_cannot_seed_reuse(self):
+        self.select_checks('models/grid')
+        self.measure([])
+        baseline = self.results.read_text().rstrip()
+        for value in INVALID_JSON_VALUES:
+            with self.subTest(value=value):
+                self.results.write_text(baseline[:-1] + ', "probe": ' + value + '}')
+                self.reuse(self.results, ('models/grid',))
+
+    def test_invalid_kit_json_cannot_authenticate_installed_status_inputs(self):
+        marker = self.write_file('tech/kit.json', b'{"version": "2.1"}')
+        path = self.write_file('build/pdk/fixture.sh')
+        record_install(self.root, path.parent, '2.1')
+        names = ('kit/inventory',)
+        self.assertEqual(input_digests(self.root, names).keys(), set(names))
+        for value in INVALID_JSON_VALUES:
+            with self.subTest(value=value):
+                marker.write_text('{"version": "2.1", "probe": ' + value + '}')
+                self.assertEqual(input_digests(self.root, names), {})
+
+    def test_io_reruns_when_the_thick_oxide_bench_changes(self):
+        self.select_checks('io', 'io/openroad')
+        bench = self.write_file('checks/models/thkox/bench.py')
+        self.measure([])
+        self.reuse(self.results, ())
+
+        bench.write_bytes(b'changed bench')
+        self.reuse(self.results, ('io',))
+
+    def test_io_reruns_when_a_sibling_thick_oxide_module_is_added(self):
+        self.select_checks('io', 'io/openroad')
+        self.write_file('checks/models/thkox/bench.py')
+        self.measure([])
+        self.reuse(self.results, ())
+
+        self.write_file('checks/models/thkox.py', b'# Sibling module fixture\n')
+        self.reuse(self.results, ('io',))
+
+    def test_missing_prior_global_changes_and_invalid_digests_rerun_all(self):
+        names = ('models/grid', 'sram/assembled')
+        self.select_checks(*names)
+        self.reuse(self.results, names)
+        for path in ('env/tools.lock.json', 'tech/kit.json', 'build/pdk/fixture.gds'):
+            with self.subTest(path=path):
+                self.write_file(path)
+                self.reuse(self.results, names if path.startswith('build/pdk/') else ())
+                self.write_file(path, b'b')
+                self.reuse(self.results, names)
+        baseline = json.loads(self.results.read_bytes())
+        for invalid in (
+                dict(schema_version=runner.RESULTS_SCHEMA_VERSION + 1),
+                dict(input_digests={}),
+                dict(input_digests=dict(baseline['input_digests'], invalid='broken')),
+                dict(results=[self.pass_row(names[0])] * 2)):
+            with self.subTest(fields=invalid.keys()):
+                common.write_json(self.results, dict(baseline, **invalid))
+                self.reuse(self.results, names)
+
+    def test_incomplete_or_corrupt_cold_report_cannot_seed_reuse(self):
+        names = ('models/grid', 'sram/bit')
+        self.select_checks(*names)
+        cold, _ = self.measure([])
+        missing = dict(cold)
+        del missing['input_digests']
+        for record in (missing, dict(cold, status_sha256='0' * 64)):
+            with self.subTest(fields=record.keys()):
+                common.write_json(self.results, record)
+                self.reuse(self.results, names)
+
+    def test_one_hex_digit_change_in_cold_inputs_or_reuse_snapshot_forces_fresh_run(self):
+        name = 'models/grid'
+        self.select_checks(name)
+        cold, _ = self.measure([])
+        self.reuse(self.results, ())
+        for field, key in (('input_digests', name), ('reuse_input_digests', runner.SCRIPTS[name])):
+            with self.subTest(field=field):
+                original = cold[field][key]
+                changed = ('0' if original[0] != '0' else '1') + original[1:]
+                common.write_json(self.results, dict(cold, **{field: dict(cold[field], **{key: changed})}))
+                self.reuse(self.results, (name,))
+
+    def test_grid_bit_and_column_track_execution_and_its_watchdog(self):
+        names = ('models/grid', 'sram/bit', 'sram/column')
+        independent = 'independent'
+        self.enterContext(patch.dict(runner.SCRIPTS, {independent: 'checks/independent/check.py'}))
+        self.enterContext(patch.dict(runner.CHECK_INPUT_PREFIXES, {independent: ('checks/independent/',)}))
+        self.select_checks(*names, independent)
+        paths = ('checks/mixed/execution.py', 'checks/mixed/process_watchdog.py')
+        for path in paths:
+            self.write_file(path)
+        self.measure([])
+        self.reuse(self.results, ())
+        for path in paths:
+            with self.subTest(path=path):
+                self.write_file(path, b'b')
+                self.reuse(self.results, names)
+
+    def test_audited_inputs_rerun_each_dependent_check(self):
+        complete, field, grid, digital, integrated = (
+            'pex/complete', 'pex/field', 'models/grid', 'digital/platform', 'kit/inventory')
+        self.select_checks(complete, field, grid, digital, integrated)
+        cases = {
+            'examples/analog/fixture.json': (complete, field, integrated),
+            'LICENSE': (integrated,),
+            'LICENSES/fixture.txt': (integrated,),
+            'NOTICE': (integrated,),
+            'tests/__init__.py': (integrated,),
+            'sources/fixture.json': (complete, field, grid, digital, integrated),
+            'devices/cap_mom.json': (complete, field, grid, digital, integrated),
+            'devices/var_nmos.json': (complete, field, grid, digital, integrated),
+        }
+        for path in cases:
+            self.write_file(path)
+        self.measure([])
+        self.reuse(self.results, ())
+        for path, checks in cases.items():
+            with self.subTest(path=path):
+                self.write_file(path, b'changed')
+                self.reuse(self.results, checks)
+
+    def test_klayout_python_distribution_and_binary_changes_prevent_reuse(self):
+        name = 'models/grid'
+        self.select_checks(name)
+        cold, _ = self.measure([])
+        self.reuse(self.results, ())
+        self.klayout_metadata.write_bytes(b'Name: klayout\nVersion: 0.30.8\n')
+        changed_version = self.reuse(self.results, (name,))
+        self.assertRegex(changed_version['tool_fingerprint'], r'^[0-9a-f]{64}$')
+        self.assertNotEqual(changed_version['tool_fingerprint'], cold['tool_fingerprint'])
+        self.klayout_binary.write_bytes(b'changed KLayout binary')
+        changed_binary = self.reuse(self.results, (name,))
+        self.assertRegex(changed_binary['tool_fingerprint'], r'^[0-9a-f]{64}$')
+        self.assertNotEqual(changed_binary['tool_fingerprint'], changed_version['tool_fingerprint'])
+        # Without a distribution file list, the imported package tree still binds helper files.
+        self.klayout_helper.write_bytes(b'b')
+        changed_helper = self.reuse(self.results, (name,))
+        self.assertRegex(changed_helper['tool_fingerprint'], r'^[0-9a-f]{64}$')
+        self.assertNotEqual(changed_helper['tool_fingerprint'], changed_binary['tool_fingerprint'])
+        for error in (runner.metadata.PackageNotFoundError('klayout'), PermissionError()):
+            with self.subTest(error=type(error).__name__), patch.object(runner.metadata, 'distribution',
+                                                                       side_effect=error):
+                common.write_json(self.results, changed_helper)
+                self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+        self.klayout_metadata.unlink()
+        common.write_json(self.results, changed_helper)
+        self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+
+    def test_klayout_runtime_payload_invalidates_reuse_and_cold_run(self):
+        names = ('models/grid', 'sram/bit')
+        self.select_checks(*names)
+        site_packages = self.klayout_metadata.parent.parent
+        library = self.write_file(site_packages/'klayout.libs/libdependency.so.1')
+        paths = (library, self.klayout_binary, self.klayout_helper, self.klayout_helper.with_name('__init__.py'))
+        self.klayout_metadata.with_name('RECORD').write_text(
+            ''.join(f'{path.relative_to(site_packages)},,\n' for path in paths)
+            + 'klayout/db/__pycache__/pcell_declaration_helper.pyc,,\n')
+        for path in (self.klayout_helper, library):
+            with self.subTest(path=path.name):
+                cold, ran = self.measure([])
+                self.assertCountEqual(ran, names)
+                original = runner.selected_tool_fingerprint()
+                self.assertRegex(original, r'^[0-9a-f]{64}$')
+                self.assertEqual(original, cold['tool_fingerprint'])
+                self.reuse(self.results, ())
+
+                path.write_bytes(b'b')
+                changed = runner.selected_tool_fingerprint()
+                self.assertRegex(changed, r'^[0-9a-f]{64}$')
+                self.assertNotEqual(changed, original)
+                self.assertEqual(self.reuse(self.results, names)['tool_fingerprint'], changed)
+
+                def mutate(name):
+                    if name == names[0]:
+                        path.write_bytes(b'c')
+
+                record, ran = self.measure([], before_result=mutate, expected_exit=1)
+                self.assertCountEqual(ran, names)
+                self.assertTrue(all(row['status'] == 'pass' for row in record['results']))
+                self.assertIs(record['cold'], False)
+                self.assertIs(record['inputs_changed_during_run'], True)
+                self.assertEqual(record['exit_code'], 1)
+                self.assertEqual(record['input_digests'], {})
+                self.assertNotIn('reuse_input_digests', record)
+        library.unlink()
+        self.assertIsNone(runner.selected_tool_fingerprint())
+
+    def test_absent_incomplete_or_changed_tool_installation_prevents_reuse(self):
+        names = ('models/grid', 'sram/bit')
+        self.select_checks(*names)
+        cold, _ = self.measure([])
+        self.assertRegex(cold['tool_fingerprint'], r'^[0-9a-f]{64}$')
+        self.reuse(self.results, ())
+        common.write_json(self.results, cold)
+        with patch.dict(os.environ, TOOLS_PREFIX=str(self.root/'absent')):
+            result = self.reuse(self.results, names)
+            self.assertIsNone(result['tool_fingerprint'])
+        executable = self.prefix/'bin/ngspice'
+        executable.unlink()
+        common.write_json(self.results, cold)
+        self.assertIsNone(self.reuse(self.results, names)['tool_fingerprint'])
+        self.write_file(executable, b'changed simulator').chmod(0o755)
+        common.write_json(self.results, cold)
+        self.assertNotEqual(self.reuse(self.results, names)['tool_fingerprint'], cold['tool_fingerprint'])
+
+    def test_missing_openroad_program_or_changed_loader_forces_counter_to_run_fresh(self):
+        name = 'digital/counter'
+        self.select_checks(name)
+        cold, _ = self.measure([])
+        self.reuse(self.results, ())
+        launcher = self.prefix/'bin/openroad'
+        original_launcher = launcher.read_bytes()
+        program = launcher.resolve().with_suffix('.bin')
+        program_bytes = program.read_bytes()
+        program.unlink()
+        self.assertEqual(launcher.read_bytes(), original_launcher)
+        common.write_json(self.results, cold)
+        self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+        self.write_file(program, program_bytes).chmod(0o755)
+        cold, _ = self.measure([])
+        self.reuse(self.results, ())
+        self.write_file(launcher.resolve().parent/'.image-loader', b'changed loader')
+        common.write_json(self.results, cold)
+        self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+
+    def test_absent_wheel_directory_or_missing_or_changed_wheel_forces_librelane_to_run_fresh(self):
+        name = 'digital/librelane'
+        self.select_checks(name)
+        directory = self.prefix/lock.LIBRELANE_WHEEL_DIR
+        wheel = self.write_file(directory/'fixture.whl', b'pinned wheel fixture')
+        source = self.root/'sources/wheels.json'
+        package = {'filename': wheel.name, 'sha256': sha256(wheel.read_bytes()).hexdigest()}
+        common.write_json(source, {'packages': [package]})
+        self.enterContext(patch.object(install, 'SOURCE', source))
+        self.enterContext(patch.dict(os.environ, ZPDK45_LIBRELANE_WHEELS=''))
+        cold, _ = self.measure([])
+        self.reuse(self.results, ())
+        alternate = self.root/'other-wheels'
+        common.write_json(self.results, cold)
+        with patch.dict(os.environ, ZPDK45_LIBRELANE_WHEELS=str(alternate)):
+            self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+            self.write_file(alternate/wheel.name, wheel.read_bytes())
+            common.write_json(self.results, cold)
+            result = self.reuse(self.results, (name,))
+            self.assertIsNotNone(result['tool_fingerprint'])
+            self.assertNotEqual(result['tool_fingerprint'], cold['tool_fingerprint'])
+        for contents in (None, b'changed wheel'):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    wheel.unlink()
+                else:
+                    wheel.write_bytes(contents)
+                common.write_json(self.results, cold)
+                self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+
+    def test_mid_run_edit_marks_cached_check_inconclusive(self):
+        cached, fresh = 'models/grid', 'full-tests'
+        self.select_checks(cached, fresh)
+        fixture = self.write_file('checks/models/grid/fixture.json')
+        self.measure([])
+        record, ran = self.measure(['--reuse-clean', str(self.results)],
+                                   before_result=lambda _: fixture.write_bytes(b'changed'), expected_exit=1)
+        self.assertEqual(ran, [fresh])
+        row = next(row for row in record['results'] if row['name'] == cached)
+        self.assertEqual(row['status'], 'could not run')
+        self.assertIn('Cached results are inconclusive', row['error'])
+        self.assertIn('changed during the run', self.output.getvalue())
+        self.assertEqual(record['exit_code'], 1)
+        self.assertEqual(record['input_digests'], {})
+        self.assertIs(record['inputs_changed_during_run'], True)
+        self.assertNotIn('reuse_input_digests', record)
+
+    def test_cold_mutation_fails_even_when_all_rows_pass(self):
+        name = 'models/grid'
+        self.select_checks(name)
+        fixture = self.write_file('checks/models/grid/fixture.json')
+        executable = self.prefix/'bin/ngspice'
+        publication = dict.fromkeys((name,), 'a' * 64)
+        changed = dict.fromkeys((name,), 'b' * 64)
+        snapshot = runner.reuse_input_digests(self.root)
+        cases = (
+            ('checkout', lambda _: fixture.write_bytes(b'changed'), (publication, publication), None),
+            ('tool', lambda _: executable.write_bytes(b'changed'), (publication, publication), None),
+            ('publication digest', None, (publication, changed), None),
+            ('unreadable publication inputs', None, (publication, OSError()), None),
+            ('unavailable reuse snapshot', None, (publication, publication), (snapshot, {})),
+            ('available reuse snapshot', None, (publication, publication), ({}, snapshot)),
+        )
+        for source, mutate, inputs, reuse_snapshots in cases:
+            with self.subTest(source=source), patch.object(runner, 'input_digests', side_effect=inputs):
+                with patch.object(runner, 'reuse_input_digests', wraps=runner.reuse_input_digests,
+                                  side_effect=reuse_snapshots):
+                    record, ran = self.measure([], before_result=mutate, expected_exit=1)
+                self.assertEqual(ran, [name])
+                self.assertEqual(runner.exit_code(record['results']), 0)
+                self.assertEqual(record['exit_code'], 1)
+                self.assertIs(record['cold'], False)
+                self.assertIs(record['inputs_changed_during_run'], True)
+                self.assertEqual(record['input_digests'], {})
+                self.assertNotIn('reuse_input_digests', record)
+                self.assertEqual(runner.reusable_rows(self.results, snapshot, record['tool_fingerprint']), {})
+
+    def test_bad_rows_unmapped_check_and_sram_pair_rerun(self):
+        grid, unmapped, core, functional = 'models/grid', 'models/noise', 'sram/core', 'sram/functional'
+        self.select_checks(grid, unmapped, core, functional)
+        self.enterContext(patch.object(runner, 'run_core_with_export', side_effect=runner.run_one))
+        baseline = self.reuse(self.results, (grid, unmapped, core, functional))
+        self.reuse(self.results, (unmapped,))
+        for invalid in (
+                dict(status='fail'), dict(counts={'known_failures': 1}),
+                dict(counts={'section': {'known_target_misses': 1}}), dict(error='failed measurement'),
+                dict(counts={'sections': [{'cases': [{'known_target_misses': 1}]}]})):
+            with self.subTest(fields=invalid):
+                rows = [dict(row, **invalid) if row['name'] == grid else row for row in baseline['results']]
+                self.write_record_with_rows(baseline, rows)
+                self.reuse(self.results, (grid, unmapped))
+        rows = [dict(row, status='fail') if row['name'] == core else row for row in baseline['results']]
+        self.write_record_with_rows(baseline, rows)
+        self.reuse(self.results, (unmapped, core, functional))
+        self.assertTrue(runner.has_known_failures(({'known_failures': 1},)))
+
+    def test_full_tests_always_runs_even_when_inputs_are_unchanged(self):
+        self.select_checks('full-tests', 'models/grid')
+        self.measure([])
+        self.reuse(self.results, ('full-tests',))
+        self.write_file('new-unlicensed-note.md')
+        self.reuse(self.results, ('full-tests',))
+
+    def test_developer_replaces_aliased_staging_entries_without_writing_public_files(self):
+        self.select_checks('models/grid')
+        self.measure([])
+        previous = {
+            'status.md': self.write_file('docs/status.md', b'previous public page'),
+            'results.json': self.write_file('docs/public-results.json', b'previous public results'),
+        }
+        for name, public in previous.items():
+            path = self.build/name
+            path.unlink()
+            path.symlink_to(public)
+        record = self.reuse(self.results, ('models/grid',))
+        self.assertIs(record['cold'], False)
+        self.assertEqual(previous['status.md'].read_bytes(), b'previous public page')
+        self.assertEqual(previous['results.json'].read_bytes(), b'previous public results')
+        for name in previous:
+            self.assertFalse((self.build/name).is_symlink())
+
+    def test_developer_rejects_symlinked_staging_directory(self):
+        self.select_checks('models/grid')
+        self.build.parent.mkdir(exist_ok=True)
+        docs = self.write_file('docs/status.md', b'previous public page').parent
+        self.build.symlink_to(docs, target_is_directory=True)
+        with self.assertRaises(OSError):
+            runner.run(['--reuse-clean', str(self.results)])
+        self.assertEqual((docs/'status.md').read_bytes(), b'previous public page')
+        self.assertFalse((docs/'results.json').exists())
+
+    def test_publication_requires_cold_marker_and_no_reuse(self):
+        self.select_checks('models/grid')
+        self.write_file('tech/kit.json', (common.ROOT/'tech/kit.json').read_bytes())
+        self.enterContext(patch.object(set_version, 'ROOT', self.root))
+        row = self.pass_row('models/grid')
+        table = runner.render([row], 1, 2).encode()
+        self.write_file('build/checks/status.md', table)
+        page = self.write_file('docs/status.md', b'previous report')
+        inputs = {'models/grid': 'a' * 64}
+        record = dict(schema_version=runner.RESULTS_SCHEMA_VERSION, results=[row],
+                      wall_seconds=1, process_budget=2, exit_code=0, input_digests=inputs,
+                      status_sha256=sha256(table).hexdigest())
+        for changed in (
+                {}, dict(cold=1), dict(cold=False, results=[dict(row, reused=True)]),
+                dict(cold=False), dict(cold=True, reused_checks=['models/grid']),
+                dict(cold=True), dict(cold=True, reused_checks=[], results=[dict(row, reused=True)])):
+            with self.subTest(changed=changed):
+                common.write_json(self.results, dict(record, **changed))
+                for require_staged in (True, False):
+                    with self.assertRaisesRegex(ValueError, 'requires cold check results'):
+                        set_version.publish_status(require_staged=require_staged)
+                self.assertEqual(page.read_bytes(), b'previous report')
+        current = dict(record, cold=True, reused_checks=[])
+        legacy = dict(current)
+        del legacy['schema_version']
+        common.write_json(self.results, legacy)
+        with self.assertRaisesRegex(ValueError, 'Expected the current check results format'):
+            set_version.publish_status()
+        self.assertEqual(page.read_bytes(), b'previous report')
+        for name in ('results.json', 'status.md'):
+            with self.subTest(symlink=name):
+                common.write_json(self.results, current)
+                stage = self.build/name
+                contents = stage.read_bytes()
+                public = self.write_file('docs/alias', contents)
+                stage.unlink()
+                stage.symlink_to(public)
+                with self.assertRaises(OSError):
+                    set_version.publish_status()
+                self.assertEqual(page.read_bytes(), b'previous report')
+                stage.unlink()
+                stage.write_bytes(contents)
+        with patch.object(set_version, 'input_digests', return_value=inputs):
+            common.write_json(self.results, current)
+            set_version.publish_status()
+        self.assertEqual(page.read_bytes(), table)

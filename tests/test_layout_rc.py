@@ -124,7 +124,7 @@ class LayoutRCCommand(unittest.TestCase):
             (self.kit/corners.INSTALLED, None, 'missing extraction input libs.tech/pex/extraction_corners.json'),
             (self.kit/'tech/layers.json', b'{}', 'stale installed technology: tech/layers.json'),
             (self.kit/'tech/kit.json', b'{"version":"1.3"}', 'requires kit release 1.4'),
-            (self.kit/'tech/kit.json', b'{"version":"1.4"}', 'installed kit release differs from the checkout'),
+            (self.kit/'tech/kit.json', b'{"version":"1.4"}', 'matching the checkout'),
             (self.kit/'devices/tap.json', b'{}', 'stale installed device contract: devices/tap.json'),
             (self.kit/'libs.tech/pex/rules.json', b'{}', 'stale installed extraction technology'),
             (self.kit/layout_rc.MODULE, b'# obsolete reader', 'stale installed reader'),
@@ -150,8 +150,43 @@ class LayoutRCCommand(unittest.TestCase):
         marker = self.checkout/'tech/kit.json'
         marker.write_text(json.dumps(release.read(marker) | {
             'version': '1.3', 'selectable_versions': ['1.3', '1.4']}))
-        self.status(self.cli, 2, 'requires checkout release 1.4 or later')
+        self.status(self.cli, 2, 'requires kit release 1.4 or later')
         self.assertEqual(self.output.read_text(), 'existing bytes\n')
+
+    def test_layout_extraction_requires_a_canonical_matching_installed_release(self):
+        marker = self.kit/'tech/kit.json'
+        checkout_marker = self.checkout/'tech/kit.json'
+        error = 'requires kit release 1.4 or later matching the checkout'
+        for selected, invalid in (
+            ((1, 4), ('v1.4', '1.04', '01.4', '１.４', '1.5')),
+            ((1, 5), ('v1.5', '1.05', '01.5', '１.５', '1.4')),
+        ):
+            checkout_marker.write_text(json.dumps({'version': '.'.join(map(str, selected))}))
+            with patch.object(release, 'kit_version', return_value=selected):
+                with self.subTest(accepted=selected):
+                    marker.write_bytes(checkout_marker.read_bytes())
+                    self.assertEqual(layout_rc.selected_corner(self.kit, 'typ').selector, 'typ')
+
+                documents = ([], 123, None, {}, *({'version': value} for value in (*invalid, 1.4, None, True)))
+                for document in documents:
+                    with self.subTest(selected=selected, document=document), self.assertRaisesRegex(ValueError, error):
+                        marker.write_text(json.dumps(document))
+                        layout_rc.selected_corner(self.kit, 'typ')
+                with self.assertRaisesRegex(ValueError, error):
+                    marker.write_bytes(b'{')
+                    layout_rc.selected_corner(self.kit, 'typ')
+                marker.unlink()
+                with self.assertRaisesRegex(ValueError, error):
+                    layout_rc.selected_corner(self.kit, 'typ')
+                marker.mkdir()
+                with self.assertRaisesRegex(ValueError, error):
+                    layout_rc.selected_corner(self.kit, 'typ')
+                marker.rmdir()
+
+        checkout_marker.write_text('{"version":"1.3"}')
+        with patch.object(release, 'kit_version', return_value=(1, 3)), self.assertRaisesRegex(ValueError, error):
+            marker.write_bytes(checkout_marker.read_bytes())
+            layout_rc.selected_corner(self.kit, 'typ')
 
     def test_release_ownership_and_downgrade(self):
         owner = release.checkout_ownership()

@@ -20,7 +20,7 @@ from env.python_requirement import require_python
 if __name__ == '__main__':
     require_python()
 
-from checks.common import CheckFailure, ROOT, main
+from checks.common import CheckFailure, ROOT, main, single_thread_env
 from checks.examples.waveforms import crossing
 from checks.pex import netlist_oracle
 from checks.pex.layout_rc import check as extraction
@@ -310,7 +310,7 @@ def simulate(directory, dut, source, libraries, version):
     start = time.monotonic()
     process = subprocess.run(
         [executable('ngspice'), '-n', '-b', deck_path.name], cwd=directory,
-        env={**os.environ, 'HOME': str(directory), 'LC_ALL': 'C', 'OMP_NUM_THREADS': '1'},
+        env=single_thread_env(extra={'HOME': str(directory), 'LC_ALL': 'C'}),
         capture_output=True, text=True,
     )
     elapsed = time.monotonic() - start
@@ -359,10 +359,10 @@ def replay_usage(work, case, kit, version):
                            ('inverter-placements.json', case.placements)):
         (fixture/filename).symlink_to(path)
     (cwd/'tools').symlink_to(ROOT/'tools', target_is_directory=True)
-    env = extraction.extraction_env(kit, cwd)
+    env = single_thread_env(extraction.extraction_env(kit, cwd))
     # KLayout reads UTF-8 kit metadata, and ngspice needs decimal points.
     env.update(PATH=os.pathsep.join((str(Path(executable('ngspice')).parent), env['PATH'])),
-               HOME=str(cwd), LC_ALL='C.UTF-8', OMP_NUM_THREADS='1')
+               HOME=str(cwd), LC_ALL='C.UTF-8')
     process = subprocess.run(['sh', '-eu', '-c', blocks[-1]], cwd=cwd, env=env,
                              capture_output=True, text=True)
     (cwd/'recipe.log').write_text(process.stdout + process.stderr)

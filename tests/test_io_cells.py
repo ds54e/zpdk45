@@ -301,7 +301,7 @@ class IOCells(unittest.TestCase):
             return Mock(stdout='', stderr='')
 
         with (tempfile.TemporaryDirectory() as folder,
-              patch('checks.io.spice.guarded_command', side_effect=command_stub)):
+              patch('checks.io.spice.guarded_spice_command', side_effect=command_stub)):
             work = Path(folder)
             spice = Spice(work, work, 'tt', '')
             scale = 'time'
@@ -344,7 +344,7 @@ class IOCells(unittest.TestCase):
               dict.fromkeys(('IO_IN', 'IO_OUT', 'IO_BIDIR'), expected_clamps))),
         )
         with (tempfile.TemporaryDirectory() as folder,
-              patch('checks.io.spice.guarded_command', side_effect=command_stub)):
+              patch('checks.io.spice.guarded_spice_command', side_effect=command_stub)):
             work = Path(folder)
             spice = Spice(work, work, 'ss', '')
             with patch.object(spice, 'transient', return_value=(time, edges, edges, edges)):

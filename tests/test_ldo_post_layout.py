@@ -7,7 +7,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from checks.common import CheckFailure
 from checks.examples.ldo import measure
 from checks.examples.ldo.post_layout import check, extraction
 from checks.pex import netlist_oracle
@@ -30,6 +32,36 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(release.includes(path, (1, 3)))
                 self.assertTrue(release.includes(path, (1, 4)))
+
+    def test_run_reports_the_relocated_kit_version(self):
+        build = check.ROOT/'build'
+        build.mkdir(exist_ok=True)
+        work = Path(self.enterContext(TemporaryDirectory(dir=build)))
+        kit = work/'relocated-kit'
+        marker = kit/'tech/kit.json'
+        marker.parent.mkdir(parents=True)
+        installed = kit/check.views.EXAMPLE/'netlist/ldo.spice'
+        installed.parent.mkdir(parents=True)
+        installed.touch()
+        native = work/'native.spice'
+        native.touch()
+        spec = {'cases': [{'corner': 'tt'}]}
+        drc = dict(violations_by_rule={'spacing': 1}, density_by_rule={})
+        lvs = dict(device_classes={}, match=True, dimensions_match=True, connectivity_match=True)
+        with (patch.object(check.views, 'relocate', return_value=(kit, spec)),
+              patch.object(check.probe, 'pinned_ngspice', return_value=(None, 'stub')),
+              patch.object(check.views, 'native_version'),
+              patch.object(generate, 'load_design'),
+              patch.object(check.views, 'verified_netlist', return_value=''),
+              patch.object(check.views, 'netlist_schematic', return_value=native),
+              patch.object(extraction, 'fingerprints', return_value={}),
+              patch.object(extraction, 'replay_mask', return_value=(None, [], drc, lvs, {}))):
+            for version in ('1.4', '1.5'):
+                with self.subTest(version=version):
+                    marker.write_text(json.dumps({'version': version}))
+                    with self.assertRaisesRegex(CheckFailure, 'LDO mask did not pass public DRC and LVS') as failure:
+                        check.run(work)
+                    self.assertEqual(failure.exception.measurements['kit_version'], version)
 
 
 @unittest.skipUnless(release.includes('examples/analog/ldo/layout.py'), 'requires kit 1.4')

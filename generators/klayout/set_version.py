@@ -29,7 +29,6 @@ if __name__ == '__main__':
 
 from checks.status_inputs import STATUS_INPUTS, input_digests
 from generators.klayout import release
-from generators.sram.liberty_release import _unique_fields
 
 ROOT = release.ROOT
 STOP_SIGNALS = {signal.SIGINT, signal.SIGTERM}
@@ -131,11 +130,25 @@ def valid_seconds(value):
 
 
 def result_inputs(table, runner, *, runner_exit=None, require_current=False, staged=False,
-                  publishing=False):
+                  publishing=False, directory=None):
     """Authenticate the results against the registry and the runner's own renderer."""
-    record = json.loads((ROOT/'build/checks/results.json').read_bytes(), object_pairs_hook=_unique_fields)
+    if directory is None:
+        with runner.open_directory(ROOT/'build/checks') as stage:
+            raw = runner.read_staged(stage, 'results.json')
+    else:
+        raw = runner.read_staged(directory, 'results.json')
+    record = release.loads_strict(raw, source='results.json')
     try:
+        if record.get('inputs_changed_during_run', False) is not False:
+            raise ValueError('Check results cannot be used when inputs or tools changed during the run')
         rows = record['results']
+        if publishing or require_current:
+            cold = record.get('cold') is True and record.get('reused_checks') == []
+        else:
+            historical = 'reuse_input_digests' not in record and 'tool_fingerprint' not in record
+            cold = record.get('cold', historical) is True and not record.get('reused_checks')
+        if not cold or any(row.get('reused') for row in rows):
+            raise ValueError('Status publication requires cold check results')
         names = runner.CHECKS.keys()
         digests = record['input_digests']
         if (not isinstance(rows, list) or len(rows) != len(names)
@@ -167,7 +180,7 @@ def result_inputs(table, runner, *, runner_exit=None, require_current=False, sta
                 raise ValueError('Invalid check wall time')
             rendered = runner.render(rows, seconds, budget)
         else:
-            if require_current:
+            if require_current or publishing:
                 raise ValueError('Expected the current check results format')
             limit = record['budget_seconds']
             if (type(limit) is not int or limit not in (1800, 3600)
@@ -179,7 +192,7 @@ def result_inputs(table, runner, *, runner_exit=None, require_current=False, sta
             raise ValueError('Rendered results differ from the status page')
         # A new publication must describe the current inputs. Release
         # switching checks saved bindings against current inputs per row.
-        if publishing and 'schema_version' in record and digests != input_digests(ROOT, runner.CHECKS):
+        if publishing and digests != input_digests(ROOT, runner.CHECKS):
             raise ValueError('Check result digests do not match the checkout inputs')
     except (AttributeError, IndexError, KeyError, TypeError, OverflowError) as exc:
         raise ValueError('Malformed check results') from exc
@@ -244,14 +257,15 @@ def publish_status(runner_exit=None, *, require_staged=False, verify=None):
         tag = config['version']
         from checks import run_all as runner
 
-        page = ROOT/'build/checks/status.md'
-        staged = page.exists() or require_staged
-        if not staged:
-            # Earlier runners left their candidate in docs.
-            page = ROOT/'docs/status.md'
-        table = page.read_bytes()
-        inputs = result_inputs(table, runner, runner_exit=runner_exit,
-                               require_current=require_staged, staged=staged, publishing=True)
+        with runner.open_directory(ROOT/'build/checks') as directory:
+            try:
+                table = runner.read_staged(directory, 'status.md')
+            except FileNotFoundError:
+                if require_staged:
+                    raise
+                table = (ROOT/'docs/status.md').read_bytes()
+            inputs = result_inputs(table, runner, runner_exit=runner_exit, require_current=True,
+                                   publishing=True, directory=directory)
         companion = publication_text(sha256(table).hexdigest(), inputs).encode()
         replace(archive/f'{tag}.md', table)
         replace(archive/f'{tag}.toml', companion)
@@ -305,7 +319,7 @@ def verify_status(table, companion, *, run=None):
     print(f'Verified the published page and companion after switching {version} -> {other} -> {version}.')
 
 
-def run_under_lock(lock, argv, *, cwd, env=None, check=False):
+def run_under_lock(lock, argv, *, cwd, env=None, check=False, pass_lock=False):
     """Hold the inherited checkout lock until all descendants have exited."""
     group = os.getpgrp()
     guard = os.fork()
@@ -322,7 +336,13 @@ def run_under_lock(lock, argv, *, cwd, env=None, check=False):
             # Only the guard keeps this mask. Its command inherits the
             # caller's mask and can still be stopped during exec or later.
             previous = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
-            child = subprocess.Popen(argv, cwd=cwd, env=env, process_group=group,
+            pass_fds = ()
+            if pass_lock:
+                from checks.run_all import CHECK_LOCK_FD
+
+                env = {**(os.environ if env is None else env), CHECK_LOCK_FD: str(lock.fileno())}
+                pass_fds = (lock.fileno(),)
+            child = subprocess.Popen(argv, cwd=cwd, env=env, process_group=group, pass_fds=pass_fds,
                                      preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, previous))
             # The guard has no output of its own while waiting. Let readers
             # see EOF when the command exits, even if a descendant lives on.
@@ -349,21 +369,22 @@ def run_under_lock(lock, argv, *, cwd, env=None, check=False):
 
 
 def check_and_publish():
+    from checks import run_all as runner
+
     release.selectable_versions(release.read(ROOT/'tech/kit.json'))
     build = ROOT/'build'
-    build.mkdir(exist_ok=True)
-    with (build/'complete-check.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError('A complete check is already running in this checkout') from None
+    with runner.checkout_lock(build, busy='A complete check is already running in this checkout') as lock:
         check_pinned_archive()
         run = partial(run_under_lock, lock)
         run([sys.executable, '-m', 'generators.klayout.pdk'], cwd=ROOT, check=True)
         # An interrupted runner must never publish an older failed run's results.
-        (build/'checks/results.json').unlink(missing_ok=True)
-        (build/'checks/status.md').unlink(missing_ok=True)
-        result = run([sys.executable, 'checks/run_all.py'], cwd=ROOT)
+        with runner.open_directory(build/'checks', create=True) as directory:
+            for name in ('results.json', 'status.md'):
+                try:
+                    os.unlink(name, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+        result = run([sys.executable, 'checks/run_all.py'], cwd=ROOT, pass_lock=True)
         signum = result.returncode - 128
         if signum in signal.valid_signals():
             try:

@@ -2179,3 +2179,59 @@ estimate, rather than a difference in the depletion level.
 ## Thick-oxide layout
 
 Save thick-oxide layouts as one complete, well-formed GDS library with the kit’s 0.5 nm database unit. Close every shape and cell, define every cell you use, and use only zeros for any padding after the library ends. If you draw a thick-oxide polygon, box or path anywhere in the layout, the stricter gate check applies to every gate in the layout. Around IO devices, keep cells at their original size. You can mirror them or rotate them in quarter turns. Leave the absolute scale and angle flags off. Put array origins and pitches on the database grid. Do not use absolute path widths. Use zero or positive end extensions. Visit each path point only once and never turn back toward the previous point. Make each segment at least as long as the path is wide. Draw path sides, bends and ends exactly on that grid. The check refuses 45-degree paths. Keep text and labels on the text layer or a metal label purpose. If a drawing breaks these limits, the check reports that the drawing form cannot be used around IO devices.
+
+## Version 2.1 typical-corner temperature models
+
+The predictive high-threshold and thick-oxide model libraries are published
+separately for version 2.1. The installed libraries for earlier releases
+retain their existing operating limits.
+
+`models/fit/v21_temp/zpdk45_hvt.lib` qualifies the bare `nfet_hvt` and
+`pfet_hvt` models directly. The `_x` subcircuits in `models/lib/zpdk45_hvt_x.lib`
+embed their own model cards and continue to use them even when the version 2.1
+temperature library is loaded. The `nfet_thkox_x` and `pfet_thkox_x` subcircuits in
+`models/fit/v21_temp/zpdk45_thkox.lib` use that library’s updated temperature cards.
+
+All 4 devices passed the 11-point contract and diagnostic checks in
+ngspice 44.2 using 6 fit temperatures and 4 held-out temperatures.
+At 27 °C, the maximum relative change in on-current, off-current and
+threshold voltage was 0.0. All 77 points from -40 to
+125 °C converged. On-current and threshold magnitude decreased
+and off-current increased at every step.
+
+Current ratios use each device’s value at 27 °C.
+The default ngspice minimum conductance (`gmin = 1e-12 S`) sets the
+off-current floor for `nfet_thkox` and `pfet_thkox` at -40 °C.
+The calculated saturation-velocity zero temperature is an extrapolation.
+
+| Device | On -40 °C | On 125 °C | Off -40 °C | Off 125 °C | Vsat zero (°C) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nfet_hvt` | 1.06112 | 0.913226 | 0.0474909 | 13.7185 | 1149.49 |
+| `pfet_hvt` | 1.13346 | 0.872609 | 0.0655473 | 10.6944 | 769.117 |
+| `nfet_thkox` | 1.37117 | 0.833697 | 0.283017 | 37.5317 | 464.195 |
+| `pfet_thkox` | 1.46384 | 0.795241 | 0.179883 | 27.1342 | 415.049 |
+
+The high-threshold inverter uses the bare devices. The thick-oxide inverter
+uses the subcircuits in the published thick-oxide library. The switching voltage
+is the point where the input and output voltages are equal.
+
+| Family | Supply (V) | Temperature (°C) | Switching voltage (V) |
+| --- | ---: | ---: | ---: |
+| High-threshold | 1 | -40 | 0.481191237 |
+| High-threshold | 1 | 27 | 0.48347318 |
+| High-threshold | 1 | 125 | 0.486446765 |
+| Thick-oxide | 1.8 | -40 | 0.788798108 |
+| Thick-oxide | 1.8 | 27 | 0.781588231 |
+| Thick-oxide | 1.8 | 125 | 0.771777646 |
+
+These checks cover one nominal geometry per family at the typical corner.
+The table below gives the drawn size and supply of the individual devices.
+
+| Device | Length (nm) | Width (nm) | Supply (V) |
+| --- | ---: | ---: | ---: |
+| `nfet_hvt` | 50 | 1000 | 1 |
+| `pfet_hvt` | 50 | 1000 | 1 |
+| `nfet_thkox` | 180 | 1000 | 1.8 |
+| `pfet_thkox` | 180 | 1000 | 1.8 |
+
+[Model libraries and checksums](../models/fit/v21_temp/SHA256SUMS)

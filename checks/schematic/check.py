@@ -20,7 +20,7 @@ import traceback
 
 ROOT = Path(__file__).resolve().parents[2]
 from generators.klayout import release
-from checks.common import error_summary, write_json, job_budget
+from checks.common import error_summary, write_json, job_budget, single_thread_env
 from env.check_tools import NativeHang, guarded_run
 from checks.schematic.installed import BENCHES, LIBRARIES, SYMBOLS, validate_kit
 from checks.schematic.oracle import check_netlist, check_ranges, swap_ds
@@ -114,9 +114,10 @@ class Native:
                            'set XSCHEM_LIBRARY_PATH {' + str(self.symbol_dir) + '}\n')
 
     def invoke(self, tool, args, directory, label):
+        env = single_thread_env(self.env) if tool == 'ngspice' else self.env
         try:
             proc = guarded_run([self.executables[tool], *args], cwd=directory, operation=f'{tool} {label}',
-                               env=self.env, capture_output=True, text=True, timeout=SCHEMATIC_HANG_SECONDS)
+                               env=env, capture_output=True, text=True, timeout=SCHEMATIC_HANG_SECONDS)
         except NativeHang as exc:
             raise Unavailable(str(exc)) from exc
         except OSError as exc:

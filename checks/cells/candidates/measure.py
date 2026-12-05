@@ -4,8 +4,7 @@
 import math
 from bisect import bisect_left
 
-from checks.common import ROOT
-from env.check_tools import guarded_command
+from checks.common import ROOT, guarded_spice_command
 from generators.digital.liberty.config import corner_cdl, corner_conditions
 from generators.digital.stdcells.generate import topology
 from generators.klayout.manifest import executable
@@ -77,9 +76,9 @@ def transient(name, netlist, ports, stimuli, stop, corner, load, probes, work):
         assert abs(times[-1] - stop) < 1e-5 and all(b > a for a, b in zip(times, times[1:]))
         assert all(math.isfinite(v) for column in columns.values() for v in column)
 
-    guarded_command([executable('ngspice'), '-n', '-b', 'bench.cir'], work/'ngspice.log',
-                    cwd=work, operation=f'{name} transient delay', timeout=TRANSIENT_HANG_SECONDS,
-                    fresh=(wave,), validate=validate)
+    guarded_spice_command([executable('ngspice'), '-n', '-b', 'bench.cir'], work/'ngspice.log',
+                          cwd=work, operation=f'{name} transient delay', timeout=TRANSIENT_HANG_SECONDS,
+                          fresh=(wave,), validate=validate)
     return columns
 
 

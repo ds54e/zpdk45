@@ -7,9 +7,11 @@ from itertools import combinations
 from math import isfinite
 from pathlib import Path
 import re
+import subprocess
 import sys
 from tempfile import mkdtemp
 
+from checks.common import single_thread_env
 from checks.io import dual_domain_switching as switching
 from checks.mixed import dual_domain_conversion_check as conversion
 from checks.pex.io.oracle import reachable
@@ -168,8 +170,14 @@ class StandaloneSimulation:
         work.mkdir()
         (work/'bench.cir').write_text(deck.replace(f'.temp {switching.TEMPERATURE_C}\n',
                                                   f'.temp {NOMINAL.temp}\n', 1))
-        bench.native([self.tool, '-n', '-b', 'bench.cir'], work, 'ngspice.log', NOMINAL.timeout)
-        log = (work/'ngspice.log').read_text()
+        log_path = work/'ngspice.log'
+        with log_path.open('w') as stream:
+            result = subprocess.run([self.tool, '-n', '-b', 'bench.cir'], cwd=work,
+                                    stdout=stream, stderr=subprocess.STDOUT,
+                                    env=single_thread_env(), timeout=NOMINAL.timeout)
+        if result.returncode:
+            raise ValueError(f'{Path(self.tool).name} exited {result.returncode}, see {log_path.name}')
+        log = log_path.read_text()
         tables = ['tran'] if (work/'tran.dat').is_file() else []
         if switching.bench.convergence(0, log, tables, required=['tran'])['verdict'] != 'PASS':
             raise ValueError(f'{spec.name}: ngspice transient failed, see ngspice.log')

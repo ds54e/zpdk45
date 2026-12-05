@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from itertools import product
 
-from checks.common import ROOT, job_budget, write_json
+from checks.common import ROOT, capped_omp_thread_limit, job_budget, write_json
 from checks.liberty.check import compare_value
 from checks.liberty.history import reachable_starts
 from checks.liberty.interpolation import bilinear, bracket
@@ -120,7 +120,6 @@ def collect(work, wire_ff):
     summaries = {}
     for corner, (voltage, temperature, _) in CORNERS.items():
         directory = work/corner
-        simulator = Simulator(directory, specs, corner, binary, grid)
 
         def produce(point):
             edge, (i, slew), (j, load) = point
@@ -131,12 +130,15 @@ def collect(work, wire_ff):
                          kind=kind, x=slew, y=load, when='', value=result[quantity]*1e9)
                     for kind, quantity in ((f'cell_{edge}', 'delay'), (f'{edge}_transition', 'transition'))]
 
-        with ThreadPoolExecutor(max_workers=job_budget()) as pool:
-            measurements = [row for pair in pool.map(produce, product(
-                EDGES, enumerate(grid.slews_ps), enumerate(grid.loads_ff))) for row in pair]
-        for case in power_plan(specs):
-            for edge in case['edges']:
-                measurements.extend(simulator.measure(dict(case, edge=edge)))
+        # Simulator reads the environment at each launch, including in the timing threads.
+        with capped_omp_thread_limit():
+            simulator = Simulator(directory, specs, corner, binary, grid)
+            with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+                measurements = [row for pair in pool.map(produce, product(
+                    EDGES, enumerate(grid.slews_ps), enumerate(grid.loads_ff))) for row in pair]
+            for case in power_plan(specs):
+                for edge in case['edges']:
+                    measurements.extend(simulator.measure(dict(case, edge=edge)))
         values = {tuple(row[key] for key in writer.FIELDS): row['value'] for row in measurements}
         if (len(values) != len(measurements)
                 or values.keys() != writer.expected_keys(specs, grid.slews_ps, grid.loads_ff)):

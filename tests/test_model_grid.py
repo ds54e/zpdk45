@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,6 +15,22 @@ import unittest
 from unittest.mock import patch
 
 from checks.models.grid import capacitance, check, decks, readers, facts
+from tests.hvt_fit_fixture import child_pids
+
+
+def child_identities():
+    identities = set()
+    for pid in child_pids():
+        try:
+            info = Path(f'/proc/{pid}/stat').read_bytes()
+        except FileNotFoundError:
+            continue
+        # The command name may contain spaces and parentheses. The fields
+        # after it start at field 3, with PPID at 4 and start time at 22.
+        fields = info.rsplit(b')', 1)[1].split()
+        if int(fields[1]) == os.getpid():
+            identities.add((pid, int(fields[19])))
+    return identities
 
 
 def point(**kwargs):
@@ -256,6 +273,9 @@ class GridReaderTests(unittest.TestCase):
 
 
 class GridOutcomeTests(unittest.TestCase):
+    def assert_no_new_children(self, prior_children):
+        self.assertEqual(child_identities() - prior_children, set())
+
     def test_width_refusal_requires_guard_and_no_simulated_rows(self):
         log = 'zpdk45_refuse_wf_below_min: could not find a valid modelname'
         self.assertTrue(check.width_refused(1, log))
@@ -309,14 +329,45 @@ class GridOutcomeTests(unittest.TestCase):
                 program.write_text('#!'+sys.executable+'\nimport time\ntime.sleep(10)\n')
                 program.chmod(0o755)
                 simulator.executable = program
+                prior_children = child_identities()
                 with self.assertRaises(check.CouldNotRun):
                     simulator.execute(Path(tmp)/'case', 'ignored')
                 self.assertEqual(simulator.active, set())
-                with self.assertRaises(ChildProcessError):
-                    import os
-                    os.waitpid(-1, os.WNOHANG)
+                self.assert_no_new_children(prior_children)
             finally:
                 simulator.close()
+
+    def test_child_reaping_check_tolerates_an_unrelated_baseline_child(self):
+        with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as child:
+            try:
+                prior_children = child_identities()
+                self.assertIn(child.pid, {pid for pid, _ in prior_children})
+                self.assert_no_new_children(prior_children)
+            finally:
+                child.communicate(b'finish\n', timeout=5)
+
+    def test_child_reaping_check_catches_a_zombie(self):
+        prior_children = child_identities()
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            with self.assertRaises(AssertionError):
+                self.assert_no_new_children(prior_children)
+        self.assert_no_new_children(prior_children)
+
+    def test_child_reaping_check_catches_a_reused_pid(self):
+        pid = 1234
+        times = iter((500, 501))
+
+        def stat_line(path):
+            self.assertEqual(path, Path(f'/proc/{pid}/stat'))
+            fields = ('Z', str(os.getpid()), *('0',) * 17, str(next(times)))
+            return (f'{pid} (simulator (stub)) ' + ' '.join(fields)).encode()
+
+        with patch(f'{__name__}.child_pids', return_value={pid}), patch.object(Path, 'read_bytes', stat_line):
+            prior_children = child_identities()
+            self.assertEqual(prior_children, {(pid, 500)})
+            with self.assertRaisesRegex(AssertionError, r'\(1234, 501\)'):
+                self.assert_no_new_children(prior_children)
 
     def test_missing_tool_exits_two_with_small_json(self):
         root = check.ROOT/'build/grid-tests'
