@@ -16,6 +16,7 @@ from unittest.mock import patch
 from checks.cells.junction_geometry import compare, measure, GeometryError
 from checks.cells.junction import agrees, without_terms
 from generators.digital.stdcells import generate as cell_generator
+from generators.digital.stdcells import rail
 from generators.digital.stdcells.generate import ALL_NAMES, build, cdl
 from generators.digital.stdcells.junction import decimal, divide
 from generators.digital.stdcells.gds import encode
@@ -63,7 +64,7 @@ class CellJunctionTests(unittest.TestCase):
                          [(rng.choice(axis),rng.choice(axis)) for _ in range(32)])
         self.enterContext(patch.object(cell_generator, 'load', cache(cell_generator.load)))
         # The fixed-rail generator uses the same rail width for every sample.
-        self.enterContext(patch.object(cell_generator, 'rail_width', cache(cell_generator.rail_width)))
+        self.enterContext(patch.object(rail, 'rail_width', cache(rail.rail_width)))
         for name in ALL_NAMES:
             for wn,wp in samples:
                 with self.subTest(cell=name,wn=wn,wp=wp):

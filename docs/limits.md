@@ -2235,3 +2235,23 @@ The table below gives the drawn size and supply of the individual devices.
 | `pfet_thkox` | 180 | 1000 | 1.8 |
 
 [Model libraries and checksums](../models/fit/v21_temp/SHA256SUMS)
+
+## Version 2.2 standalone OpenRCX rules limits
+
+The [standalone rules generator](../tools/v22_openrcx_rules.py) emits
+`DIAGMODEL OFF`. Its OpenRCX 2.0 qualification covers isolated minimum-width
+wires and 1×/1× minimum-width via routes with arms 128 wire widths long.
+
+- For minimum-width wires above or below minimum-pitch parallel wires, total
+  capacitance reads up to 56% low on adjacent layers and 14% to 31% low two
+  layers apart against native extraction. On the responsive diagonal test pairs
+  at the typical corner, it reads 8.5% to 44% low against the field-solver calculation.
+- On other via routes, capacitance depends on which end drives the net and
+  reads up to 22.5% low. Wider wires use the minimum-width resistance table.
+
+Use native extraction for cross-layer nets, wider wires and
+via routes outside the qualified geometry. The separate
+[`DIAGMODEL ON` investigation](../tools/v22_openrcx_diagmodel.py) failed
+qualification because OpenRCX added mutual capacitance to the unchanged ground
+capacitance. On the aligned coupon with a wider upper wire, `DIAGMODEL ON`
+reads mutual capacitance 12.96% low against the field-solver calculation.

@@ -128,7 +128,7 @@ as in 2.0. | [Temperature model limits](limits.md#version-21-typical-corner-temp
 """
 
 [[blocks]]
-when = "release_15"
+when = "release_15_to_21"
 text = """
 | 2.2 (planned) | Consolidated physical standard-cell update (mirrored high-density \
 rows with end-of-row and macro-edge taps and IR/EM checks), clock-gating, antenna, \
@@ -138,6 +138,24 @@ PEX (multi-finger MOS, poly resistors, MOM capacitors and metal1–metal6) | Pla
 denser digital blocks with clock-gating and high-threshold cells, run scan insertion, \
 extract larger digital blocks and run post-layout analog checks across passive and \
 multi-finger devices |
+"""
+
+[[blocks]]
+when = "release_22"
+text = """
+| 2.2 | Separate tools for mirrored standard-cell rows, diagonal abutment, voltage drop and \
+electromigration, utility cells and scan insertion, faster timing characterization, unchanged \
+SRAM view checks, OpenRCX rules generation, and analog parasitic extraction through metal6. \
+The planned high-threshold standard-cell variants were deferred. In place of the planned pre-sealed \
+OpenRCX ruleset, the source provides a rules generator and documents the failed qualification of \
+`DIAGMODEL ON`. `make pdk` installs the same base kit as in 2.1. | \
+[Standalone OpenRCX limits](limits.md#version-22-standalone-openrcx-rules-limits) · \
+[2.2 release notes](release-notes.md#22) |
+"""
+
+[[blocks]]
+when = "release_15"
+text = """
 | 3.0 (planned) | Windowed metal-fill spacing and sparse 2D field-solver fill RC \
 reduction, activity-synchronized supply transient and reachable-path replay, vertical \
 PNP, bandgap and noise checks, and a tiled byte-scale SRAM generator with yield \

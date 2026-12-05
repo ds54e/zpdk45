@@ -1,8 +1,8 @@
 {
-  "version": "2.1",
+  "version": "2.2",
   "selectable_versions": [
-    "2.0",
-    "2.1"
+    "2.1",
+    "2.2"
   ],
   "components": [
     {

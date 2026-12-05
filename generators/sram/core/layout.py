@@ -22,7 +22,7 @@ OUTLINE_LAYER = (1000, 0)
 
 @lru_cache(None)
 def standard(name):
-    return build(name)
+    return build(name, rail_profile='full_140nm')
 
 
 @lru_cache(None)

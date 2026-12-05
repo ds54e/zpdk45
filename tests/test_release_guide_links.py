@@ -31,9 +31,11 @@ RELEASE_20_LIMITS = '### Single-die assembly and supply-grid limits in release 2
 RELEASE_20_LIMITS_LINK = 'limits.md#single-die-assembly-and-supply-grid-limits-in-release-20'
 RELEASE_21_LIMITS = '## Version 2.1 typical-corner temperature models'
 RELEASE_21_LIMITS_LINK = 'limits.md#version-21-typical-corner-temperature-models'
+RELEASE_22_LIMITS = '## Version 2.2 standalone OpenRCX rules limits'
+RELEASE_22_LIMITS_LINK = 'limits.md#version-22-standalone-openrcx-rules-limits'
 
-# Hash the map of generated paths to file digests from the Release 2.0 source
-# tree projected at each historical version.
+# Hash the map of generated paths to file digests from the prior releases
+# projected at each historical version.
 HISTORICAL_PAGE_DIGESTS = {
     '1.1': '3c1825d4891d324e2b24a20be7e1b5c73b206f24f4119936cc392d2db41de69a',
     '1.2': 'a95829f5f2aa55f67ab8ed1774fef1803641e53b1b7a5e45519514a7e2fc09a3',
@@ -43,6 +45,7 @@ HISTORICAL_PAGE_DIGESTS = {
     '1.6': 'aa0fdc70df0efa1a964b16c023cd16c7c3ab53d870123f0d3ad6990416b9a668',
     '1.7': '94944a3303637fdf657f8bb02325e883a2b03d7d3f0e0a03999650f179bff3e0',
     '2.0': '6c2d814d211a4aa185a588b12f99564a7a3146116ea90709bf2fa4c05f76f468',
+    '2.1': '9a12cd9f571abbdd0097f50dcb0aa44597c6329dc2a7e089b48559a8c2f50798',
 }
 
 
@@ -401,6 +404,59 @@ class ReleaseGuideLinks(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex(page.lower(), r'in development|development kit')
 
+    def test_release_22_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(2, 2))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = ' '.join(pages[Path('README.md')].split())
+        self.assertIn('**Release 2.2, predictive only.**', readme)
+        self.assertNotIn('**Release 2.1, predictive only.**', readme)
+        self.assertIn('`make pdk` installs the same base 650-file kit as in 2.1', readme)
+        self.assertIn('[Release notes](docs/release-notes.md#22)', readme)
+        notes = pages[Path('docs/release-notes.md')]
+        summary = ' '.join(notes.split('## 2.2\n', 1)[1].split('## 2.1\n', 1)[0].split())
+        for phrase in (
+                '`make check` runs the 60 core checks', '[check results](status.md)',
+                'Mirrored standard-cell rows', 'diagonal abutment', 'voltage drop and electromigration',
+                'integrated clock-gating cells, antenna diodes, decoupling capacitors and hold-delay cells',
+                'tool-driven insertion', 'shorter transient windows', 'starting the timing search from nearby results',
+                'different kinds of cells, timing paths and corners', 'setup and hold at all three corners',
+                'netlists and interface definitions for the SRAM tiles stay unchanged', 'a separate SPEF file',
+                '[Utility cells and scan insertion](../tools/v22_utility_cells.py)',
+                '`DIAGMODEL OFF` and is qualified only for isolated minimum-width wires and 1×/1× minimum-width via routes',
+                'up to 56% low on adjacent layers and 14% to 31% low two layers apart against native extraction',
+                'reads 8.5% to 44% low against the field-solver reference', 'up to 22.5% low in capacitance',
+                'wider wires use the minimum-width resistance table', 'Use native extraction for these cases',
+                f'[standalone OpenRCX limits]({RELEASE_22_LIMITS_LINK})',
+                '`DIAGMODEL ON` investigation', 'failed qualification',
+                'mutual capacitance 12.96% low against the field-solver reference',
+                'multi-finger MOS transistors, poly resistors, MOM capacitors and interconnect from metal1 through metal6'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, summary)
+        self.assertNotIn('share the field-solver results and verify them before reuse', summary)
+        roadmap = pages[Path('docs/roadmap.md')]
+        self.assertIn('| 2.2 |', roadmap)
+        self.assertNotIn('| 2.2 (planned) |', roadmap)
+        self.assertIn('| 3.0 (planned) |', roadmap)
+        self.assertIn(f'[Standalone OpenRCX limits]({RELEASE_22_LIMITS_LINK})', roadmap)
+        self.assertIn('[2.2 release notes](release-notes.md#22)', roadmap)
+        self.assertIn('[release 2.2](../release-notes.md#22)', pages[GUIDE/'README.md'])
+        self.assertIn('If the version field reads `2.2`, you are using Release 2.2.', pages[GUIDE/'versions.md'])
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                self.assertNotRegex(page.lower(), r'in development|development kit')
+
+    def test_22_projection_refuses_release_links_in_21(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            templates = generate_reference.TEMPLATE_DIRECTORY
+            copytree(ROOT/templates, root/templates)
+            template = root/templates/'README.toml'
+            original = template.read_text(encoding='utf-8')
+            template.write_text(original.replace('when = "release_22"\n', '', 1), encoding='utf-8')
+            selection = release.Projection(ROOT/'tech', selected=(2, 1))
+            with self.assertRaisesRegex(ValueError, "later release reference '2\\.2'"):
+                generate_reference.user_pages(root, selection)
+
     def test_invalid_template_blocks_refuse_the_switch_and_restore_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
@@ -733,13 +789,13 @@ class ReleaseGuideLinks(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
             converter = root/'examples/mixed/converter/README.md'
-            first = select_version(root, '2.1')
+            first = select_version(root, '2.2')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {path: sha256((root/path).read_bytes()).digest() for path in checkout_files(root)}
             limits = root/'docs/limits.md'
             heading = '### State-dependent digital power\n'
             self.assertEqual(limits.read_text(encoding='utf-8').count(heading), 1)
-            for version in ('2.0', '2.1'):
+            for version in ('2.1', '2.2'):
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -757,9 +813,9 @@ class ReleaseGuideLinks(unittest.TestCase):
 
             # The templates also serve previously published source snapshots.
             marker = root/'tech/kit.json'
-            for version in ('1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7'):
-                marker.write_text(json.dumps(dict(release.read(marker), version='2.0',
-                                                  selectable_versions=[version, '2.0'])))
+            for version in ('1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '2.0'):
+                marker.write_text(json.dumps(dict(release.read(marker), version='2.1',
+                                                  selectable_versions=[version, '2.1'])))
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -787,6 +843,9 @@ class ReleaseGuideLinks(unittest.TestCase):
         release_17 = selection.version >= (1, 7)
         release_20 = selection.version >= (2, 0)
         release_21 = selection.version >= (2, 1)
+        release_22 = selection.version >= (2, 2)
+        self.assertEqual('## 2.2\n' in notes, release_22)
+        self.assertEqual('](../release-notes.md#22)' in index, version == '2.2')
         self.assertEqual('## 2.1\n' in notes, release_21)
         self.assertEqual('](../release-notes.md#21)' in index, version == '2.1')
         self.assertEqual('## 2.0\n' in notes, release_20)
@@ -796,6 +855,18 @@ class ReleaseGuideLinks(unittest.TestCase):
         self.assertEqual('## 1.6\n' in notes, release_16)
         self.assertEqual('](../release-notes.md#16)' in index, version == '1.6')
         limits = (root/'docs/limits.md').read_text(encoding='utf-8')
+        self.assertEqual(RELEASE_22_LIMITS in limits, release_22)
+        self.assertEqual(RELEASE_22_LIMITS_LINK in notes, release_22)
+        if release_22:
+            section = ' '.join(limits.split(RELEASE_22_LIMITS + '\n', 1)[1].split('\n## ', 1)[0].split())
+            for phrase in ('`DIAGMODEL OFF`', 'isolated minimum-width wires', '1×/1× minimum-width via routes',
+                           'up to 56% low', '14% to 31% low', '8.5% to 44% low', 'up to 22.5% low',
+                           'minimum-width resistance table', 'Use native extraction',
+                           '`DIAGMODEL ON`', '12.96% low'):
+                with self.subTest(phrase=phrase):
+                    self.assertIn(phrase, section)
+        else:
+            self.assertNotRegex(limits, generate_reference.RELEASE_22_REFERENCE)
         self.assertEqual(RELEASE_21_LIMITS in limits, release_21)
         if not release_21:
             self.assertNotRegex(limits, generate_reference.RELEASE_21_REFERENCE)
@@ -850,6 +921,11 @@ class ReleaseGuideLinks(unittest.TestCase):
             actual = sha256(json.dumps(checksums, sort_keys=True).encode()).hexdigest()
             self.assertEqual(actual, HISTORICAL_PAGE_DIGESTS[version], version)
         for path, text in rendered.items():
+            if not release_22:
+                if path == Path('docs/roadmap.md') and release_15:
+                    self.assertEqual(text.count('| 2.2 (planned) |'), 1)
+                    text = text.replace('| 2.2 (planned) |', '| (planned) |', 1)
+                self.assertNotRegex(text, generate_reference.RELEASE_22_REFERENCE, str(path))
             if not release_21:
                 if path == Path('docs/roadmap.md') and release_15:
                     self.assertEqual(text.count('| 2.1 (planned) |'), 1)

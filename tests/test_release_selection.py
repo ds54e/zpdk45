@@ -1540,7 +1540,8 @@ with patch.object(runner, 'run_checks', return_value=rows):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['2.0', '2.1'])
+        self.assertEqual(pair, ['2.1', '2.2'])
+        self.assertIn('2.0', REFUSED_VERSIONS)
         refused_versions = (*REFUSED_VERSIONS, '1.7', '1.2')
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)

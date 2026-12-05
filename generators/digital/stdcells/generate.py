@@ -13,7 +13,7 @@ from pathlib import Path
 from generators.pcells.tapvia import Inputs, Rectangle, ROOT, tap
 from .scan import SCAN_CELL, scan_selection, scan_topology
 from .architecture import load
-from .rail import check_rail, rail_width
+from .rail import DEFAULT_RAIL_PROFILE, check_rail, profile_rail_width
 from .junction import strip
 
 NAMES=('INV_X1','NAND2_X1','DFF_X1','TAPCELL_X1')
@@ -285,7 +285,7 @@ def topology(name):
     raise ValueError('Unknown standard cell')
 
 
-def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None):
+def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None, rail_profile=DEFAULT_RAIL_PROFILE):
     arch=load(root); i=Inputs(root)
     # Check the device contracts first, even for a template-envelope refusal.
     params={}
@@ -337,9 +337,13 @@ def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None):
         r=i.rectangle('metal1',box)
         pins.append(replace(r,datatype=i.layers['metal1']['purposes']['pin']))
         label('metal1',net,r.x1+i.grid,r.y1+i.grid)
-    # The derived default already validates every via rectangle and grid.
-    # Validate caller-supplied rails without generating the same LEF twice.
-    rail=rail_width(root=root) if rail is None else check_rail(rail,root=root)
+    if rail is None:
+        rail = profile_rail_width(rail_profile, root=root)
+        geometry_rail = 2 * rail if rail_profile == 'mirrored_70nm' else rail
+    else:
+        if not isinstance(rail_profile, str) or rail_profile != DEFAULT_RAIL_PROFILE:
+            raise ValueError('Explicit rail requires the default rail profile')
+        rail = geometry_rail = check_rail(rail, root=root)
     add('metal1',(0,0,width,rail)); add('metal1',(0,height-rail,width,height))
     pin('VSS',(i.grid,0,step,rail)); pin('VDD',(i.grid,height-rail,step,height))
     # Wells are edge-to-edge and carry different potentials. Implants span
@@ -347,11 +351,11 @@ def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None):
     # The wider VSS rail would touch the old nMOS drain landing at 140 nm.
     # Move the lower device band only as far as METAL1.2 requires; keep
     # gate columns, bus tracks, external signal pins and cell size fixed.
-    n_y=max(u(150),rail+rule('METAL1.2')+rule('METAL1.3')-rule('IMPLANT.2'))
+    n_y=max(u(150),geometry_rail+rule('METAL1.2')+rule('METAL1.3')-rule('IMPLANT.2'))
     if paired:
         # Horizontal enclosure on lower SD cuts removes the tall landings
         # below the fixed first bus. The contact bottom clears the VSS rail.
-        n_y=max(u(150),rail+rule('METAL1.2')-rule('IMPLANT.2'))
+        n_y=max(u(150),geometry_rail+rule('METAL1.2')-rule('IMPLANT.2'))
     p_y=u(1050)
     n_top=n_y+high+rule('ACTIVE.3')
     p_bottom=p_y-rule('ACTIVE.3')
@@ -529,7 +533,8 @@ def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None):
             add('metal1',(x+metal.x1,min(y+metal.y1,end),x+metal.x2,max(y+metal.y2,end)))
     if width>u(arch['tap_distance_nm']):
         raise ValueError('Cell wider than one-sided tap reach')
-    return Cell(name,int(width),int(height),tuple(shapes),tuple(labels),tuple(pins),tuple(devices),tuple(drain_contacts),tuple(junctions))
+    return Cell(name, int(width), int(height), tuple(shapes), tuple(labels), tuple(pins),
+                tuple(devices), tuple(drain_contacts), tuple(junctions))
 
 
 def cdl(cell):
@@ -566,7 +571,8 @@ def negative(cell,kind,root=ROOT):
         a=min(active,key=lambda r:r.y1)
         gates=sorted({r.x1 for r in shapes if r.layer==layer and r.y1<a.y1 and r.y2>a.y2 and a.x1<r.x1<a.x2})
         gx=gates[1]
-        shapes=[replace(r,x1=r.x1-int(i.grid),x2=r.x2-int(i.grid)) if r.layer==layer and r.x1==gx and r.y1<a.y1 else r for r in shapes]
+        shapes=[replace(r,x1=r.x1-int(i.grid),x2=r.x2-int(i.grid))
+                if r.layer==layer and r.x1==gx and r.y1<a.y1 else r for r in shapes]
     elif kind=='missing_drain':
         if cell.name not in ('NAND2_X1','INV_X4', SRAM_CLOCK_PROTOTYPE) or not cell.drain_contacts:
             raise ValueError('Expected pMOS drain contact')

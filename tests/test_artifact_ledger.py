@@ -86,7 +86,8 @@ class ArtifactLedgerTests(unittest.TestCase):
     def test_v21_source_changes_affect_expected_seals(self):
         status_only = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py',
                        'checks/models/qualification_matrix.json', 'checks/run_all.py',
-                       'tools/_receipt_io.py', 'tools/v21_interop_closure.py')
+                       'tools/_receipt_io.py', 'tools/v21_interop_closure.py',
+                       'tools/v22_fast_characterization.py', 'tools/v22_sram_tile_invariance.py')
         for path in status_only:
             with self.subTest(path=path):
                 result = ledger.affected_artifacts([path])

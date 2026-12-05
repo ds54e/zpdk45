@@ -5,6 +5,57 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 release notes
 
+## 2.2
+
+`make pdk` installs the same base 650-file kit as in 2.1. `make check`
+runs the 60 core checks. See the [check results](status.md) for this
+checkout. The following tools run separately from the installed kit and
+its core checks.
+
+- [Mirrored standard-cell rows](../tools/v22_mirrored_block_closure.py)
+  use half-width rails that join at shared row edges. The layout examples
+  check row and macro-edge taps, [diagonal abutment](../tools/v22_integrated_closure.py)
+  and [voltage drop and electromigration](../tools/v22_mirrored_flow_ir_em.py)
+  on a representative power grid.
+- [Utility cells and scan insertion](../tools/v22_utility_cells.py)
+  cover integrated clock-gating cells, antenna diodes, decoupling capacitors
+  and hold-delay cells. A separate example supplies the scan views for
+  tool-driven insertion. The installed Liberty files retain their existing
+  scan support for explicit instances.
+- [Timing characterization](../tools/v22_multicell_fast_harness.py) tests
+  shorter transient windows and starting the timing search from nearby
+  results. It compares against full simulations across different kinds of
+  cells, timing paths and corners, including setup and hold at all three
+  corners. The installed timing tables continue to use their existing data.
+- [SRAM layout checks](../tools/v22_sram_tile_invariance.py) verify that the
+  full-width rail layout, netlists and interface definitions for the SRAM
+  tiles stay unchanged as mirrored rows are added to the cell generator.
+- [OpenRCX rules](../tools/v22_openrcx_rules.py) are compared with the kit's
+  native extraction on routed examples and write a separate SPEF file.
+  The generator uses `DIAGMODEL OFF` and is qualified only for isolated
+  minimum-width wires and 1×/1× minimum-width via routes with arms 128 wire
+  widths long.
+  With the model off, total capacitance for parallel wires reads up to 56%
+  low on adjacent layers and 14% to 31% low two layers apart against native
+  extraction. On the responsive diagonal test pairs at the typical corner,
+  it reads 8.5% to 44% low against the field-solver reference. Other via routes
+  read up to 22.5% low in capacitance, and wider wires use the minimum-width
+  resistance table. Use native extraction for these cases. See the
+  [standalone OpenRCX limits](limits.md#version-22-standalone-openrcx-rules-limits).
+
+  The [`DIAGMODEL ON` investigation](../tools/v22_openrcx_diagmodel.py)
+  failed qualification with the outcome `negative_binary_additive_cgnd`.
+  On responsive parallel wires at the typical corner, OpenRCX added coupling
+  to the unchanged ground capacitance and read total capacitance 16.19% to
+  26.49% above the field-solver reference. The bias ranged from 17.56% to
+  26.11% at the min and max corners. The tested partial overlaps and
+  perpendicular crossing produced zero cross-net coupling with all three
+  rule variants. With `DIAGMODEL ON`, the aligned coupon with a wider upper
+  wire reads mutual capacitance 12.96% low against the field-solver reference.
+- [Analog parasitic extraction](../tools/v22_analog_pex_ext.py) adds test
+  structures for multi-finger MOS transistors, poly resistors, MOM capacitors
+  and interconnect from metal1 through metal6.
+
 ## 2.1
 
 `make pdk` installs the same base 650-file kit as in 2.0. The 60 core checks

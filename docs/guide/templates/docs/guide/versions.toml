@@ -118,6 +118,16 @@ tools and temperature libraries.
 '''
 
 [[blocks]]
+when = "release_22"
+text = '''
+
+If the version field reads `2.2`, you are using Release 2.2. `make pdk`
+installs the same base 650-file kit as in 2.1. The
+[release notes](../release-notes.md#22) describe the separate layout,
+characterization and extraction tools.
+'''
+
+[[blocks]]
 text = '''
 
 The kit includes 53 standard cells and six Liberty files, a minimum and

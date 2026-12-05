@@ -5,11 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for [release 2.1](../release-notes.md#21).
-`make pdk` installs the same base 650-file kit as in 2.0. The source tree
-provides additional verification tools and separately published
-[typical-corner temperature libraries](../limits.md#version-21-typical-corner-temperature-models)
-for high-threshold and thick-oxide transistors.
+This checkout is for [release 2.2](../release-notes.md#22).
+`make pdk` installs the same base 650-file kit as in 2.1. The source tree
+provides separate tools for mirrored standard-cell rows and utility cells,
+timing characterization, SRAM view checks, and digital and analog parasitic
+extraction. `make check` runs the 60 core checks.
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout

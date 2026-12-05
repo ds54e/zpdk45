@@ -8,7 +8,18 @@ text = '''
 '''
 
 [[blocks]]
-when = "release_21"
+when = "release_22"
+text = '''
+This checkout is for [release 2.2](../release-notes.md#22).
+`make pdk` installs the same base 650-file kit as in 2.1. The source tree
+provides separate tools for mirrored standard-cell rows and utility cells,
+timing characterization, SRAM view checks, and digital and analog parasitic
+extraction. `make check` runs the 60 core checks.
+
+'''
+
+[[blocks]]
+when = "release_21_only"
 text = '''
 This checkout is for [release 2.1](../release-notes.md#21).
 `make pdk` installs the same base 650-file kit as in 2.0. The source tree

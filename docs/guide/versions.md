@@ -56,6 +56,11 @@ installs the same base 650-file kit as in 2.0. The
 [release notes](../release-notes.md#21) describe the separate verification
 tools and temperature libraries.
 
+If the version field reads `2.2`, you are using Release 2.2. `make pdk`
+installs the same base 650-file kit as in 2.1. The
+[release notes](../release-notes.md#22) describe the separate layout,
+characterization and extraction tools.
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

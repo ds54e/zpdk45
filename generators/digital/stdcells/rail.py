@@ -8,6 +8,9 @@ import re
 from generators.digital.techlef.generate import generate
 from generators.pcells.tapvia import Inputs, ROOT
 
+RAIL_PROFILES = ('full_140nm', 'mirrored_70nm')
+DEFAULT_RAIL_PROFILE = 'full_140nm'
+
 
 def via_rectangles(lef):
     """Read one centred RECT per conductor or cut layer of each stack VIA."""
@@ -57,6 +60,18 @@ def rail_width(*, root=ROOT, lef=None):
         raise ValueError('Stack VIA RECT off GRID.1')
     extent = max((box[3]-box[1])*1000/i.dbu_nm for _, _, box in rects)
     return int(-(-extent // i.grid)*i.grid)
+
+
+def profile_rail_width(profile=DEFAULT_RAIL_PROFILE, *, root=ROOT, lef=None):
+    """Return the full follow-pin rail or one grid-aligned half of it."""
+    if not isinstance(profile, str) or profile not in RAIL_PROFILES:
+        raise ValueError(f'Unknown rail profile: {profile!r}')
+    width = rail_width(root=root, lef=lef)
+    if profile == 'full_140nm':
+        return width
+    if width % (2 * Inputs(root).grid):
+        raise ValueError('Half rail is off GRID.1')
+    return width // 2
 
 
 def check_rail(width, *, root=ROOT, lef=None):

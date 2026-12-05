@@ -456,6 +456,9 @@ class JobBudgetTests(unittest.TestCase):
             with (self.subTest(mode=mode, budget=budget), tempfile.TemporaryDirectory() as directory,
                   ExitStack() as stack):
                 root = Path(directory)
+                scratch = root/'build/tmp'
+                scratch.mkdir(parents=True)
+                scratch.chmod(0o775)
                 executor = StandInExecutor(max_workers=budget)
                 stack.enter_context(patch.dict(os.environ, ZPDK45_JOBS=str(budget)))
                 stack.enter_context(patch.object(run_tests, 'ROOT', root))
@@ -468,6 +471,8 @@ class JobBudgetTests(unittest.TestCase):
                 stack.enter_context(patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir))
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(run_tests.run(), 0)
+                self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(os.environ['TMPDIR'], str(scratch))
                 factory.assert_called_once_with(max_workers=budget,
                                                 mp_context=run_tests.multiprocessing.get_context('fork'),
                                                 initializer=run_tests.initialize_worker)
@@ -1247,7 +1252,9 @@ class JobBudgetTests(unittest.TestCase):
         jobs = [(name, 0, 1) for name in
                 ('short.Case.test_a', f'{ungrouped}.test_z', f'{single}.test_a', longest,
                  f'{ungrouped}.test_a', next_longest)]
-        priorities = {grouped: -1, single: 2, ungrouped: 3}
+        priorities = {grouped: run_tests.GROUP_PRIORITY[longest] - 1,
+                      single: run_tests.GROUP_PRIORITY[next_longest] + 1,
+                      ungrouped: run_tests.GROUP_PRIORITY[next_longest] + 2}
         with patch.dict(run_tests.GROUP_PRIORITY, priorities):
             groups = run_tests.group_jobs([second, *jobs, first], class_fixtures={grouped, single})
         self.assertEqual(groups, [[first, second], [jobs[3]], [jobs[5]], [jobs[2]], [jobs[1]], [jobs[4]], [jobs[0]]])

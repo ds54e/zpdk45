@@ -40,6 +40,7 @@ sys.path[:0] = [str(ROOT/'tests'), str(ROOT)]
 from checks.common import ELASTIC_SLOTS_ENV, elastic_job_ceiling, elastic_slot_reader, job_budget
 from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
 from generators.klayout.release import includes, kit_version
+from tools.v22_openrcx_rules import SWEEP_STORE_ENV
 FULL_ONLY = {
     'test_stdcell_spacing.SpacingTests.test_lower_band_spacing_and_enclosures_over_template_range',
     'test_stdcell_spacing.SpacingTests.test_c0_spacing_template_sweep',
@@ -80,9 +81,14 @@ UNGROUPED_CLASSES = frozenset()
 
 # Start the longest measured groups first to shorten the end of the run.
 LONG_RUNNING_GROUPS = (
+    'test_v22_openrcx_rules.BaseSweepShardTests',
+    'test_v22_openrcx_diagmodel.DiagSweepShardTests',
+    'test_v22_openrcx_rules.RulesTests',
+    'test_v22_openrcx_diagmodel.LiveTests',
     'test_release_selection.ReleaseCommandTests.'
     'test_complete_command_checks_its_publication_and_preserves_runner_failure',
     'test_release_selection.ReleaseCommandTests.test_pages_and_installed_caches_across_version_changes',
+    'test_v22_multicell_fast_harness.LiveEquivalenceTests',
     'test_release_selection.ReleaseCommandTests.'
     'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
     'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
@@ -572,6 +578,7 @@ def run():
     start = time.monotonic()
     scratch = ROOT/'build/tmp'
     scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(scratch, 0o700)
     os.environ['TMPDIR'] = str(scratch)
     tempfile.tempdir = str(scratch)
     os.environ['ZPDK45_TEST_MODE'] = args.mode
@@ -582,9 +589,19 @@ def run():
     partial_path = out.with_name(out.name + '.partial')
     partial_path.unlink(missing_ok=True)
     stats = {}
-    rows, error = collect_jobs(args.mode, jobs, processes, progress_timeout(args.mode, processes),
-                               ceiling=ceiling, slot_budget=current_budget, class_fixtures=class_fixtures,
-                               partial_out=partial_path, stats=stats)
+    with tempfile.TemporaryDirectory(prefix='openrcx-sweep-', dir=scratch) as sweep_store:
+        os.chmod(sweep_store, 0o700)
+        previous = os.environ.get(SWEEP_STORE_ENV)
+        os.environ[SWEEP_STORE_ENV] = sweep_store
+        try:
+            rows, error = collect_jobs(args.mode, jobs, processes, progress_timeout(args.mode, processes),
+                                       ceiling=ceiling, slot_budget=current_budget, class_fixtures=class_fixtures,
+                                       partial_out=partial_path, stats=stats)
+        finally:
+            if previous is None:
+                os.environ.pop(SWEEP_STORE_ENV, None)
+            else:
+                os.environ[SWEEP_STORE_ENV] = previous
     seconds = time.monotonic()-start
     passed = not error and all(r['status']=='pass' for r in rows)
     result = dict(name='full-tests' if args.mode=='full' else 'fast-tests',

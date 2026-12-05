@@ -64,6 +64,12 @@ RELEASE_21_REFERENCE = re.compile(
     r'|\bversion-21-typical-corner-temperature-models\b|\bv21_\w+',
     re.I,
 )
+RELEASE_22_REFERENCE = re.compile(
+    r'(?<![\w.])v?2\.2(?:\.0)?(?![\w]|\.\d)'
+    r'|release-notes\.md#22|(?<![\w./-])#22(?![\w-]|\.\w)'
+    r'|\bversion-22-standalone-openrcx-rules-limits\b|\bv22_\w+',
+    re.I,
+)
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -763,6 +769,9 @@ def user_pages(root, selection):
         'release_20_only': selection.version == (2, 0),
         'release_15_to_20': (1, 5) <= selection.version < (2, 1),
         'release_21': selection.version >= (2, 1),
+        'release_21_only': selection.version == (2, 1),
+        'release_15_to_21': (1, 5) <= selection.version < (2, 2),
+        'release_22': selection.version >= (2, 2),
     }
     pages = {}
     for name in USER_PAGES:
@@ -825,6 +834,12 @@ def user_pages(root, selection):
             if available['release_15_to_20'] and name == 'docs/roadmap.md':
                 references = text.replace('\n| 2.1 (planned) |', '\n| (planned) |', 1)
             if match := RELEASE_21_REFERENCE.search(references):
+                raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_22']:
+            references = text
+            if available['release_15_to_21'] and name == 'docs/roadmap.md':
+                references = text.replace('\n| 2.2 (planned) |', '\n| (planned) |', 1)
+            if match := RELEASE_22_REFERENCE.search(references):
                 raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages

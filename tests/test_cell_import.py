@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from generators.digital.liberty.config import FINAL_CELLS
 from generators.digital.stdcells import generate as cell_generator
+from generators.digital.stdcells import rail
 from generators.digital.stdcells.generate import ALL_NAMES, abut, build, cdl, topology
 from generators.digital.stdcells.install import VERILOG_VIEW, install
 from generators.digital.stdcells.rail import rail_width, via_rectangles, check_crossing
@@ -54,7 +55,7 @@ class CellImportTests(unittest.TestCase):
         geometry = test_stdcells.StdCells()
         routing_layers = test_stdcells.architecture.load()['routing_layers']
         self.enterContext(patch.object(cell_generator, 'load', cache(cell_generator.load)))
-        self.enterContext(patch.object(cell_generator, 'rail_width', cache(cell_generator.rail_width)))
+        self.enterContext(patch.object(rail, 'rail_width', cache(rail.rail_width)))
 
         @cache
         def parameters(model, width, length):

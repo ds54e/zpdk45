@@ -61,7 +61,23 @@ The published digital library has
 '''
 
 [[blocks]]
-when = "release_21"
+when = "release_22"
+text = '''
+**Release 2.2, predictive only.** `make pdk` installs the same base 650-file
+kit as in 2.1, and `make check` runs 60 core checks. Separate tools in the
+source tree check denser mirrored standard-cell rows, power delivery and
+diagonal cell corners. They provide clock-gating, antenna, decoupling and
+delay cells with a scan-insertion example, faster timing characterization,
+and checks that SRAM views stay unchanged. Extraction tools add OpenRCX
+rules and diagnostics, and analog tests for multi-finger transistors,
+passives and wiring through metal6.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#22) · [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_21_only"
 text = '''
 **Release 2.1, predictive only.** `make pdk` installs the same base 650-file
 kit as in 2.0. The source tree adds an artifact dependency ledger, batched
