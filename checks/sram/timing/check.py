@@ -23,16 +23,19 @@ from checks.common import ROOT, job_budget, main, write_json
 from checks.digital.tools.check import clean
 from checks.mixed.execution import InvocationTimeout, timed_command as command
 from checks.sram.timing.inputs import resolve_release
+from checks.sram.timing.samples import neighbor_read_timing
 from generators.digital.flow.scripts import quote, read_liberty
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.liberty.characterize.config import GRIDS
 from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.record import digest
 from generators.klayout.manifest import executable
-from generators.sram.contract import CONTRACT_PATH, load_contract
+from generators.sram.contract import CONTRACT_PATH, load_contract, resolve_member
 from generators.sram.install import _install_views, read_fixture_pairs, verify_views, write_fixture_record
-from generators.sram.liberty_release import SYNTHETIC, read_release_pairs, regenerate_release, release_record
-from generators.sram.timing.liberty import Arc, Measurements, arc_tables, emit_pair, read_library
+from generators.sram.liberty_release import MEASURED, SYNTHETIC, read_release_pairs, regenerate_release, release_record
+from generators.sram.timing.liberty import (
+    Arc, Measurements, arc_tables, check_pair_bounds, emit_pair, library_name, read_library,
+)
 
 
 # Synthetic project values for exercising the timing queries.
@@ -82,14 +85,17 @@ def output_arc_faults(text, bit, read_when, write_when):
     """Edit a single output's timing group in a serialized fixture."""
     pattern = rf'^      pin \("{re.escape(bit)}"\) \{{\n.*?^(        timing \(\) \{{\n.*?^        \}}\n)'
     match = re.search(pattern, text, flags=re.M | re.S)
-    assert match, f'Cannot locate {bit} timing group'
+    if match is None:
+        raise ValueError(f'Cannot locate {bit} timing group')
     arc = match[1]
-    predicate = f'when : "{read_when}";'
-    assert arc.count(predicate) == 1, f'Cannot locate read predicate on {bit}'
+    predicate = rf'(\bwhen\s*:\s*"){re.escape(read_when)}("\s*;)'
+    write_arc, count = re.subn(predicate, lambda m: f'{m[1]}{write_when}{m[2]}', arc)
+    if count != 1:
+        raise ValueError(f'Expected one read predicate on {bit}, found {count}')
     start, end = match.span(1)
     return {
         'missing-read': text[:start] + text[end:],
-        'write-output': text[:end] + arc.replace(predicate, f'when : "{write_when}";') + text[end:],
+        'write-output': text[:end] + write_arc + text[end:],
     }
 
 
@@ -101,7 +107,7 @@ class Probe:
 
 
 def probe_netlist(contract):
-    """Put the data and address inputs and both outputs next to standard flops."""
+    """Put every data and address bus bit next to a standard flop."""
     ports, nets, logic, connections = [], [], [], []
     captures, launches = {}, {}
     clock = contract.data['sample']['pin']
@@ -208,29 +214,30 @@ _MARGIN_REPORT = '''proc report_margin {label paths} {
 '''
 
 
-def _compare_reported_time(label, actual, expected):
+def _compare_reported_time(label, actual, expected, error_type):
     # OpenSTA evaluates delays as binary32 seconds. Clock reports print in ns.
-    assert isclose(actual, expected, rel_tol=2**-22, abs_tol=1e-9), (
-        f'{label}: expected {expected} ns, got {actual} ns')
+    if not isclose(actual, expected, rel_tol=2**-22, abs_tol=1e-9):
+        raise error_type(f'{label}: expected {expected} ns, got {actual} ns')
 
 
-def _check_margins(stdout, checks, constraints):
+def _check_margins(stdout, checks, constraints, *, error_type=AssertionError):
     actual = {}
     for label, pin, role, value in re.findall(r'^MARGIN\t([^\t\n]+)\t([^\t\n]+)\t([^\t\n]+)\t(\S+)$',
                                                 stdout, flags=re.M):
-        assert label not in actual, f'{label}: duplicate OpenSTA constraint report'
+        if label in actual:
+            raise error_type(f'{label}: duplicate OpenSTA constraint report')
         actual[label] = pin, role, float(value)
-    assert actual.keys() == checks.keys(), (
-        f'OpenSTA constraint reports differ. Missing {sorted(checks.keys() - actual.keys())}, '
-        f'unexpected {sorted(actual.keys() - checks.keys())}')
+    if actual.keys() != checks.keys():
+        raise error_type(f'OpenSTA constraint reports differ. Missing {sorted(checks.keys() - actual.keys())}, '
+                         f'unexpected {sorted(actual.keys() - checks.keys())}')
     for label, (bound, arc, kind) in checks.items():
         pin, role, value = actual[label]
-        assert (pin, role) == (f'dut/{arc.pin}', arc.timing_type.split('_')[0]), (
-            f'{label}: OpenSTA reported {pin} {role}')
-        _compare_reported_time(label, value, constraints[bound][arc, kind])
+        if (pin, role) != (f'dut/{arc.pin}', arc.timing_type.split('_')[0]):
+            raise error_type(f'{label}: OpenSTA reported {pin} {role}')
+        _compare_reported_time(label, value, constraints[bound][arc, kind], error_type)
 
 
-def _check_clock_limits(stdout, clock, expected):
+def _check_clock_limits(stdout, clock, expected, *, error_type=AssertionError):
     limits = {}
     checks = re.split(r'^Pin: (\S+)\s*\n', stdout, flags=re.M)
     for pin, report in zip(checks[1::2], checks[2::2], strict=True):
@@ -238,14 +245,17 @@ def _check_clock_limits(stdout, clock, expected):
             continue
         for value, edge in re.findall(r'^\s+(\S+)\s+required pulse width \((high|low)\)$', report, flags=re.M):
             limit = f'min_pulse_width_{edge}'
-            assert limit not in limits, f'{pin}: duplicate {limit} report'
+            if limit in limits:
+                raise error_type(f'{pin}: duplicate {limit} report')
             limits[limit] = float(value)
         for value in re.findall(r'^\s+(\S+)\s+min period$', report, flags=re.M):
-            assert 'minimum_period' not in limits, f'{pin}: duplicate minimum period report'
+            if 'minimum_period' in limits:
+                raise error_type(f'{pin}: duplicate minimum period report')
             limits['minimum_period'] = -float(value)
-    assert limits.keys() == expected.keys(), f'{clock}: OpenSTA clock limits differ: {limits}'
+    if limits.keys() != expected.keys():
+        raise error_type(f'{clock}: OpenSTA clock limits differ: {limits}')
     for limit, value in limits.items():
-        _compare_reported_time(f'dut/{clock} {limit}', value, expected[limit])
+        _compare_reported_time(f'dut/{clock} {limit}', value, expected[limit], error_type)
 
 
 def _run_sta(work, label, std_pair, macro_pair, contract, probe):
@@ -271,17 +281,19 @@ def _probe_timing(work, label, loading, contract, probe, *, tool, constraints=No
     result = command([executable(tool), '-exit', script.resolve()], log,
                      mode='timing-query', cwd=cwd or work,
                      timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else TIMING_HANG_GUARD_S)
-    assert clean(result, allow_readline=tool == 'sta'), f'{tool} diagnostic in {log.name}'
+    error_type = AssertionError if contract.data['version'] == 1 else ValueError
+    if not clean(result, allow_readline=tool == 'sta'):
+        raise error_type(f'{tool} diagnostic in {log.name}')
     if tool == 'openroad':
         linked = re.findall(r'^MACRO_LINK (.+)$', result.stdout, flags=re.M)
         assert linked == [f'{contract.data["master"]} 1'], f'{label}: SRAM block link differs: {linked}'
     if limits is not None:
-        _check_clock_limits(result.stdout, clock, limits)
+        _check_clock_limits(result.stdout, clock, limits, error_type=error_type)
     if constraints is not None:
-        _check_margins(result.stdout, checks, constraints)
+        _check_margins(result.stdout, checks, constraints, error_type=error_type)
     rows = re.findall(r'^PATH (.+) (\d+)$', result.stdout, flags=re.M)
-    assert (len(rows) == len(expected) and {name for name, _ in rows} == expected.keys()), (
-        f'{label}: incomplete or duplicate OpenSTA path reports')
+    if len(rows) != len(expected) or {name for name, _ in rows} != expected.keys():
+        raise error_type(f'{label}: incomplete or duplicate OpenSTA path reports')
     differences = {name: f'{"unexpected" if int(count) else "missing"} path: {name}'
                    for name, count in rows if bool(int(count)) != expected[name]}
     return differences, len(rows), result.stdout
@@ -407,7 +419,22 @@ def _lef_calls(kit, corner, contract):
     return [(corner, str(path), '0') for path in (tech, std, macro)]
 
 
-def _check_installed_probes(work, kit, standard, macro, contract, probe, constraints, limits):
+def _check_installed_probes(work, kit, standard, macro, contract, probe, constraints, limits, *, opensta_only=False):
+    if opensta_only:
+        total = 0
+        for corner, pair in macro.items():
+            std_pair = standard.timing(corner)
+            if len(std_pair) != 2:
+                raise ValueError(f'{corner}: expected standard-cell min and max views')
+            label = f'release-sta-{corner}'
+            loading = read_liberty(std_pair) + read_liberty(pair)
+            differences, count, _ = _probe_timing(work, label, loading, contract, probe, tool='sta',
+                                                 constraints=constraints[corner], limits=limits[corner])
+            if differences:
+                raise ValueError(f'{label}: ' + ', '.join(differences.values()))
+            total += count
+        return total
+
     loader = kit / 'libs.tech/openroad/zpdk45_sram.tcl'
     expected_calls = _liberty_calls(standard, macro)
 
@@ -578,6 +605,7 @@ def _reduce_samples(rows, contract, *, propagation_bounds=()):
     roles = {port['role']: port['name'] for port in contract.data['ports_in_order']}
     cs, we = roles['select'], roles['write_enable']
     inventory = arc_tables(contract)
+    following = contract.data['version'] != 1
 
     def observation(value, label, *, signed=False):
         assert type(value) in (float, int) and isfinite(value) and (signed or value > 0), (
@@ -595,8 +623,18 @@ def _reduce_samples(rows, contract, *, propagation_bounds=()):
                 for quantity, table in (('delay_ps', f'cell_{direction}'),
                                         ('transition_ps', f'{direction}_transition')):
                     key = (arc, table, case['clock_ps'], case['load_ff'])
-                    assert table in inventory.get(arc, ()), f'{corner}: unexpected read sample {key}'
+                    if table not in inventory.get(arc, ()):
+                        raise ValueError(f'{corner}: unexpected read sample {key}')
                     reads[corner, key].append(observation(timing[quantity], (corner, key, quantity)))
+                if following:
+                    neighbor = neighbor_read_timing(timing)
+                    if neighbor is not None:
+                        direction, delay, transition = neighbor
+                        for table, value in ((f'cell_{direction}', delay), (f'{direction}_transition', transition)):
+                            key = (arc, table, case['clock_ps'], case['load_ff'])
+                            if table not in inventory.get(arc, ()):
+                                raise ValueError(f'{corner}: unexpected read sample {key}')
+                            reads[corner, key].append(observation(value, (corner, key)))
         elif kind in ('setup', 'hold'):
             pin, mode = case['pin'], case['mode']
             if pin == cs and mode in ('read', 'write'):
@@ -669,13 +707,15 @@ def _installed_values(measurements):
 
 def _compare_sample_values(label, actual, expected):
     def compare(quantity, value, measured):
-        assert value == measured, f'{label}: {quantity}: expected {measured}, got {value}'
+        if value != measured:
+            raise AssertionError(f'{label}: {quantity}: expected {measured}, got {value}')
 
     for field in ('propagation', 'constraints', 'clock_limits', 'capacitances'):
         installed, measured = getattr(actual, field), getattr(expected, field)
-        assert installed.keys() == measured.keys(), (
-            f'{label}: {field} inventory differs. Missing {sorted(measured.keys() - installed.keys(), key=str)}, '
-            f'unexpected {sorted(installed.keys() - measured.keys(), key=str)}')
+        if installed.keys() != measured.keys():
+            raise AssertionError(
+                f'{label}: {field} inventory differs. Missing {sorted(measured.keys() - installed.keys(), key=str)}, '
+                f'unexpected {sorted(installed.keys() - measured.keys(), key=str)}')
         for key, value in installed.items():
             compare(f'{field} {key}', value, measured[key])
     compare('leakage_uw', actual.leakage_uw, expected.leakage_uw)
@@ -786,8 +826,10 @@ def _check_controls(work, standard, macro, contract, probe):
         differences, _ = _run_sta(work, label, standard, tuple(fault_pairs[label]), contract, probe)
         expected = {f'{mode} output {bit} {bound}_{transition} {edge}'
                     for bound in ('min', 'max') for transition in ('rise', 'fall')}
-        assert differences == {name: f'{outcome} path: {name}' for name in expected}, (
-            f'{label}: expected only {outcome} {mode} paths at {bit}, got {differences}')
+        if differences != {name: f'{outcome} path: {name}' for name in expected}:
+            if contract.data['version'] == 1:
+                raise AssertionError(f'{label}: expected only {outcome} {mode} paths at {bit}, got {differences}')
+            raise ValueError(f'{label}: expected four {outcome} {mode} paths at {bit}, got {differences}')
         controls[label] = list(differences.values())
     return controls
 
@@ -878,8 +920,9 @@ def _installed_queries(work, kit, guide, macro, contract, expected, freeze_sha25
                 negative_controls=len(controls) + len(loader_refusals))
 
 
-def _timing_result(work, counts, replay):
-    assert replay['counts']['replay_decks'] == 30, 'Expected 30 fresh SRAM replay decks'
+def _timing_result(work, counts, replay, *, expected_replays=30):
+    if replay['counts']['replay_decks'] != expected_replays:
+        raise ValueError(f'Expected {expected_replays} fresh SRAM replay decks')
     versions = {name: command([executable(tool), '-version'], work/f'{tool}-version.log',
                              mode='version',
                              timeout=(OPENROAD_HANG_GUARD_S if tool == 'openroad'
@@ -891,6 +934,66 @@ def _timing_result(work, counts, replay):
                 replay_wall_seconds=replay['replay_wall_seconds'])
 
 
+def _reduce_release_bounds(bounds, contract):
+    rows = [dict(case=winner['case'], pass_ps=winner['value'])
+            for entry in bounds['constraints'] for winner in (entry['most_restrictive'],)]
+    return _reduce_samples(rows + bounds['power'], contract, propagation_bounds=bounds['propagation'])
+
+
+def qualify_member_timing(work, kit, master, release_dir):
+    """Probe an SRAM member's six measured-format views with the installed standard cells."""
+    contract = resolve_member(master)
+    if contract.data['version'] == 1:
+        raise ValueError(f'{master}: member timing qualification requires a version 2 contract')
+
+    directory = Path(release_dir).absolute()
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f'{directory.name}: expected a regular SRAM Liberty directory')
+    record_path = directory / 'record.json'
+    expected = None
+    if record_path.exists() or record_path.is_symlink():
+        if record_path.is_symlink() or not record_path.is_file():
+            raise ValueError('record.json: expected a regular SRAM Liberty release record')
+        record = json.loads(record_path.read_bytes())
+        provenance = SYNTHETIC if isinstance(record, dict) and record.get('provenance') == SYNTHETIC else MEASURED
+        macro = read_release_pairs(directory, contract, provenance=provenance)
+        if 'bounds' not in record:
+            raise ValueError('record.json: member timing qualification requires measured evidence')
+        expected = _reduce_release_bounds(record['bounds'], contract)
+    else:
+        macro = {corner: tuple(directory / (library_name(contract, corner, view) + '.lib') for view in _VIEWS)
+                 for corner in CORNERS}
+        if {path for pair in macro.values() for path in pair} != set(directory.iterdir()):
+            raise ValueError('Expected exactly six SRAM member Liberty views')
+
+    parsed_pairs = {}
+    for corner, pair in macro.items():
+        parsed = []
+        for view, path in zip(_VIEWS, pair, strict=True):
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f'{path.name}: expected a regular SRAM Liberty view')
+            view_data = read_library(path.read_text(encoding='ascii'), corner, view, contract=contract, measured=True)
+            if expected is not None:
+                _compare_sample_values(path.name, _installed_values(view_data), expected[corner][view])
+            parsed.append(view_data)
+        check_pair_bounds(*parsed)
+        parsed_pairs[corner] = tuple(parsed)
+
+    standard = read(Path(kit).absolute() / LIBERTY_PATH)
+    probe = probe_netlist(contract)
+    work = Path(work).absolute()
+    work.mkdir(parents=True, exist_ok=True)
+    (work / 'probe.v').write_text(probe.source, encoding='ascii')
+    path_count = _check_installed_probes(
+        work, kit, standard, macro, contract, probe, _fixture_constraints(parsed_pairs),
+        {corner: pair[1].clock_limits for corner, pair in parsed_pairs.items()}, opensta_only=True)
+    controls = _check_controls(work, standard.timing('tt'), macro['tt'], contract, probe)
+    version = command([executable('sta'), '-version'], work/'version.log',
+                      mode='version', timeout=VERSION_HANG_GUARD_S).stdout.strip()
+    return dict(master=master, liberty_views=2 * len(macro), path_queries=path_count,
+                negative_controls=len(controls), opensta_version=version)
+
+
 def qualify_release(work, kit, guide):
     from checks.sram.timing.replay import prepare_release_replay, replay_release
 
@@ -898,10 +1001,7 @@ def qualify_release(work, kit, guide):
     contract, _ = verify_views(kit)
     record, macro, shards = resolve_release(ROOT, kit, contract)
     trials, controls = prepare_release_replay(contract, record, macro, shards)
-    bounds = record['bounds']
-    rows = [dict(case=winner['case'], pass_ps=winner['value'])
-            for entry in bounds['constraints'] for winner in (entry['most_restrictive'],)]
-    expected = _reduce_samples(rows + bounds['power'], contract, propagation_bounds=bounds['propagation'])
+    expected = _reduce_release_bounds(record['bounds'], contract)
     counts = _installed_queries(work, kit, guide, macro, contract, expected,
                                 record['freeze_sha256'], record['collection_sha256'])
     return _timing_result(work, counts, replay_release(work, contract, record, shards, trials, controls))

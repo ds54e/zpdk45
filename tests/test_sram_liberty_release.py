@@ -3,6 +3,7 @@
 """Regenerate and publish the SRAM release frame with synthetic values."""
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import asdict
 import json
 from pathlib import Path
 import re
@@ -20,11 +21,11 @@ from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.record import digest
 from generators.sram import install
-from generators.sram.contract import load_contract
+from generators.sram.contract import load_contract, resolve_member
 from generators.sram.liberty_release import (
-    SYNTHETIC, evidence_record, read_release_pairs, regenerate_release, release_record,
+    SYNTHETIC, _measurement_shard, evidence_record, read_release_pairs, regenerate_release, release_record,
 )
-from generators.sram.timing import liberty
+from generators.sram.timing import liberty, sweep
 from generators.sram.timing.liberty import library_name
 from tests.hvt_fit_fixture import FixtureHang, run_thread_fixture, wait_for_event, wait_for_future
 
@@ -161,6 +162,20 @@ class SramLibertyRelease(unittest.TestCase):
                 self.assertIn(f'{late}: missing Liberty view', result.stderr)
                 self.assertEqual(result.stdout, '')
                 late.write_bytes(original[1])
+
+        early = macro / self.early
+        original = early.read_bytes()
+        for text in (
+                'library (example) { zpdk45_view : "power_only"; }',
+                '/* Wrapped fixture */ library (example) { cell (macro) { '
+                'ff (/* state */ IQ, IQN) { clocked_on : "CLK"; next_state : "IQ"; } } }'):
+            with self.subTest(power_view=text):
+                early.write_text(text, encoding='ascii')
+                result = load('tt')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('SRAM power-only Liberty cannot be used for timing or synthesis', result.stderr)
+                self.assertEqual(result.stdout, '')
+        early.write_bytes(original)
 
     def test_absent_release_drops_existing_timing_and_loader(self):
         for path in self.release.iterdir():
@@ -427,10 +442,7 @@ class SramLibertyRelease(unittest.TestCase):
 def synthetic_collection(root, contract):
     """Build explicitly synthetic 8a-shaped receipts without running a simulator."""
     from collections import defaultdict
-    from dataclasses import asdict
-
     from checks.sram.timing.samples import summarize
-    from generators.sram.timing import sweep
     from generators.sram.timing.stimulus import ports_by_role, word_bits
 
     jobs = root / '8a-jobs'
@@ -440,8 +452,12 @@ def synthetic_collection(root, contract):
     version = '44.2'
     lock = digest(b'synthetic tool lock')
     tool = dict(ngspice_version=version, lock_sha256=lock)
+    following = contract.data['version'] != 1
+    components = ('circuit', 'layout', 'loads', 'model')
+    if following:
+        components += ('numbering',)
     inputs = {corner: {name: digest(f'synthetic {corner} {name}'.encode())
-                       for name in ('circuit', 'layout', 'loads', 'model')} | dict(
+                       for name in components} | dict(
                            grid=digest(json.dumps(asdict(sweep.GRID), sort_keys=True).encode('ascii')),
                            tool=digest(json.dumps([version, lock]).encode('ascii')))
               for corner in CORNERS}
@@ -478,6 +494,13 @@ def synthetic_collection(root, contract):
                       for pin, bit in word_bits(output, case.word).items()}
             evidence = dict(timing=timing, energy_fj=dict(
                 read=1 + case.load_ff + position, write=8 + case.load_ff + position))
+            if following and not case.history:
+                for bit in timing.values():
+                    bit.update(neighbor_edge='fall' if bit['edge'] == 'rise' else 'rise',
+                               neighbor_delay_ps=1 if shard == 'read-ss-r2-bank' else bit['delay_ps'] + 1,
+                               neighbor_transition_ps=bit['transition_ps'] + 1)
+                if shard == 'read-ss-r1-adj':
+                    evidence['energy_fj']['read'] = .125
         elif case.kind == 'capacitance':
             evidence = dict(capacitance_ff=case.data_ps / 100 + (case.direction == 'rise'),
                             slew_ps=case.data_ps, integration_ps=[10, 20])
@@ -497,7 +520,7 @@ def synthetic_collection(root, contract):
             pieces = {}
             for passed, offset in ((False, lo), (True, hi)):
                 if case.kind == 'clock':
-                    words = {str(n): n % 4 for n in range(4, 10)}
+                    words = {str(n): n % (1 << len(output)) for n in range(4, 10)}
                     readback = {cycle: {pin: [bit, bit] for pin, bit in word_bits(output, word).items()}
                                 for cycle, word in words.items()}
                     if not passed:
@@ -542,7 +565,7 @@ def synthetic_collection(root, contract):
             sweep.atomic_json(path, receipt)
 
     report = dict(provenance=SYNTHETIC, complete=True, provisional=True,
-                  completed_cases=len(rows), expected_cases=4680,
+                  completed_cases=len(rows), expected_cases=sum(map(len, shards.values())),
                   missing=[], refused=[], verified_decks=sum(map(len, by_shard.values())),
                   samples=rows, bounds=summarize(rows, contract),
                   ngspice_binaries=sorted((binary, independent_binary)),
@@ -550,6 +573,117 @@ def synthetic_collection(root, contract):
                                           if case.kind == 'replay'])
     sweep.atomic_json(collected / 'collection.json', report)
     return jobs, collected, tool
+
+
+class SramMemberEvidence(unittest.TestCase):
+    def test_read_shard_ownership_matches_every_inventory_case(self):
+        for master, shard_count, case_count, reads in (
+                ('ZPDK45_SRAM_4X2', 189, 4680, 1176),
+                ('ZPDK45_SRAM_8X2', 255, 9318, 5292),
+                ('ZPDK45_SRAM_8X4', 279, 9918, 5292)):
+            with self.subTest(master=master):
+                contract = resolve_member(master)
+                shards = sweep.inventory(contract)
+                self.assertEqual((len(shards), sum(map(len, shards.values()))), (shard_count, case_count))
+                checked = 0
+                for name, cases in shards.items():
+                    for case in cases:
+                        if case.kind == 'read':
+                            self.assertEqual(_measurement_shard(asdict(case), contract), name, case.label)
+                            checked += 1
+                self.assertEqual(checked, reads)
+        case = asdict(sweep.Case('read', 'ss', row=2, mode='invalid'))
+        self.assertEqual(_measurement_shard(case), 'read-ss')
+        with self.assertRaisesRegex(ValueError, 'unknown read mode'):
+            _measurement_shard(case, resolve_member('ZPDK45_SRAM_8X2'))
+
+    def test_member_release_regeneration_and_refusals(self):
+        from generators.sram.timing import publish
+
+        build = timing.ROOT / 'build'
+        build.mkdir(exist_ok=True)
+        for master in ('ZPDK45_SRAM_8X2', 'ZPDK45_SRAM_8X4'):
+            with self.subTest(master=master), TemporaryDirectory(prefix='sram-member-release-', dir=build) as work:
+                contract = resolve_member(master)
+                jobs, collected, tool = synthetic_collection(Path(work), contract)
+                freeze, collection = jobs / 'freeze.json', collected / 'collection.json'
+                shards = sweep.inventory(contract)
+                # The legacy publisher's coverage gate is outside the release reader.
+                with patch.object(publish, '_verify_coverage'):
+                    evidence = publish.compact_evidence(sweep.read_json(freeze), sweep.read_json(collection),
+                                                        collected, tuple(shards), tool, contract)
+                record, files = evidence_record(evidence, freeze_sha256=digest(freeze.read_bytes()),
+                                                collection_sha256=digest(collection.read_bytes()), contract=contract)
+                release = Path(work) / 'liberty'
+                publish._write_release(release, record, files, contract)
+                self.assertEqual(regenerate_release(record, contract=contract), files)
+                self.assertEqual(set(read_release_pairs(release, contract, provenance=SYNTHETIC)), set(CORNERS))
+                if master == 'ZPDK45_SRAM_8X2':
+                    self.assert_member_refusals(record, contract)
+                else:
+                    self.assert_unswept_word_refused(record, contract, shards)
+
+    def assert_unswept_word_refused(self, record, contract, shards):
+        bounds = record['bounds']
+        shard = 'read-ss-r2-bank'
+        row = next(row for row in bounds['propagation']
+                   if tuple(row['point'][:3]) == ('ss', 'DOUT[3]', 'fall')
+                   and row['point'][-1] == 'delay_ps'
+                   and row['earliest']['case']['word'] == 11
+                   and _measurement_shard(row['earliest']['case'], contract) == shard)
+        winner = row['earliest']
+        case = dict(winner['case'], word=15)
+        self.assertEqual(_measurement_shard(case, contract), shard)
+        self.assertIn(sweep.Case(**winner['case']), shards[shard])
+        self.assertNotIn(sweep.Case(**case), shards[shard])
+        propagation = [dict(row, earliest=dict(winner, case=case)) if entry is row else entry
+                       for entry in bounds['propagation']]
+        damaged = dict(record, bounds=dict(bounds, propagation=propagation))
+        with self.assertRaisesRegex(ValueError, f'winner case .* was not swept in {shard}'):
+            regenerate_release(damaged, contract=contract)
+
+    def assert_member_refusals(self, record, contract):
+        bounds = record['bounds']
+        row = next(row for row in bounds['propagation'] if row['earliest'].get('phase') == 'neighbor'
+                   and _measurement_shard(row['earliest']['case'], contract) == 'read-ss-r2-bank')
+        winner = row['earliest']
+        shift = int(row['point'][1].split('[')[1].rstrip(']'))
+        base_pieces = next(shard['pieces'] for shard in record['shards'] if shard['name'] == 'read-ss')
+        base_piece = next(iter(base_pieces.values()))[0]
+        changes = (
+            (dict(winner, case=dict(winner['case'], word=winner['case']['word'] ^ (1 << shift))),
+             'wrong DOUT polarity'),
+            (dict(winner, case=dict(winner['case'], history=1)), 'neighbor winner requires history 0'),
+            (dict(winner, piece=base_piece), 'no qualified receipt in read-ss-r2-bank'),
+            (dict(winner, phase='unknown'), 'invalid winner phase'),
+            ({key: value for key, value in winner.items() if key != 'phase'}, "missing .*phase"),
+        )
+        for changed, message in changes:
+            with self.subTest(control=message):
+                propagation = [dict(row, earliest=changed) if entry is row else entry
+                               for entry in bounds['propagation']]
+                damaged = dict(record, bounds=dict(bounds, propagation=propagation))
+                with self.assertRaisesRegex(ValueError, message):
+                    regenerate_release(damaged, contract=contract)
+
+        energy = bounds['access_energy']
+        minimum = next(entry['minimum'] for entry in energy if tuple(entry['point']) == ('ss', 'read', 'legal'))
+        self.assertEqual(_measurement_shard(minimum['case'], contract), 'read-ss-r1-adj')
+        tampered = [dict(entry, minimum=dict(minimum, piece=base_piece)) if entry['minimum'] is minimum else entry
+                    for entry in energy]
+        with self.assertRaisesRegex(ValueError, 'access energy.*no qualified receipt in read-ss-r1-adj'):
+            regenerate_release(dict(record, bounds=dict(bounds, access_energy=tampered)), contract=contract)
+
+        shards = record['shards']
+        missing = [shard for shard in shards if shard['name'] != 'read-ss-r2-bank']
+        self.assertEqual(len(missing), 254)
+        with self.assertRaisesRegex(ValueError, 'expected 255 ordered shards'):
+            regenerate_release(dict(record, shards=missing), contract=contract)
+        reordered = [shards[1], shards[0], *shards[2:]]
+        with self.assertRaisesRegex(ValueError, 'expected shard .* at position 1'):
+            regenerate_release(dict(record, shards=reordered), contract=contract)
+        with self.assertRaisesRegex(ValueError, 'expected 9318 complete cases'):
+            regenerate_release(dict(record, cases=dict(record['cases'], completed_cases=9317)), contract=contract)
 
 
 def synthetic_release(root, contract):
@@ -582,6 +716,13 @@ class SramMeasuredEvidence(unittest.TestCase):
         install._install_views(cls.kit, cls.source, provenance=SYNTHETIC)
         cls.library = cls.kit / cls.contract.data['library'] / 'liberty'
         cls.loader = cls.kit / 'libs.tech/openroad/zpdk45_sram.tcl'
+
+    def test_version_one_release_refuses_explicit_winner_phase(self):
+        record = sweep.read_json(self.source / 'record.json')
+        winner = record['bounds']['propagation'][0]['earliest']
+        winner['phase'] = 'target'
+        with self.assertRaisesRegex(ValueError, 'unexpected .*phase'):
+            regenerate_release(record, contract=self.contract)
 
     def payload(self, kit):
         library = kit / self.library.relative_to(self.kit)

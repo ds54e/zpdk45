@@ -6,8 +6,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from generators.sram.contract import CONTRACT_PATH, load_contract
+from generators.sram.contract import CONTRACT_PATH, load_contract, member_names, resolve_member
+from generators.sram.family import FAMILY
 
 
 class SramContractTest(unittest.TestCase):
@@ -49,6 +51,8 @@ class SramContractTest(unittest.TestCase):
         self.assertEqual(len(contract.terminals), 11)
         raw = CONTRACT_PATH.read_bytes()
         self.assertEqual(contract.sha256, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(contract.sha256, '1f8de942626d3e4b60bd39c14c20fc5e1b4beec0984757058383031e798521de')
+        self.assertEqual(contract.raw, raw)
         self.path.write_bytes(raw + b'\n')
         copy = load_contract(self.path)
         self.assertEqual(copy.data, contract.data)
@@ -216,3 +220,84 @@ class SramContractTest(unittest.TestCase):
         self.path.write_text('{"version": 1, ' + raw[1:], encoding='utf-8')
         with self.assertRaisesRegex(ValueError, 'Duplicate JSON field.*version'):
             load_contract(self.path)
+
+    def test_named_members_resolve_to_fixed_ordered_interfaces(self):
+        cases = (
+            ('ZPDK45_SRAM_4X2', 'libs.ref/zpdk45_sram/', 4, 2,
+             'A[1] A[0] DIN[1] DIN[0] DOUT[1] DOUT[0]'),
+            ('ZPDK45_SRAM_8X2', 'libs.ref/zpdk45_sram_8x2/', 8, 2,
+             'A[2] A[1] A[0] DIN[1] DIN[0] DOUT[1] DOUT[0]'),
+            ('ZPDK45_SRAM_8X4', 'libs.ref/zpdk45_sram_8x4/', 8, 4,
+             'A[2] A[1] A[0] DIN[3] DIN[2] DIN[1] DIN[0] DOUT[3] DOUT[2] DOUT[1] DOUT[0]'),
+        )
+        legacy = load_contract()
+        self.assertEqual(member_names(), tuple(case[0] for case in cases))
+        for master, library, words, width, buses in cases:
+            with self.subTest(master=master):
+                contract = resolve_member(master)
+                self.assertEqual(contract.raw, resolve_member(master).raw)
+                self.assertEqual(contract.sha256, hashlib.sha256(contract.raw).hexdigest())
+                self.assertEqual(contract.terminals, tuple(f'CLK CS WE {buses} VDD VSS'.split()))
+                self.assertEqual(contract.data['master'], master)
+                self.assertEqual(contract.data['library'], library)
+                self.assertEqual(contract.data['words'], words)
+                self.assertEqual(contract.data['bits_per_word'], width)
+                self.assertEqual(contract.data['ports_in_order'][5]['max_capacitance_ff'], 4)
+                for field in ('sample', 'modes', 'timing', 'initial', 'address_encoding', 'data_mapping'):
+                    self.assertEqual(contract.data[field], legacy.data[field])
+                self.path.write_bytes(contract.raw)
+                self.assertEqual(load_contract(self.path), contract)
+                self.path.write_bytes(contract.raw + b'\n')
+                alternate = load_contract(self.path)
+                self.assertEqual(alternate.data, contract.data)
+                self.assertEqual(alternate.sha256, hashlib.sha256(contract.raw + b'\n').hexdigest())
+                with self.assertRaises(TypeError):
+                    contract.data['ports_in_order'][3]['range'][0] = 0
+        self.assertEqual(resolve_member('ZPDK45_SRAM_4X2'), legacy)
+
+    def test_rejects_unknown_member_and_defective_catalog(self):
+        for master in ('ZPDK45_SRAM_8X3', '8x2', None):
+            with self.subTest(master=master), self.assertRaisesRegex(ValueError, 'Unknown SRAM master'):
+                resolve_member(master)
+        legacy, narrow, wide = FAMILY
+        for bad, error in (
+            (narrow, 'Duplicate SRAM master'),
+            (wide._replace(library=narrow.library), 'Duplicate SRAM library identity'),
+            (wide._replace(bits_per_word=2), 'master/shape disagreement'),
+        ):
+            with self.subTest(error=error), patch('generators.sram.contract.FAMILY', (legacy, narrow, bad)):
+                with self.assertRaisesRegex(ValueError, error):
+                    resolve_member(narrow.master)
+
+    def test_rejects_hand_authored_resolved_contract_defects(self):
+        raw = resolve_member('ZPDK45_SRAM_8X2').raw
+        for field, value, error in (
+            ('bits_per_word', 3, 'Unsupported SRAM shape'),
+            ('banks', 2, 'Unsupported SRAM shape'),
+            ('ports', 2, 'Unsupported SRAM shape'),
+            ('master', 'ZPDK45_SRAM_8X4', 'master/shape disagreement'),
+            ('master', 'NOVEL_SRAM', 'Unknown SRAM master'),
+            ('library', 'libs.ref/zpdk45_sram_8x4/', 'differs from catalog member'),
+            ('version', 1, 'Unsupported SRAM shape'),
+        ):
+            with self.subTest(field=field, value=value):
+                self.data = json.loads(raw)
+                self.data[field] = value
+                if field == 'bits_per_word':
+                    self.data['master'] = 'ZPDK45_SRAM_8X3'
+                    for role in ('write_data', 'read_data'):
+                        self.port(role).update(width=3, range=[2, 0])
+                self.assert_refused(error)
+        self.data = json.loads(raw)
+        self.port('word_address')['range'] = [0, 2]
+        self.assert_refused('bus range must be descending')
+        self.data = json.loads(raw)
+        ports = self.data['ports_in_order']
+        ports[1], ports[2] = ports[2], ports[1]
+        self.assert_refused('differs from catalog member')
+
+    def test_legacy_json_cannot_claim_another_catalog_shape(self):
+        self.data['master'] = 'ZPDK45_SRAM_8X2'
+        self.assert_refused('master/shape disagreement')
+        self.data['master'] = 'ZPDK45_SRAM_8X3'
+        self.assert_refused('Unknown SRAM master')

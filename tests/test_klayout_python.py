@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # or copy a runner that is already covered.
 LAUNCHES = {
     'checks/digital/platform/physical.py': {'deck': ()},
+    'checks/digital/routed_rc/check.py': {'checks/digital/routed_rc/application.py': ()},
     'checks/drc/runtime.py': {'deck': ()},
     'checks/drc/wide_space.py': {'deck': ()},
     'checks/fill/check.py': {'api': ()},

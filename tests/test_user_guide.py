@@ -146,7 +146,7 @@ class ThickOxideReleaseGuideTests(unittest.TestCase):
         path = self.root/'tech/kit.json'
         config = release.read(path)
         config['version'] = version
-        if version == '1.2':
+        if version in ('1.2', '1.3'):
             config['selectable_versions'] = ['1.2', '1.3']
         path.write_text(json.dumps(config), encoding='utf-8')
 

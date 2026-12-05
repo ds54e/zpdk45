@@ -1,0 +1,156 @@
+$comment
+Synthetic project fixture at routed signal names.
+$end
+$timescale 1 ps $end
+$scope module fixture_tb $end
+$scope module dut $end
+$var wire 1 ! clk $end
+$var wire 1 @ cclk $end
+$var wire 1 # data_in $end
+$var wire 1 $ addr_in $end
+$var wire 1 % cs_in $end
+$var wire 1 ^ we_in $end
+$var wire 1 & wd $end
+$var wire 1 * addr $end
+$var wire 1 ( cs $end
+$var wire 1 ) we $end
+$var wire 1 + rd $end
+$var wire 1 , qread $end
+$var wire 1 - qctrl $end
+$scope module clockbuf $end
+$var wire 1 ! A $end
+$var wire 1 @ Y $end
+$upscope $end
+$scope module launch_d $end
+$var wire 1 @ CLK $end
+$var wire 1 # D $end
+$var wire 1 & Q $end
+$upscope $end
+$scope module launch_a $end
+$var wire 1 @ CLK $end
+$var wire 1 $ D $end
+$var wire 1 * Q $end
+$upscope $end
+$scope module launch_cs $end
+$var wire 1 @ CLK $end
+$var wire 1 % D $end
+$var wire 1 ( Q $end
+$upscope $end
+$scope module launch_we $end
+$var wire 1 @ CLK $end
+$var wire 1 ^ D $end
+$var wire 1 ) Q $end
+$upscope $end
+$scope module memory $end
+$var wire 1 @ CLK $end
+$var wire 1 & WD $end
+$var wire 1 * A $end
+$var wire 1 ( CS $end
+$var wire 1 ) WE $end
+$var wire 1 + Q $end
+$upscope $end
+$scope module capture_r $end
+$var wire 1 @ CLK $end
+$var wire 1 + D $end
+$var wire 1 , Q $end
+$upscope $end
+$scope module capture_c $end
+$var wire 1 @ CLK $end
+$var wire 1 * D $end
+$var wire 1 - Q $end
+$upscope $end
+$var wire 1 ~ fixed $end
+$var wire 1 & wd_alias $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+0@
+0#
+0$
+0%
+0^
+0&
+0*
+0(
+0)
+0+
+0,
+0-
+0~
+$end
+#200
+1!
+#250
+1@
+#1000
+0!
+#1050
+0@
+#2100
+1^
+#2200
+1!
+#2250
+1@
+#2415
+1)
+#3000
+0!
+#3050
+0@
+#4200
+1!
+#4250
+1@
+#5000
+0!
+#5050
+0@
+#6200
+1!
+#6250
+1@
+#7000
+0!
+#7050
+0@
+#8100
+0^
+#8200
+1!
+#8250
+1@
+#8415
+0)
+#9000
+0!
+#9050
+0@
+#10200
+1!
+#10250
+1@
+#11000
+0!
+#11050
+0@
+#12200
+1!
+#12250
+1@
+#13000
+0!
+#13050
+0@
+#14200
+1!
+#14250
+1@
+#15000
+0!
+#15050
+0@
+#16000

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Check that user links and instructions match the selected kit."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from docs.guide import generate_reference
 from docs.guide.links import unavailable_links
 from generators.klayout import release
 from generators.klayout.set_version import copy_checkout
+from models.fit import limits
 from tests.test_user_guide import anchors, broken_links
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +168,26 @@ class ReleaseGuideLinks(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertNotRegex(page.lower(), r'in development|development kit')
 
+    def test_release_15_pages_describe_the_published_kit(self):
+        selection = release.Projection(ROOT/'tech', selected=(1, 5))
+        pages = generate_reference.user_pages(ROOT, selection)
+        readme = ' '.join(pages[Path('README.md')].split())
+        self.assertIn('**Release 1.5, predictive only.**', readme)
+        self.assertIn('`make pdk` installs the same base kit as in 1.4', readme)
+        summary = pages[Path('docs/release-notes.md')].split('## 1.5\n', 1)[1].split('## 1.4\n', 1)[0]
+        self.assertIn('same base 650-file kit', summary)
+        self.assertIn('timing libraries omit internal power', summary)
+        self.assertIn('standalone verification scripts outside `make check`', summary)
+        self.assertIn('separate copies of the timing libraries with power data added', summary)
+        roadmap = pages[Path('docs/roadmap.md')]
+        self.assertIn('| 1.5 |', roadmap)
+        self.assertIn('[1.5 release notes](release-notes.md#15)', roadmap)
+        self.assertIn('[release 1.5](../release-notes.md#15)', pages[GUIDE/'README.md'])
+        self.assertIn('If the version field reads `1.5`, you are using Release 1.5.', pages[GUIDE/'versions.md'])
+        for path, page in pages.items():
+            with self.subTest(path=path):
+                self.assertNotRegex(page.lower(), r'in development|development kit')
+
     def test_invalid_template_blocks_refuse_the_switch_and_restore_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
@@ -207,33 +229,47 @@ class ReleaseGuideLinks(unittest.TestCase):
                     self.assertEqual(set(archive.glob('*')) - {archive/'lock'}, set())
 
     def test_leaked_development_terms_and_links_refuse_the_published_selection(self):
-        with TemporaryDirectory() as directory:
-            root = copy_checkout(ROOT, Path(directory))
-            first = select_version(root, '1.4')
-            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-            paths = [root/'tech/kit.json', root/'docs/status.md', *guide_pages(root),
-                     *(root/'build/release-status').glob('*.md'), *(root/'build/release-status').glob('*.toml')]
-            originals = {path: path.read_bytes() for path in paths}
-            template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
-            original = template.read_text()
-            for token, line in (
+        for older, newer, leaks in (
+                ('1.3', '1.4', (
                     ('1.4', 'Release 1.4 appears outside its block.'),
                     ('spiral-rc.lib', 'See spiral-rc.lib for wire corners.'),
                     ('extraction_corners.json', 'See extraction_corners.json for the wire factors.'),
-                    ('ldo.md', '[Regulator](docs/guide/ldo.md)')):
-                with self.subTest(line=line):
-                    template.write_text(original + '\n[[blocks]]\ntext = ' + repr(line) + '\n')
-                    result = select_version(root, '1.3')
-                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                    self.assertIn(f"README.md: later release reference {token!r}", result.stderr)
-                    self.assertEqual({path: path.read_bytes() for path in originals}, originals)
-            template.write_text(original)
-            restored = select_version(root, '1.3')
-            self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+                    ('ldo.md', '[Regulator](docs/guide/ldo.md)'),
+                )),
+                ('1.4', '1.5', (
+                    ('1.5', 'Release 1.5 appears outside its block.'),
+                    ('release-notes.md#15', '[New features](docs/release-notes.md#15)'),
+                ))):
+            with self.subTest(older=older, newer=newer), TemporaryDirectory() as directory:
+                root = copy_checkout(ROOT, Path(directory))
+                marker = root/'tech/kit.json'
+                marker.write_text(json.dumps(dict(release.read(marker), version=newer,
+                                                  selectable_versions=[older, newer])))
+                first = select_version(root, newer)
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                archive = root/'build/release-status'
+                paths = [marker, root/'docs/status.md', root/'docs/status.inputs.toml', *guide_pages(root),
+                         *archive.glob('*.md'), *archive.glob('*.toml')]
+                originals = {path: path.read_bytes() for path in paths}
+                template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
+                original = template.read_text()
+                for token, line in leaks:
+                    with self.subTest(line=line):
+                        template.write_text(original + '\n[[blocks]]\ntext = ' + repr(line) + '\n')
+                        result = select_version(root, older)
+                        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                        self.assertIn(f"README.md: later release reference {token!r}", result.stderr)
+                        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+                template.write_text(original)
+                restored = select_version(root, older)
+                self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
 
     def test_make_kit_version_rejects_routed_io_link_in_13(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
+            marker = root/'tech/kit.json'
+            marker.write_text(json.dumps(dict(release.read(marker), version='1.4',
+                                              selectable_versions=['1.3', '1.4'])))
             link = '[Run the routed IO comparison](checks/lvs/io_routed/check.py)'
             template = root/generate_reference.TEMPLATE_DIRECTORY/'README.toml'
             template.write_text(template.read_text() + '\n[[blocks]]\ntext = ' + repr(link) + '\n')
@@ -256,16 +292,43 @@ class ReleaseGuideLinks(unittest.TestCase):
             self.assertEqual({path: path.read_bytes() for path in before}, before)
             self.assertEqual(set(archive.iterdir()), entries)
 
+    def test_liberty_lines_use_selected_release_unless_overridden(self):
+        heading = '### State-dependent digital power'
+        with TemporaryDirectory() as directory:
+            root = copy_checkout(ROOT, Path(directory))
+            marker = root/'tech/kit.json'
+            config = release.read(marker)
+            for version, include_power in (('1.4', False), ('1.5', True)):
+                marker.write_text(json.dumps(dict(config, version=version)), encoding='utf-8')
+                for checkout in (root, None):
+                    root_context = patch.object(limits, 'ROOT', root) if checkout is None else nullcontext()
+                    with self.subTest(version=version, checkout=checkout), root_context:
+                        self.assertEqual(limits.liberty_lines(checkout).count(heading), int(include_power))
+                        override = not include_power
+                        lines = limits.liberty_lines(checkout, release_15=override)
+                        self.assertEqual(lines.count(heading), int(override))
+
     def test_switching_releases_projects_and_restores_the_pages(self):
         with TemporaryDirectory() as directory:
             root = copy_checkout(ROOT, Path(directory))
-            first = select_version(root, '1.4')
+            first = select_version(root, '1.5')
             self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
             originals = {page: page.read_bytes() for page in guide_pages(root)}
-            for version in ('1.3', '1.4'):
+            limits = root/'docs/limits.md'
+            heading = '### State-dependent digital power\n'
+            self.assertEqual(originals[limits].decode('utf-8').count(heading), 1)
+            for version in ('1.4', '1.5'):
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
+                self.assertEqual(broken_links(root/'docs/decisions.md'), [])
+                if version == '1.4':
+                    text = limits.read_text(encoding='utf-8')
+                    self.assertEqual(text.count('State-dependent digital power'), 0)
+                    # The limits also contain measurements with the value 1.5.
+                    self.assertNotRegex(text, r'(?i)(?<![\w.])v1\.5\b|(?<![\w.^])1\.5'
+                                              r'(?!\w|\.\d| (?:(?:and|to) \d+(?:\.\d+)? )?'
+                                              r'(?:µm|nm|ns|ps|V)\b)')
 
             for page, original in originals.items():
                 with self.subTest(page=page.relative_to(root)):
@@ -273,9 +336,9 @@ class ReleaseGuideLinks(unittest.TestCase):
 
             # The templates also serve previously published source snapshots.
             marker = root/'tech/kit.json'
-            for version in ('1.1', '1.2'):
-                marker.write_text(json.dumps(dict(release.read(marker), version='1.3',
-                                                  selectable_versions=[version, '1.3'])))
+            for version in ('1.1', '1.2', '1.3'):
+                marker.write_text(json.dumps(dict(release.read(marker), version='1.4',
+                                                  selectable_versions=[version, '1.4'])))
                 result = select_version(root, version)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_projected_pages(root, version)
@@ -290,13 +353,20 @@ class ReleaseGuideLinks(unittest.TestCase):
         index = (guide/'README.md').read_text(encoding='utf-8')
         notes = (root/'docs/release-notes.md').read_text(encoding='utf-8')
         models = (guide/'reference/models.md').read_text(encoding='utf-8')
-        development = selection.version >= (1, 4)
-        self.assertEqual('## 1.4\n' in notes, development)
-        self.assertEqual('](ldo.md)' in index, development)
+        release_14 = selection.version >= (1, 4)
+        release_15 = selection.version >= (1, 5)
+        self.assertEqual('## 1.5\n' in notes, release_15)
+        self.assertEqual('](../release-notes.md#15)' in index, version == '1.5')
+        self.assertEqual('## 1.4\n' in notes, release_14)
+        self.assertEqual('](../release-notes.md#14)' in index, version == '1.4')
+        self.assertEqual('](ldo.md)' in index, release_14)
         self.assertEqual('## 1.3\n' in notes, selection.version >= (1, 3))
         self.assertEqual('](../release-notes.md#13)' in index, version == '1.3')
         for path, text in generate_reference.render(root, include_user_pages=True).items():
-            if not development:
+            if not release_15:
+                self.assertNotRegex(text, r'(?i)(?<![\w.])v?1\.5(?![\w]|\.\d| V\b)|release-notes\.md#15',
+                                    str(path))
+            if not release_14:
                 self.assertNotRegex(text, r'(?i)(?<![\w.])v?1\.4(?![\w]|\.\d| µm)|ldo\.md|spiral-rc\.lib',
                                     str(path))
         if selection.version < (1, 3):

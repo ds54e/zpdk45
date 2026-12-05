@@ -47,7 +47,7 @@ class Circuit:
         self.cards = []
         self.master = core.contract.data['master']
         self.terminals = core.contract.terminals
-        self.defs = subcircuits(render())[0]
+        self.defs = subcircuits(render(core.contract))[0]
         for net, (layer, x, y) in core.labels.items():
             self.points[net][net] = (layer, x, y)
         for ident, (net, layer, (x, y)) in core.contacts.items():
@@ -213,6 +213,10 @@ def native_loads(request, report):
         physical = database.probe_net(layers[layer], pya.Point(x, y))
         if physical is None:
             raise ValueError('Unconnected '+net)
+        for key, (layer, x, y) in points.items():
+            probe = database.probe_net(layers[layer], pya.Point(x, y))
+            if probe is None or probe.cluster_id != physical.cluster_id:
+                raise ValueError(f'{net}: {key} is not connected to its physical net')
         geo = {}
         for layer, native in layers.items():
             region = database.shapes_of_net(physical, native).merged()

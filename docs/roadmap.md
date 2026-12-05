@@ -14,7 +14,16 @@ SPDX-License-Identifier: Apache-2.0
 | 1.2 | Thick-oxide IO transistors, a spiral inductor and tool commands with no time limit by default | [Place and check the transistor pair](guide/thick-oxide.md) and [simulate an LC tank](guide/spiral-inductor.md) |
 | 1.3 | Loaded AC checks | [checked thick-oxide limits][thick-oxide-ac] · [1.3 release notes](release-notes.md#13) |
 | 1.4 | Wire extraction corners, routed thick-oxide LVS, analog operating conditions and a regulator example | [Compare regulator circuit views](guide/ldo.md) · [1.4 release notes](release-notes.md#14) |
-| Later | Thick-oxide transient and corner checks, larger SRAM macros and power views, routed digital RC extraction and SPEF, and a dual-domain IO ring with level shifters | — |
+| 1.5 | Source-tree tooling and standalone checks for banked 8×2/8×4 SRAM release installation, 53-cell and `CLKBUF_X4` power characterization, native routed digital SPEF extraction (`low`/`typ`/`high`), and a routed SRAM controller example | [1.5 release notes](release-notes.md#15) |
+| 1.6 (planned) | Dual-domain 1.8 V / 1.0 V IO ring, level shifters and post-layout IO Liberty views at 25 °C | Evaluate a dual-domain pad ring and level-shifter timing |
+| 1.7 (planned) | Compact low-capacitance comparator and four-rail mixed-signal converter post-layout extraction and kickback checks | Verify local supply behaviour and comparator kickback in the four-rail converter |
+| 2.0 (planned) | Single-die mixed-signal integration (pin planning, power-grid IR drop, coupled regulator and IR analysis across analog, digital, SRAM and IO subsystems) and finished guide | Reproduce an integrated analog, digital, SRAM and IO die in one flow |
+| 2.1 (planned) | Verification foundation: sealed artifact dependency tracking, tiered and batched check execution, a device qualification matrix with −40 °C to 125 °C corner qualification for high-threshold and 1.8 V IO transistors, improved wire-capacitance correlation, hierarchical parasitic ownership rules, power-domain ERC and an explicit four-terminal Kelvin interconnect coupon | Audit device qualification boundaries and extraction uncertainty in one table and catch cross-domain power errors or double-counted parasitics automatically |
+| 2.2 (planned) | Consolidated physical standard-cell update (mirrored high-density rows with end-of-row and macro-edge taps and IR/EM checks), clock-gating, antenna, decap and hold-delay cells with scan-insertion support, high-threshold cell variants, a correlated pre-sealed OpenRCX ruleset for separate-file SPEF, and broader analog PEX (multi-finger MOS, poly resistors, MOM capacitors and metal1–metal6) | Place denser digital blocks with clock-gating and high-threshold cells, run scan insertion, extract larger digital blocks and run post-layout analog checks across passive and multi-finger devices |
+| 3.0 (planned) | Windowed metal-fill spacing and sparse 2D field-solver fill RC reduction, activity-synchronized supply transient and reachable-path replay, vertical PNP, bandgap and noise checks, and a tiled byte-scale SRAM generator with yield sensitivity checks | Analyze fill-aware timing, voltage references with noise checks, switching-coupled mixed-signal error and small-processor-scale SRAM macros |
+
+Rows marked `(planned)` describe directional targets rather than commitments; each
+release ships only what passes its checks in the pinned tool environment.
 
 [thick-oxide-ac]: limits.md#thick-oxide-loaded-ac-in-release-13
 

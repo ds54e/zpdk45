@@ -16,7 +16,6 @@ import unittest
 from unittest.mock import patch
 
 from generators.klayout import release
-from tests.release_support import NEWER_NUMBER, OLDER_NUMBER
 
 ROOT = release.ROOT
 # Checking file ownership also scans device contracts. The marker owns the
@@ -319,7 +318,7 @@ class InductorResistanceLayers(unittest.TestCase):
         nominal_names = {row.name for row in legal if row.category == 'corner'}
         nominal_names.update(row.name for row in [r for r in legal if r.category == 'random'][:4])
 
-        for selected, wire_rc in ((OLDER_NUMBER, False), (NEWER_NUMBER, True)):
+        for selected, wire_rc in (((1, 3), False), ((1, 4), True)):
             with self.subTest(selected=selected):
                 def klayout(args, _log, *, cwd):
                     self.assertIn(f'spiral_wire_rc={int(wire_rc)}', args)

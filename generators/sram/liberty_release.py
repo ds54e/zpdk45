@@ -19,6 +19,7 @@ from generators.sram.timing.liberty import (
     library_name, measured_units, read_library, release_units, sampling, time_ns,
 )
 from generators.sram.timing.stimulus import SETTLED_HIGH, SETTLED_LOW, TIME_TOLERANCE_PS, ports_by_role
+from generators.sram.timing.view_guard import refuse_power_only
 
 
 _RECORD = 'record.json'
@@ -53,6 +54,11 @@ def _reject_extra_libraries(directory, filenames):
         raise ValueError(f'{directory.name}: cannot list SRAM fixture directory: {exc.strerror or exc}') from exc
     extra = names - set(filenames)
     if extra:
+        for name in sorted(extra):
+            try:
+                refuse_power_only(_read_bytes(directory / name).decode('ascii'))
+            except ValueError as exc:
+                raise ValueError(f'{name}: {exc}') from exc
         raise ValueError(f'Unexpected SRAM Liberty files: {", ".join(sorted(extra))}')
 
 
@@ -123,10 +129,15 @@ def _read_bindings(entries, filenames):
 
 
 def _parse_view(raw, name, corner, view, sha256, contract, *, measured=False):
+    try:
+        text = raw.decode('ascii')
+        refuse_power_only(text)
+    except ValueError as exc:
+        raise ValueError(f'{name}: {corner}/{view}: {exc}') from exc
     if digest(raw) != sha256:
         raise ValueError(f'{name}: SHA-256 differs from {_RECORD}')
     try:
-        return read_library(raw.decode('ascii'), corner, view, contract=contract, measured=measured)
+        return read_library(text, corner, view, contract=contract, measured=measured)
     except ValueError as exc:
         raise ValueError(f'{name}: {corner}/{view}: {exc}') from exc
 
@@ -423,7 +434,7 @@ def _finite(value, label, *, positive=False):
     return value
 
 
-def _case(case, label, **expected):
+def _case(case, label, contract, **expected):
     _fields(case, set(_CASE_FIELDS), f'{label} case')
     for key, value in expected.items():
         if case[key] != value:
@@ -436,7 +447,11 @@ def _case(case, label, **expected):
     for key in ('row', 'history', 'word'):
         if type(case[key]) is not int:
             raise ValueError(f'{label}: invalid case {key}')
-    if case['row'] not in (0, 3) or case['history'] not in (0, 1) or case['word'] not in range(4):
+    rows = (0, contract.data['words'] - 1)
+    if contract.data['version'] != 1 and case['kind'] == 'read':
+        rows = range(contract.data['words'])
+    if (case['row'] not in rows or case['history'] not in (0, 1)
+            or case['word'] not in range(1 << contract.data['bits_per_word'])):
         raise ValueError(f'{label}: invalid case row, history or word')
     return case
 
@@ -445,7 +460,7 @@ def _case_label(case):
     return '/'.join(str(case[key]) for key in _CASE_FIELDS if case[key] != '')
 
 
-def _piece_index(record):
+def _piece_index(record, contract, expected_shards):
     tool = record['tool']
     _fields(tool, {'ngspice_version', 'lock_sha256'}, 'record.json: tool')
     _handoff_hash(tool['lock_sha256'], 'tool lock')
@@ -458,23 +473,27 @@ def _piece_index(record):
     grid = record['grid']
     frozen_grid = {field: grid[field] for field in ('slews_ps', 'loads_ff')}
     grid_digest = digest(json.dumps(frozen_grid, sort_keys=True).encode('ascii'))
+    input_fields = _INPUT_IDENTITIES if contract.data['version'] == 1 else _INPUT_IDENTITIES | {'numbering'}
     for corner, identities in record['inputs'].items():
-        _fields(identities, _INPUT_IDENTITIES, f'record.json: inputs.{corner}')
+        _fields(identities, input_fields, f'record.json: inputs.{corner}')
         for component, value in identities.items():
             _handoff_hash(value, f'{corner} {component}')
         if identities['grid'] != grid_digest or identities['tool'] != tool_digest:
             raise ValueError(f'record.json: stale {corner} input grid or tool identity')
 
     shards = record['shards']
-    if not isinstance(shards, list) or len(shards) != _SHARDS:
-        raise ValueError(f'record.json: expected {_SHARDS} ordered shards')
+    shard_count = _SHARDS if expected_shards is None else len(expected_shards)
+    if not isinstance(shards, list) or len(shards) != shard_count:
+        raise ValueError(f'record.json: expected {shard_count} ordered shards')
     sources, seen, count = {}, set(), 0
     binaries = set()
-    for shard in shards:
+    for index, shard in enumerate(shards):
         _fields(shard, {'name', 'inventory_sha256', 'qualified_binaries', 'pieces'}, 'record.json: shard')
         name = shard['name']
         if not isinstance(name, str) or not re.fullmatch(r'[a-z0-9-]+', name) or name in seen:
             raise ValueError(f'record.json: invalid or duplicate shard {name!r}')
+        if expected_shards is not None and name != expected_shards[index]:
+            raise ValueError(f'record.json: expected shard {expected_shards[index]} at position {index+1}, got {name}')
         seen.add(name)
         _handoff_hash(shard['inventory_sha256'], f'{name} inventory')
         qualified = shard['qualified_binaries']
@@ -508,7 +527,7 @@ def _require_piece(piece, sources, label, shard=None):
                          (f' in {shard}' if shard else ''))
 
 
-def _validate_cases(cases, sources, binaries, count):
+def _validate_cases(cases, sources, binaries, count, expected_count, contract):
     fields = {'expected_cases', 'completed_cases', 'verified_decks', 'verified_replay_bounds',
               'ngspice_binaries', 'replays'}
     if isinstance(cases, dict) and 'provisional' in cases:
@@ -516,9 +535,9 @@ def _validate_cases(cases, sources, binaries, count):
     _fields(cases, fields, 'record.json: cases')
     if 'provisional' in cases and type(cases['provisional']) is not bool:
         raise ValueError('record.json: invalid provisional flag')
-    if any(type(cases[field]) is not int or cases[field] != _CASE_COUNT
+    if any(type(cases[field]) is not int or cases[field] != expected_count
            for field in ('expected_cases', 'completed_cases')):
-        raise ValueError(f'record.json: expected {_CASE_COUNT} complete cases')
+        raise ValueError(f'record.json: expected {expected_count} complete cases')
     if cases['verified_decks'] != count:
         raise ValueError('record.json: verified deck count differs from piece receipts')
     verified_binaries = cases['ngspice_binaries']
@@ -537,7 +556,7 @@ def _validate_cases(cases, sources, binaries, count):
     for replay in replays:
         _fields(replay, {'case', 'primary_case', 'primary_piece', 'piece', 'offset_ps', 'passed',
                          'primary_endpoints'}, 'record.json: replay')
-        case = _case(replay['case'], 'replay', kind='replay')
+        case = _case(replay['case'], 'replay', contract, kind='replay')
         point = case['corner'], case['mode'], case['pin']
         label = _case_label(case)
         if point not in expected:
@@ -550,7 +569,7 @@ def _validate_cases(cases, sources, binaries, count):
         if replay['piece'] == replay['primary_piece']:
             raise ValueError(f'{label}: independent and primary replay pieces are identical')
         kind, _, endpoint = case['pin'].partition('-')
-        _case(replay['primary_case'], label, kind=kind, corner=case['corner'])
+        _case(replay['primary_case'], label, contract, kind=kind, corner=case['corner'])
         if kind == 'read':
             if replay['primary_endpoints'] is not None or replay['offset_ps'] is not None:
                 raise ValueError(f'{label}: read replay has a constraint endpoint')
@@ -600,11 +619,13 @@ def _point_entries(rows, points, name, fields):
     return result
 
 
-def _winner(entry, sources, label, *, positive=False, period_bracket=False, **case):
+def _winner(entry, sources, label, contract, *, positive=False, period_bracket=False, **case):
     fields = {'value', 'case', 'piece'} | ({'fail_ps', 'fail_piece'} if period_bracket else set())
+    if contract.data['version'] != 1 and case['kind'] == 'read':
+        fields.add('phase')
     _fields(entry, fields, label)
-    measured = _case(entry['case'], label, **case)
-    _require_piece(entry['piece'], sources, label, _measurement_shard(measured))
+    measured = _case(entry['case'], label, contract, **case)
+    _require_piece(entry['piece'], sources, label, _measurement_shard(measured, contract))
     return _finite(entry['value'], label, positive=positive)
 
 
@@ -619,11 +640,20 @@ def _require_bracket(winner, brackets, used, sources, label, *, period=False):
     used.add(piece)
 
 
-def _measurement_shard(case):
+def _measurement_shard(case, contract=None):
     kind, corner = case['kind'], case['corner']
     pin, mode, row = case['pin'], case['mode'], case['row']
     if kind == 'read':
-        return f'read-{corner}'
+        base = f'read-{corner}'
+        if contract is None or contract.data['version'] == 1:
+            return base
+        if mode == '':
+            from generators.sram.timing.sweep import end_rows
+
+            return base if row in end_rows(contract) else f'{base}-r{row}-adj'
+        if mode == 'bank':
+            return f'{base}-r{row}-bank'
+        raise ValueError(f'{base}: unknown read mode {mode!r}')
     if kind == 'clock':
         axis = {_PERIOD: 'period', 'min_pulse_width_high': 'high', 'min_pulse_width_low': 'low'}[pin]
         return f'clock-{corner}-r{row}-{axis}-{mode.replace("/", "-")}'
@@ -631,9 +661,12 @@ def _measurement_shard(case):
     return f'write-{corner}-r{row}-h{case["history"]}-{suffix}-{mode}'
 
 
-def _propagation(bounds, contract, grid, loads_over, sources):
+def _propagation(bounds, contract, grid, loads_over, sources, read_shards):
+    from generators.sram.timing.sweep import Case
+
     arcs = [arc for arc in arc_tables(contract) if arc.timing_type == 'rising_edge']
     pins = [arc.pin for arc in arcs]
+    shifts = {pin: shift for shift, pin in enumerate(reversed(pins))}
     slews, loads = grid['slews_ps'], grid['loads_ff']
     quantities = ('delay_ps', 'transition_ps')
     entries = _point_entries(bounds, product(CORNERS, pins, ('rise', 'fall'), slews, loads, quantities),
@@ -646,11 +679,22 @@ def _propagation(bounds, contract, grid, loads_over, sources):
         values = []
         for key in ('earliest', 'latest'):
             winner = entry[key]
-            values.append(_winner(winner, sources, label, positive=True, corner=corner, kind='read',
+            values.append(_winner(winner, sources, label, contract, positive=True, corner=corner, kind='read',
                                   clock_ps=slew, data_ps=slew, load_ff=load))
-            shift = list(reversed(pins)).index(pin)
-            if bool(winner['case']['word'] & (1 << shift)) != (edge == 'rise'):
+            bit_is_one = bool(winner['case']['word'] & (1 << shifts[pin]))
+            if contract.data['version'] != 1:
+                phase = winner['phase']
+                if phase not in ('target', 'neighbor'):
+                    raise ValueError(f'{label}: invalid winner phase {phase!r}')
+                if phase == 'neighbor' and winner['case']['history'] != 0:
+                    raise ValueError(f'{label}: neighbor winner requires history 0')
+            expected_rise = not bit_is_one if winner.get('phase') == 'neighbor' else bit_is_one
+            if expected_rise != (edge == 'rise'):
                 raise ValueError(f'{label}: winner case has the wrong DOUT polarity')
+            case = Case(**winner['case'])
+            shard = _measurement_shard(winner['case'], contract)
+            if case not in read_shards.get(shard, ()):
+                raise ValueError(f'{label}: winner case {case.label} was not swept in {shard}')
         if values[0] > values[1]:
             raise ValueError(f'{label}: inverted {quantity} bounds')
     return {corner: tuple(
@@ -684,7 +728,7 @@ def _input_checks(bounds, contract, grid, sampled, sources, brackets, used):
         winner = entry['most_restrictive']
         label = f'constraint {point}'
         period = pin == _PERIOD
-        _winner(winner, sources, label, period_bracket=period, positive=kind == 'clock',
+        _winner(winner, sources, label, contract, period_bracket=period, positive=kind == 'clock',
                 corner=corner, kind=kind, pin=pin, mode=mode, direction=direction, clock_ps=slew,
                 data_ps=data, load_ff=sampled['clock_load_ff' if kind == 'clock' else 'constraint_load_ff'])
         _require_bracket(winner, brackets, used, sources, label, period=period)
@@ -731,7 +775,8 @@ def _clock_endpoint(evidence, offset, passed, contract, label):
     expected, readback = evidence['expected_words'], evidence['readback']
     cycles = {str(cycle) for cycle in range(4, 10)}
     _fields(expected, cycles, f'{label} expected clock readback words')
-    if any(type(word) is not int or word not in range(4) for word in expected.values()):
+    if any(type(word) is not int or word not in range(1 << contract.data['bits_per_word'])
+           for word in expected.values()):
         raise ValueError(f'{label}: invalid expected clock readback word')
     if not isinstance(readback, dict) or readback.keys() not in (cycles, cycles - {'5'}):
         raise ValueError(f'{label}: missing clock readback windows')
@@ -819,7 +864,7 @@ def _power(rows, contract, grid, sources):
     capacitances, standby = {}, {}
     for row in rows:
         _fields(row, {'case', 'piece', 'evidence'}, 'record.json: bounds.power')
-        case = _case(row['case'], 'power')
+        case = _case(row['case'], 'power', contract)
         corner, kind = case['corner'], case['kind']
         if corner not in CORNERS or kind not in ('capacitance', 'standby'):
             raise ValueError(f'Unexpected power case {_case_label(case)}')
@@ -852,7 +897,7 @@ def _power(rows, contract, grid, sources):
     edges = ('rise', 'fall')
     if set(capacitances) != set(product(CORNERS, pins, edges, slews)):
         raise ValueError('record.json: bounds.power: missing or unexpected input capacitance points')
-    if set(standby) != set(product(CORNERS, range(contract.data['words']))):
+    if set(standby) != set(product(CORNERS, range(1 << contract.data['bits_per_word']))):
         raise ValueError('record.json: bounds.power: missing or unexpected standby patterns')
     cap = {corner: {pin: tuple(capacitance_pf(max(capacitances[corner, pin, edge, slew] for slew in slews))
                               for edge in edges)
@@ -861,7 +906,7 @@ def _power(rows, contract, grid, sources):
     return cap, leakage
 
 
-def _energy_ranges(rows, grid, loads_over, sources):
+def _energy_ranges(rows, contract, grid, loads_over, sources):
     entries = _point_entries(rows, product(CORNERS, ('read', 'write'), ('legal', 'overload')),
                              'access_energy', ('minimum', 'maximum'))
     for point, entry in entries.items():
@@ -871,8 +916,8 @@ def _energy_ranges(rows, grid, loads_over, sources):
             sample = entry[end]
             label = f'access energy {point} {end}'
             _fields(sample, {'case', 'access', 'energy_fj', 'piece'}, label)
-            case = _case(sample['case'], label, corner=corner, kind='read')
-            _require_piece(sample['piece'], sources, label, f'read-{corner}')
+            case = _case(sample['case'], label, contract, corner=corner, kind='read')
+            _require_piece(sample['piece'], sources, label, _measurement_shard(case, contract))
             load = case['load_ff']
             if (sample['access'] != operation or case['clock_ps'] not in grid['slews_ps']
                     or load not in grid['loads_ff'] or (load in loads_over) != (group == 'overload')):
@@ -883,23 +928,31 @@ def _energy_ranges(rows, grid, loads_over, sources):
 
 
 def _evidence_measurements(record, contract):
+    from generators.sram.timing.sweep import inventory
+
     grid, sampled, bounds = (record[name] for name in ('grid', 'sampling', 'bounds'))
     _fields(bounds, {'propagation', 'constraints', 'clock_limits', 'minimum_period', 'write_only_periods',
                      'select_limits', 'power', 'access_energy'}, 'record.json: bounds')
-    sources, binaries, count = _piece_index(record)
-    _validate_cases(record['cases'], sources, binaries, count)
+    shards = inventory(contract)
+    read_shards = {name: set(cases) for name, cases in shards.items() if name.startswith('read-')}
+    expected_shards, expected_count = None, _CASE_COUNT
+    if contract.data['version'] != 1:
+        expected_shards = tuple(shards)
+        expected_count = sum(map(len, shards.values()))
+    sources, binaries, count = _piece_index(record, contract, expected_shards)
+    _validate_cases(record['cases'], sources, binaries, count, expected_count, contract)
     brackets, endpoints = record['brackets'], record['clock_endpoints']
     if not isinstance(brackets, dict):
         raise ValueError('record.json: brackets: expected an object')
     used = set()
 
     overload = sampled['overload_loads_ff']
-    timing = _propagation(bounds['propagation'], contract, grid, overload, sources)
+    timing = _propagation(bounds['propagation'], contract, grid, overload, sources, read_shards)
     input_checks, clock_candidates = _input_checks(bounds, contract, grid, sampled, sources, brackets, used)
     _fields(brackets, used, 'record.json: brackets')
     clock = _clock_checks(bounds, clock_candidates, contract, grid, brackets, endpoints)
     cap, leakage = _power(bounds['power'], contract, grid, sources)
-    _energy_ranges(bounds['access_energy'], grid, overload, sources)
+    _energy_ranges(bounds['access_energy'], contract, grid, overload, sources)
 
     return {corner: tuple(Measurements(corner, tables | input_checks[corner], clock[corner],
                                        cap[corner], leakage[corner])

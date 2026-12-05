@@ -4,8 +4,8 @@
 """Run unittest methods and selected class suites within the process budget.
 
 Full mode discovers every test and retains all original assertions and samples.
-Fast mode omits only the explicit exhaustive sweeps below; shared range tests
-retain every corner and three seeded points per categorical option.
+Fast mode omits the explicit exhaustive sweeps and native tests below. Shared
+range tests retain every corner and three seeded points per categorical option.
 """
 import sys
 from pathlib import Path
@@ -54,11 +54,18 @@ FULL_ONLY = {
     'test_pcell_tapvia.TapViaGeometryTest.test_regular_interior_grid',
     'test_pcell_tapvia.TapViaGeometryTest.test_exhaustive_finite_via_domain',
     'test_pcell_tapvia.TapViaGeometryTest.test_every_tap_dimension_on_each_axis',
+
+    'test_sram_family_replay.SramFamilyReplay.test_relocated_single_and_mixed_designs_at_rated_load',
+    'test_sram_family_replay.SramFamilyReplay.test_relocated_single_and_mixed_designs_between_grid_points',
+    'test_sram_family_replay.SramFamilyReplay.test_reversed_corner_sides_in_opensta',
+    'test_sram_family_replay.SramFamilyReplay.test_opensta_numeric_oracle_refuses_wrong_arrival',
+    'test_sram_family_replay.SramFamilyReplay.test_opensta_refuses_control_slew_outside_grid',
 }
 SHARDED = {'test_pcell_mos.MOSLayoutTests.test_drawn_m_range_and_dummies'}
 CLASS_FIXTURES = {
     'test_sram_liberty_release.SramLibertyRelease',
     'test_sram_liberty_release.SramMeasuredEvidence',
+    'test_sram_family_replay.SramFamilyReplay',
 }
 
 # These jobs have taken more than a minute in recent runs. Start them before

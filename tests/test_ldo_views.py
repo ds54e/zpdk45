@@ -24,7 +24,6 @@ from generators.klayout import netlist_ref, pdk, release
 from generators.pcells import mos, tap
 from generators.pcells.tapvia import Inputs
 from generators.pex import layout_ports
-from tests.release_support import NEWER, OLDER, OLDER_NUMBER
 
 ROOT = check.ROOT
 SPEC = bench.load_spec()
@@ -240,7 +239,7 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(owners.files[path], '1.4')
                 self.assertTrue(owners.includes(path, (1, 4)))
-                self.assertFalse(owners.includes(path, OLDER_NUMBER))
+                self.assertFalse(owners.includes(path, (1, 3)))
                 self.assertFalse(owners.includes(path, (1, 1)))
 
         expected = {f'examples/analog/ldo/{path}' for path in (
@@ -248,25 +247,55 @@ class ReleaseTests(unittest.TestCase):
             'schematic/analog_port.sym', 'schematic/xschemrc', 'schematic/tt/LDO.sch',
             'schematic/ss/LDO.sch', 'schematic/ff/LDO.sch')}
         self.assertEqual(owners.required_installed((1, 4), source=generator), expected)
-        self.assertFalse(owners.required_installed(OLDER_NUMBER, source=generator))
+        self.assertFalse(owners.required_installed((1, 3), source=generator))
 
         BUILD.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='ldo-kit-', dir=BUILD) as work:
-            source = Path(work)/'source'
+            work = Path(work)
+            source = work/'source'
             shutil.copytree(ROOT, source, ignore=shutil.ignore_patterns(
                 '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
             marker = source/'tech/kit.json'
-            config = json.loads(marker.read_text())
+            config = dict(json.loads(marker.read_text()), selectable_versions=['1.3', '1.5'])
             kit = source/'build/pdk'
-            for version in (NEWER, OLDER):
+            installed_marker = kit/'tech/kit.json'
+            kit_version = release.kit_version
+            for version, installed in (('1.5', True), ('1.3', False)):
                 with self.subTest(version=version):
                     marker.write_text(json.dumps(config | {'version': version}))
                     result = subprocess.run(['make', 'pdk', f'PYTHON={sys.executable}'], cwd=source,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
-                    installed = version == NEWER
                     for path in expected:
                         self.assertEqual((kit/path).is_file(), installed, path)
+                    with patch.object(check, 'ROOT', source), patch.object(
+                            release, 'kit_version',
+                            side_effect=lambda directory=source/'tech': kit_version(directory)):
+                        if installed:
+                            # The base install has the same LDO inputs in both releases.
+                            # Exercise relocation with each matching pair of version markers.
+                            original = installed_marker.read_bytes()
+                            installed_config = json.loads(original)
+                            shared_config = config | {'selectable_versions': ['1.4', '1.5']}
+                            try:
+                                for matching, expected_version in (('1.4', (1, 4)), ('1.5', (1, 5))):
+                                    with self.subTest(matching=matching):
+                                        marker.write_text(json.dumps(shared_config | {'version': matching}))
+                                        installed_marker.write_text(json.dumps(installed_config | {'version': matching}))
+                                        relocated, spec = check.relocate(kit, work/matching)
+                                        self.assertEqual(kit_version(relocated/'tech'), expected_version)
+                                        self.assertEqual(spec, SPEC)
+                                for rejected in ('1.4', 'v1.5', '1.05', '01.5', '１.５'):
+                                    with self.subTest(rejected=rejected):
+                                        installed_marker.write_text(json.dumps(installed_config | {'version': rejected}))
+                                        with self.assertRaisesRegex(ValueError, 'select and install kit 1.4 or later'):
+                                            check.relocate(kit, work/f'rejected-{rejected}')
+                            finally:
+                                installed_marker.write_bytes(original)
+                                marker.write_text(json.dumps(config | {'version': version}))
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'select and install kit 1.4 or later'):
+                                check.relocate(kit, work)
                     result = subprocess.run(
                         [sys.executable, '-B', '-c', 'from checks.run_all import CHECKS; '
                          f'assert ({check.CHECK!r} in CHECKS) is {installed!r} and "examples" in CHECKS'],

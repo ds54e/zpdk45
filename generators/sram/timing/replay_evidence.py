@@ -36,8 +36,9 @@ def grid_cases(contract, shards):
                 writes.add(target)
             else:
                 writes.update(constraint_neighbors(target))
-        yield from (case for case in shards[f'read-{corner}']
-                    if (case.clock_ps, case.load_ff) in points)
+        read = f'read-{corner}'
+        yield from (case for name, cases in shards.items() if name == read or name.startswith(f'{read}-')
+                    for case in cases if (case.clock_ps, case.load_ff) in points)
         yield from (case for cases in shards.values() for case in cases if case in writes)
 
 
@@ -67,5 +68,5 @@ def capture_references(root, collection, contract, shards):
     if not qualifications:
         raise ValueError('replay-tt: missing routed-core qualification')
     source = qualifications[0].parent
-    numbering = sweep.qualified_numbering(source, (source/'loaded.spice').read_bytes())
+    numbering = sweep.qualified_numbering(source, (source/'loaded.spice').read_bytes(), contract)
     return dict(numbering=numbering, grid=grid, primary=primary)

@@ -20,13 +20,14 @@ from checks.mixed import check as mixed
 from checks.sram.timing import replay
 from checks.sram.timing.check import fixture
 from checks.sram.timing.samples import summarize
-from generators.sram.contract import load_contract
+from generators.sram.contract import load_contract, resolve_member
 from generators.sram.liberty_release import (
     SYNTHETIC, read_release_pairs, regenerate_release, release_record,
 )
 from generators.sram.timing import sweep
 from generators.sram.timing.liberty import Arc
-from generators.sram.timing.pieces import Inputs, piece_key
+from generators.sram.timing.pieces import Inputs, MemberInputs, piece_key
+from generators.sram.timing.replay_evidence import compact_grid_row, grid_cases
 from generators.sram.timing.stimulus import readback_windows, word_bits
 
 
@@ -50,6 +51,12 @@ def measurement(contract, plan):
                   rail_crossing_ps=time+15, neighbor_rail_crossing_ps=time+17 if adj[pin] != bit else None)
         for pin, bit in word_bits(contract.port_bits['DOUT'], plan.after).items()
     }
+    if contract.data['version'] != 1:
+        for pin, bit in word_bits(contract.port_bits['DOUT'], plan.after).items():
+            toggles = adj[pin] != bit
+            timing[pin].update(neighbor_edge=('rise' if adj[pin] else 'fall') if toggles else None,
+                               neighbor_delay_ps=time+2 if toggles else None,
+                               neighbor_transition_ps=time/2 if toggles else None)
     readback = dict(zip(readback_windows(plan),
                         (rails(contract, word) for word in (plan.before, plan.after, plan.neighbor_data)), strict=True))
     return True, dict(readback=readback, output_hold=rails(contract, plan.before), timing=timing)
@@ -133,7 +140,7 @@ def synthetic_measure(path, contract, plan):
     return record['passed'], record['evidence']
 
 
-def kit_with_bounds(kit, contract, propagation, freeze, collection):
+def measurements_with_bounds(contract, propagation):
     measurements = {}
     for corner in sweep.CORNERS_ORDER:
         measurements[corner] = []
@@ -151,7 +158,11 @@ def kit_with_bounds(kit, contract, propagation, freeze, collection):
             record.tables[Arc('DIN[1]', 'CLK', 'hold_rising', 'CS & WE')]['rise_constraint'] = [
                 [-.007]*len(sweep.GRID.slews_ps) for _ in sweep.GRID.slews_ps]
             measurements[corner].append(record)
+    return measurements
 
+
+def kit_with_bounds(kit, contract, propagation, freeze, collection):
+    measurements = measurements_with_bounds(contract, propagation)
     record = release_record(measurements, contract=contract,
                             freeze_sha256=sweep.digest(freeze.read_bytes()),
                             collection_sha256=sweep.digest(collection.read_bytes()))
@@ -295,11 +306,74 @@ class ReplayTests(unittest.TestCase):
         point, bound = next(iter(published.items()))
         self.assertNotEqual(bound['earliest']['case']['history'], bound['latest']['case']['history'])
         bound['earliest'] = bound['latest']
-        receipts = Mock(contract=contract, shards={'read-tt': cases})
+        shards = sweep.inventory(contract)
+        shards['read-tt'] = cases
+        receipts = Mock(contract=contract, shards=shards)
         receipts.case.side_effect = lambda name, case: rows[case.history]
         sources = {'collection': propagation, 'installed record': published}
         with self.assertRaisesRegex(replay.ReplayRefusal, 'installed record.*bound differs.*claimed case'):
             replay._read_bounds(receipts, sources, 'tt', [(20, 2)])
+
+        point, bound = next(iter(propagation.items()))
+        with_phase = dict(propagation)
+        with_phase[point] = dict(bound, earliest=dict(bound['earliest'], phase='target'))
+        with self.assertRaisesRegex(replay.ReplayRefusal, "expected phase None, claimed 'target'"):
+            replay._read_bounds(receipts, {'installed record': with_phase}, 'tt', [(20, 2)])
+
+    def test_multishard_read_bounds_refuse_invalid_shard_sets_and_changed_neighbors(self):
+        contract = resolve_member('ZPDK45_SRAM_8X2')
+        shards = sweep.inventory(contract)
+        points = {(20, 2)}
+        selected = [(name, case) for name, members in shards.items()
+                    if name == 'read-ss' or name.startswith('read-ss-')
+                    for case in members if (case.clock_ps, case.load_ff) in points]
+        rows = {(name, case): dict(case=asdict(case), piece=case.label,
+                                   evidence=measurement(contract, sweep.plan_for(contract, case))[1])
+                for name, case in selected}
+        first = next(iter(rows.values()))
+        pin, timing = next(iter(first['evidence']['timing'].items()))
+        key = next(key for key, row in rows.items() if key[0] == 'read-ss-r2-bank'
+                   and row['evidence']['timing'][pin]['neighbor_edge'] == timing['edge'])
+        rows[key]['evidence']['timing'][pin]['neighbor_delay_ps'] = 1
+        propagation = replay._index_propagation(summarize(rows.values(), contract)['propagation'], 'collection')
+        point = 'ss', pin, timing['edge'], 20, 2, 'delay_ps'
+        bound = propagation[point]
+        winner = bound['earliest']
+        self.assertEqual((winner['phase'], winner['piece']), ('neighbor', rows[key]['piece']))
+        receipts = SimpleNamespace(contract=contract, shards=shards,
+                                   case=Mock(side_effect=lambda name, case: rows[name, case]))
+        sources = {'collection': propagation}
+        read_rows = replay._read_bounds(receipts, sources, 'ss', points)
+        self.assertEqual(read_rows, list(rows.values()))
+        self.assertEqual([call.args for call in receipts.case.call_args_list], selected)
+        controls = replay._controls(read_rows, propagation, contract)
+        self.assertEqual([control['control'] for control in controls], ['corrupted sample', 'substituted history'])
+        self.assertIn(winner['piece'], controls[1]['refusal'])
+
+        for name in ('read-ss-r2-bank', 'read-ss'):
+            with self.subTest(shard=name):
+                receipts.shards = {key: members for key, members in shards.items() if key != name}
+                with self.assertRaisesRegex(replay.ReplayRefusal, f'Missing replay read shard {name}'):
+                    replay._read_bounds(receipts, sources, 'ss', points)
+        extra = 'read-ss-extra'
+        duplicate = selected[0][1]
+        rows[extra, duplicate] = first
+        receipts.shards = {**shards, extra: [duplicate]}
+        with self.assertRaisesRegex(replay.ReplayRefusal, f'Unexpected replay read shard {extra}'):
+            replay._read_bounds(receipts, sources, 'ss', points)
+        receipts.shards = shards
+        changes = (
+            (dict(winner, phase='target'), "expected phase 'neighbor', claimed 'target'"),
+            (dict(winner, phase='unknown'), "expected phase 'neighbor', claimed 'unknown'"),
+            ({name: value for name, value in winner.items() if name != 'phase'}, 'claimed None'),
+            (dict(winner, piece=first['piece']), 'bound differs.*claimed case'),
+        )
+        for changed, message in changes:
+            with self.subTest(control=message):
+                tampered = dict(propagation)
+                tampered[point] = dict(bound, earliest=changed)
+                with self.assertRaisesRegex(replay.ReplayRefusal, message):
+                    replay._read_bounds(receipts, {'collection': tampered}, 'ss', points)
 
 
 class SyntheticReplayTests(unittest.TestCase):
@@ -449,6 +523,91 @@ class SyntheticReplayTests(unittest.TestCase):
         self.assertEqual(list(futures_by_trial), list(range(5)))
         self.assertTrue(all(future.done() for future in futures_by_trial.values()))
         self.assertFalse((run/'observations.json').exists())
+    def test_prepare_member_release_replay_with_neighbor_winners(self):
+        contract = resolve_member('ZPDK45_SRAM_8X2')
+        shards = sweep.inventory(contract)
+        owners = {case: name for name, cases in shards.items() for case in cases}
+        inputs = {corner: MemberInputs(b'circuit', b'layout', b'loads', b'model', b'grid', b'tool', b'numbering')
+                  for corner in sweep.CORNERS_ORDER}
+
+        def trial(case, offset=None, independent=False):
+            plan, deck, _ = sweep.probe_plan(contract, case, offset, independent=independent)
+            identity = sweep.digest(sweep.canonical(piece_key(contract, plan, inputs[case.corner], deck)))
+            return plan, identity
+
+        def bracket_offsets(case):
+            high = 12 if case.kind == 'setup' else -8
+            return high - .5, high
+
+        grid, primary, replays, pieces = [], {}, [], {}
+        for case in grid_cases(contract, shards):
+            if case.kind == 'read':
+                plan, identity = trial(case)
+                _, evidence = measurement(contract, plan)
+                if owners[case] == 'read-tt-r2-bank':
+                    for bit in evidence['timing'].values():
+                        bit['neighbor_delay_ps'] = 1
+                row = dict(case=asdict(case), piece=identity, evidence=evidence)
+                identities = [identity]
+            else:
+                low, high = bracket_offsets(case)
+                identities = [trial(case, offset)[1] for offset in (low, high)]
+                row = dict(case=asdict(case), fail_ps=low, pass_ps=high,
+                           fail_piece=identities[0], pass_piece=identities[1])
+            grid.append(compact_grid_row(row))
+            pieces.setdefault(owners[case], []).extend(identities)
+
+        for corner in sweep.CORNERS_ORDER:
+            for case in shards[f'replay-{corner}']:
+                target = sweep.replay_target(contract, case)
+                offset, endpoints = None, None
+                if target.kind != 'read':
+                    low, high = bracket_offsets(target)
+                    endpoints = dict(fail_ps=low, pass_ps=high, fail_piece=trial(target, low)[1],
+                                     pass_piece=trial(target, high)[1])
+                    offset = low if case.pin.endswith('-fail') else high
+                plan, identity = trial(target, offset)
+                passed, evidence = measurement(contract, plan)
+                primary[identity] = dict(passed=passed, evidence=evidence,
+                                         evidence_sha256=sweep.digest(sweep.canonical(evidence)))
+                replays.append(dict(case=asdict(case), primary_case=asdict(target), primary_piece=identity,
+                                    piece=trial(target, offset, independent=True)[1], offset_ps=offset,
+                                    primary_endpoints=endpoints, passed=passed))
+
+        bounds = summarize([row for row in grid if row['case']['kind'] == 'read'], contract)['propagation']
+        installed = measurements_with_bounds(contract, bounds)
+        record = dict(replay_reference=dict(grid=list(reversed(grid)), primary=primary, numbering={}),
+                      cases=dict(replays=replays), inputs=sweep.freeze(contract, inputs, shards)['inputs'],
+                      shards=[dict(name=name, pieces={'binary': ids}) for name, ids in pieces.items()],
+                      bounds=dict(propagation=bounds))
+        with patch.object(replay, '_read_pairs', return_value=installed):
+            trials, controls = replay.prepare_release_replay(contract, record, {}, shards)
+        self.assertEqual(len(trials), 30)
+        self.assertEqual(sum(trial.target.kind == 'read' for trial in trials), 6)
+        self.assertIn("expected phase 'neighbor', claimed 'target'", controls[1]['refusal'])
+        on_grid = {trial.case.corner: trial for trial in trials
+                   if trial.target.kind == 'read' and trial.case.mode == 'on-grid'}
+        self.assertEqual(set(on_grid), set(sweep.CORNERS_ORDER))
+        tt = on_grid['tt']
+        pin = 'DOUT[0]'
+        delay = tt.primary['evidence']['timing'][pin]['delay_ps']
+        self.assertEqual(tt.bounds[pin, 'delay_ps'][0], 1)
+        self.assertGreater(delay - tt.bounds[pin, 'delay_ps'][0], .5)
+        for corner, read in on_grid.items():
+            with self.subTest(corner=corner):
+                differences = replay._compare_fresh(contract, read, deepcopy(read.primary))
+                self.assertEqual(differences['delay_ps'], 0)
+                self.assertEqual(set(differences.values()), {0})
+
+        fresh = deepcopy(tt.primary)
+        fresh['evidence']['timing'][pin]['delay_ps'] += .5
+        with self.assertRaisesRegex(sweep.CaseRefusal, r'DOUT\[0\] delay_ps differs by 0\.5 ps'):
+            replay._compare_fresh(contract, tt, fresh)
+
+        read = next(trial for trial in trials if trial.target.kind == 'read' and trial.case.mode == 'between-grid')
+        differences = replay._compare_fresh(contract, read, read.primary)
+        self.assertEqual(differences['neighbor_delay_ps'], 0)
+        self.assertEqual(differences['neighbor_transition_ps'], 0)
 
     def test_relocated_pair_handoff_receipts_and_30_fresh_decks(self):
         contract = load_contract()

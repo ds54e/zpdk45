@@ -5,6 +5,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 import re
 
+from generators.sram.family import FAMILY
+
 
 @dataclass(frozen=True)
 class Access:
@@ -27,10 +29,10 @@ class Sample:
     clock: int
     access: Access
     exported_pins: str | None = None
+    sampled_access: Access | None = None
 
 
-def stimulus(words, width, sample_level):
-    """Probe the powered macro at startup, edges and intervening input changes."""
+def _accesses(words, width):
     def read(address):
         return Access(True, False, address, mask)
 
@@ -38,6 +40,27 @@ def stimulus(words, width, sample_level):
         return Access(True, True, address, data)
 
     mask = (1 << width) - 1
+    if words > 4:
+        high = words // 2
+        low_word = sum(1 << bit for bit in range(0, width, 2))
+        high_word = low_word ^ mask
+        yield from (read(words - 1), write(1, low_word), read(1), read(words - 1))
+        yield from (write(0, low_word), write(high, high_word), read(0), read(high), read(0))
+        yield from (write(0, high_word), write(high, low_word), read(0), read(high), read(0))
+        # Each idle targets a word different from DOUT and drives different DIN.
+        yield from (Access(False, False, high, high_word), read(high),
+                    Access(False, True, 0, low_word), read(0))
+        # Matching low address bits get the same word in the first sweep.
+        # This separates pairs that fold onto each other by XORing in A[2].
+        for low_mask, high_mask in ((0, 0), (0, mask), (mask, 0)):
+            for address in range(words):
+                word = (address % high) & mask
+                yield write(address, word ^ (low_mask if address < high else high_mask))
+            for address in reversed(range(words)):
+                yield read(address)
+        return
+
+    # Keep the four-word observation sequence used by core replay checks.
     read_order = (3, 1, 0, 2)
     # Read the unwritten row both at startup and after a known output.
     accesses = [read(3), write(0, 0), read(0), read(3)]
@@ -47,10 +70,22 @@ def stimulus(words, width, sample_level):
     accesses += [Access(False, False, 1, 0), Access(False, True, 0, 0), read(0)]
     accesses += [write(address, address ^ mask) for address in range(words)]
     accesses += [read(address) for address in read_order]
+    yield from accesses
 
+
+def _validate_dimensions(words, width):
+    if (type(words) is not int or type(width) is not int
+            or (words, width) not in {(member.words, member.bits_per_word) for member in FAMILY}):
+        raise ValueError(f'Unsupported SRAM shape: {words} words by {width} bits')
+
+
+def stimulus(words, width, sample_level):
+    """Probe the powered macro at startup, edges and intervening input changes."""
+    _validate_dimensions(words, width)
+    mask = (1 << width) - 1
     inactive = 1 - sample_level
     yield Sample(0, 'startup', inactive, Access(False, False, 0, 0))
-    for cycle, access in enumerate(accesses, 1):
+    for cycle, access in enumerate(_accesses(words, width), 1):
         changed = Access(access.selected, access.writing, words - 1 - access.address,
                          access.data ^ mask)
         yield Sample(cycle, 'setup', inactive, access)
@@ -60,7 +95,8 @@ def stimulus(words, width, sample_level):
 
 
 def expected_trace(samples, words, width, sample_level):
-    """Track four independent words and the last value captured by a read."""
+    """Track independent words and the last value captured by a read."""
+    _validate_dimensions(words, width)
     output = 'x' * width
     contents = [output] * words
     previous_clock = None
@@ -114,7 +150,8 @@ def replay_samples(contract, export):
     bits = {role: contract.port_bits[p['name']] for role, p in ports.items()}
     # The public voltage-source node names in the core export.
     nodes = dict(clock=('clk',), select=('cs',), write_enable=('we',),
-                 word_address=('a1', 'a0'), write_data=('d1', 'd0'))
+                 word_address=tuple(f'a{b}' for b in reversed(range(len(bits['word_address'])))),
+                 write_data=tuple(f'd{b}' for b in reversed(range(len(bits['write_data'])))))
     node_pins = {node: pin for role, names in nodes.items()
                  for node, pin in zip(names, bits[role], strict=True)}
     events = source_transitions(export['normalized_sources'], node_pins)
@@ -128,14 +165,15 @@ def replay_samples(contract, export):
     levels = {bits['primary_power'][0]: 1, bits['primary_ground'][0]: 0}
     observed = [pin for pin in contract.terminals if pin not in bits['read_data']]
 
-    def sample(cycle, phase):
+    def sample(cycle, phase, sampled_access=None):
         def bus(role):
             return int(''.join(str(levels[pin]) for pin in bits[role]), 2)
 
         access = Access(bus('select') == ports['select']['active'],
                         bus('write_enable') == ports['write_enable']['active'],
                         bus('word_address'), bus('write_data'))
-        return Sample(cycle, phase, levels[clock], access, ''.join(str(levels[p]) for p in observed))
+        return Sample(cycle, phase, levels[clock], access, ''.join(str(levels[p]) for p in observed),
+                      sampled_access)
 
     timeline = iter(sorted(events.items()))
     event = next(timeline)
@@ -143,6 +181,7 @@ def replay_samples(contract, export):
         begin = cycle * period
         end = begin + period
         clocks = []
+        sampled_access = None
         while event and event[0] <= end:
             time, changes = event
             levels.update(changes)
@@ -154,11 +193,14 @@ def replay_samples(contract, export):
                     raw_edge = [levels.get(pin) for pin in contract.terminals]
                     if raw_edge != pins:
                         raise ValueError(f'Cycle {cycle}: waveform differs from ordered edge pins')
-            yield sample(cycle, phase)
+            observed_sample = sample(cycle, phase)
+            if phase == 'sample edge':
+                sampled_access = observed_sample.access
+            yield observed_sample
             event = next(timeline, None)
         if clocks != [(rise, 1), (fall, 0)]:
             raise ValueError(f'Cycle {cycle}: waveform differs from exported clock timing')
-        yield sample(cycle, 'settled')
+        yield sample(cycle, 'settled', sampled_access)
     if event:
         raise ValueError('SRAM waveform extends beyond the exported cycles')
 
@@ -171,8 +213,9 @@ class TraceMismatch(AssertionError):
                                zip(output_bits, expected, actual, strict=True) if want != got)
         differing = ', '.join(self.differing)
         prefix = f'{label}: ' if label else ''
-        super().__init__(f'{prefix}Cycle {sample.cycle} ({sample.phase}, {sample.access.mode}, '
-                         f'address {sample.access.address}), sample {index}: '
+        access = sample.sampled_access or sample.access
+        super().__init__(f'{prefix}Cycle {sample.cycle} ({sample.phase}, {access.mode}, '
+                         f'address {access.address}), sample {index}: '
                          f'{differing} expected {expected}, got {actual}')
 
 

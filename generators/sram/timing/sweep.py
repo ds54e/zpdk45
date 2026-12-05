@@ -5,7 +5,7 @@ import argparse
 import base64
 from collections import defaultdict
 from bisect import bisect_right
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 import errno
 from functools import cached_property
 from hashlib import sha256
@@ -27,24 +27,26 @@ import zlib
 from env.python_requirement import require_python
 require_python()
 
-from checks.common import ROOT, write_json
-from checks.mixed.check import SimulationSignal, SimulationTimeout, simulate
-from checks.sram.core.bench import coverage
-from checks.sram.pilot.check import FULL_SEARCH_PS, MODEL_FILES, NOMINAL, refused_read
 from env.lock import DEFAULT_LOCK
 from generators.digital.liberty.bench import bisect_constraint
 from generators.digital.liberty.config import CORNERS, GRIDS, corner_conditions
-from generators.klayout.manifest import executable
-from generators.sram.contract import load_contract
+from generators.klayout.manifest import ROOT, executable
+from generators.sram.contract import load_contract, member_names, resolve_member
 from generators.sram.timing.pieces import piece_key, qualified_inputs
 from generators.sram.timing.stimulus import (
-    Constraint, Stimulus, Waveform, READBACK_OPEN_PS, SETTLED_HIGH, SETTLED_LOW,
-    TIME_TOLERANCE_PS, _ramp, _spice_nodes, capture_evidence, endpoint_bits,
+    Constraint, Point, Stimulus, Waveform, READBACK_OPEN_PS, SETTLED_HIGH, SETTLED_LOW,
+    TIME_TOLERANCE_PS, _ramp, _spice_nodes, capture_evidence, checkerboards, endpoint_bits,
     observed_pins, ports_by_role, readback_windows, spice_deck, validate_evidence, word_bits,
 )
 
 GRID = GRIDS['pilot']
-ROWS = (0, load_contract().data['words'] - 1)
+# A relocated release verifier must be able to rebuild the frozen inventory.
+# Handoff checks that the pilot still uses the frozen sweep inputs.
+NOMINAL = Point(max_step_ps=1.)
+FULL_SEARCH_PS = (-64., 64.)
+MODEL_FILES = {'tt': 'zpdk45_mc.lib', 'ss': 'zpdk45_corner.lib', 'ff': 'zpdk45_corner.lib'}
+# The shipped limits table imports the legacy row pair.
+ROWS = (0, 3)
 FOLLOWUP_CLOCK_PS = NOMINAL.clock_slew_ps
 CONSTRAINT_LOAD_FF = NOMINAL.load_ff
 PERIOD_PS = NOMINAL.period_ps
@@ -71,6 +73,16 @@ SIMULATION_ERROR = re.compile(r'^(?:error|fatal|doAnalyses\b|run simulation\(s\)
 TERMINAL_TIMESTEP = re.compile(r'doAnalyses: TRAN:\s+Timestep too small; time = ([\d.eE+-]+), timestep = .*')
 
 
+def __getattr__(name):
+    if name in ('SimulationSignal', 'SimulationTimeout'):
+        from checks.mixed import check
+        return getattr(check, name)
+    if name == 'write_json':
+        from checks.common import write_json
+        return write_json
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
 
@@ -93,8 +105,8 @@ def max_load_ff(contract):
     return ports_by_role(contract)['read_data']['max_capacitance_ff']
 
 
-# The limits generator describes the shipped contract.
-MAX_LOAD_FF = max_load_ff(load_contract())
+def end_rows(contract):
+    return 0, contract.data['words'] - 1
 
 
 def tool_identity(version, *, legacy_binary=None):
@@ -144,12 +156,33 @@ def pin_modes(contract):
 
 
 def verify_scope(contract):
-    if (contract.data['words'], contract.data['bits_per_word'], contract.data['sample']['edge']) != (4, 2, 'rising'):
-        raise ValueError('The frozen access patterns require four two-bit words and rising CLK')
+    if contract.data['sample']['edge'] != 'rising':
+        raise ValueError('The frozen access patterns require rising CLK')
     if (NOMINAL.period_ps, FOLLOWUP_CLOCK_PS, NOMINAL.data_slew_ps, CONSTRAINT_LOAD_FF,
             FULL_SEARCH_PS, PAIRS, EXTENDED_PERIOD_PS) != (
                 1000, 20, 20, 2, (-64, 64), ((2, 2), (2, 160), (160, 2), (160, 160), (20, 20)), 2000):
         raise ValueError('Pilot changed a frozen SRAM characterization point')
+
+
+def verify_constraint_coverage(contract, shards):
+    """Require each sampled input, mode and edge at every signed search point."""
+    roles = ports_by_role(contract)
+    modes = {'word_address': ('read', 'write'), 'write_data': ('write',),
+             'write_enable': ('selected',), 'select': ('read', 'write')}
+    expected = {
+        Case(kind, corner, row, history, pin, mode, direction, clk, data)
+        for role, operations in modes.items()
+        for pin, mode in product(contract.port_bits[roles[role]['name']], operations)
+        for corner, row, history, direction, (clk, data), kind in product(
+            CORNERS_ORDER, end_rows(contract), range(2), ('rise', 'fall'), PAIRS, ('setup', 'hold'))
+    }
+    actual = [case for cases in shards.values() for case in cases if case.kind in ('setup', 'hold')]
+    if len(actual) != len(set(actual)):
+        raise ValueError('Duplicate signed constraint case')
+    if missing := expected.difference(actual):
+        raise ValueError(f'Incomplete signed constraint coverage at {min(case.label for case in missing)}')
+    if set(actual) - expected:
+        raise ValueError('Unexpected signed constraint case')
 
 
 def inventory(contract, *, split=True):
@@ -159,10 +192,11 @@ def inventory(contract, *, split=True):
     modes = tuple(pin_modes(contract))
     kinds = [axis.removesuffix('_rising') for axis in timing['input_check_types']]
     max_load = max_load_ff(contract)
+    rows = end_rows(contract)
     # Run the DIN cases first so the opening batch exercises the write path.
     data_pins = contract.port_bits[ports_by_role(contract)['write_data']['name']]
     modes = sorted(modes, key=lambda pair: pair[0] not in data_pins)
-    for corner, row, history in product(CORNERS_ORDER, ROWS, range(2)):
+    for corner, row, history in product(CORNERS_ORDER, rows, range(2)):
         name = f'write-{corner}-r{row}-h{history}'
         for pin, mode in modes:
             group = [Case(kind, corner, row, history, pin, mode, direction, clk, data)
@@ -172,9 +206,25 @@ def inventory(contract, *, split=True):
     for corner in CORNERS_ORDER:
         shards[f'read-{corner}'] = [
             Case('read', corner, row, history, clock_ps=slew, data_ps=slew, load_ff=load, word=word)
-            for load, slew, row, history, word in product(GRID.loads_ff, GRID.slews_ps, ROWS, range(2), (1, 2))]
+            for load, slew, row, history, word in product(
+                GRID.loads_ff, GRID.slews_ps, rows, range(2), checkerboards(contract))]
+        if contract.data['version'] != 1:
+            width = contract.data['bits_per_word']
+            mask = (1 << width) - 1
+            for mode in ('', 'bank'):
+                for row in range(contract.data['words']):
+                    if not mode and row in rows:
+                        continue
+                    walking = 1 << (row % width)
+                    patterns = (walking, mask ^ walking) if mode else checkerboards(contract)
+                    name = f'read-{corner}'
+                    if split:
+                        name += f'-r{row}-{mode or "adj"}'
+                    shards.setdefault(name, []).extend(
+                        Case('read', corner, row, mode=mode, clock_ps=slew, data_ps=slew, load_ff=load, word=word)
+                        for load, slew, word in product(GRID.loads_ff, GRID.slews_ps, patterns))
     for corner in CORNERS_ORDER:
-        for row in ROWS:
+        for row in rows:
             name = f'clock-{corner}-r{row}'
             limits = timing['clock_limits']
             if not split:
@@ -194,11 +244,12 @@ def inventory(contract, *, split=True):
         shards[f'power-{corner}'] = [
             Case('capacitance', corner, pin=pin, direction=edge, data_ps=slew)
             for pin, edge, slew in product(inputs, timing['input_transitions'], GRID.slews_ps)
-        ] + [Case('standby', corner, word=word) for word in range(4)]
+        ] + [Case('standby', corner, word=word) for word in range(1 << contract.data['bits_per_word'])]
     for corner in CORNERS_ORDER:
         shards[f'replay-{corner}'] = [Case('replay', corner, mode=sample, pin=endpoint)
             for sample, endpoint in product(('on-grid', 'between-grid'),
                 ('read', 'setup-fail', 'setup-pass', 'hold-fail', 'hold-pass'))]
+    verify_constraint_coverage(contract, shards)
     return shards
 
 
@@ -235,11 +286,15 @@ class WriteProbe(Stimulus):
     data_mask: int = 0
     address_mask: int = 0
 
+    @property
+    def alternate_before(self):
+        return self.before ^ 3
+
     @cached_property
     def initial(self):
         words = {self.address: self.before, self.neighbor: self.neighbor_data}
         if self.address_mask:
-            words[self.alternate] = self.before ^ 3
+            words[self.alternate] = self.alternate_before
         words[self.prime_row] = self.prime_word
         return words
 
@@ -280,6 +335,15 @@ class WriteProbe(Stimulus):
 
 
 @dataclass(frozen=True)
+class MemberWriteProbe(WriteProbe):
+    alternate_word: int = field(kw_only=True)
+
+    @property
+    def alternate_before(self):
+        return self.alternate_word
+
+
+@dataclass(frozen=True)
 class ClockProbe(Stimulus):
     axis: str = ''
     pair: str = ''
@@ -288,12 +352,13 @@ class ClockProbe(Stimulus):
 
     def cycles(self):
         prime_row = self.address ^ 2
-        prime = 3 * self.history
-        target, neighbor = (1, 2) if not self.history else (2, 1)
+        mask = self.before ^ self.after
+        prime = mask * self.history
+        target, neighbor = (self.before, self.after) if not self.history else (self.after, self.before)
         first, second = self.pair.split('/')
         return (('write', self.address, target), ('write', self.neighbor, neighbor),
                 ('write', prime_row, prime), ('read', prime_row, 0),
-                (first, self.address, prime ^ 3), (second, self.neighbor, prime),
+                (first, self.address, prime ^ mask), (second, self.neighbor, prime),
                 ('read', prime_row, 0),
                 ('read', self.address, 0), ('read', self.neighbor, 0))
 
@@ -321,9 +386,10 @@ class PowerProbe(Stimulus):
     pin: str = ''
     direction: str = ''
     pattern: int = 0
+    row_count = 4
 
     def cycles(self):
-        return tuple(('write', row, self.pattern) for row in range(ROWS[-1]+1))
+        return tuple(('write', row, self.pattern) for row in range(self.row_count))
 
     @property
     def idle_start_ps(self):
@@ -336,6 +402,11 @@ class PowerProbe(Stimulus):
     @property
     def end_ps(self):
         return self.edge_ps + self.point.period_ps
+
+
+@dataclass(frozen=True)
+class MemberPowerProbe(PowerProbe):
+    row_count: int = field(kw_only=True)
 
 
 def clock_range(case):
@@ -426,10 +497,15 @@ def without_terminal_point(points, end_ps):
     return points[:-1]
 
 
+def deck_template(contract, plan):
+    before, after = checkerboards(contract)
+    seed = Stimulus(plan.point, plan.address, plan.neighbor, before, after, before)
+    return spice_deck(contract, seed, model_file=MODEL_FILES[plan.point.corner])
+
+
 def experiment_deck(contract, plan, waves, signals, *, terminal_points=True, stop_ps=None):
     """Use the pilot's model, instance, loads and waveform controls."""
-    model = MODEL_FILES[plan.point.corner]
-    template = spice_deck(contract, Stimulus(plan.point, plan.address, plan.neighbor, 1, 2, 1), model_file=model)
+    template = deck_template(contract, plan)
     prefix, rest = template.split('Vinput0 ', 1)
     _, tail = rest.split('Cload0 ', 1)
     loads, _ = tail.split('.tran ', 1)
@@ -577,14 +653,16 @@ def clock_evidence(directory, contract, plan, wave):
                 if index in (4, 5):
                     failures.append(f'{label}: stressed output did not settle or hold')
                 else:
-                    failures.append(f'{label}: follow-up read at row {address} could not resolve expected word {output}')
+                    failures.append(
+                        f'{label}: follow-up read at row {address} could not resolve expected word {output}')
             else:
                 if actual != output:
                     if index == 3:
                         raise ValueError('Clock probe priming read returned the wrong word')
                     failures.append(f'{label}: expected word {output}, observed {actual}')
         if index in (4, 5):
-            energy[label] = dict(mode=mode, value_fj=-1000*voltage*integral(supply.window('i(vsupply)', rise, next_rise)))
+            energy[label] = dict(
+                mode=mode, value_fj=-1000*voltage*integral(supply.window('i(vsupply)', rise, next_rise)))
     if clipped:
         failures.append('Stressed clock misses its 20–80% swing')
     return not failures, dict(interval_ps=measured, readback=bounds, expected_words=expected,
@@ -594,6 +672,7 @@ def clock_evidence(directory, contract, plan, wave):
 def replay_target(contract, case):
     between = case.mode == 'between-grid'
     start = GRID.slews_ps[0]
+    near, far = end_rows(contract)
     if case.pin == 'read':
         slew = GRID.slews_ps[-1]
         load = max_load_ff(contract)
@@ -601,10 +680,11 @@ def replay_target(contract, case):
             followup = GRID.slews_ps.index(FOLLOWUP_CLOCK_PS)
             slew = (GRID.slews_ps[followup] + GRID.slews_ps[followup+1])/2
             load = (max(x for x in GRID.loads_ff if x < load) + load)/2
-        return Case('read', case.corner, ROWS[-1], clock_ps=slew, data_ps=slew, load_ff=load, word=2)
+        return Case('read', case.corner, far, clock_ps=slew, data_ps=slew, load_ff=load,
+                    word=checkerboards(contract)[-1])
     slew = (start + FOLLOWUP_CLOCK_PS)/2 if between else start
     pin = contract.port_bits[ports_by_role(contract)['write_data']['name']][0]
-    return Case(case.pin.split('-')[0], case.corner, ROWS[0], pin=pin, mode='write',
+    return Case(case.pin.split('-')[0], case.corner, near, pin=pin, mode='write',
                 direction='rise', clock_ps=slew, data_ps=slew)
 
 
@@ -676,7 +756,8 @@ def independent_deck(contract, plan):
             start, stop = (.2, .8) if bit else (.8, .2)
             rail = SETTLED_HIGH if bit else SETTLED_LOW
             clock_trigger = f'TRIG v({nodes[clock]}) VAL={.5*voltage:g} RISE=1 TD={4.75*period:g}p'
-            lines += [f'.meas tran delay{i} {clock_trigger} TARG v({node}) VAL={.5*voltage:g} {edge}=1 TD={5*period:g}p',
+            lines += [f'.meas tran delay{i} {clock_trigger} TARG v({node}) '
+                      f'VAL={.5*voltage:g} {edge}=1 TD={5*period:g}p',
                       f'.meas tran slew{i} TRIG v({node}) VAL={start*voltage:g} {edge}=1 TD={5*period:g}p '
                       f'TARG v({node}) VAL={stop*voltage:g} {edge}=1 TD={5*period:g}p',
                       f'.meas tran rail{i} {clock_trigger} TARG v({node}) VAL={rail*voltage:g} '
@@ -684,8 +765,15 @@ def independent_deck(contract, plan):
             if neighbor[pin] != bit:
                 edge = 'fall' if bit else 'rise'
                 rail = SETTLED_LOW if bit else SETTLED_HIGH
-                lines.append(f'.meas tran adjacent{i} TRIG v({nodes[clock]}) VAL={.5*voltage:g} RISE=1 TD={5.75*period:g}p '
+                trigger = f'TRIG v({nodes[clock]}) VAL={.5*voltage:g} RISE=1 TD={5.75*period:g}p'
+                lines.append(f'.meas tran adjacent{i} {trigger} '
                              f'TARG v({node}) VAL={rail*voltage:g} {edge}=1 TD={6*period:g}p')
+                if contract.data['version'] != 1:
+                    n_start, n_stop = (.2, .8) if neighbor[pin] else (.8, .2)
+                    lines += [f'.meas tran ndelay{i} {trigger} '
+                              f'TARG v({node}) VAL={.5*voltage:g} {edge}=1 TD={6*period:g}p',
+                              f'.meas tran nslew{i} TRIG v({node}) VAL={n_start*voltage:g} {edge}=1 TD={6*period:g}p '
+                              f'TARG v({node}) VAL={n_stop*voltage:g} {edge}=1 TD={6*period:g}p']
     return '\n'.join([*lines, '.end', ''])
 
 
@@ -727,6 +815,11 @@ def independent_evidence(work, contract, plan):
         timing[pin] = dict(edge='rise' if bit else 'fall', delay_ps=value(f'delay{i}')*1e12,
                            transition_ps=value(f'slew{i}')*1e12, rail_crossing_ps=value(f'rail{i}')*1e12,
                            neighbor_rail_crossing_ps=value(f'adjacent{i}')*1e12 if adjacent != bit else None)
+        if contract.data['version'] != 1:
+            toggles = adjacent != bit
+            timing[pin].update(neighbor_edge=('rise' if adjacent else 'fall') if toggles else None,
+                               neighbor_delay_ps=value(f'ndelay{i}')*1e12 if toggles else None,
+                               neighbor_transition_ps=value(f'nslew{i}')*1e12 if toggles else None)
     evidence = dict(readback=measured, timing=timing)
     passed = validate_evidence(contract, plan, evidence)
     if settled_word(contract, hold, 'independent output hold') != plan.before:
@@ -778,39 +871,54 @@ def run_replay(store, case):
 
 def plan_for(contract, case, offset=None):
     row, neighbor = case.row, case.row ^ 1
+    words = contract.data['words']
+    patterns = checkerboards(contract)
+    mask = (1 << contract.data['bits_per_word']) - 1
+    legacy = contract.data['version'] == 1
     point = replace(NOMINAL, corner=case.corner, clock_slew_ps=case.clock_ps, data_slew_ps=case.data_ps,
                     load_ff=case.load_ff,
                     period_ps=EXTENDED_PERIOD_PS if case.load_ff > max_load_ff(contract) else PERIOD_PS)
     if case.kind == 'read':
-        before = case.word ^ 3
+        if case.mode != '':
+            if legacy or case.mode != 'bank':
+                raise ValueError(f'Unknown read mode {case.mode!r}')
+            neighbor = row ^ (words // 2)
+        before = case.word ^ mask
         return Stimulus(point, row, neighbor, before, case.word, case.word if case.history else before)
     if case.kind == 'clock':
-        return ClockProbe(point, row, neighbor, 1, 2, 1, axis=case.pin, pair=case.mode,
+        return ClockProbe(point, row, neighbor, *patterns, patterns[0], axis=case.pin, pair=case.mode,
                           interval_ps=offset, history=case.history)
     if case.kind in ('capacitance', 'standby'):
-        return PowerProbe(point, row, neighbor, 1, 2, 1, pin=case.pin, direction=case.direction,
-                          pattern=case.word)
+        args = (point, row, neighbor, *patterns, patterns[0])
+        options = dict(pin=case.pin, direction=case.direction, pattern=case.word)
+        if legacy:
+            return PowerProbe(*args, **options)
+        return MemberPowerProbe(*args, **options, row_count=words)
     if case.kind not in ('setup', 'hold'):
         raise ValueError(f'Unknown measurement kind {case.kind}')
     roles = ports_by_role(contract)
     pins = [tuple(reversed(contract.port_bits[roles[name]['name']])) for name in ('write_data', 'word_address')]
     data_mask, addr_mask = (1 << names.index(case.pin) if case.pin in names else 0 for names in pins)
     sampled = int((case.direction == 'rise') == (case.kind == 'setup'))
-    before = 2 if case.history else 1
-    after = 3 if case.history else 0
+    before = patterns[case.history]
+    after = mask * case.history
     if data_mask:
-        before = (3 if case.history else 0) & ~data_mask | ((1 - sampled) * data_mask)
+        background = after if legacy else before
+        before = (background & ~data_mask) | ((1 - sampled) * data_mask)
         after = before ^ data_mask
-    sentinel = before ^ 3
+    alternate_word = sentinel = before ^ mask
     alternate = row ^ addr_mask
-    prime_row = next(r for r in range(contract.data['words']) if r not in (row, neighbor, alternate))
-    prime_word = next(w for w in range(4) if w not in (before, after, sentinel))
+    prime_row = next(r for r in range(words) if r not in (row, neighbor, alternate))
+    prime_word = next(w for w in range(mask + 1) if w not in (before, after, sentinel))
     if alternate not in (row, neighbor):
-        # Toggling the high address bit selects a third row. Make its legal
-        # read differ from the preceding physical neighbor for either outcome.
+        # Give the physical neighbor its own word when the alternate is a third row.
         sentinel = prime_word
-    plan = WriteProbe(point, row, neighbor, before, after, sentinel, Constraint(case.kind, case.pin, offset),
-                      case.mode, case.direction, alternate, sampled, prime_row, prime_word, data_mask, addr_mask)
+    args = (point, row, neighbor, before, after, sentinel, Constraint(case.kind, case.pin, offset),
+            case.mode, case.direction, alternate, sampled, prime_row, prime_word, data_mask, addr_mask)
+    if legacy:
+        plan = WriteProbe(*args)
+    else:
+        plan = MemberWriteProbe(*args, alternate_word=alternate_word)
     if plan.expected(0) == plan.expected(1):
         raise ValueError('The port history cannot distinguish the two sampled levels')
     return plan
@@ -856,8 +964,7 @@ def deck_for(contract, plan, *, terminal_points=True):
     if isinstance(plan, WriteProbe):
         # Reuse the pilot device, model, load, terminal ordering and simulator
         # controls. Only the public sources, probes and duration depend on the operation.
-        seed = Stimulus(plan.point, plan.address, plan.neighbor, 1, 2, 1)
-        template = spice_deck(contract, seed, model_file=model)
+        template = deck_template(contract, plan)
         prefix, rest = template.split('Vinput0 ', 1)
         _, tail = rest.split('Cload0 ', 1)
         loads, _ = tail.split('.tran ', 1)
@@ -891,7 +998,8 @@ class UnsettledReadbackWord(ValueError):
 def settled_word(contract, values, label):
     word = 0
     unsettled = None
-    for bit, pin in enumerate(reversed(contract.port_bits['DOUT'])):
+    pins = contract.port_bits[ports_by_role(contract)['read_data']['name']]
+    for bit, pin in enumerate(reversed(pins)):
         if pin not in values:
             raise ValueError(f'{label}: missing readback pin {pin}')
         lo, hi = values[pin]
@@ -921,7 +1029,7 @@ def probe_evidence(contract, plan, wave):
             abs(slew - plan.point.data_slew_ps) > TIME_TOLERANCE_PS or
             abs(clk_slew - plan.point.clock_slew_ps) > TIME_TOLERANCE_PS):
         raise ValueError('Measured constrained edge differs from the trial')
-    pins = contract.port_bits['DOUT']
+    pins = contract.port_bits[ports_by_role(contract)['read_data']['name']]
     bounds = {}
     edges = {}
     for index in range(cycle - 1, len(plan.cycles()) + 1):
@@ -938,23 +1046,53 @@ def probe_evidence(contract, plan, wave):
     return dict(offset_ps=offset, readback=bounds, output_hold=hold)
 
 
+def _verify_probe_offset(plan, evidence):
+    offset = evidence.get('offset_ps')
+    if (type(offset) not in (int, float) or not math.isfinite(offset)
+            or abs(offset - plan.constraint.offset_ps) > TIME_TOLERANCE_PS):
+        raise ValueError('Measured offset differs from trial')
+
+
 def probe_verdict(contract, plan, evidence):
     cycle = plan.probe_cycle
     windows = evidence.get('readback', {})
     indices = range(cycle - 1, len(plan.cycles()) + 1)
     if set(windows) != {str(i) for i in indices}:
         raise ValueError('Missing readback window')
-    words = [settled_word(contract, windows[str(i)], f'cycle {i}') for i in indices]
-    for level in (plan.sampled, 1 - plan.sampled):
-        if words == plan.expected(level):
-            if plan.operation(level)[0] != 'read':
-                if settled_word(contract, evidence['output_hold'], 'output hold') != plan.prime_word:
-                    raise ValueError('Output changed during a write or idle edge')
-            offset = evidence.get('offset_ps')
-            if not isinstance(offset, (int, float)) or not math.isfinite(offset) or abs(
-                    offset - plan.constraint.offset_ps) > TIME_TOLERANCE_PS:
-                raise ValueError('Measured offset differs from trial')
-            return level == plan.sampled
+    prime = settled_word(contract, windows[str(cycle - 1)], f'cycle {cycle - 1}')
+    probe_error = None
+    try:
+        probe_word = settled_word(contract, windows[str(cycle)], f'cycle {cycle}')
+    except UnsettledReadbackWord as exc:
+        probe_error = exc
+        probe_word = None
+    try:
+        followup = [settled_word(contract, windows[str(i)], f'cycle {i}')
+                    for i in range(cycle + 1, indices.stop)]
+    except Exception:
+        # A saved refusal records the first decoding error in cycle order.
+        if probe_error is not None:
+            raise probe_error from None
+        raise
+
+    words = [prime, probe_word, *followup]
+    if probe_error is None:
+        for level in (plan.sampled, 1 - plan.sampled):
+            if words == plan.expected(level):
+                if plan.operation(level)[0] != 'read':
+                    if settled_word(contract, evidence['output_hold'], 'output hold') != plan.prime_word:
+                        raise ValueError('Output changed during a write or idle edge')
+                _verify_probe_offset(plan, evidence)
+                return level == plan.sampled
+
+    non_writing = plan.operation(0)[0] != 'write' and plan.operation(1)[0] != 'write'
+    if non_writing:
+        expected0, expected1 = plan.expected(0), plan.expected(1)
+        if prime == expected0[0] == expected1[0] and followup == expected0[2:] == expected1[2:]:
+            _verify_probe_offset(plan, evidence)
+            return False
+    if probe_error is not None:
+        raise probe_error
     raise ValueError(f'Wrong target, neighbor or sentinel readback: {words}')
 
 
@@ -964,6 +1102,7 @@ def extended_read(contract, plan, wave):
     t5, _ = wave.edge(clock, True, 4.75 * period, 5.25 * period)
     t6, _ = wave.edge(clock, True, 5.75 * period, 6.25 * period)
     end = plan.end_ps - TIME_TOLERANCE_PS
+    following = contract.data['version'] != 1
     # The extended cycle has no receiver deadline. Follow each measured rail
     # crossing to the next edge. An unchanged neighbor bit must hold throughout.
     readback = {'pre_read_and_write_hold': {pin: wave.bounds(pin, 4*period, t5) for pin in pins},
@@ -977,14 +1116,23 @@ def extended_read(contract, plan, wave):
         readback['readback'][pin] = wave.bounds(pin, first_settled, t6)
         neighbor = word_bits(pins, plan.neighbor_data)[pin]
         adjacent = None
+        n_edge = n_delay = n_slew = None
         first_settled = t6
         if neighbor != bit:
             hit = wave.crossing(pin, SETTLED_HIGH if neighbor else SETTLED_LOW, bool(neighbor), t6, end)
+            if following:
+                n_cross, n_slew = wave.edge(pin, bool(neighbor), t6, end)
+                if not t6 < n_cross < hit < end:
+                    raise ValueError('Invalid extended-cycle following-read propagation timing')
+                n_edge = 'rise' if neighbor else 'fall'
+                n_delay = n_cross - t6
             adjacent = hit - t6
             first_settled = wave.times[bisect_right(wave.times, hit)]
         readback['neighbor_readback'][pin] = wave.bounds(pin, first_settled, end)
         timing[pin] = dict(edge='rise' if bit else 'fall', delay_ps=crossing-t5, transition_ps=slew,
                            rail_crossing_ps=settled-t5, neighbor_rail_crossing_ps=adjacent)
+        if following:
+            timing[pin].update(neighbor_edge=n_edge, neighbor_delay_ps=n_delay, neighbor_transition_ps=n_slew)
         if not t5 < crossing < settled < t6:
             raise ValueError('Invalid extended-cycle propagation timing')
     for label, word in zip(readback, (plan.before, plan.after, plan.neighbor_data), strict=True):
@@ -1032,7 +1180,8 @@ def measure(directory, contract, plan):
         next_read, _ = wave.edge(clock, True, 4.75*period, 5.25*period)
         bounds = {pin: wave.bounds(pin, launch + READBACK_OPEN_PS, next_read) for pin in pins}
         if settled_word(contract, bounds, 'pre-read and write hold') != plan.before:
-            raise ValueError('DOUT changed before the target read')
+            output = ports_by_role(contract)['read_data']['name']
+            raise ValueError(f'{output} changed before the target read')
         evidence['output_hold'] = bounds
         evidence['beyond_maximum_load'] = False
     evidence['energy_fj'] = access_energy(directory / 'supply.dat', plan)
@@ -1041,14 +1190,19 @@ def measure(directory, contract, plan):
 
 def handoff(directory, result, contract, work):
     from checks.mixed.check import ngspice_version
+    from checks.sram.core.bench import coverage
+    from checks.sram.pilot import check as pilot
 
+    if (pilot.NOMINAL, pilot.FULL_SEARCH_PS, pilot.MODEL_FILES) != (NOMINAL, FULL_SEARCH_PS, MODEL_FILES):
+        raise ValueError('Pilot changed a frozen SRAM characterization point')
     if result.get('status') != 'pass':
         raise ValueError('Routed-core qualification did not pass')
     data = result['measurements']
+    member = contract.data['version'] != 1
     numbered = directory/'timing-nominal-rc.json'
     if (directory/'rc-numbering.json').is_file():
         recovered = frozen_networks(read_json(directory/'nominal-rc.json'), read_json(directory/'rc-numbering.json'))
-        if read_json(numbered) != recovered:
+        if canonical(read_json(numbered)) != canonical(recovered):
             raise ValueError('Stored RC network differs from the verified extraction')
     exports = data['export_sha256']
     for name in ('stimulus.json', *(corner+'-trace.json' for corner in CORNERS)):
@@ -1062,11 +1216,17 @@ def handoff(directory, result, contract, work):
                 or sum(row['mode'] == 'read' for row in rows) != summary['reads']
                 or (summary['vdd'], summary['temperature_c']) != (vdd, temp)):
             raise ValueError(f'Invalid {corner} routed-core trace')
-        coverage(rows)
+        if member:
+            coverage(rows, contract.data['words'], contract.data['bits_per_word'], extended=True)
+        else:
+            coverage(rows)
     version = ngspice_version(work)
     if version != result['tool_versions']['ngspice']:
         raise ValueError('Core and timing simulator versions differ')
-    inputs = qualified_inputs(directory, contract, data, required_corners=CORNERS,
+    numbering = None
+    if member:
+        numbering = canonical(qualified_numbering(directory, (directory/'loaded.spice').read_bytes(), contract))
+    inputs = qualified_inputs(directory, contract, data, required_corners=CORNERS, numbering=numbering,
                               model=(ROOT/'models/lib'/MODEL_FILES['tt']).read_bytes(),
                               grid=json.dumps(asdict(GRID), sort_keys=True).encode('ascii'),
                               tool=tool_identity(version))
@@ -1115,40 +1275,45 @@ def freeze_numbering(networks):
                 nodes={name: node_order(net) for name, net in networks.items()})
 
 
-def qualified_numbering(core, circuit_bytes):
+def qualified_numbering(core, circuit_bytes, contract=None):
     from generators.sram.core.layout import Core
     from generators.sram.core.loads import Circuit
 
     path = core/'timing-nominal-rc.json'
     networks = read_json(path if path.is_file() else core/'nominal-rc.json')
-    spice, aliases = Circuit(Core()).loaded(networks)
+    spice, aliases = Circuit(Core(contract)).loaded(networks)
     if spice.encode('ascii') != circuit_bytes or aliases != read_json(core/'port-nodes.json'):
         raise ValueError('Numbering source differs from the qualified loaded circuit')
     return freeze_numbering(networks)
 
 
 def frozen_networks(networks, numbering):
-    """Change only node labels, then require byte-exact numerical graph identity."""
-    if digest(canonical(networks)) == numbering['nominal_sha256']:
-        return networks
-    if networks.keys() != numbering['nodes'].keys():
-        raise ValueError('Stale routed-core RC net inventory')
-    result = {}
-    for name, net in networks.items():
-        ordered = node_order(net)
-        labels = numbering['nodes'][name]
-        if len(ordered) != len(labels) or len(set(labels)) != len(labels) or any(type(n) is not int for n in labels):
-            raise ValueError(f'Stale routed-core RC node inventory in {name}')
-        ids = dict(zip(ordered, labels, strict=True))
-        edges = [[min(ids[a], ids[b]), max(ids[a], ids[b]), r] for a, b, r in net['edges']]
-        result[name] = dict(net, edges=sorted(edges), ports={p: ids[n] for p, n in net['ports'].items()},
-                            caps_ff=sorted([ids[n], c] for n, c in net['caps_ff']))
-    if digest(canonical(result)) != numbering['nominal_sha256']:
-        raise ValueError('Stale routed-core RC network after restoring frozen node labels')
-    return result
+    """Restore frozen labels and require an exact match for the graph and numbering map."""
+    verified = freeze_numbering(networks)
+    if verified['nominal_sha256'] != numbering['nominal_sha256']:
+        if networks.keys() != numbering['nodes'].keys():
+            raise ValueError('Stale routed-core RC net inventory')
+        result = {}
+        for name, net in networks.items():
+            ordered = verified['nodes'][name]
+            labels = numbering['nodes'][name]
+            if (len(ordered) != len(labels) or len(set(labels)) != len(labels)
+                    or any(type(n) is not int for n in labels)):
+                raise ValueError(f'Stale routed-core RC node inventory in {name}')
+            ids = dict(zip(ordered, labels, strict=True))
+            edges = [[min(ids[a], ids[b]), max(ids[a], ids[b]), r] for a, b, r in net['edges']]
+            result[name] = dict(net, edges=sorted(edges), ports={p: ids[n] for p, n in net['ports'].items()},
+                                caps_ff=sorted([ids[n], c] for n, c in net['caps_ff']))
+        verified = freeze_numbering(result)
+        if verified['nominal_sha256'] != numbering['nominal_sha256']:
+            raise ValueError('Stale routed-core RC network after restoring frozen node labels')
+        networks = result
+    if canonical(verified) != canonical(numbering):
+        raise ValueError('Stale routed-core RC numbering map')
+    return networks
 
 
-def produce_core(directory, numbering):
+def produce_core(directory, numbering, master=None):
     from checks.sram.core import check
     binary = digest(Path(executable('ngspice')).read_bytes())
     extract = check.extract_loads
@@ -1165,7 +1330,7 @@ def produce_core(directory, numbering):
     # qualification and every corner trace run on the resulting exact handoff.
     check.extract_loads = extract_numbered
     try:
-        result = check.run(directory)
+        result = check.run(directory) if master is None else check.run(directory, master=master)
     finally:
         check.extract_loads = extract
     atomic_json(directory/'qualification-result.json', dict(result, status='pass', ngspice_binary_sha256=binary))
@@ -1178,9 +1343,10 @@ def qualify(out, contract, numbering):
     atomic_json(directory/'rc-numbering.json', numbering)
     producer = ('import sys; from pathlib import Path; '
                 'from generators.sram.timing.sweep import produce_core,read_json; '
-                'work=Path(sys.argv[1]); produce_core(work, read_json(work/"rc-numbering.json"))')
+                'work=Path(sys.argv[1]); produce_core(work, read_json(work/"rc-numbering.json"), *sys.argv[2:])')
+    member = [contract.data['master']] if contract.data['version'] != 1 else []
     with (directory / 'qualification.log').open('w') as log:
-        subprocess.run([sys.executable, '-B', '-c', producer, str(directory)], cwd=ROOT, stdout=log,
+        subprocess.run([sys.executable, '-B', '-c', producer, str(directory), *member], cwd=ROOT, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
     return directory, handoff(directory, read_json(directory / 'qualification-result.json'), contract, directory)
 
@@ -1247,6 +1413,11 @@ def verify_saved_simulation(directory, case):
         raise ValueError(f'{trial}: ngspice diagnostic in spice.log: {errors[0]}')
 
 
+def simulate(*args, **kwargs):
+    from checks.mixed.check import simulate as run_simulation
+    return run_simulation(*args, **kwargs)
+
+
 def ngspice(directory, name, *, timeout, mode='sweep', case=None, omp_thread_limit=None):
     log = directory/'spice.log'
     options = {} if omp_thread_limit is None else {'omp_thread_limit': omp_thread_limit}
@@ -1254,6 +1425,16 @@ def ngspice(directory, name, *, timeout, mode='sweep', case=None, omp_thread_lim
              timeout=timeout, mode=mode, case=case, **options)
     if simulation_errors(log):
         raise AssertionError(f'Failed ngspice transient in {directory.name}')
+
+
+def _launch_probe(launcher, directory, timeout, case, independent):
+    # The pilot supplies a timeout-only launcher with its own child thread limit.
+    if launcher is not ngspice:
+        launcher(directory, 'bench.cir', timeout=timeout)
+        return
+    mode = 'sweep-independent' if independent else 'sweep-primary'
+    thread_limit = REPLAY_OMP_THREAD_LIMIT if independent else None
+    launcher(directory, 'bench.cir', timeout=timeout, mode=mode, case=case, omp_thread_limit=thread_limit)
 
 
 def terminal_abort(directory, contract, plan):
@@ -1343,7 +1524,8 @@ class Store:
         inp = self.inputs[case.corner]
         if (path/'bench.cir').read_bytes() != deck.encode('ascii') or read_json(path/'stimulus.json') != asdict(plan):
             raise ValueError(f'Stale deck or stimulus for {case.label}')
-        if (path/'circuit.cdl').read_bytes() != inp.circuit or (path/MODEL_FILES[case.corner]).read_bytes() != inp.model:
+        if ((path/'circuit.cdl').read_bytes() != inp.circuit
+                or (path/MODEL_FILES[case.corner]).read_bytes() != inp.model):
             raise ValueError(f'Stale saved circuit or model for {case.label}')
         record = read_json(path/('piece.json' if path.parent.name == 'pieces' else 'refusal.json'))
         if record.get('key') != key:
@@ -1424,10 +1606,11 @@ class Store:
                                next_piece=identity, offset_ps=offset)
         if self.limit is not None and self.launched >= self.limit:
             raise SliceComplete
+        from checks.common import write_json
+        from checks.mixed.check import SimulationSignal, SimulationTimeout
+
         pieces.mkdir(exist_ok=True)
         timeout = REPLAY_TIMEOUT_S if independent else NGSPICE_TIMEOUT_S
-        thread_limit = REPLAY_OMP_THREAD_LIMIT if independent else None
-        mode = 'sweep-independent' if independent else 'sweep-primary'
         for attempt in range(1, PROBE_ATTEMPTS + 1):
             work = Path(tempfile.mkdtemp(prefix='.probe-', dir=pieces))
             (work/'bench.cir').write_text(deck, encoding='ascii')
@@ -1437,8 +1620,7 @@ class Store:
             self.launched += 1
             stage = 'simulation'
             try:
-                ngspice(work, 'bench.cir', timeout=attempt * timeout, mode=mode, case=case.label,
-                        omp_thread_limit=thread_limit)
+                _launch_probe(ngspice, work, attempt * timeout, case.label, independent)
                 stage = 'measurement'
                 passed, evidence = read(work, self.contract, plan)
             except (ValueError, OSError, RuntimeError, AssertionError) as exc:
@@ -1455,8 +1637,11 @@ class Store:
                 error = refusal_error(exc)
                 refusal = dict(key=key, id=identity, case=asdict(case), passed=False, error=error, stage=stage,
                                ngspice_binary_sha256=self.binary, files=probe_files(work))
-                if not independent and case.kind == 'read' and case.load_ff <= max_load_ff(self.contract) and (work/'waveform.dat').is_file():
+                if (not independent and case.kind == 'read' and case.load_ff <= max_load_ff(self.contract)
+                        and (work/'waveform.dat').is_file()):
                     try:
+                        from checks.sram.pilot.check import refused_read
+
                         wave = Waveform.read(work/'waveform.dat', self.contract, plan)
                         refusal['observations'] = refused_read(self.contract, plan, wave, exc)
                     except ValueError as diagnostic:
@@ -1679,14 +1864,15 @@ def run_shard(args, contract, shards):
     out = args.out.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     manifest = out/'freeze.json'
+    jobs = jobs_directory(contract)
     expected = args.freeze
     if expected is None:
-        reference = manifest if manifest.is_file() else ROOT/'build/8a-jobs/freeze.json'
+        reference = manifest if manifest.is_file() else jobs/'freeze.json'
         expected = digest(canonical(read_json(reference)))
     if args.rc_order:
         numbering = json.loads(zlib.decompress(base64.b64decode(args.rc_order, validate=True)))
     else:
-        numbering = read_json(ROOT/'build/8a-jobs/rc-numbering.json')
+        numbering = read_json(jobs/'rc-numbering.json')
     frozen, inputs, binary = qualify_launch(out, contract, shards, numbering, expected)
     if manifest.exists() and read_json(manifest) != frozen:
         raise ValueError('Stale loads, tool or inventory in shard output')
@@ -1698,7 +1884,8 @@ def run_shard(args, contract, shards):
     if cases[0].kind == 'read':
         # Exercise the maximum and overload points early.
         max_load = max_load_ff(contract)
-        cases = sorted(cases, key=lambda c: (c.clock_ps != GRID.slews_ps[-1] or c.row != ROWS[-1],
+        far = end_rows(contract)[-1]
+        cases = sorted(cases, key=lambda c: (c.clock_ps != GRID.slews_ps[-1] or c.row != far,
                                             c.load_ff != max_load, c.load_ff <= max_load, c.load_ff))
     for case in cases:
         store.current_case = case
@@ -1889,7 +2076,8 @@ def requeue_refused(out, contract, shards):
         else:
             source.rename(destination)
     print(f'Requeued {len(retries)} stop-time probes and {len(ordinary_cases) + len(clock_cases)} case receipts. '
-          f'Original probes retained in {out / "terminal-aborts"} and case receipts under requeued-refusals/ or clock-retries/')
+          f'Original probes retained in {out / "terminal-aborts"} '
+          'and case receipts under requeued-refusals/ or clock-retries/')
 
 
 def crosscheck(args, contract, shards):
@@ -2094,20 +2282,42 @@ def slow_estimate(cases):
     return (qualification_s + sum(case_rates[case.kind] for case in cases))/3600
 
 
+def jobs_directory(contract):
+    if contract.data['version'] == 1:
+        return ROOT/'build/8a-jobs'
+    return ROOT/'build/sram-timing'/contract.data['master'].lower()/'jobs'
+
+
+def core_paths(contract):
+    from checks.sram.core.check import electrical_work
+
+    name = 'sram/core' if contract.data['version'] == 1 else electrical_work(contract.data['master'])
+    core = ROOT/'build/checks'/name
+    return core, core.with_suffix('.json')
+
+
 def write_jobs(args, contract, shards):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    manifest = out/'freeze.json'
+    if manifest.is_file() and read_json(manifest)['contract'] != contract.sha256:
+        raise ValueError('Jobs directory already contains a different SRAM contract')
     core = args.core.resolve()
     inputs = handoff(core, read_json(args.qualification), contract, out)
-    numbering = qualified_numbering(core, inputs['tt'].circuit)
+    member = contract.data['version'] != 1
+    numbering = (json.loads(inputs['tt'].numbering) if member
+                 else qualified_numbering(core, inputs['tt'].circuit))
     atomic_json(out/'rc-numbering.json', numbering)
     encoded_order = base64.b64encode(zlib.compress(canonical(numbering), 9)).decode('ascii')
     frozen = freeze(contract, inputs, shards)
     atomic_json(out/'inventory.json', {name: [asdict(case) for case in cases] for name, cases in shards.items()})
-    atomic_json(out/'freeze.json', frozen)
+    atomic_json(manifest, frozen)
     lines = []
     old = inventory(contract, split=False)
     parents = shard_parents(contract, shards, old)
+    master = contract.data['master']
+    job_prefix = master.lower() if member else '8a'
+    selection = f'--master {master} ' if member else ''
     for index, (name, cases) in enumerate(shards.items(), 1):
         hours = estimate(cases)
         slow = slow_estimate(cases)
@@ -2118,10 +2328,11 @@ def write_jobs(args, contract, shards):
         cmd = ('export ZPDK45_JOBS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1; '
                + f'export TOOLS_PREFIX={shlex.quote(str(args.tools_prefix.resolve()))}; '
                + '"$TOOLS_PREFIX/bin/python3.12" -m generators.sram.timing.sweep run '
-               + f'--shard {name} --freeze {digest(canonical(frozen))} --rc-order {encoded_order} '
+               + f'{selection}--shard {name} --freeze {digest(canonical(frozen))} --rc-order {encoded_order} '
                + f'--out {shlex.quote(str(root/name))}')
         job = out/f'{index:03}-{name}.job'
-        job.write_text(f'PROJECT=zpdk45\nNAME=8a-{name}\nDIR={args.worker_dir.expanduser().resolve()}\nCMD={cmd}\n'
+        job.write_text(f'PROJECT=zpdk45\nNAME={job_prefix}-{name}\n'
+                       f'DIR={args.worker_dir.expanduser().resolve()}\nCMD={cmd}\n'
                        f'THREADS=1\nMEM_GB=2\nHOURS={budget}\n')
         replaces = f'   replaces {parents[name]}' if parents[name] != name else ''
         lines.append(f'{index:03} {name:37} {len(cases):4} cases   {hours:5.2f} pilot h   '
@@ -2133,36 +2344,58 @@ def write_jobs(args, contract, shards):
     print(listing, end='')
 
 
+def collect_member(args, contract, shards):
+    from checks.sram.timing.samples import _collect, check_saved_assembly
+
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    report = out/'collection.json'
+    saved = read_json(report) if report.is_file() else {}
+    atomic_json(report, dict(complete=False, provisional=True, state='checking'))
+    try:
+        core, qualification = args.core, args.qualification
+        if core is None and qualification is None:
+            copied = next((path for name in shards for path in qualification_paths(out/name)), None)
+            core, qualification = (copied.parent, copied) if copied else core_paths(contract)
+        summary = _collect(out, read_json(args.freeze), core, qualification, contract)
+        check_saved_assembly(saved, summary, contract)
+    except Exception as exc:
+        atomic_json(report, dict(complete=False, provisional=True, error=str(exc)))
+        raise
+    atomic_json(report, summary)
+    print(f'{summary["completed_cases"]}/{summary["expected_cases"]} cases verified; details in {report}')
+    return summary
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    contract = load_contract()
-    shards = inventory(contract)
     run = sub.add_parser('run')
-    run.add_argument('--shard', choices=shards, required=True)
+    run.add_argument('--shard', required=True)
     run.add_argument('--out', type=Path, required=True)
     run.add_argument('--limit', type=int, help='maximum new transients on this invocation')
     run.add_argument('--freeze', help='expected SHA-256 of the pre-launch manifest')
     run.add_argument('--rc-order', help='compressed frozen RC numbering embedded by jobs')
     jobs = sub.add_parser('jobs', aliases=['list'])
-    jobs.add_argument('--out', type=Path, default=ROOT/'build/8a-jobs')
-    jobs.add_argument('--core', type=Path, default=ROOT/'build/checks/sram/core')
-    jobs.add_argument('--qualification', type=Path, default=ROOT/'build/checks/sram/core.json')
+    jobs.add_argument('--out', type=Path)
+    jobs.add_argument('--core', type=Path)
+    jobs.add_argument('--qualification', type=Path)
     jobs.add_argument('--worker-dir', type=Path, default=ROOT)
     jobs.add_argument('--tools-prefix', type=Path, default=Path(os.environ.get('TOOLS_PREFIX', 'build/tools')))
-    jobs.add_argument('--results', type=Path, default=Path('~/zpdk45-results/8a'))
+    jobs.add_argument('--results', type=Path)
     collect = sub.add_parser('collect')
     collect.add_argument('--out', type=Path, required=True, help='directory containing the copied shard directories')
-    collect.add_argument('--freeze', type=Path, default=ROOT/'build/8a-jobs/freeze.json')
+    collect.add_argument('--freeze', type=Path)
     collect.add_argument('--core', type=Path, help='also compare with this freshly qualified core')
     collect.add_argument('--qualification', type=Path, help='qualification receipt for --core')
+    for command in (run, jobs, collect):
+        command.add_argument('--master', choices=member_names(), help='SRAM master to characterize')
     compare = sub.add_parser('crosscheck', help='run the same two decks on each pinned ngspice build')
     compare.add_argument('--out', type=Path, required=True, help='new crosscheck output directory')
     compare.add_argument('--freeze', type=Path, default=ROOT/'build/8a-jobs/freeze.json')
     compare.add_argument('--rc-numbering', type=Path, default=ROOT/'build/8a-jobs/rc-numbering.json')
     rekey = sub.add_parser('rekey', help='verify and migrate a stopped shard from the binary-keyed format')
-    old_shards = inventory(contract, split=False)
-    rekey.add_argument('--shard', choices=old_shards, required=True)
+    rekey.add_argument('--shard', required=True)
     rekey.add_argument('--source', type=Path, required=True, help='stopped legacy shard directory')
     rekey.add_argument('--out', type=Path, required=True, help='new shard directory for the migrated copy')
     rekey.add_argument('--from-binary-sha256', required=True, help='full SHA-256 of the approved legacy ngspice binary')
@@ -2176,16 +2409,27 @@ def main(argv=None):
     requeue.add_argument('--out', type=Path, required=True, help='stopped shard output directory')
     args = parser.parse_args(argv)
     args.start = time.monotonic()
+    master = getattr(args, 'master', None)
+    contract = resolve_member(master) if master else load_contract()
+    shards = inventory(contract)
     if args.command == 'run':
+        if args.shard not in shards:
+            run.error(f'Unknown shard {args.shard!r} for {contract.data["master"]}')
         if args.limit is not None and args.limit < 0:
             parser.error('--limit must be nonnegative')
         return run_shard(args, contract, shards)
     elif args.command == 'collect':
+        args.freeze = args.freeze or jobs_directory(contract)/'freeze.json'
+        if contract.data['version'] != 1:
+            return int(not collect_member(args, contract, shards)['complete'])
         from checks.sram.timing.samples import collect_samples
         return int(not collect_samples(args.out, args.freeze, args.core, args.qualification)['complete'])
     elif args.command == 'crosscheck':
         crosscheck(args, contract, shards)
     elif args.command == 'rekey':
+        old_shards = inventory(contract, split=False)
+        if args.shard not in old_shards:
+            rekey.error(f'Unknown shard {args.shard!r}')
         rekey_shard(args, contract, old_shards)
     elif args.command == 'carry':
         carry_shards(args, contract, shards)
@@ -2194,6 +2438,12 @@ def main(argv=None):
     elif args.command == 'requeue-refused':
         requeue_refused(args.out, contract, shards)
     else:
+        core, qualification = core_paths(contract)
+        args.out = args.out or jobs_directory(contract)
+        args.core = args.core or core
+        args.qualification = args.qualification or qualification
+        member_result = contract.data['master'].lower() if contract.data['version'] != 1 else '8a'
+        args.results = args.results or Path('~/zpdk45-results')/member_result
         write_jobs(args, contract, shards)
     return 0
 

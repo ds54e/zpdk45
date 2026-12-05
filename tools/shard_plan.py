@@ -30,6 +30,7 @@ import unicodedata
 
 
 PLAN_LIMIT = 1024 * 1024
+A2_PLAN_LIMIT = 4 * PLAN_LIMIT
 OVERLAY_LIMIT = 2 * 1024 * 1024
 OVERLAY_PREFIX = 'de' + 'v/'
 GIT_ATTRIBUTES = '.' + 'gitattributes'
@@ -205,7 +206,7 @@ def queue_fields(row, *, max_memory=None):
     single_line(row['purpose'], 'purpose')
     single_line(row['cmd'], 'cmd')
     matches(row['host'], HOST, 'host')
-    integer(row['priority'], 'priority', 2, 2)
+    integer(row['priority'], 'priority', 0, 3)
     integer(row['threads'], 'threads', 1, 64)
     integer(row['hours'], 'hours', 1, 24)
     integer(row['mem_gb'], 'mem_gb', 1, max_memory)
@@ -220,8 +221,8 @@ def export_mode(value):
     return value
 
 
-def key_for(stage, shard, digest):
-    return f'p2:{stage}:{digest[:16]}:{shard}'
+def key_for(stage, shard, digest, priority=2):
+    return f'p{priority}:{stage}:{digest[:16]}:{shard}'
 
 
 def shell_tokens(command):
@@ -520,10 +521,18 @@ def overlay_digest(members):
 
 def load_plan(path):
     with path.open('rb') as stream:
-        data = stream.read(PLAN_LIMIT + 1)
-    if len(data) > PLAN_LIMIT:
+        data = stream.read(A2_PLAN_LIMIT + 1)
+    if len(data) > A2_PLAN_LIMIT:
+        raise Refusal('plan exceeds 4 MiB')
+    try:
+        plan = parse_json(data)
+    except ValueError as exc:
+        if len(data) > PLAN_LIMIT:
+            raise Refusal('plan exceeds 1 MiB') from exc
+        raise
+    # A2 can emit one self-contained command per logical sweep shard.
+    if len(data) > PLAN_LIMIT and (not isinstance(plan, dict) or plan.get('stage') != 'sram-a2'):
         raise Refusal('plan exceeds 1 MiB')
-    plan = parse_json(data)
     check_depth(plan)
     fields(plan, PLAN_FIELDS, 'plan')
     integer(plan['schema_version'], 'schema_version', 1, 1)
@@ -577,7 +586,9 @@ def compile_rows(args, repo):
             archives[archive] = overlay
         input_digest = sha256(canonical(dict(identity, export_mode=mode, dev_overlay_sha256=digest,
                                             parameters=parameters)))
-        row.update(key=key_for(plan['stage'], shard, input_digest), tier='P2', frozen_sha=snapshot.sha,
+        priority = row['priority']
+        row.update(key=key_for(plan['stage'], shard, input_digest, priority), tier=f'P{priority}',
+                   frozen_sha=snapshot.sha,
                    archive_sha=snapshot.sha, input_digest=input_digest, tree_sha=snapshot.tree_sha,
                    tools_lock_sha256=identity['tools_lock_sha256'], stage=plan['stage'], export_mode=mode,
                    dev_paths=sorted(overlay), dev_overlay_sha256=digest,
@@ -599,23 +610,34 @@ def jsonl_lines(data):
             yield number, row
 
 
+def shard_identity(row):
+    return row['stage'], row['shard'], row['input_digest']
+
+
 def append_rows(existing, rows, repo):
-    by_key, names = {}, set()
+    by_key, names, identities = {}, set(), set()
     for row in verified_rows(existing, repo):
         by_key[row['key']] = canonical(row)
         names.add(row['name'])
+        identities.add(shard_identity(row))
 
     new_lines = []
     for row in rows:
         key, name = row['key'], row['name']
+        identity = shard_identity(row)
         line = canonical(row)
         if key in by_key:
             if line != by_key[key]:
                 raise Refusal(f'key {key!r} already exists with a different record')
+        elif identity in identities:
+            raise Refusal(f'duplicate logical shard: {identity!r}')
         elif name in names:
             raise Refusal(f'name {name!r} already exists under a different key')
         else:
             new_lines.append(line + b'\n')
+            by_key[key] = line
+            names.add(name)
+            identities.add(identity)
     if new_lines and existing and not existing.endswith(b'\n'):
         existing += b'\n'
     return existing + b''.join(new_lines), len(new_lines)
@@ -790,13 +812,14 @@ def stage_tree(args, repo):
 def verify_row(row, repo):
     fields(row, RECORD_FIELDS, 'record')
     queue_fields(row)
-    if row['tier'] != 'P2':
-        raise Refusal('tier must be P2')
+    priority = row['priority']
+    if row['tier'] != f'P{priority}':
+        raise Refusal('tier must match priority')
     stage = matches(row['stage'], IDENTIFIER, 'stage')
     shard = matches(row['shard'], IDENTIFIER, 'shard')
     digest = matches(row['input_digest'], DIGEST, 'input_digest')
-    if row['key'] != key_for(stage, shard, digest):
-        raise Refusal('key does not match stage, input_digest and shard')
+    if row['key'] != key_for(stage, shard, digest, priority):
+        raise Refusal('key does not match priority, stage, input_digest and shard')
     sha = matches(row['frozen_sha'], SHA, 'frozen_sha')
     if row['archive_sha'] != sha:
         raise Refusal('archive_sha must equal frozen_sha')
@@ -819,15 +842,19 @@ def verify_row(row, repo):
 
 
 def verified_rows(data, repo):
-    keys, names = set(), set()
+    keys, names, identities = set(), set(), set()
     for number, row in jsonl_lines(data):
         try:
             verify_row(row, repo)
             key, name = row['key'], row['name']
+            identity = shard_identity(row)
+            if identity in identities and key not in keys:
+                raise Refusal(f'duplicate logical shard: {identity!r}')
             if key in keys or name in names:
                 raise Refusal(f'duplicate key or name: {key!r}, {name!r}')
             keys.add(key)
             names.add(name)
+            identities.add(identity)
         except (ValueError, OSError) as error:
             raise Refusal(f'line {number}: {error}') from error
         yield row

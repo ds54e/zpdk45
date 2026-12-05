@@ -24,13 +24,16 @@ def main(argv=None):
     parser.add_argument('--sdc',required=True)
     parser.add_argument('--out',required=True)
     parser.add_argument('--pdk',default=ROOT/'build/pdk')
+    parser.add_argument('--macro-manifest', type=Path,
+                        help='route-only macro and clock-driver views and placement declaration')
     parser.add_argument('--hold-dont-touch', metavar='NET', action='append', default=[],
                         help='protect an exact synthesized net name from hold repair (repeatable)')
     add_timeout_argument(parser, 'stage')
     try:
         args = parser.parse_args(argv)
         run(args.top,args.verilog,args.sdc,args.out,args.pdk,job_budget(),
-            hold_dont_touch=args.hold_dont_touch, timeout=args.timeout)
+            hold_dont_touch=args.hold_dont_touch, timeout=args.timeout,
+            macro_manifest=args.macro_manifest)
         return 0
     except (CLIError,StageFailure,ValueError,OSError) as error:
         print(str(error),file=sys.stderr)

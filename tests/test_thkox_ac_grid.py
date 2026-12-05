@@ -212,7 +212,8 @@ class ThickOxideACGridTests(unittest.TestCase):
         self.assertFalse(release.Projection(tech, selected=(1, 2)).includes(release.AC_RANGE, declaration))
 
         marker = tech / "kit.json"
-        marker.write_text(json.dumps(release.read(marker) | {"version": "1.3"}), encoding="utf-8")
+        marker.write_text(json.dumps(release.read(marker) | {
+            "version": "1.3", "selectable_versions": ["1.3", "1.4"]}), encoding="utf-8")
         self.assertTrue(release.Projection(tech).includes(release.AC_RANGE, declaration))
         self.assertNotIn("ac_range", release.device_contracts(root))
         for edit, message in (

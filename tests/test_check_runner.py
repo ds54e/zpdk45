@@ -134,6 +134,12 @@ class ResultTests(unittest.TestCase):
                 self.assertEqual(share, expected)
                 self.assertLessEqual(share, max(1, budget // 2))
 
+    def test_elastic_checks_keep_initial_process_shares_at_each_budget_tier(self):
+        for name, limits in (('sram/timing', (3, 4, 5)), ('full-tests', (2, 4, 6)), ('liberty', (1, 2, 3))):
+            with self.subTest(name=name):
+                self.assertEqual(runner.CHECK_PROCESS_LIMITS[name], limits)
+                self.assertEqual(tuple(runner.check_share(name, budget) for budget in (8, 12, 16)), limits)
+
     def assert_published_section_allowances(self, table):
         names = {label: name for name, label in runner.ALL_CHECKS.items()}
         for line in set_version.status_rows(table):
@@ -163,6 +169,27 @@ class ResultTests(unittest.TestCase):
                 ('pex/complete', 376.216, 0)):
             with self.subTest(name=name):
                 self.assertGreaterEqual(runner.section_timeout(name, 8), max(15 * seconds, minimum))
+
+    def test_standalone_checks_are_registered_without_kit_status_rows(self):
+        paths = {
+            'checks/digital/routed_power/check.py',
+            'checks/digital/routed_rc/check.py',
+            'checks/digital/routed_spef/check.py',
+            'checks/digital/sram_ctrl/functional.py',
+            'checks/digital/sram_ctrl/physical.py',
+            'checks/digital/sram_ctrl/routed_power.py',
+            'checks/digital/sram_ctrl/routed_spef.py',
+            'checks/digital/sram_ctrl/score.py',
+            'checks/liberty/power/check.py',
+            'checks/liberty/power/clkbuf.py',
+            'checks/liberty/power/production.py',
+            'checks/sram/pilot/family.py',
+            'checks/sram/power/coupon.py',
+        }
+        self.assertLessEqual(paths, runner.STANDALONE_SCRIPTS)
+        self.assertFalse(paths.intersection(runner.SCRIPTS.values()))
+        with patch.object(runner, 'STANDALONE_SCRIPTS', runner.STANDALONE_SCRIPTS - paths):
+            self.assertLessEqual(paths, set(runner.unregistered()))
 
     def test_checks_start_longest_first_with_unknown_checks_at_the_front(self):
         checks = dict.fromkeys(('short', 'tie-b', 'new-b', 'long', 'tie-a', 'new-a'))
@@ -254,7 +281,9 @@ class ResultTests(unittest.TestCase):
     def test_schema_and_exit_controls(self):
         row=dict(name='drc',status='pass',counts={'rules':158},tool_versions={'klayout':'0.30.7'},wall_seconds=1.2)
         self.assertEqual(runner.validate_result(row,'drc',0),row)
-        for key,value in [('name','wrong'),('status','unknown'),('counts',[]),('tool_versions',None),('wall_seconds',-1),('wall_seconds',float('nan')),('wall_seconds',float('inf')),('wall_seconds',True)]:
+        for key, value in [('name', 'wrong'), ('status', 'unknown'), ('counts', []), ('tool_versions', None),
+                           ('wall_seconds', -1), ('wall_seconds', float('nan')),
+                           ('wall_seconds', float('inf')), ('wall_seconds', True)]:
             bad=dict(row,**{key:value})
             with self.subTest(key=key),self.assertRaises(ValueError):runner.validate_result(bad,'drc',0)
         with self.assertRaises(ValueError):runner.validate_result(row,'drc',1)
@@ -265,7 +294,8 @@ class ResultTests(unittest.TestCase):
             out=Path(directory)
             (out/'drc.json').write_text(json.dumps(dict(name='drc',status='pass')))
             output = io.StringIO()
-            with patch.object(runner,'BUILD',out),patch.object(runner, 'launch_check', return_value=1), redirect_stdout(output):
+            with (patch.object(runner, 'BUILD', out),
+                  patch.object(runner, 'launch_check', return_value=1), redirect_stdout(output)):
                 self.assertEqual(runner.run_one('drc')['status'],'could not run')
                 self.assertFalse((out/'drc.json').exists())
             self.assertIn('drc: could not run', output.getvalue())

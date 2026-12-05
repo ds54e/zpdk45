@@ -8,7 +8,14 @@ text = '''
 '''
 
 [[blocks]]
-when = "release_14"
+when = "release_15"
+text = '''
+This checkout is for [release 1.5](../release-notes.md#15).
+
+'''
+
+[[blocks]]
+when = "release_14_only"
 text = '''
 This checkout is for [release 1.4](../release-notes.md#14).
 

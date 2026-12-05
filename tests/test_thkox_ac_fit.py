@@ -795,7 +795,8 @@ class NativeHookTests(unittest.TestCase):
         rules.write_bytes((inputs.ROOT / 'tech/rules.json').read_bytes())
         name = 'models/thkox'
         digests = []
-        config = release.read(inputs.ROOT / 'tech/kit.json')
+        config = release.read(inputs.ROOT / 'tech/kit.json') | {
+            'selectable_versions': ['1.2', '1.3']}
         for selection in ('1.2', '1.3'):
             marker.write_text(json.dumps(dict(config, version=selection)))
             digests.append(input_digests(root, [name])[name])

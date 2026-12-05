@@ -8,6 +8,46 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_15"
+text = '''
+## 1.5
+
+In Release 1.5, `make pdk` installs the same base 650-file kit as in 1.4,
+including `ZPDK45_SRAM_4X2` and the 53-cell timing libraries. The installed
+timing libraries omit internal power. See the [limits](limits.md).
+
+The 60 checks in `make check` cover the base kit. The new flows described below
+use source-tree tools and standalone verification scripts outside `make check`.
+See the [check results](status.md) for this checkout.
+
+The repository does not pre-package the `ZPDK45_SRAM_8X2`, `ZPDK45_SRAM_8X4`,
+or `CLKBUF_X4` Liberty views or the power-annotated standard-cell libraries.
+The default `make pdk` leaves those views out of the installed kit. Use the
+source-tree tools below to build and characterize them.
+
+The banked SRAM characterization, release and installation tools
+(`tools/sram_a2_release.py` and `generators/sram/`) can build and install six
+Liberty views per macro into a built kit alongside `ZPDK45_SRAM_4X2`.
+`ZPDK45_SRAM_8X2` has 8 words × 2 bits, and `ZPDK45_SRAM_8X4` has 8 words × 4 bits.
+Each macro has `min` and `max` views at the `tt`, `ss` and `ff` corners.
+See the [SRAM views guide](guide/sram-views.md) for the four-word macro.
+
+The digital power characterization tools (`generators/digital/power/`) can
+produce separate copies of the timing libraries with power data added for
+the 53 standard cells and the `CLKBUF_X4` prototype SRAM clock driver, and
+`tools/clkbuf_handoff.py` verifies and seals the `CLKBUF_X4` handoff. The
+default `make pdk` timing libraries include cell leakage but omit internal power.
+
+Native routed digital SPEF extraction (`generators/digital/rcx/`) uses the `low`,
+`typ` and `high` wire corners, which the controller check maps to the `min`,
+`typ` and `max` SPEF corners, respectively. The routed SRAM controller example
+(`examples/digital/sram_ctrl/`) has standalone routed-power and routed-SPEF
+verification scripts. A separate prototype (`checks/digital/scan_insertion/`)
+checks scan insertion.
+
+'''
+
+[[blocks]]
 when = "release_14"
 text = '''
 ## 1.4

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fast checks for SRAM views, the scoreboard and the core replay handoff."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from hashlib import sha256
 import json
 import os
@@ -15,14 +16,15 @@ from unittest.mock import patch
 from checks import run_all
 from checks.common import write_json
 from checks.sram.core import check as producer
+from checks.sram.core import bench
 from checks.sram.functional import check
 from checks.sram.functional.check import (
     CORE_RECEIPT, check_ports, decode_corner, load_core_replay, record_core_export,
 )
 from checks.sram.functional.scoreboard import (
-    Access, Sample, TraceMismatch, compare_replay, compare_trace, expected_trace, stimulus,
+    Access, Sample, TraceMismatch, compare_replay, compare_trace, expected_trace, replay_samples, stimulus,
 )
-from generators.sram.contract import CONTRACT_PATH, load_contract
+from generators.sram.contract import CONTRACT_PATH, load_contract, member_names, resolve_member
 from generators.sram.verilog import render, write
 from tests.hvt_fit_fixture import FixtureHang, run_thread_fixture, wait_for_event
 
@@ -30,6 +32,47 @@ from tests.hvt_fit_fixture import FixtureHang, run_thread_fixture, wait_for_even
 REPLAY_EVENT_SECONDS = 5
 # The busy-machine replay fixture took up to 0.135 s through teardown. Keep the 2 s startup floor.
 REPLAY_FIXTURE_SECONDS = 2
+
+
+class MemberReplayTests(unittest.TestCase):
+    def test_swapped_trace_control_reports_exchange_after_earlier_mismatch(self):
+        contract = resolve_member('ZPDK45_SRAM_8X2')
+        accesses = [Access(True, True, 0, 1), Access(True, False, 0, 0),
+                    Access(True, True, 4, 2), Access(True, False, 4, 0)]
+        levels = [[bench.edge_levels(op, 8, 2).get(pin) for pin in contract.terminals] for op in accesses]
+        export = dict(period_ps=bench.PERIOD_PS, clock_rise_ps=bench.RISE, clock_fall_ps=bench.FALL,
+                      normalized_sources=bench.sources(accesses, 1, words=8, bits=2),
+                      sampled_pin_levels=levels)
+        history = list(replay_samples(contract, export))
+        expected = expected_trace(history, 8, 2, 1)
+        measured = ['xx', '00', '01', '10']
+        with patch.object(check, 'simulate', return_value=expected):
+            mismatch = check.swapped_trace_control(None, contract, history, measured, contract.port_bits['DOUT'])
+        self.assertIn('tt transistor versus scoreboard: Cycle 3 (settled, read, address 4)', mismatch)
+        self.assertIn('DOUT[1], DOUT[0] expected 10, got 01', mismatch)
+        self.assertEqual(measured, ['xx', '00', '01', '10'])
+
+    def test_source_replay_observes_upper_address_and_all_output_lanes(self):
+        contract = resolve_member('ZPDK45_SRAM_8X4')
+        accesses = [Access(True, True, 3, 1), Access(True, True, 7, 8),
+                    Access(True, False, 7, 0), Access(False, True, 7, 0),
+                    Access(True, False, 3, 0)]
+        levels = [[bench.edge_levels(op, 8, 4).get(pin) for pin in contract.terminals] for op in accesses]
+        export = dict(period_ps=bench.PERIOD_PS, clock_rise_ps=bench.RISE, clock_fall_ps=bench.FALL,
+                      normalized_sources=bench.sources(accesses, 1, words=8, bits=4),
+                      sampled_pin_levels=levels)
+        history = list(replay_samples(contract, export))
+        self.assertEqual([s.access for s in history if s.phase == 'sample edge'], accesses)
+        expected = expected_trace(history, 8, 4, 1)
+        self.assertEqual([word for sample, word in zip(history, expected, strict=True) if sample.phase == 'settled'],
+                         ['xxxx', 'xxxx', '1000', '1000', '0001'])
+        measured = ['xxxx', 'xxxx', '1000', '1000', '0001']
+        with patch.object(check, 'simulate', return_value=expected):
+            self.assertRegex(check.swapped_trace_control(None, contract, history, measured, contract.port_bits['DOUT']),
+                             r'Cycle 2 .*address 7.*DOUT\[3\], DOUT\[2\] expected 1000, got 0100')
+        levels[2][3] = 0
+        with self.assertRaisesRegex(ValueError, 'Cycle 2: waveform differs from ordered edge pins'):
+            list(replay_samples(contract, export))
 
 
 class VerilogTests(unittest.TestCase):
@@ -65,6 +108,56 @@ class VerilogTests(unittest.TestCase):
                 self.assert_interface(source, self.contract, blackbox=blackbox)
                 self.assertIn(self.contract.sha256, source)
                 self.assertNotRegex(source, r'\binitial\b|\breg\b[^;\n]*=')
+
+    def test_named_members_write_matching_verilog_views(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        for master in member_names():
+            with self.subTest(master=master):
+                contract = resolve_member(master)
+                behavior, stub = write(directory, contract)
+                self.assertEqual((behavior.name, stub.name), (f'{master}.v', f'{master}_blackbox.v'))
+                for path, blackbox in ((behavior, False), (stub, True)):
+                    source = path.read_text()
+                    self.assert_interface(source, contract, blackbox=blackbox)
+                    self.assertIn(contract.sha256, source)
+                    self.assertNotRegex(source, r'\binitial\b|\breg\b[^;\n]*=')
+                width = contract.data['bits_per_word']
+                words = contract.data['words']
+                self.assertIn(f'reg [{width - 1}:0] stored_words [0:{words - 1}];', behavior.read_text())
+
+    def test_refuses_to_render_or_write_an_unlisted_shape(self):
+        directory = Path(self.enterContext(TemporaryDirectory())) / 'invalid'
+        member = resolve_member('ZPDK45_SRAM_8X2')
+        invalid = replace(member, data=dict(member.data, master='ZPDK45_SRAM_8X3', bits_per_word=3))
+        with self.assertRaisesRegex(ValueError, 'Unsupported SRAM shape'):
+            render(invalid)
+        with self.assertRaisesRegex(ValueError, 'Unsupported SRAM shape'):
+            write(directory, invalid)
+        self.assertFalse(directory.exists())
+
+    def test_refuses_to_render_or_write_inconsistent_contract_fields(self):
+        directory = Path(self.enterContext(TemporaryDirectory())) / 'invalid'
+        member = resolve_member('ZPDK45_SRAM_8X2')
+        clock, select, enable, address, *remaining = member.data['ports_in_order']
+        controls = (
+            ('swapped controls', replace(member, data=dict(member.data, ports_in_order=(
+                clock, enable, select, address, *remaining))), 'data differs'),
+            ('reversed bus', replace(member, data=dict(member.data, ports_in_order=(
+                clock, select, enable, dict(address, range=(0, 2)), *remaining))), 'data differs'),
+            ('changed raw bytes', replace(member, raw=member.raw + b' '), 'SHA-256 differs'),
+            ('changed digest', replace(member, sha256='0' * 64), 'SHA-256 differs'),
+            ('reversed scalar bus', replace(member, port_bits=dict(
+                member.port_bits, A=member.port_bits['A'][::-1])), 'scalar ports differ'),
+            ('reordered terminals', replace(member, terminals=member.terminals[::-1]), 'scalar ports differ'),
+        )
+        for label, invalid, error in controls:
+            with self.subTest(label=label):
+                for blackbox in (False, True):
+                    with self.assertRaisesRegex(ValueError, error):
+                        render(invalid, blackbox=blackbox)
+                with self.assertRaisesRegex(ValueError, error):
+                    write(directory, invalid)
+                self.assertFalse(directory.exists())
 
     def test_renamed_reordered_contract_drives_both_views_and_sampling(self):
         data = json.loads(CONTRACT_PATH.read_bytes())
@@ -124,8 +217,95 @@ class VerilogTests(unittest.TestCase):
             with self.subTest(error=error), self.assertRaisesRegex(AssertionError, error):
                 check_ports(fault, self.contract)
 
+    def test_instance_oracle_refuses_wrong_master_width_and_lane_order(self):
+        contract = resolve_member('ZPDK45_SRAM_8X4')
+        actual = {}
+        bit = 2
+        for port in contract.data['ports_in_order']:
+            width = port['width']
+            actual[port['name']] = dict(direction=port['direction'], bits=list(range(bit, bit + width)))
+            bit += width
+        connections = {name: pin['bits'] for name, pin in actual.items()}
+        cell = dict(type=contract.data['master'], connections=connections,
+                    port_directions={name: pin['direction'] for name, pin in actual.items()})
+        check._check_instance(cell, actual, contract)
+        reversed_din = list(reversed(connections['DIN']))
+        controls = (
+            (dict(cell, type='ZPDK45_SRAM_8X2'), 'Expected instance of ZPDK45_SRAM_8X4'),
+            (dict(cell, connections=dict(connections, A=connections['A'][:-1])), 'A: caller instance width'),
+            (dict(cell, connections=dict(connections, DIN=reversed_din)), r'differs at DIN\[0\]'),
+        )
+        for fault, error in controls:
+            with self.subTest(error=error), self.assertRaisesRegex(AssertionError, error):
+                check._check_instance(fault, actual, contract)
+
 
 class ScoreboardTests(unittest.TestCase):
+    def test_original_observation_sequence(self):
+        samples = tuple(stimulus(4, 2, 1))
+        expected = ['xx']
+        for word in 'xx xx 00 xx xx xx xx 11 01 00 10 10 11 11 11 11 11 11 11 11 00 10 11 01'.split():
+            expected.extend((expected[-1], word, word, word))
+        self.assertEqual(len(samples), 97)
+        self.assertEqual(expected_trace(samples, 4, 2, 1), expected)
+
+    def test_eight_word_stimulus_checks_all_addresses_and_data_lanes(self):
+        for width, low, high in ((2, '01', '10'), (4, '0101', '1010')):
+            with self.subTest(width=width):
+                samples = tuple(stimulus(8, width, 1))
+                trace = expected_trace(samples, 8, width, 1)
+                self.assertEqual((samples[0].phase, trace[0]), ('startup', 'x' * width))
+                row_limit, data_limit = 8, 1 << width
+                for sample in samples:
+                    self.assertIn(sample.access.address, range(row_limit))
+                    self.assertIn(sample.access.data, range(data_limit))
+                for index in range(1, len(samples), 4):
+                    setup, edge, changed, opposite = samples[index:index + 4]
+                    self.assertEqual(tuple(sample.clock for sample in (setup, edge, changed, opposite)), (0, 1, 1, 0))
+                    self.assertEqual(setup.access, edge.access)
+                    self.assertEqual(changed.access, opposite.access)
+                    self.assertNotEqual(edge.access.address, changed.access.address)
+                    self.assertNotEqual(edge.access.data, changed.access.data)
+                    self.assertEqual(trace[index], trace[index - 1])
+                    self.assertEqual(trace[index + 1:index + 4], [trace[index + 1]] * 3)
+                edges = [(sample.access, output) for sample, output in zip(samples, trace, strict=True)
+                         if sample.phase == 'sample edge']
+                controls = {(access.selected, access.writing) for access, _ in edges}
+                self.assertEqual(controls, {(False, False), (False, True), (True, False), (True, True)})
+                self.assertEqual([output for _, output in edges[:4]], ['x' * width] * 2 + [low, 'x' * width])
+                for offset, first, second in ((4, low, high), (9, high, low)):
+                    pair = edges[offset:offset + 5]
+                    self.assertEqual([(access.mode, access.address) for access, _ in pair],
+                                     [('write', 0), ('write', 4), ('read', 0), ('read', 4), ('read', 0)])
+                    self.assertEqual([access.data for access, _ in pair[:2]], [int(first, 2), int(second, 2)])
+                    self.assertEqual([output for _, output in pair[2:]], [first, second, first])
+                sweeps = []
+                for start in (-48, -32, -16):
+                    block = edges[start:][:16]
+                    writes = [access for access, _ in block[:8]]
+                    reads = block[8:]
+                    self.assertEqual([(access.mode, access.address) for access in writes],
+                                     [('write', row) for row in range(8)])
+                    self.assertEqual([(access.mode, access.address) for access, _ in reads],
+                                     [('read', row) for row in range(7, -1, -1)])
+                    by_address = [int(output, 2) for _, output in reversed(reads)]
+                    self.assertEqual(by_address, [access.data for access in writes])
+                    sweeps.append(by_address)
+                separating, first, second = sweeps
+                for row in range(4):
+                    self.assertNotEqual(separating[row], separating[7 - row])
+                    for words in (first, second):
+                        self.assertEqual(words[row] ^ words[row + 4], data_limit - 1)
+                for a, b in zip(first, second, strict=True):
+                    self.assertEqual(a ^ b, data_limit - 1)
+                self.assertEqual(len(set(zip(*sweeps, strict=True))), row_limit)
+
+    def test_refuses_unlisted_stimulus_and_scoreboard_dimensions(self):
+        with self.assertRaisesRegex(ValueError, 'Unsupported SRAM shape'):
+            tuple(stimulus(8, 3, 1))
+        with self.assertRaisesRegex(ValueError, 'Unsupported SRAM shape'):
+            expected_trace((), 8, 3, 1)
+
     def test_clocked_storage_and_output_hold(self):
         for level in (0, 1):
             with self.subTest(sample_level=level):
@@ -318,6 +498,55 @@ class CoreReplayTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f'{re.escape(path.name)}: SHA-256 mismatch'):
                     self.load()
                 path.write_bytes(original)
+
+    def test_member_replay_requires_the_matching_check_and_extraction(self):
+        contract = resolve_member('ZPDK45_SRAM_4X2')
+        name = producer.electrical_work(contract.data['master'])
+        result = json.loads(self.result.read_bytes())
+        result['name'] = name
+        extraction = self.core/'extraction.json'
+        write_json(extraction, {'contract': contract.sha256})
+        raw = extraction.read_bytes()
+        options = dict(contract=contract, check_name=name)
+
+        def record():
+            write_json(self.result, result)
+            record_core_export(self.core, self.result, self.receipt, self.started, **options)
+
+        def load():
+            return load_core_replay(self.core, self.result, self.receipt, **options)
+
+        with self.assertRaisesRegex(ValueError, 'missing its extraction digest'):
+            record()
+        result['measurements']['extraction_sha256'] = sha256(raw).hexdigest()
+        record()
+        self.assertEqual(tuple(load()), self.corners)
+
+        receipt = json.loads(self.receipt.read_bytes())
+        write_json(self.receipt, receipt | {'check_name': producer.electrical_work('ZPDK45_SRAM_8X2')})
+        with self.assertRaisesRegex(ValueError, 'receipt names a different check'):
+            load()
+        write_json(self.receipt, receipt)
+
+        write_json(extraction, {'contract': resolve_member('ZPDK45_SRAM_8X2').sha256})
+        with self.assertRaisesRegex(ValueError, r'extraction\.json: SHA-256 mismatch'):
+            load()
+        result['measurements']['extraction_sha256'] = sha256(extraction.read_bytes()).hexdigest()
+        record()
+        with self.assertRaisesRegex(ValueError, 'trace extraction: contract SHA-256 mismatch'):
+            load()
+
+    def test_swapped_transistor_lanes_go_through_corner_replay(self):
+        self.record()
+        history, measured = self.load()['tt']
+        bits = self.contract.port_bits['DOUT']
+        expected = expected_trace(history, 4, 2, 1)
+        with patch.object(check, 'simulate', return_value=expected) as simulate:
+            mismatch = check.swapped_trace_control(Path('behavior.v'), self.contract, history, measured, bits)
+        simulate.assert_called_once_with(Path('behavior.v'), self.contract, history, 'replay-swapped-lanes')
+        self.assertIn('tt transistor versus scoreboard: Cycle 1 (settled, read, address 2)', mismatch)
+        self.assertIn('DOUT[1], DOUT[0] expected 01, got 10', mismatch)
+        self.assertEqual(measured[1], '01')
 
     def test_refuses_stale_contract_and_preexisting_artifacts(self):
         self.record()

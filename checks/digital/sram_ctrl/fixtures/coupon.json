@@ -1,0 +1,82 @@
+{
+  "$comment": "Synthetic project fixture values.",
+  "classification": "synthetic-fixture",
+  "pvt": "fixture-1v",
+  "voltage_v": 1,
+  "liberty_sha256": "482ed5002797eba54629637ae775c124cf82ba3d4542d3b326f8db71e3ef2e1b",
+  "master": "FMEM",
+  "relative_band": 0,
+  "modes": {
+    "read": {
+      "select": {
+        "CS": 1,
+        "WE": 0
+      },
+      "energy": [
+        {
+          "pin": "CLK",
+          "related_pin": "",
+          "when": "CS & !WE",
+          "edge": "rise",
+          "event_net": "cclk",
+          "joules": 1.6e-14
+        },
+        {
+          "pin": "CLK",
+          "related_pin": "",
+          "when": "CS & !WE",
+          "edge": "fall",
+          "event_net": "cclk",
+          "joules": 1.4e-14
+        }
+      ]
+    },
+    "write": {
+      "select": {
+        "CS": 1,
+        "WE": 1
+      },
+      "energy": [
+        {
+          "pin": "CLK",
+          "related_pin": "",
+          "when": "CS & WE",
+          "edge": "rise",
+          "event_net": "cclk",
+          "joules": 2e-14
+        },
+        {
+          "pin": "CLK",
+          "related_pin": "",
+          "when": "CS & WE",
+          "edge": "fall",
+          "event_net": "cclk",
+          "joules": 1.8e-14
+        }
+      ]
+    },
+    "clocked-idle": {
+      "select": {
+        "CS": 0
+      },
+      "energy": [
+        {
+          "pin": "CLK",
+          "related_pin": "",
+          "when": "!CS",
+          "edge": "rise",
+          "event_net": "cclk",
+          "joules": 4e-15
+        },
+        {
+          "pin": "CLK",
+          "related_pin": "",
+          "when": "!CS",
+          "edge": "fall",
+          "event_net": "cclk",
+          "joules": 3e-15
+        }
+      ]
+    }
+  }
+}

@@ -310,6 +310,17 @@ class LibreLaneConfigTests(unittest.TestCase):
             with self.assertRaisesRegex(LibraryError, 'early/late Liberty binding'):
                 generate.timing_views(kit, json.loads(parsed.stdout))
 
+        for name in ('sram.power.lib', early.name):
+            with self.subTest(power_view=name):
+                path = early.with_name(name)
+                path.write_text('library (example) { cell (macro) { '
+                                'ff (IQ, IQN) { next_state : "IQ"; } } }')
+                power_config = dict(config, LIB={**config['LIB'],
+                                                config['DEFAULT_CORNER']: [str(path), str(late)]})
+                with self.assertRaisesRegex(LibraryError, 'SRAM power-only Liberty'):
+                    generate.timing_views(kit, power_config)
+        early.write_bytes(original_bytes)
+
     def test_shared_view_release_cannot_supply_a_pair(self):
         kit = Path(self.enterContext(tempfile.TemporaryDirectory()))
         file_inventory(kit/LIBERTY_PATH)

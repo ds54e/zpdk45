@@ -7,6 +7,7 @@ import re
 import subprocess
 
 from checks.common import ROOT
+from checks.digital import scan_liberty
 from checks.digital.tools.check import clean
 from checks.liberty.interpolation import bilinear
 from generators.digital.liberty import writer
@@ -351,7 +352,94 @@ def adjacent_midpoint(axis, point):
     return (point + other)/2
 
 
-def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, check_paths=True):
+def scan_probe_row(label, body, expected, line):
+    _, analysis, edge, pin = label.split('-')
+    actual = None
+    if expected is None:
+        passed = body.strip() == 'No paths found.'
+    else:
+        matches = re.findall(r'^\s*([+-]?\d+\.\d+)\s+\S+\s+'+re.escape(line)+r'$', body, re.M)
+        actual = float(matches[0]) if len(matches) == 1 else None
+        passed = (actual is not None and re.findall(r'^Path Type: (\S+)$', body, re.M) == [analysis]
+                  and '^ dut/CLK (SDFF_X1)' in body
+                  and abs(actual-expected) <= ABSOLUTE_NS + RELATIVE*abs(expected))
+        if pin in ('D', 'SI'):
+            startpoints = re.findall(r'^Startpoint: (\S+)', body, re.M)
+            data_edges = re.findall(r'^[ \t]*\S+[ \t]+\S+[ \t]+([\^v]) dut/(D|SI) \(SDFF_X1\)$', body, re.M)
+            marker = '^' if edge == 'rise' else 'v'
+            passed = passed and startpoints == [pin] and data_edges == [(marker, pin)]
+    return dict(probe=label, expected_ns=expected, actual_ns=actual, passed=passed)
+
+
+def scan_mode_paths(folder, values, grid, execute, *, early_values=None):
+    """Query both Q transitions and both data transitions through setup and hold."""
+    (folder/'scan-mode.v').write_text(
+        'module probe(input CLK, D, SI, SE, output Q);\n'
+        '  SDFF_X1 dut(.CLK(CLK), .D(D), .SI(SI), .SE(SE), .Q(Q));\nendmodule\n')
+    load = ('read_liberty library.lib\n' if early_values is None else
+            'read_liberty -min early.lib\nread_liberty -max library.lib\n')
+    slew = grid.slews_ps[len(grid.slews_ps)//2]
+    capacitance = grid.loads_ff[len(grid.loads_ff)//2]
+    script = [
+        load, 'read_verilog scan-mode.v\nlink_design probe\n',
+        'create_clock -name scan_clock -period 2 [get_ports CLK]\n',
+        f'set_clock_transition {slew/1000:.9g} [all_clocks]\n',
+        f'set_input_transition {slew/1000:.9g} [get_ports {{D SI}}]\n',
+        'set_input_delay 0.2 -clock scan_clock [get_ports {D SI}]\n',
+        'set_output_delay 0.2 -clock scan_clock [get_ports Q]\n',
+        f'set_load {capacitance/1000:.9g} [get_ports Q]\n',
+    ]
+    queries = {}
+    for enable, selected, condition in ((0, 'D', '!SE'), (1, 'SI', 'SE')):
+        script.append(f'set_case_analysis {enable} [get_ports SE]\n')
+        for analysis, check in (('min', 'hold'), ('max', 'setup')):
+            tables = early_values if analysis == 'min' and early_values is not None else values
+            for edge, marker in (('rise', '^'), ('fall', 'v')):
+                for pin in ('D', 'SI', 'Q'):
+                    label = f'{enable}-{analysis}-{edge}-{pin}'
+                    script.append(f'puts "BEGIN_PROBE {label}"\n')
+                    if pin == 'Q':
+                        script.append(f'report_checks -to [get_ports Q] -path_delay {analysis}_{edge} -digits 9\n')
+                        key = ('SDFF_X1', 'CLK', 'Q', 'rising_edge', 'cell_'+edge, slew, capacitance, condition)
+                        expected, line = tables[key], f'{marker} dut/Q (SDFF_X1)'
+                    else:
+                        script.append(f'report_checks -{edge}_from [get_ports {pin}] '
+                                      f'-to [get_pins dut/{pin}] -path_delay {analysis} -digits 9\n')
+                        key = ('SDFF_X1', 'CLK', pin, check+'_rising', edge+'_constraint', slew, slew, condition)
+                        sign = -1 if check == 'setup' else 1
+                        expected = sign * tables[key] if pin == selected else None
+                        line = f'library {check} time'
+                    queries[label] = (expected, line)
+                    script.append(f'puts "END_PROBE {label}"\n')
+        script.append('unset_case_analysis [get_ports SE]\n')
+    def reports(commands, name):
+        result = execute(folder, commands, name)
+        if not clean(result, allow_readline=True):
+            raise RuntimeError('OpenSTA warning or error in scan timing modes')
+        return dict(zip(queries, probe_reports(result.stdout, queries), strict=True))
+
+    commands = ''.join(script)
+    bodies = reports(commands, 'scan-mode')
+    rows = [scan_probe_row(label, body, *queries[label]) for label, body in bodies.items()]
+    changed = [scan_probe_row(label, body, *queries[label]) for label, body in
+               reports(commands.replace('set_case_analysis 0 ', 'set_case_analysis 1 '), 'scan-mode-control').items()]
+    missed = [row for row in changed if not row['passed']
+              and row['probe'].startswith('0-') and row['probe'].endswith(('-D', '-SI'))]
+    target, replay = '0-min-rise-D', '1-min-rise-SI'
+    swapped = scan_probe_row(target, bodies[replay], *queries[target])
+    # The numeric comparison must pass so the control exercises report identity.
+    expected, actual = swapped['expected_ns'], swapped['actual_ns']
+    matching_value = actual is not None and abs(actual-expected) <= ABSOLUTE_NS + RELATIVE*abs(expected)
+    controls = [
+        dict(control='sta_scan_enable_stuck_high', detected=len(missed) == 8),
+        dict(control='sta_scan_data_pin_replay', probe=target, replay=replay,
+             detected=matching_value and not swapped['passed']),
+    ]
+    return rows, controls
+
+
+def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, check_paths=True,
+             scan_views=False):
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     binary = program()
     version = subprocess.check_output([str(binary), '-version'], text=True).strip()
@@ -359,6 +447,7 @@ def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, che
     specs = contracts() if names is None else contracts(tuple(names))
     pilot = set(specs) <= set(PILOT_CELLS)
     rows, path_rows, interior_rows, controls, inventories = [], [], [], [], {}
+    scan_rows = []
     def execute(folder, script, label, *, timeout=COMMAND_TIMEOUT):
         (folder/(label+'.tcl')).write_text(script+'\nexit\n')
         result = subprocess.run([str(binary), '-exit', label+'.tcl'], cwd=folder,
@@ -382,6 +471,14 @@ def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, che
                 early_text=early_texts[corner] if early_texts is not None else None)
             path_rows.extend(dict(corner=corner, **r) for r in paths)
             controls.extend(dict(corner=corner, **r) for r in path_controls)
+        if scan_views:
+            early_values = None
+            if early_texts is not None:
+                (folder/'early.lib').write_text(early_texts[corner])
+                early_values = writer.read_values(early_texts[corner])
+            mode_rows, mode_controls = scan_mode_paths(folder, values, grid, execute, early_values=early_values)
+            scan_rows.extend(dict(corner=corner, **row) for row in mode_rows)
+            controls.extend(dict(corner=corner, **row) for row in mode_controls)
         samples = selections(values)
         scripts = []
         for index, keys in enumerate(samples):
@@ -398,12 +495,14 @@ def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, che
             assert clean(result, allow_readline=True), 'OpenSTA warning or error evaluating '+corner
             rows.extend(dict(corner=corner, **r) for r in reported(result.stdout, keys, values))
         # Exercise the numerical comparison itself, not a file-hash comparison.
-        data = writer.read_library(text, corner, names=specs, library_suffix=library_suffix)
+        reader = scan_liberty.read_library if scan_views else writer.read_library
+        data = reader(text, corner, names=specs, library_suffix=library_suffix)
         key = samples[0][0]
         target = dict(cell=key[0], pin=key[1], condition=key[7])
         for row in data['values']:
             if tuple(row[f] for f in writer.FIELDS) == key: row['value'] *= 1.1
-        (folder/'changed.lib').write_text(writer.emit(data, library_suffix=library_suffix))
+        emit = scan_liberty.emit if scan_views else writer.emit
+        (folder/'changed.lib').write_text(emit(data, library_suffix=library_suffix))
         result = execute(folder, scripts[0].replace('library.lib','changed.lib'), 'changed-value')
         detected = clean(result, allow_readline=True) and not all(
             r['passed'] for r in reported(result.stdout, samples[0], values))
@@ -426,5 +525,8 @@ def evaluate(out, texts, *, names=None, library_suffix='', early_texts=None, che
         result = execute(folder, 'read_liberty broken.lib', 'syntax')
         detected = not clean(result, allow_readline=True) and 'syntax error' in result.stdout+result.stderr
         controls.append(dict(corner=corner, control=SYNTAX_CONTROL, detected=detected))
-    return dict(version=version, seed=20023, inventory=inventories, rows=rows,
-                path_rows=path_rows, interior_rows=interior_rows, controls=controls)
+    report = dict(version=version, seed=20023, inventory=inventories, rows=rows,
+                  path_rows=path_rows, interior_rows=interior_rows, controls=controls)
+    if scan_views:
+        report['scan_rows'] = scan_rows
+    return report

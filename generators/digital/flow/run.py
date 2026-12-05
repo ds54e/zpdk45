@@ -14,6 +14,7 @@ from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.liberty.config import CORNERS
 from tools.zpdk45_drc import run_tool
 from . import scripts
+from .validate import macro_plan, macro_synthesis
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -133,7 +134,8 @@ class Runner:
         return self.stage(name,[binary,'-exit',str(path)],[path,*dependencies,*inputs],outputs)
 
 
-def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=(), timeout=None):
+def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=(), timeout=None,
+        macro_manifest=None):
     from generators.klayout.manifest import executable
     hold_dont_touch = tuple(hold_dont_touch)
     if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',top):
@@ -150,6 +152,9 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
     if not (platform/'config.mk').is_file():
         raise ValueError('Missing installed kit for --pdk; run make pdk or select an installed kit.')
     libraries = read(pdk/LIBERTY_PATH)
+    macro = macro_plan(macro_manifest, pdk) if macro_manifest else None
+    if macro and hold_dont_touch:
+        raise ValueError('Hold repair constraints require characterized macro timing')
     liberty = libraries.path('tt')
     slow_liberty = libraries.path('ss')
     fast_liberty = libraries.path('ff', 'min')
@@ -158,6 +163,10 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
     inputs = [*sources,sdc,*installed,ROOT/'tools/zpdk45_flow.py',
               ROOT/'env/tools.lock.json',*sorted(Path(__file__).parent.glob('*.py')),
               *kit_modules()]
+    if macro:
+        inputs.extend([Path(macro_manifest).resolve(), macro['floorplan'], macro['power_grid'], macro['tracks']])
+        for key in ('blackbox', 'lef', 'gds', 'cdl', 'liberty_min', 'liberty_max'):
+            inputs.extend(macro[key])
     for p in inputs:
         if not p.is_file():
             raise ValueError('Missing flow input')
@@ -168,16 +177,22 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
                  [ROOT/'env/tools.lock.json',*sorted((ROOT/'env').glob('*.py')),
                   ROOT/'sources/openroad-orfs-26Q2.json'],['tool-versions.json'])
     synth = out/'synthesis.ys'
-    synth.write_text(scripts.synthesis(top,sources,liberty))
+    synth.write_text(scripts.synthesis(top,sources,liberty,macro['blackbox'] if macro else ()))
     runner.stage('synthesis',[executable('yosys'),'-s',str(synth)],[synth],['synth.v','synth.json'])
+    if macro:
+        macro_synthesis(json.loads((out/'synth.json').read_text()), top, macro)
     outputs = {'floorplan':['floorplan.odb'], 'placement':['placed.odb', 'placement-buffers.txt'],
                'clock-tree':['clock.odb'],
                'post-clock-repair':['electrical.odb', 'design-buffers.txt'],
                'power-grid':['power.odb'],
                'global-route':['global.odb','route.guide'],
                'detailed-route':['routed.odb','routed.def','routed.v','inventory.tsv','antennas.rpt']}
-    for name,text in scripts.stages(pdk,top,liberty,sdc,slow_liberty=slow_liberty):
-        if name == 'power-grid' and repair_hold:
+    if macro:
+        outputs['detailed-route'].remove('inventory.tsv')
+        outputs['floorplan'].append('fixed-placement.tsv')
+        outputs['placement'][-1] = 'design-buffers.txt'
+    for name,text in scripts.stages(pdk,top,liberty,sdc,slow_liberty=slow_liberty,macro=macro):
+        if name == 'power-grid' and repair_hold and not macro:
             log = runner.openroad('hold-repair',
                 scripts.hold_repair(pdk, fast_liberty, sdc, hold_dont_touch, database='electrical.odb'),
                 executable('openroad'), outputs=['hold.odb'])
@@ -187,17 +202,30 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
             if 'HOLD_BUFFERS 0' not in log.splitlines():
                 text = scripts.power_grid(pdk,liberty,sdc,'hold.odb')
         runner.openroad(name,text,executable('openroad'),outputs=outputs[name])
-    runner.openroad('parasitics',scripts.parasitics(pdk,liberty,sdc),executable('openroad'),outputs=['nominal.spef'])
-    for corner in CORNERS:
-        timing_libraries = libraries.timing(corner)
-        runner.openroad('timing-'+corner,scripts.timing(pdk,timing_libraries,sdc),
-                        executable('openroad'),inputs=timing_libraries)
+    if macro:
+        runner.openroad('routed-readback', scripts.macro_readback(pdk, liberty, sdc, macro),
+                        executable('openroad'),
+                        outputs=['inventory.tsv', 'terminal-boxes.tsv', 'placements.tsv',
+                                 'readback.def', 'clock-route.rpt'])
+        if (out/'routed.def').read_bytes() != (out/'readback.def').read_bytes():
+            raise StageFailure('Routed DEF differs after reopening the routed database')
+    else:
+        runner.openroad('parasitics',scripts.parasitics(pdk,liberty,sdc),executable('openroad'),
+                        outputs=['nominal.spef'])
+        for corner in CORNERS:
+            timing_libraries = libraries.timing(corner)
+            runner.openroad('timing-'+corner,scripts.timing(pdk,timing_libraries,sdc),
+                            executable('openroad'),inputs=timing_libraries)
     job = out/'merge.json'
-    job.write_text(json.dumps(dict(pdk=str(pdk),out=str(out),top=top)))
+    job.write_text(json.dumps(dict(pdk=str(pdk),out=str(out),top=top,
+                                  macro_manifest=str(Path(macro_manifest).resolve()) if macro else None)))
     helper = Path(__file__).with_name('physical.py')
     repairs = [out/name for name in ('design-buffers.txt', 'clock-repair-buffers.txt')
                if (out/name).exists()]
-    runner.stage('merge',[executable('python'),'-B',str(helper),str(job)],
-                 [job,out/'routed.def',out/'inventory.tsv',out/'synth.json',*repairs],
-                 ['merged.gds','routed.cdl','physical.json'])
+    merge_inputs = [job, out/'routed.def', out/'inventory.tsv', out/'synth.json', *repairs]
+    merge_outputs = ['merged.gds', 'routed.cdl', 'physical.json']
+    if macro:
+        merge_inputs.extend(out/name for name in ('terminal-boxes.tsv', 'placements.tsv', 'fixed-placement.tsv'))
+        merge_outputs.extend(('pin-map.json', 'intended.cdl'))
+    runner.stage('merge',[executable('python'),'-B',str(helper),str(job)],merge_inputs,merge_outputs)
     return runner

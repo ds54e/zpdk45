@@ -160,14 +160,15 @@ def check_abstract(gds, lef, reference, cell, work):
         raise AssertionError('Moved LEF pin escaped')
 
 
-def row(cell, mirrored=False, reverse_candidate=False, *, neighbor=None, right_tap=True):
+def row(cell, mirrored=False, reverse_candidate=False, *, neighbor=None, right_tap=True,
+        right_logic=None):
     # Logic touches both candidate boundaries. Taps terminate the well island.
     tap = build('TAPCELL_X1')
     cells = [(tap, False), (build('INV_X1'), False), (cell, reverse_candidate)]
     if neighbor is not None:
         # The reflected copy faces the candidate's near-edge output on the same track.
         cells.append((cell, neighbor == 'reversed'))
-    cells.append((build('NAND2_X1'), False))
+    cells.append((build('NAND2_X1') if right_logic is None else right_logic, False))
     if right_tap:
         cells.append((tap, False))
     x = 0

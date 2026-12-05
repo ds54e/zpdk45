@@ -14,7 +14,7 @@ from generators.klayout.manifest import executable
 PIN_ACCESS_HANG_SECONDS = 30
 
 
-def route(name, work):
+def route(name, work, *, library=None):
     work.mkdir(parents=True, exist_ok=True)
     ports = topology(name)[0]
     pins, output = ports[:-3], ports[-3]
@@ -28,7 +28,8 @@ def route(name, work):
               f'wire {wires};', *drivers, f'{name} dut ({connections});',
               'INV_X1 receiver (.A(receive), .Y(Z));', 'endmodule']
     (work/'access.v').write_text('\n'.join(design)+'\n')
-    library = ROOT/'build/pdk/libs.ref/zpdk45_std'
+    if library is None:
+        library = ROOT/'build/pdk/libs.ref/zpdk45_std'
     platform = ROOT/'build/pdk/libs.tech/openroad'
     hor, ver = pin_layers()
     order = ' '.join(['tap_left', *('i_'+p for p in pins), 'dut', 'receiver', 'tap_right'])

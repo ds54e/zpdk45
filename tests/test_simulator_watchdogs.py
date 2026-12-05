@@ -724,9 +724,9 @@ else:
         def route(work):
             fixture = SimpleNamespace(pitch=1, units=1000, supplies=(),
                                       endpoints={('TOP', 'rail_probe', 'rail_left', 'metal1'): (1, 2, 3, 4)})
-            with (patch.object(abstract, '_route_fixture', return_value=fixture),
-                  patch.object(abstract, '_straight_guides', return_value='')):
-                abstract._route(work, None, abstract.Inputs(), self.bin/'openroad', 'CLK')
+            view = SimpleNamespace(name='macro')
+            with patch.object(abstract, '_straight_guides', return_value=''):
+                abstract._route(work, view, abstract.Inputs(), self.bin/'openroad', 'CLK', fixture)
 
         def loader_refusal(work):
             loader = work/'loader.tcl'
@@ -808,11 +808,12 @@ else:
 
     def test_split_clock_timeout_is_not_a_detected_routing_control(self):
         def split_clock(work):
-            rail = abstract.WIDE_RAIL
+            rail = (0, 0, 59660, 280)
+            obstruction = (0, 0, 10, 10)
             view = SimpleNamespace(name='macro', rule_widths={('metal1', rail): rail[3]-rail[1]})
-            fixture = SimpleNamespace(pitch=1, units=1000, supplies=(),
+            fixture = SimpleNamespace(pitch=1, units=1000, supplies=(), wide_rail=rail, obstruction=obstruction,
                                       endpoints={('TOP', 'rail_probe', 'rail_left', 'metal1'): rail})
-            for name in ('access.def', 'core.lef', 'missing-obstruction.lef'):
+            for name in ('access.def', 'macro.lef', 'missing-obstruction.lef'):
                 (work/name).write_text('fixture\n')
             original = abstract.timed_command
 
@@ -825,18 +826,21 @@ else:
                 (log.parent/'route.drc').write_text('')
                 return subprocess.CompletedProcess(argv, 0, stdout='')
 
-            with (patch.object(abstract, '_route_fixture', return_value=fixture),
-                  patch.object(abstract, '_straight_guides', return_value=''),
+            with (patch.object(abstract, '_straight_guides', return_value=''),
                   patch.object(abstract, 'timed_command', side_effect=complete_routes),
                   patch.object(abstract, '_check_route_outputs'),
                   patch.object(abstract, '_check_route_readback') as readback,
+                  patch.object(abstract, '_merge_route'),
+                  patch.object(abstract, '_merged_probe_overlap', side_effect=(0, 100)),
+                  patch.object(abstract, '_check_merged_connections',
+                               side_effect=(None, AssertionError('probe short to rail'))),
                   patch.object(abstract, 'read_lef', return_value=view),
                   patch.object(abstract, '_replace_rectangle', return_value=''),
                   patch.object(abstract, '_split_clock', return_value='split\n'),
                   patch.object(abstract, '_merged_drc',
                                side_effect=(0, abstract.MergedDRCError({'METAL1.5': 1})))):
                 try:
-                    abstract._route(work, view, abstract.Inputs(), self.bin/'openroad', 'CLK')
+                    abstract._route(work, view, abstract.Inputs(), self.bin/'openroad', 'CLK', fixture)
                 finally:
                     self.assertEqual(readback.call_count, 3)
 

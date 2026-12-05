@@ -24,7 +24,8 @@ ELBOW = 'metal10_elbow_excess_squares'
 class ExtractionCornersTests(unittest.TestCase):
     def setUp(self):
         self.original = SOURCE.read_bytes()
-        self.kit = json.loads((ROOT/'tech/kit.json').read_bytes())
+        self.kit = dict(json.loads((ROOT/'tech/kit.json').read_bytes()),
+                        version='1.5', selectable_versions=['1.3', '1.5'])
         owners = [group for group in self.kit['components']
                   if 'tech/extraction_corners.json' in group['files']]
         self.assertEqual(len(owners), 1)
@@ -32,7 +33,7 @@ class ExtractionCornersTests(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
-        self.install('1.4')
+        self.install('1.5')
 
     def install(self, version):
         release.selectable_versions(self.kit, requested=version)
@@ -98,7 +99,7 @@ class ExtractionCornersTests(unittest.TestCase):
         self.assertFalse((self.work/MODULE).exists())
         with self.assertRaisesRegex(ValueError, 'requires kit release 1.4'):
             self.load()
-        self.install('1.4')
+        self.install('1.5')
         self.assertEqual((self.work/TABLE).read_bytes(), self.original)
         self.assertEqual(self.load().selector, 'typ')
 
@@ -144,7 +145,8 @@ class ExtractionCornersTests(unittest.TestCase):
 
     def test_rejects_unsupported_metadata_and_requests(self):
         for field, wrong in (
-            ('schema_version', True), ('release', '1.3'), ('reference_temperature_c', 125),
+            ('schema_version', True), ('release', '1.3'), ('release', '1.5'),
+            ('reference_temperature_c', 125),
             ('units', {}), ('capacitance_terms', ['mutual']),
             ('elbow_scope', {'layer': 'metal9'}), ('provenance', {}),
         ):
@@ -156,12 +158,22 @@ class ExtractionCornersTests(unittest.TestCase):
         for temperature in (-40, 125, '27', None):
             with self.subTest(temperature=temperature), self.assertRaisesRegex(ValueError, 'only 27 °C'):
                 self.load(temperature_c=temperature)
+
+    def test_installed_kit_version_must_be_canonical_and_at_least_1_4(self):
         marker = self.work/'tech/kit.json'
-        marker.write_text('{"version": "1.5"}')
-        with self.assertRaisesRegex(ValueError, 'requires kit release 1.4'):
+        for version in ('1.4', '1.5', '1.6', '1.10', '2.0'):
+            with self.subTest(version=version):
+                marker.write_text(json.dumps({'version': version}))
+                self.assertEqual(self.load().selector, 'typ')
+        for version in ('1.2', '1.3', '1.04', '01.5', 'v1.5', '1.5.0', '1.5\n',
+                        ' 1.5', '+1.5', '１.５', '', None, 1.5, [1, 5]):
+            with self.subTest(version=version):
+                marker.write_text(json.dumps({'version': version}))
+                with self.assertRaisesRegex(ValueError, 'requires kit release 1.4 or later'):
+                    self.load()
+        marker.write_text('{}')
+        with self.assertRaisesRegex(ValueError, 'requires kit release 1.4 or later'):
             self.load()
-        self.install('1.4')
-        self.assertEqual(self.load().selector, 'typ')
 
     def test_installer_rejects_corrupt_source_without_replacing_installed_table(self):
         candidate = self.work/'tech/extraction_corners.json'

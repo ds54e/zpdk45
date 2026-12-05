@@ -170,9 +170,57 @@ def terminal_order(cell, netlist):
     name, = cell.args
     signals = [pin.args[0] for pin in cell.children('pin')]
     supplies = [pin.args[0] for pin in cell.children('pg_pin')]
-    headers = re.findall(r'(?mi)^\.subckt\s+'+re.escape(name)+r'[ \t]+([^\n]+)$', netlist)
+    statements = '\n'.join(line for line in netlist.splitlines()
+                           if line.strip() and not line.lstrip().startswith('*'))
+    logical_lines = re.sub(r'\n[ \t]*\+[ \t]*', ' ', statements)
+    headers = re.findall(r'(?mi)^[ \t]*\.subckt[ \t]+'+re.escape(name)+r'[ \t]+([^\n]+)$', logical_lines)
     if len(headers) != 1 or headers[0].split() != signals + supplies:
         raise ValueError('Independent netlist terminal order mismatch: ' + name)
+
+
+def scan_test_cell(lib):
+    """Check every test-cell group against the independent scan pin contract."""
+    scan = [cell for cell in lib.children('cell') if cell.args == ('SDFF_X1',)]
+    if len(scan) != 1 or len(scan[0].children('test_cell')) != 1:
+        raise ValueError('Expected one SDFF_X1 test cell')
+    test, = scan[0].children('test_cell')
+    pending = [lib]
+    while pending:
+        group = pending.pop()
+        if group.name == 'test_cell' and group is not test:
+            raise ValueError('Unexpected Liberty test cell group')
+        pending.extend(group.groups)
+
+    pins = {
+        ('D',): {'direction': 'input'},
+        ('SI',): {'direction': 'input', 'signal_type': 'test_scan_in'},
+        ('SE',): {'direction': 'input', 'signal_type': 'test_scan_enable'},
+        ('CLK',): {'direction': 'input', 'clock': 'true'},
+        ('Q',): {'direction': 'output', 'function': 'IQ', 'signal_type': 'test_scan_out'},
+    }
+    state = {'clocked_on': 'CLK', 'next_state': 'D'}
+    storage = [(g.name, g.args, g.attrs) for g in test.groups if g.name != 'pin']
+    actual_pins = test.children('pin')
+    if (test.args or test.attrs or any(group.groups for group in test.groups)
+            or storage != [('ff', ('IQ', 'IQN'), state)]
+            or len(actual_pins) != len(pins)
+            or {pin.args: pin.attrs for pin in actual_pins} != pins):
+        raise ValueError('Incorrect SDFF_X1 test cell description')
+    return scan[0]
+
+
+def scan_structure(lib, netlist):
+    scan = scan_test_cell(lib)
+    pins = [(pin.args, pin.attrs.get('direction')) for pin in scan.children('pin')]
+    if pins != [((pin,), 'input') for pin in ('D', 'SI', 'SE', 'CLK')] + [(('Q',), 'output')]:
+        raise ValueError('Incorrect SDFF_X1 signal pin inventory')
+    clock, output = scan.children('pin')[-2:]
+    if clock.attrs.get('clock') != 'true' or output.attrs.get('function') != 'IQ':
+        raise ValueError('Incorrect SDFF_X1 clock or output function')
+    if [pin.args for pin in scan.children('pg_pin')] != [('VDD',), ('VSS',)]:
+        raise ValueError('Incorrect SDFF_X1 supply pin inventory')
+    terminal_order(scan, netlist)
+    return sequential_timing_groups(lib)
 
 
 def change_cell(text, name, change):
@@ -193,9 +241,12 @@ def change_condition(text, name, pin, timing, old, new):
     return change_cell(text, name, change)
 
 
-def remove_timing_group(text, name, source):
+def remove_timing_group(text, name, source, *, condition=None):
     cell = text.index('  cell (' + name + ')')
-    match = re.search(r'      timing \(\) \{\s*related_pin : "' + source + '";', text[cell:])
+    pattern = r'      timing \(\) \{\s*related_pin : "' + re.escape(source) + '";'
+    if condition is not None:
+        pattern += r'\s*timing_type : \w+;\s*when : "' + re.escape(condition) + '";'
+    match = re.search(pattern, text[cell:])
     if match is None:
         raise ValueError('Missing timing-group control input')
     start = cell + match.start()

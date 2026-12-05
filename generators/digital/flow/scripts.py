@@ -4,6 +4,7 @@
 import re
 from generators.digital.platform.choices import SYNTH_DONT_USE
 from generators.digital.platform.routing import ROUTED_ANTENNA_CHECK, antenna_repair
+from generators.sram.timing.view_guard import guard_file
 from . import choices
 
 
@@ -14,17 +15,22 @@ def quote(value):
     return '{'+value+'}'
 
 
-def synthesis(top, sources, liberty):
+def synthesis(top, sources, liberty, blackboxes=()):
     def q(value):
         value = str(value)
         if any(c in value for c in '\n\r"\\'):
             raise ValueError('Unsupported synthesis path')
         return '"'+value+'"'
     lib = q(liberty)
+    source_commands = 'read_verilog '+' '.join(q(p) for p in sources)
+    guard_file(liberty)
     exclusions = ''.join(f' -dont_use {name}' for name in SYNTH_DONT_USE)
     return '\n'.join([f'read_liberty -lib {lib}',
-        'read_verilog '+' '.join(q(p) for p in sources),
-        f'synth -top {top} -flatten -noabc', f'dfflibmap -liberty {lib}{exclusions}',
+        *(f'read_verilog -lib {q(p)}' for p in blackboxes),
+        source_commands,
+        f'synth -top {top} -flatten -noabc',
+        *(['delete t:$scopeinfo'] if blackboxes else []),
+        f'dfflibmap -liberty {lib}{exclusions}',
         f'abc -liberty {lib}{exclusions}', 'clean', 'check -assert', 'rename -enumerate',
         'write_json synth.json', 'write_verilog -norename -noattr -noexpr synth.v', ''])
 
@@ -33,19 +39,26 @@ def read_liberty(libraries):
     if isinstance(libraries, tuple):
         if len(libraries) == 2:
             early, late = libraries
+            for path in libraries:
+                guard_file(path)
             return f'read_liberty -min {quote(early)}\nread_liberty -max {quote(late)}\n'
         libraries, = libraries
+    guard_file(libraries)
     return f'read_liberty {quote(libraries)}\n'
 
 
-def setup(pdk, liberty, sdc, database=None):
+def setup(pdk, liberty, sdc, database=None, macro=None):
     platform = pdk/'libs.tech/openroad'
     text = read_liberty(liberty)
+    if macro:
+        text += ''.join(read_liberty(pair) for pair in zip(macro['liberty_min'], macro['liberty_max']))
     if database:
         text += f'read_db {quote(database)}\n'
     else:
         text += f'read_lef {quote(pdk/"libs.tech/lef/zpdk45.tech.lef")}\n'
         text += f'read_lef {quote(pdk/"libs.ref/zpdk45_std/lef/zpdk45_std.lef")}\n'
+        if macro:
+            text += ''.join(f'read_lef {quote(path)}\n' for path in macro['lef'])
     if sdc:
         text += f'read_sdc {quote(sdc)}\n'
     text += f'source {quote(platform/"rc.tcl")}\n'
@@ -142,6 +155,7 @@ def insert_taps(platform):
     reach = re.search(r'\$width > (\d+)\b', installed)[1]
     return f'''
 foreach inst [$block getInsts] {{
+ if {{[[$inst getMaster] getType] eq "BLOCK"}} {{continue}}
  set width [[$inst getMaster] getWidth]
  if {{$width > {reach}}} {{error "Cell wider than tap-distance contract"}}
  lassign [$inst getLocation] x y
@@ -195,7 +209,7 @@ def repair_design(platform, report, *, after_cts=False):
             'if {$placement_changed} {\n'+retap(platform, refine=after_cts)+'}\n')
 
 
-def stages(pdk, top, liberty, sdc, *, slow_liberty=None):
+def stages(pdk, top, liberty, sdc, *, slow_liberty=None, macro=None):
     platform = pdk/'libs.tech/openroad'
     def source(name):
         return f'source {quote(platform/(name+".tcl"))}\n'
@@ -208,7 +222,7 @@ def stages(pdk, top, liberty, sdc, *, slow_liberty=None):
     selected = layers[names.index(first):names.index(last)+1]
     hor, ver = [next(n for n,d in selected if d == direction)
                 for direction in ('HORIZONTAL', 'VERTICAL')]
-    initial = setup(pdk, liberty, None)+f'read_verilog synth.v\nlink_design {quote(top)}\n'+'''
+    initial = setup(pdk, liberty, None, macro=macro)+f'read_verilog synth.v\nlink_design {quote(top)}\n'+'''
 # Synthesis can preserve a name for an internal alias with no terminals.
 foreach net [[ord::get_db_block] getNets] {
  if {![llength [$net getITerms]] && ![llength [$net getBTerms]]} {
@@ -216,41 +230,70 @@ foreach net [[ord::get_db_block] getNets] {
  }
 }
 '''
+    if macro:
+        initial += '''
+# Preserve the public bit name when link_design selects an internal alias.
+foreach port [[ord::get_db_block] getBTerms] {
+ set net [$port getNet]
+ set name [$port getName]
+ if {[$net getName] ne $name && ![$net rename $name]} {
+  error "Cannot preserve the public net name $name"
+ }
+}
+'''
     initial += f'read_sdc {quote(sdc)}\n'
     cell_lef = (pdk/'libs.ref/zpdk45_std/lef/zpdk45_std.lef').read_text()
-    result = [('floorplan', initial+floorplan(platform,cell_lef)+source('tracks')+'write_db floorplan.odb\n')]
+    place = (f'source {quote(macro["floorplan"])}\n' if macro else floorplan(platform, cell_lef))
+    if macro:
+        names = ' '.join(quote(macro[key]) for key in ('instance', 'driver_instance'))
+        place += f'''
+set fixed [open fixed-placement.tsv w]
+foreach name [list {names}] {{
+ set inst [[ord::get_db_block] findInst $name]
+ puts $fixed [join [list $name [$inst getOrient] [$inst getPlacementStatus] {{*}}[$inst getOrigin]] "\t"]
+}}
+close $fixed
+'''
+    tracks = source('tracks') + (f'source {quote(macro["tracks"])}\n' if macro else '')
+    result = [('floorplan', initial+place+tracks+'write_db floorplan.odb\n')]
     pin_command = f'place_pins -hor_layers {hor} -ver_layers {ver}\n'
-    placement_report = 'placement-buffers.txt' if slow_liberty is not None else 'design-buffers.txt'
-    result.append(('placement', setup(pdk,slow_liberty or liberty,sdc,'floorplan.odb')+
+    placement_report = 'placement-buffers.txt' if slow_liberty is not None and not macro else 'design-buffers.txt'
+    # Timing-driven repair needs characterized timing arcs on every endpoint.
+    placement_repair = (f'close [open {placement_report} w]\n' if macro
+                        else repair_design(platform, placement_report))
+    result.append(('placement', setup(pdk,slow_liberty or liberty,sdc,'floorplan.odb',macro)+
         'if {![file exists scaled-floorplan.tsv]} {\n'+source('tapcell')+'}\n'+pin_command+
         'if {[file exists scaled-floorplan.tsv]} {\n'+
         scaled_placement(platform,initial=True)+insert_taps(platform)+'}\n'+
-        repair_design(platform, placement_report)+'check_placement -verbose\nwrite_db placed.odb\n'))
-    result.append(('clock-tree', setup(pdk,liberty,sdc,'placed.odb')+
+        placement_repair+'check_placement -verbose\nwrite_db placed.odb\n'))
+    clock_nets = f' -clk_nets {quote(macro["top_clock"])}' if macro else ''
+    result.append(('clock-tree', setup(pdk,liberty,sdc,'placed.odb',macro)+
         'clock_tree_synthesis -root_buf '+choices.CLOCK_ROOT+' -buf_list '+
-        quote(' '.join(choices.CLOCK_BUFFERS))+' '+' '.join(choices.CTS_OPTIONS)+'\n'+
-        'report_cts\nif {[file exists scaled-floorplan.tsv]} {\n'+
+        quote(' '.join(choices.CLOCK_BUFFERS))+' '+' '.join(choices.CTS_OPTIONS)+clock_nets+'\n'+
+        'report_cts\n'+('' if macro else 'if {[file exists scaled-floorplan.tsv]} {\n'+
         repair_wires(f'repair_clock_nets -max_wire_length {choices.CLOCK_WIRE_REPAIR_LENGTH_UM}',
-                     'clock-repair-buffers.txt')+'}\n'+retap(platform)+
+                     'clock-repair-buffers.txt')+'}\n')+retap(platform)+
         'check_placement -verbose\nwrite_db clock.odb\n'))
     power_input = 'clock.odb'
-    if slow_liberty is not None:
+    if slow_liberty is not None and not macro:
         result.append(('post-clock-repair', post_clock_repair(pdk, slow_liberty, sdc)))
         power_input = 'electrical.odb'
-    result.append(('power-grid', power_grid(pdk,liberty,sdc,power_input)))
-    result.append(('global-route', setup(pdk,liberty,sdc,'power.odb')+source('tracks')+
+    result.append(('power-grid', power_grid(pdk,liberty,sdc,power_input,macro)))
+    result.append(('global-route', setup(pdk,liberty,sdc,'power.odb',macro)+tracks+
         'set_propagated_clock [all_clocks]\n'+
         f'global_route -guide_file route.guide -critical_nets_percentage {choices.CRITICAL_NETS_PERCENTAGE}\n'+
         antenna_repair()+
         'write_db global.odb\n'))
     # The database preserves jumper guides. Reloading the text guide loses
     # their jumper flags.
-    result.append(('detailed-route', setup(pdk,liberty,sdc,'global.odb')+
+    verilog = (f'write_verilog -include_pwr_gnd -remove_cells {tap_master(platform)} routed.v\n'
+               if macro else 'write_verilog routed.v\n')
+    result.append(('detailed-route', setup(pdk,liberty,sdc,'global.odb',macro)+
         'detailed_route -output_drc route.drc -output_guide_coverage guide-coverage.rpt\n'+
         'puts "ROUTE_DRVS [detailed_route_num_drvs]"\n'+
         'if {[detailed_route_num_drvs] != 0} {error "Routing violations"}\n'+
         ROUTED_ANTENNA_CHECK+
-        'write_def routed.def\nwrite_db routed.odb\nwrite_verilog routed.v\n'+INVENTORY))
+        'write_def routed.def\nwrite_db routed.odb\n'+verilog+('' if macro else INVENTORY)))
     return result
 
 
@@ -434,21 +477,53 @@ if {[sta::worst_slack -min] < $margin} {
 ''')
 
 
-def power_grid(pdk, liberty, sdc, database):
+def power_grid(pdk, liberty, sdc, database, macro=None):
     platform = pdk/'libs.tech/openroad'
     pdn = (platform/'pdn.tcl').read_text()
     scaled = re.sub(r'(-pitch )([\d.]+)',
                     lambda match: match[1]+format(float(match[2])*choices.SCALED_STRAP_PITCH_MULTIPLIER, 'g'),
                     pdn)
-    return setup(pdk,liberty,sdc,database)+'''
+    pdn_script = f'source {quote(macro["power_grid"])}\n' if macro else '''
 if {[file exists scaled-floorplan.tsv]} {
 '''+scaled+'} else {\n'+f'source {quote(platform/"pdn.tcl")}\n'+'''}
+'''
+    return setup(pdk,liberty,sdc,database,macro)+pdn_script+POWER_CHECK+'''
+write_db power.odb
+'''
+
+
+POWER_CHECK = '''
 foreach net {VDD VSS} {
  check_power_grid -net $net -error_file power-$net.rpt
  puts "POWER_GRID_OK $net"
 }
-write_db power.odb
 '''
+
+
+def macro_readback(pdk, liberty, sdc, macro):
+    return (setup(pdk, liberty, sdc, 'routed.odb', macro)+POWER_CHECK+INVENTORY+
+            f'report_wire_length -detailed_route -verbose -net [get_nets {quote(macro["driver_net"])}] '
+            '-file clock-route.rpt\n'+'''
+write_def readback.def
+set f [open placements.tsv w]
+set boxes [open terminal-boxes.tsv w]
+foreach inst [$block getInsts] {
+ set name [$inst getName]
+ set bbox [$inst getBBox]
+ puts $f [join [list $name [$inst getOrient] [$inst getPlacementStatus] {*}[$inst getOrigin] \
+     [$bbox xMin] [$bbox yMin] [$bbox xMax] [$bbox yMax]] "\t"]
+ foreach pin [$inst getITerms] {
+  set term [[$pin getMTerm] getName]
+  foreach geometry [$pin getGeometries] {
+   lassign $geometry layer box
+   puts $boxes [join [list $name $term [$layer getName] [odb::Rect_xMin $box] \
+       [odb::Rect_yMin $box] [odb::Rect_xMax $box] [odb::Rect_yMax $box]] "\t"]
+  }
+ }
+}
+close $f
+close $boxes
+''')
 
 
 INVENTORY = '''

@@ -150,12 +150,13 @@ def qualification(kit, work, env, design, spec, counts, measurements):
 
 
 def relocate(source, work):
-    if (release.kit_version() != RELEASE or not (source/'tech/kit.json').is_file() or
-            release.kit_version(source/'tech') != RELEASE):
-        raise ValueError('select and install kit 1.4 with make pdk')
+    selected = release.kit_version()
+    marker = source/'tech/kit.json'
+    if selected < RELEASE or not marker.is_file() or release.read(marker).get('version') != '.'.join(map(str, selected)):
+        raise ValueError('select and install kit 1.4 or later with make pdk')
     owners = release.checkout_ownership()
-    required = owners.required_installed(RELEASE, source=str(EXAMPLE/'bench.py'))
-    required.update(owners.required_installed(RELEASE, source=str(EXAMPLE/'generate.py')))
+    required = owners.required_installed(selected, source=str(EXAMPLE/'bench.py'))
+    required.update(owners.required_installed(selected, source=str(EXAMPLE/'generate.py')))
     kit = shutil.copytree(source, work/'relocated-kit')
     for name in sorted(required):
         if not (kit/name).is_file():
@@ -371,7 +372,7 @@ def run(work):
     versions = {pin['name']: pin['version'] for pin in load_lock() if pin['name'] in tools}
     counts = dict(schematic_cases=0, schematic_analyses=0, mask_ports=0,
                   drc_violations=0, density_warnings=0, layout_devices=0, negative_controls=0)
-    measurements = dict(release='.'.join(map(str, RELEASE)), schematic={})
+    measurements = dict(release='.'.join(map(str, release.kit_version(kit/'tech'))), schematic={})
     native_version(work, env, versions['xschem'])
     native, errors = qualification(kit, work, env, design, spec, counts, measurements)
     if errors:

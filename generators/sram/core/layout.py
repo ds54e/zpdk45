@@ -4,6 +4,7 @@
 from collections import defaultdict
 from functools import lru_cache
 from itertools import count
+from math import ceil
 from statistics import median_low
 
 from examples.sram.tile.layout import Drawing, center
@@ -13,7 +14,7 @@ from generators.pcells.mos import mos
 from generators.pcells.tapvia import tap
 from generators.sram.contract import load_contract
 from generators.sram.core.array import Array
-from generators.sram.core.schematic import render
+from generators.sram.core.schematic import READ_BUFFER, render
 
 # Non-process GDS annotation used by the fixed-block abstract.
 OUTLINE_LAYER = (1000, 0)
@@ -37,14 +38,27 @@ def signal_pins(name):
 
 class Core(Drawing):
     """M1 clock links, M2 pin escapes, M3 row channels and M4 trunks."""
-    def __init__(self):
-        self.array = Array()
+    def __init__(self, contract=None):
+        self.array = Array(load_contract() if contract is None else contract)
         super().__init__(self.array.tech)
         self.t = self.array.site.track
-        self.pitch = 2 * self.t  # Accommodates stacked vias through M4.
-        self.contract = load_contract()
-        defs, _ = subcircuits(render())
+        self.contract = self.array.contract
+        self.legacy = self.array.master == 'SRAM_ARRAY'
+        self.pitch = 2 * self.t
+        if not self.legacy:
+            # Reserve a track even where two adjacent trunks have via landings.
+            cut = int(self.tech.value('cut_size', 'via3'))
+            pad = self.tech.landing('metal4', [('via3', (0, 0, cut, cut))])
+            spacing = max(self.tech.value('width', 'metal4'), pad[2] - pad[0])
+            self.pitch = self.track_span(spacing + self.tech.value('space', 'metal4'))
+        defs, _ = subcircuits(render(self.contract))
         calls = defs[self.contract.data['master'].lower()][2]
+        columns = [c for c in calls if c[-1] == 'SRAM_COLUMN']
+        _, pins, devices = defs['sram_column']
+        words = self.contract.data['words']
+        bits = self.contract.data['bits_per_word']
+        decoder = standard('AND3_X1')
+        tap_width = standard('TAPCELL_X1').width
         self.labels = {}
         self.channel = defaultdict(list)
         self.rows = []
@@ -55,51 +69,99 @@ class Core(Drawing):
         self.instances = []
         self.y = 0
 
+        banks = {}
+        for sensing in (False, True):
+            for kind in ('nfet_core', 'pfet_core'):
+                banks[sensing, kind] = [
+                    d for d in devices if d[5] == kind and
+                    (d[0].startswith(('Mtail', 'Minput', 'Mlatch', 'Mreset')) == sensing)]
+        self.mos_pitch = 3*self.t
+        if self.legacy:
+            array_x = 100*self.t
+            column_pitch = 24*self.t
+            decoder_x = array_x - decoder.width - 9*self.t
+        else:
+            # Account for isolated devices, the tap and its well surround,
+            # and the widest logic group assigned to one column.
+            shapes = [r for d in devices for r in self.device_geometry(d).rectangles]
+            clearance = max(self.tech.value('space', 'metal1'),
+                            self.tech.value('space', 'active'))
+            self.mos_pitch = self.track_span(max(r.x2 for r in shapes) -
+                                             min(r.x1 for r in shapes) + clearance)
+            bank_span = (max(map(len, banks.values())) + 1)*self.mos_pitch + 2*self.t
+            hold_span = (2*standard('NAND2_X1').width + standard(READ_BUFFER).width +
+                         tap_width + self.tech.rule('WELL.3'))
+            column_pitch = self.track_span(max(
+                self.array.site.width, bank_span,
+                standard('AND2_X1').width + tap_width, hold_span))
+            # Leave room for the decoder fan-in tracks on the outer side and
+            # for the WL escapes and supply straps on the array side.
+            decoder_x = (len(signal_pins(decoder.name)) - 1)*self.pitch
+            array_x = self.track_span(decoder_x + decoder.width + tap_width + 6*self.t)
+
         # Short local clock nets stay on one row. The two devices of each
         # differential pair use the same orientation and routing layers.
         gates = {call[0][1:]:call for call in calls if not call[-1].startswith('SRAM_')}
-        def logic(names, x=0):
-            self.logic_row([gates.pop(name) for name in names], defs, x)
+        def logic(names, x=0, **kwargs):
+            self.logic_row([gates.pop(name) for name in names], defs, x, **kwargs)
 
         logic(('sample_CS', 'sample_WE', 'invert_WE'))
-        for bus in ('A', 'D'):
-            logic([f'{op}_{bus}{bit}' for bit in range(2) for op in ('sample','invert')])
+        for bus, width in (('A', len(self.contract.port_bits['A'])), ('D', bits)):
+            logic([f'{op}_{bus}{bit}' for bit in range(width) for op in ('sample', 'invert')])
 
         for op in ('write_zero', 'write_one'):
-            logic([f'{op}{bit}' for bit in range(2)], 90*self.t)
+            logic([f'{op}{bit}' for bit in range(bits)],
+                  90*self.t if self.legacy else array_x,
+                  group_pitch=None if self.legacy else column_pitch)
 
         self.y += self.pitch  # Well spacing between the logic and column rows.
-        columns = [c for c in calls if c[-1] == 'SRAM_COLUMN']
-        _, pins, devices = defs['sram_column']
         for sensing in (False, True):
             if sensing:
-                # Put the delay taps next to their control gates and SENSE
-                # next to the devices it drives. Tap the abutted clock row
-                # in groups, keeping a well contact within each group.
-                self.logic_row([gates.pop(f'phase{i}') for i in range(1, 11)],
-                               defs, 0, tap_interval=3)
-                logic(('write', 'select', 'evaluate', 'release_precharge'), 20*self.t)
+                # Place the two delay paths next to their control gates and
+                # SENSE next to its devices. Keep a well contact per group.
+                phases = [gates.pop(name) for name in tuple(gates)
+                          if name.startswith(('phase', 'sense_delay'))]
+                taps = {'CK5'} if self.legacy else {net for call in gates.values() for net in call[1:-3]}
+                self.logic_row(phases, defs, 0, tap_interval=3, clock_taps=taps)
+                if words == 8:
+                    # Keep ACCESS and READ_WINDOW near their consumers and
+                    # place the precharge gate beside its clock tap.
+                    controls = ('write', 'select_gate', 'select', 'read_window',
+                                'release_precharge', 'sense_gate', 'evaluate')
+                else:
+                    controls = ('write', 'select', 'evaluate', 'release_precharge')
+                logic(controls,
+                      20*self.t if self.legacy else decoder_x)
             for polarity in ('nfet_core', 'pfet_core'):
-                cards = [d for d in devices if d[5] == polarity and
-                         (d[0].startswith(('Mtail','Minput','Mlatch','Mreset')) == sensing)]
+                cards = banks[sensing, polarity]
+                left = (98*self.t if self.legacy else array_x)
                 for bit, call in enumerate(columns):
                     self.mos_bank(call[0], dict(zip(pins, call[1:-1])), cards,
-                                  (98+bit*24)*self.t)
+                                  left+bit*column_pitch)
                 self.finish_row(self.y+4*self.t)
-        logic(('set0', 'reset0', 'set1', 'reset1'), 96*self.t)
+        hold_cells = ('set', 'reset') if self.legacy else ('set', 'reset', 'output')
+        holds = [f'{op}{bit}' for bit in range(bits) for op in hold_cells]
+        if self.legacy:
+            logic(holds, 96*self.t)
+        else:
+            logic(holds, array_x, tap_interval=len(hold_cells), group_pitch=column_pitch)
+            logic(('qualify_ACCESS_LO', 'bank_ACCESS_LO', 'qualify_ACCESS_HI', 'bank_ACCESS_HI'),
+                  decoder_x)
 
-        self.array_origin = (100*self.t, self.y + 7*self.pitch)
+        self.array_origin = (array_x, self.y + (2*bits+3)*self.pitch)
         self.array_routes()
         # Align each decoder's output with the WL termination. Keep its M3
         # fan-in on the left of the array, clear of the storage feedback.
-        decoder = standard('AND3_X1')
-        for row in range(4):
+        for row in range(words):
             _, _, wy = self.array.pins[f'WL{row}']
             self.y = self.array_origin[1] + wy - signal_pins(decoder.name)['Y'][1]
-            logic([f'decode{row}'], self.array_origin[0]-decoder.width-9*self.t)
+            logic([f'decode{row}'], decoder_x)
         if gates:
             raise ValueError('Unplaced standard cells: '+', '.join(gates))
         self.finish_trunks()
+
+    def track_span(self, size):
+        return ceil(size / self.t)*self.t
 
     def stack(self, point, bottom, top):
         for i in range(bottom, top):
@@ -139,12 +201,15 @@ class Core(Drawing):
         # Route over the devices. Track assignment follows trunk selection,
         # so disjoint spans can share a track without a long pin escape.
         self.rows.append((self.y, dict(self.channel)))
-        self.y = max(top+2*self.t, self.y+9*self.t)
+        tracks = 9 if self.legacy else len(self.channel)+1
+        self.y = max(top+2*self.t, self.y+tracks*self.t)
         self.channel.clear()
 
-    def logic_row(self, row, defs, x, tap_interval=1):
+    def logic_row(self, row, defs, x, tap_interval=1, group_pitch=None, clock_taps=()):
         tapcell = standard('TAPCELL_X1')
         clock_outputs = {}
+        group_start = x
+        first = row[0][0]
         for index, (instance, *connections, name) in enumerate(row, 1):
             cell = standard(name)
             self.instances.append((name, x, self.y))
@@ -156,16 +221,16 @@ class Core(Drawing):
                 xy = (int(x + dx//self.tech.grid*self.tech.grid), int(self.y + dy//self.tech.grid*self.tech.grid))
                 net = binding[pin]
                 if name == 'CLKBUF_X1':
-                    if pin == 'Y':
+                    if pin == 'Y' and index % tap_interval and index < len(row):
                         clock_outputs[net] = xy
-                    if net in clock_outputs and net not in ('CK3', 'CK6', 'CK9', 'CK10'):
+                    if net in clock_outputs:
                         # Adjacent clock cells expose Y and A on the same M1
-                        # track. Cross tap cells above M1 and lift the CK5 tap.
+                        # track. Cross tap cells above M1 and lift external taps.
                         self.contacts[instance, pin] = (net, 'metal1', xy)
                         if pin == 'A':
                             self.wire('metal1', clock_outputs[net], xy)
                             self.labels[net] = ('metal1', *xy)
-                        if pin != 'Y' or net != 'CK5':
+                        if pin != 'Y' or net not in clock_taps:
                             continue
                 self.pin(net, xy, (instance, pin), cell_pin=True)
                 if net in self.wl_landings:
@@ -174,20 +239,35 @@ class Core(Drawing):
             if index % tap_interval == 0 or index == len(row):
                 self.instances.append((tapcell.name, x, self.y))
                 x += tapcell.width
+                if group_pitch is not None:
+                    self.tap_rail_pins(first, tapcell, x)
+                    if index != len(row):
+                        group_start += group_pitch
+                        x = group_start
+                        first = row[index][0]
+        if group_pitch is None:
+            self.tap_rail_pins(first, tapcell, x)
+        self.finish_row(self.y + tapcell.height)
+
+    def tap_rail_pins(self, first, tapcell, x):
         for i, pin in enumerate(('VSS', 'VDD')):
             r = tapcell.pins[i]
             xy = (x - (i+1)*self.t, self.y + center(r)[1])
-            self.pin(pin, xy, (row[0][0], pin))
-        self.finish_row(self.y + tapcell.height)
+            self.pin(pin, xy, (first, pin))
+
+    @staticmethod
+    def device_geometry(card):
+        _, _, _, _, _, kind, *params = card
+        values = dict(p.lower().split('=') for p in params)
+        return mos(kind, W=int(values['w'][:-1]), L=int(values['l'][:-1]),
+                   NF=int(values['nf']), M=int(values['m']))
 
     def mos_bank(self, instance, binding, cards, left):
         t = self.t
         x, y = left, self.y
         for card in cards:
-            name, drain, gate, source, body, kind, *params = card
-            values = dict(p.lower().split('=') for p in params)
-            geom = mos(kind, W=int(values['w'][:-1]), L=int(values['l'][:-1]),
-                       NF=int(values['nf']), M=int(values['m']))
+            name, drain, gate, source, body, *_ = card
+            geom = self.device_geometry(card)
             self.place(geom.rectangles, x, y)
             for pin, local, escape in [('S', source, -t//4), ('D', drain, t//4), ('G', gate, 0)]:
                 net = binding.get(local, instance + '_' + local)
@@ -197,7 +277,7 @@ class Core(Drawing):
                 self.wire('metal1', a, b)
                 self.pin(net, b, (instance, name, pin))
                 self.contacts[instance, name, pin] = (net, 'metal1', a)
-            x += 3*t
+            x += self.mos_pitch
         size = self.tech.resolve({'tap_minimum': True})
         kind = 'ptap' if cards[0][5] == 'nfet_core' else 'ntap'
         shapes = tap(kind=kind, W=size, L=size)
@@ -242,6 +322,11 @@ class Core(Drawing):
         for net, landings in self.fixed.items():
             for y, (x,) in landings:
                 spans[net].append((y,x,x))
+        if not self.legacy:
+            # The last permissible lane of each row bounds its M4 span.
+            row_ends = {bottom: above for (bottom, _), (above, _) in
+                        zip(self.rows, self.rows[1:])}
+            row_ends[self.rows[-1][0]] = self.y
         # Choose the nearest available trunk to the median of the row spans.
         # Different nets may reuse an M4 column over disjoint row bands.
         trunks = {}
@@ -253,12 +338,16 @@ class Core(Drawing):
             preferred = boundaries[len(rows)-1]
             below_array = net.startswith('WL') or net in (
                 'ACCESS','A0_Q','A1_Q','A0_B','A1_B','VDD','VSS')
+            if not self.legacy:
+                below_array = any(y >= self.array_origin[1] for y, _, _ in rows)
             ceiling = self.array_origin[0]-5*self.t if below_array else None
             if ceiling is not None:
                 preferred = min(preferred,ceiling)
             base = round(preferred/self.pitch)
             ymin = -self.pitch if net in self.contract.terminals else min(r[0] for r in rows)
             ymax = max(r[0] for r in rows) + 20*self.t
+            if not self.legacy:
+                ymax = max(row_ends.get(y, y) for y, _, _ in rows) + self.t
             for distance in count():
                 choices = (base,) if distance==0 else (base-distance, base+distance)
                 free = [i for i in choices if (ceiling is None or i*self.pitch<=ceiling)
@@ -322,12 +411,14 @@ class Core(Drawing):
 
         site = layout.create_cell('SITE')
         draw(site, self.array.site.rectangles)
-        array = layout.create_cell('SRAM_ARRAY')
+        array = layout.create_cell(self.array.master)
         draw(array, self.array.edges.rectangles)
         for p in self.array.placements:
             mx, my = p.column % 2, p.row % 2
             trans = db.Trans(2*mx, mx != my, *p.point(0, 0))
             array.insert(db.CellInstArray(site.cell_index(), trans))
+        if not self.legacy:
+            self.array.label_gds(layout, array)
         top.insert(db.CellInstArray(array.cell_index(), db.Trans(*self.array_origin)))
         for name, x, y in self.instances:
             master = layout.cell(name)
@@ -337,18 +428,8 @@ class Core(Drawing):
             top.insert(db.CellInstArray(master.cell_index(), db.Trans(x, y)))
         draw(top, self.rectangles)
 
-        if fault == 'crossed_wordline':
-            bridge = Drawing(self.tech)
-            x = self.array_origin[0]-4*self.t
-            ys = [self.contacts['Xarray', n][2][1] for n in ('WL0', 'WL1')]
-            bridge.wire('metal1', (x, ys[0]), (x, ys[1]))
-            draw(top, bridge.rectangles)
-        if fault == 'removed_via':
-            _, _, (x, y) = self.contacts['Xsample_CS', 'D']
-            layer = self.tech.layers['via1']
-            cuts = top.shapes(layout.layer(layer['gds_layer'], layer['purposes']['drawing']))
-            cut, = [s for s in cuts.each() if s.bbox().contains(db.Point(x, y))]
-            cut.delete()
+        if fault:
+            self.apply_fault(layout, fault)
         for name, (layer, x, y) in self.labels.items():
             info = self.tech.layers[layer]
             top.shapes(layout.layer(info['gds_layer'], info['purposes']['label'])).insert(
@@ -362,3 +443,24 @@ class Core(Drawing):
         options = db.SaveLayoutOptions()
         options.gds2_write_timestamps = False
         layout.write(str(path), options)
+
+    def apply_fault(self, layout, fault):
+        """Mutate one layout in memory to exercise the LVS check."""
+        import klayout.db as db
+
+        top = layout.top_cell()
+        if fault == 'crossed_wordline':
+            bridge = Drawing(self.tech)
+            x = self.array_origin[0]-4*self.t
+            ys = [self.contacts['Xarray', n][2][1] for n in ('WL0', 'WL1')]
+            bridge.wire('metal1', (x, ys[0]), (x, ys[1]))
+            for r in bridge.rectangles:
+                top.shapes(layout.layer(r.layer, r.datatype)).insert(db.Box(r.x1, r.y1, r.x2, r.y2))
+        elif fault == 'removed_via':
+            _, _, (x, y) = self.contacts['Xsample_CS', 'D']
+            layer = self.tech.layers['via1']
+            cuts = top.shapes(layout.layer(layer['gds_layer'], layer['purposes']['drawing']))
+            cut, = [s for s in cuts.each() if s.bbox().contains(db.Point(x, y))]
+            cut.delete()
+        else:
+            raise ValueError('Unknown routing fault')

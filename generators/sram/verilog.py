@@ -3,7 +3,7 @@
 """Generate the simulation model and explicit-instance synthesis stub."""
 from pathlib import Path
 
-from generators.sram.contract import MacroContract, load_contract
+from generators.sram.contract import MacroContract, load_contract, validate_contract
 
 # REUSE-IgnoreStart
 HEADER = """// SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
@@ -14,6 +14,10 @@ HEADER = """// SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 
 
 def render(contract: MacroContract, *, blackbox: bool = False) -> str:
+    return _render(validate_contract(contract), blackbox=blackbox)
+
+
+def _render(contract: MacroContract, *, blackbox: bool) -> str:
     data = contract.data
     ports = data['ports_in_order']
     by_role = {port['role']: port for port in ports}
@@ -63,11 +67,15 @@ def write(directory: str | Path, contract: MacroContract | None = None) -> tuple
     """Write and return the behavioral and black-box paths, in that order."""
     if contract is None:
         contract = load_contract()
+    else:
+        contract = validate_contract(contract)
+    behavioral_source = _render(contract, blackbox=False)
+    blackbox_source = _render(contract, blackbox=True)
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     master = contract.data['master']
     behavior = directory / f'{master}.v'
     stub = directory / f'{master}_blackbox.v'
-    behavior.write_text(render(contract), encoding='ascii')
-    stub.write_text(render(contract, blackbox=True), encoding='ascii')
+    behavior.write_text(behavioral_source, encoding='ascii')
+    stub.write_text(blackbox_source, encoding='ascii')
     return behavior, stub

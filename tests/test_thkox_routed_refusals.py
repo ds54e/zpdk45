@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 from checks.lvs.thkox_body import CDL
 from checks.pex import check as pex_check
 from generators.klayout import lvs
-from tests.release_support import NEWER, OLDER_NUMBER, THIN_NUMBER, THIN_RELEASE
+from tests.release_support import NEWER, THIN_NUMBER, THIN_RELEASE
 from tools import zpdk45_lvs, zpdk45_pex
 
 
@@ -71,7 +71,7 @@ class RoutedRefusals(unittest.TestCase):
         config = dict(release.read(marker), selectable_versions=[THIN_RELEASE, NEWER])
         report = self.folder/'comparison.rpt'
         for version, selected, expected in (
-                (THIN_RELEASE, OLDER_NUMBER, 'ROUTED_UNSUPPORTED_THICK_OXIDE_IO: nfet_thkox'),
+                (THIN_RELEASE, (1, 3), 'ROUTED_UNSUPPORTED_THICK_OXIDE_IO: nfet_thkox'),
                 (NEWER, THIN_NUMBER, 'NO_SPICE_MODEL_IN_CONTRACT')):
             with self.subTest(checkout=version, selected=selected):
                 marker.write_text(json.dumps(dict(config, version=version)))

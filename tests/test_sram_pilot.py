@@ -11,14 +11,15 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from checks.sram.pilot import check as pilot
+from checks.sram.pilot import check as pilot, family
+from checks.sram.pilot.family import clock_charge, clock_deck, far_read_headroom
 from checks.sram.pilot.check import (
     MODEL_FILES, TransientRuns, load_corner_inputs, refused_read, run_corner_reads, forecast_hours, forecast_memory, independent, liberty_fixture,
     sta_top, sweep_forecast, sweep_workload, write_searches,
 )
 from generators.digital.liberty.config import CORNERS, GRIDS, corner_conditions
 from generators.digital.liberty.parse import numbers, parse
-from generators.sram.contract import CONTRACT_PATH, load_contract
+from generators.sram.contract import CONTRACT_PATH, load_contract, resolve_member
 from generators.sram.timing.pieces import Inputs, make_piece, piece_key, qualified_inputs, verify_piece
 from generators.sram.timing.stimulus import (
     Constraint, Point, Stimulus, UnsettledOutput, Waveform, capture_evidence, observed_pins,
@@ -33,6 +34,85 @@ def level(points, time):
         if t0 <= time <= t1:
             return v0 + (v1 - v0) * (time - t0) / (t1 - t0)
     raise AssertionError(f'{time} is outside synthetic signal')
+
+
+class MemberMeasurements(unittest.TestCase):
+    def test_member_pilot_refuses_changed_extraction_inputs(self):
+        master = 'ZPDK45_SRAM_8X4'
+        contract = resolve_member(master)
+        with tempfile.TemporaryDirectory() as temporary:
+            core = Path(temporary)/'core'
+            core.mkdir()
+            loaded = core/'loaded.spice'
+            loaded.write_bytes(b'loaded circuit')
+            identity = {'tools': {'ngspice': 'recorded tool'}}
+            extraction = dict(contract=contract.sha256, master=master, inputs=identity,
+                              artifacts={loaded.name: hashlib.sha256(loaded.read_bytes()).hexdigest()})
+            raw = json.dumps(extraction).encode()
+            (core/'extraction.json').write_bytes(raw)
+            result = dict(name=family.electrical_work(master), status='pass',
+                          measurements=dict(extraction_sha256=hashlib.sha256(raw).hexdigest()))
+            core.with_suffix('.json').write_text(json.dumps(result))
+            with patch.object(family, 'extraction_inputs', return_value=identity) as inputs:
+                loaded.write_bytes(b'changed circuit')
+                with self.assertRaisesRegex(ValueError, 'Stale extracted artifact: loaded.spice'):
+                    family.run(core.with_name('pilot'), master=master)
+                loaded.write_bytes(b'loaded circuit')
+                inputs.return_value = {'tools': {'ngspice': 'different tool'}}
+                with self.assertRaisesRegex(ValueError, 'Stale extraction or routed-core result for this master'):
+                    family.run(core.with_name('pilot'), master=master)
+
+    def test_clock_maximum_requires_each_corner_slew_and_edge(self):
+        rows = [dict(corner=corner, requested_slew_ps=slew, directory=f'{corner}-{slew}',
+                     edges={'rise': {'capacitance_ff': 20}, 'fall': {'capacitance_ff': 21}})
+                for corner in CORNERS for slew in GRIDS['pilot'].slews_ps]
+        _, _, largest = family.clock_maxima(rows)
+        self.assertEqual(largest['capacitance_ff'], 21)
+        rows[-1]['edges'].pop('fall')
+        maxima, edges, largest = family.clock_maxima(rows + [rows[0]])
+        self.assertEqual(maxima['ff']['fall']['capacitance_ff'], 21)
+        self.assertEqual(edges['fall']['capacitance_ff'], 21)
+        self.assertIsNone(largest)
+
+    def test_clock_charge_keeps_the_step_and_current_sign_on_both_edges(self):
+        point = Point(clock_slew_ps=60, period_ps=800)
+        # 0.9 V/VDD with a 100 ps full transition and 45 µA of pin current,
+        # integrated over the triangle-plus-trapezoid PWL source response.
+        times = (0, 1400, 1550, 1551, 1649, 1650, 1800, 1950, 1951, 2049, 2050, 2200)
+        signals = {'clock': (0, 0, 0, .01, .99, 1, 1, 1, .99, .01, 0, 0),
+                   'current': (0, 0, 0, -45e-6, -45e-6, 0, 0, 0, 45e-6, 45e-6, 0, 0)}
+        rows = clock_charge(Waveform(times, signals), point, .9)
+        self.assertAlmostEqual(rows['rise']['capacitance_ff'], 4.95)
+        self.assertAlmostEqual(rows['fall']['capacitance_ff'], 4.95)
+        self.assertEqual(rows['fall']['delta_v'], -.9)
+        with self.assertRaisesRegex(AssertionError, 'rise: nonpositive CLK capacitance'):
+            clock_charge(Waveform(times, {**signals, 'current': [-v for v in signals['current']]}), point, .9)
+        contract = resolve_member('ZPDK45_SRAM_8X4')
+        deck, vectors, stop = clock_deck(contract, point, MODEL_FILES['tt'])
+        self.assertEqual(vectors, ('v(pin0)', 'i(vclk)'))
+        self.assertEqual(stop, 2400)
+        self.assertEqual(sum(line.startswith('Cload') for line in deck.splitlines()), 4)
+        self.assertNotRegex(deck, r'(?m)^C\w+ pin0 ')
+
+    def test_per_lane_rail_window_includes_the_next_public_edge(self):
+        contract = resolve_member('ZPDK45_SRAM_8X4')
+        period = QUALIFIED_CYCLE_PS
+        point = Point(period_ps=period, clock_slew_ps=160, data_slew_ps=160, load_ff=4)
+        plan = Stimulus(point, 7, 6, 5, 10, 5)
+        times = tuple(range(int(plan.end_ps+period/4)+1))
+        clock = pin_waves(contract, plan, final_idle_rise=True)['CLK']
+        signals = {'CLK': [level(clock, t) for t in times]}
+        for bit, pin in enumerate(reversed(contract.port_bits['DOUT'])):
+            before = 5 >> bit & 1
+            signals[pin] = [before ^ int(5*period+500 <= t < 6*period+500) for t in times]
+        rows, errors = far_read_headroom(contract, plan, Waveform(times, signals))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(rows['far_read_after_write']), 4)
+        self.assertAlmostEqual(rows['far_read_after_write']['DOUT[3]']['read_headroom_ps'], 200.1)
+        self.assertAlmostEqual(rows['neighbor_read']['DOUT[3]']['window_ps'][-1], 7*period)
+        signals['DOUT[3]'][5*period] = .5
+        _, errors = far_read_headroom(contract, plan, Waveform(times, signals))
+        self.assertTrue(any('cycle 4 write_output_hold DOUT[3]' in error for error in errors))
 
 
 class TimedPilot(unittest.TestCase):

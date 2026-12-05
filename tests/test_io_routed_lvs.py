@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from checks.lvs.io_routed import check
 from generators.klayout import pdk, release
 from models.fit import limits
 from tools import zpdk45_lvs as cli
@@ -35,6 +36,22 @@ Final result: Circuits match uniquely.
 
 
 class RoutedIOReportTests(unittest.TestCase):
+    def test_early_checkout_selects_kit_1_3_from_kit_1_5(self):
+        with TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            tech = checkout/'tech'
+            tech.mkdir()
+            marker = tech/'kit.json'
+            marker.write_text(json.dumps(release.read(release.ROOT/'tech/kit.json') | {
+                'version': '1.5', 'selectable_versions': ['1.4', '1.5']}))
+
+            check.select_early_checkout(checkout)
+            self.assertEqual(release.kit_version(tech), (1, 3))
+
+            marker.write_text(json.dumps(release.read(marker) | {'version': '1.5'}))
+            with self.assertRaisesRegex(ValueError, r"Kit version '1\.5' is unavailable\. Select 1\.3 or 1\.4\."):
+                release.kit_version(tech)
+
     def test_kit_1_3_limits_keep_ac_and_omit_routed_io(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -43,7 +60,8 @@ class RoutedIOReportTests(unittest.TestCase):
                          'liberty', 'models', 'sources', 'sram', 'NOTICE'):
                 (root/name).symlink_to(release.ROOT/name)
             marker = root/'tech/kit.json'
-            marker.write_text(json.dumps(release.read(marker) | {'version': '1.3'}))
+            marker.write_text(json.dumps(release.read(marker) | {
+                'version': '1.3', 'selectable_versions': ['1.3', '1.4']}))
             page = limits.render(root)
         self.assertIn('### Thick-oxide loaded AC in release 1.3', page)
         self.assertNotIn('Kit 1.4', page)

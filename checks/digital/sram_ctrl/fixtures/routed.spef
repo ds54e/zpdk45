@@ -1,0 +1,168 @@
+// Synthetic ground and wire values. Liberty supplies receiver capacitance.
+*SPEF "IEEE 1481-1998"
+*DESIGN "ctrl_fixture"
+*DATE "fixture"
+*VENDOR "ZPDK45"
+*PROGRAM "fixture"
+*VERSION "1"
+*DESIGN_FLOW "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER :
+*BUS_DELIMITER [ ]
+*T_UNIT 1 NS
+*C_UNIT 1 PF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*PORTS
+clk I
+data_in I
+addr_in I
+cs_in I
+we_in I
+qread O
+qctrl O
+
+*D_NET clk 0.002
+*CONN
+*P clk I
+*I clockbuf:A I
+*CAP
+1 clk 0.002
+*RES
+1 clk clockbuf:A 3
+*END
+
+*D_NET cclk 0.006
+*CONN
+*I clockbuf:Y O
+*I launch_d:CLK I
+*I launch_a:CLK I
+*I launch_cs:CLK I
+*I launch_we:CLK I
+*I memory:CLK I
+*I capture_r:CLK I
+*I capture_c:CLK I
+*CAP
+1 clockbuf:Y 0.006
+*RES
+1 clockbuf:Y launch_d:CLK 3
+2 clockbuf:Y launch_a:CLK 4
+3 clockbuf:Y launch_cs:CLK 5
+4 clockbuf:Y launch_we:CLK 6
+5 clockbuf:Y memory:CLK 7
+6 clockbuf:Y capture_r:CLK 8
+7 clockbuf:Y capture_c:CLK 9
+*END
+
+*D_NET data_in 0.002
+*CONN
+*P data_in I
+*I launch_d:D I
+*CAP
+1 data_in 0.002
+*RES
+1 data_in launch_d:D 3
+*END
+
+*D_NET addr_in 0.002
+*CONN
+*P addr_in I
+*I launch_a:D I
+*CAP
+1 addr_in 0.002
+*RES
+1 addr_in launch_a:D 3
+*END
+
+*D_NET cs_in 0.002
+*CONN
+*P cs_in I
+*I launch_cs:D I
+*CAP
+1 cs_in 0.002
+*RES
+1 cs_in launch_cs:D 3
+*END
+
+*D_NET we_in 0.002
+*CONN
+*P we_in I
+*I launch_we:D I
+*CAP
+1 we_in 0.002
+*RES
+1 we_in launch_we:D 3
+*END
+
+*D_NET wd 0.002
+*CONN
+*I launch_d:Q O
+*I memory:WD I
+*CAP
+1 launch_d:Q 0.002
+*RES
+1 launch_d:Q memory:WD 3
+*END
+
+*D_NET addr 0.002
+*CONN
+*I launch_a:Q O
+*I memory:A I
+*I capture_c:D I
+*CAP
+1 launch_a:Q 0.002
+*RES
+1 launch_a:Q memory:A 3
+2 launch_a:Q capture_c:D 4
+*END
+
+*D_NET cs 0.002
+*CONN
+*I launch_cs:Q O
+*I memory:CS I
+*CAP
+1 launch_cs:Q 0.002
+*RES
+1 launch_cs:Q memory:CS 3
+*END
+
+*D_NET we 0.002
+*CONN
+*I launch_we:Q O
+*I memory:WE I
+*CAP
+1 launch_we:Q 0.002
+*RES
+1 launch_we:Q memory:WE 3
+*END
+
+*D_NET rd 0.002
+*CONN
+*I memory:Q O
+*I capture_r:D I
+*CAP
+1 memory:Q 0.002
+*RES
+1 memory:Q capture_r:D 3
+*END
+
+*D_NET qread 0.002
+*CONN
+*I capture_r:Q O
+*P qread O
+*CAP
+1 capture_r:Q 0.002
+*RES
+1 capture_r:Q qread 3
+*END
+
+*D_NET qctrl 0.002
+*CONN
+*I capture_c:Q O
+*P qctrl O
+*CAP
+1 capture_c:Q 0.002
+*RES
+1 capture_c:Q qctrl 3
+*END

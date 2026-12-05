@@ -1271,6 +1271,29 @@ The cells with states at or below typical at the slow corner are `TIEHI`, `TIELO
 These are descriptive counts, with no leakage ordering criterion.
 All leakage values must be finite and positive.
 
+### State-dependent digital power
+
+In the 1.5 digital power evaluation, the pinned OpenSTA 3.1.0 reader
+gives equal weight to multiple `when` internal-power tables for the
+same combinational input-to-output arc. The Liberty tables retain the
+energy measured for each input state. At 20 ps input slew and 4 fF load,
+the equal-weight mean of rise-plus-fall energy differs from each state’s
+own energy across TT, SS and FF by −41% to +39% for `OAI31_X1` input `B`,
+−39% to +37% for `AOI31_X1` input `B`, −34% to +36% for `OAI221_X1`
+input `C`, −33% to +34% for `AOI221_X1` input `C`, and up to +27% for
+`XNOR2_X1` input `B`. Over the full characterized 7×7 grid, deviations
+reach −42% and +43% for `OAI31_X1` input `B`.
+
+For `MUX2_X1` with `A=0, B=1`, toggling select gave OpenSTA internal
+power up to +21.35% at TT, +18.38% at SS and +15.09% at FF compared
+with the connected ngspice circuit. The power check records this
+difference separately when independent replay of both edges of every
+contributing table agrees within 3% or 0.02 fJ, whichever is larger,
+at the measured slew and load, the reported power matches the
+equal-weight mean within rounding tolerance, and the exercised state’s
+table power agrees with the circuit measurement within 15% or 5 nW,
+whichever is larger.
+
 ## Leakage currents
 
 Ngspice's default absolute current tolerance is 1 pA at any current.

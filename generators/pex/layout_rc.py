@@ -25,8 +25,10 @@ def selected_corner(kit, selector, root=ROOT):
     try:
         corner = corners.load_corner(selector, kit_root=kit)
         projection = release.Projection(root/'tech')
-        if projection.version != release.version(corners.RELEASE):
-            raise ValueError(f'layout extraction requires checkout release {corners.RELEASE}')
+        if projection.version < release.version(corners.RELEASE):
+            raise ValueError(f'layout extraction requires checkout release {corners.RELEASE} or later')
+        if release.kit_version(kit/'tech') != projection.version:
+            raise ValueError('installed kit release differs from the checkout. Build the selected kit with make pdk.')
         for name, expected in projection.data.items():
             if release.read(kit/'tech'/name) != expected:
                 raise ValueError(f'stale installed technology: tech/{name}')

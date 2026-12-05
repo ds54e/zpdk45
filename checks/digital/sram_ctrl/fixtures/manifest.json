@@ -1,0 +1,391 @@
+{
+  "$comment": "Synthetic project fixture values.",
+  "schema": 1,
+  "classification": "synthetic-fixture",
+  "top": "ctrl_fixture",
+  "netlist": "routed.v",
+  "expectations": "expectations.json",
+  "corners": [
+    {
+      "pvt": "fixture-1v",
+      "wire_corner": "fixture-wire",
+      "nominal": {
+        "process": 1,
+        "voltage_v": 1,
+        "temperature_c": 25
+      },
+      "sdc": "normal.sdc",
+      "spef": "routed.spef",
+      "timing_views": {
+        "cell_early": "cells-early.lib",
+        "cell_late": "cells-late.lib",
+        "sram_early": "memory-early.lib",
+        "sram_late": "memory-late.lib"
+      },
+      "power": {
+        "cell_lib": "cells-late.lib",
+        "sram_lib": "memory-late.lib",
+        "voltage_v": 1,
+        "coupon": "coupon.json",
+        "memory": "memory",
+        "constants": {
+          "fixed": 0
+        },
+        "controls": {
+          "CS": "cs",
+          "WE": "we"
+        },
+        "clock": {
+          "name": "core",
+          "root": "clk",
+          "nets": [
+            "clk",
+            "cclk"
+          ]
+        },
+        "groups": {
+          "clock": [
+            "clockbuf"
+          ],
+          "memory": [
+            "memory"
+          ],
+          "controller": [
+            "launch_d",
+            "launch_a",
+            "launch_cs",
+            "launch_we",
+            "capture_c",
+            "capture_r"
+          ]
+        },
+        "switching_nets": {
+          "cclk": "clockbuf",
+          "wd": "launch_d",
+          "addr": "launch_a",
+          "cs": "launch_cs",
+          "we": "launch_we",
+          "rd": "memory",
+          "qread": "capture_r",
+          "qctrl": "capture_c"
+        },
+        "windows": [
+          {
+            "id": "read",
+            "mode": "read",
+            "vcd": "read.vcd.txt",
+            "scope": "fixture_tb/dut",
+            "interval_ticks": [
+              0,
+              16000
+            ],
+            "tick_seconds": 1e-12,
+            "expected": {
+              "clk": {
+                "rises": 8,
+                "falls": 8,
+                "initial": 0,
+                "final": 0
+              },
+              "cclk": {
+                "rises": 8,
+                "falls": 8,
+                "initial": 0,
+                "final": 0
+              },
+              "data_in": {
+                "rises": 4,
+                "falls": 4,
+                "initial": 0,
+                "final": 0
+              },
+              "wd": {
+                "rises": 4,
+                "falls": 4,
+                "initial": 0,
+                "final": 0
+              },
+              "addr_in": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              },
+              "addr": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              },
+              "cs_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 1,
+                "final": 1
+              },
+              "cs": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 1,
+                "final": 1
+              },
+              "we_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "we": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "rd": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              },
+              "qread": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              },
+              "qctrl": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              }
+            },
+            "positive": {
+              "clock": [
+                "internal",
+                "switching"
+              ],
+              "memory": [
+                "internal",
+                "switching"
+              ],
+              "controller": [
+                "internal",
+                "switching"
+              ]
+            }
+          },
+          {
+            "id": "write",
+            "mode": "write",
+            "vcd": "write.vcd.txt",
+            "scope": "fixture_tb/dut",
+            "interval_ticks": [
+              0,
+              16000
+            ],
+            "tick_seconds": 1e-12,
+            "expected": {
+              "clk": {
+                "rises": 8,
+                "falls": 8,
+                "initial": 0,
+                "final": 0
+              },
+              "cclk": {
+                "rises": 8,
+                "falls": 8,
+                "initial": 0,
+                "final": 0
+              },
+              "data_in": {
+                "rises": 4,
+                "falls": 4,
+                "initial": 0,
+                "final": 0
+              },
+              "wd": {
+                "rises": 4,
+                "falls": 4,
+                "initial": 0,
+                "final": 0
+              },
+              "addr_in": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              },
+              "addr": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              },
+              "cs_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 1,
+                "final": 1
+              },
+              "cs": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 1,
+                "final": 1
+              },
+              "we_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 1,
+                "final": 1
+              },
+              "we": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 1,
+                "final": 1
+              },
+              "rd": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "qread": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "qctrl": {
+                "rises": 3,
+                "falls": 3,
+                "initial": 0,
+                "final": 0
+              }
+            },
+            "positive": {
+              "clock": [
+                "internal",
+                "switching"
+              ],
+              "memory": [
+                "internal"
+              ],
+              "controller": [
+                "internal",
+                "switching"
+              ]
+            }
+          },
+          {
+            "id": "clocked-idle",
+            "mode": "clocked-idle",
+            "vcd": "idle.vcd.txt",
+            "scope": "fixture_tb/dut",
+            "interval_ticks": [
+              0,
+              16000
+            ],
+            "tick_seconds": 1e-12,
+            "expected": {
+              "clk": {
+                "rises": 8,
+                "falls": 8,
+                "initial": 0,
+                "final": 0
+              },
+              "cclk": {
+                "rises": 8,
+                "falls": 8,
+                "initial": 0,
+                "final": 0
+              },
+              "data_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "wd": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "addr_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "addr": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "cs_in": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "cs": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "we_in": {
+                "rises": 1,
+                "falls": 1,
+                "initial": 0,
+                "final": 0
+              },
+              "we": {
+                "rises": 1,
+                "falls": 1,
+                "initial": 0,
+                "final": 0
+              },
+              "rd": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "qread": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              },
+              "qctrl": {
+                "rises": 0,
+                "falls": 0,
+                "initial": 0,
+                "final": 0
+              }
+            },
+            "positive": {
+              "clock": [
+                "internal",
+                "switching"
+              ],
+              "memory": [
+                "internal"
+              ]
+            }
+          }
+        ],
+        "delta_load": {
+          "net": "wd",
+          "window": "read",
+          "picofarads": 0.008
+        }
+      }
+    }
+  ]
+}

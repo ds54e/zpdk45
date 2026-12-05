@@ -12,10 +12,11 @@ LIBRARY = 'zpdk45_std'
 VERILOG_VIEW = Path('verilog')/(LIBRARY+'.v')
 
 
-def install(out):
+def install(out, *, names=ALL_NAMES):
     out = Path(out)
+    names = tuple(names)
     library = out/'libs.ref'/LIBRARY
-    cells = tuple(build(name) for name in ALL_NAMES)
+    cells = tuple(build(name) for name in names)
     for view in ('gds', 'lef', 'cdl'):
         (library/view).mkdir(parents=True, exist_ok=True)
     for cell in cells:
@@ -24,7 +25,7 @@ def install(out):
         (library/'cdl'/(cell.name+'.cdl')).write_text(cdl(cell))
     (library/'lef'/(LIBRARY+'.lef')).write_text(cell_lef(cells))
     (library/'cdl'/(LIBRARY+'.cdl')).write_text(''.join(cdl(cell) for cell in cells))
-    write_verilog(library/VERILOG_VIEW)
+    write_verilog(library/VERILOG_VIEW, names)
     tech = out/'libs.tech/lef'
     tech.mkdir(parents=True, exist_ok=True)
     (tech/'zpdk45.tech.lef').write_text(tech_lef())

@@ -37,6 +37,12 @@ def word_bits(bits, word):
     return dict(zip(reversed(bits), ((word >> i) & 1 for i in range(len(bits))), strict=True))
 
 
+def checkerboards(contract):
+    width = contract.data['bits_per_word']
+    low = sum(1 << bit for bit in range(0, width, 2))
+    return low, low ^ ((1 << width) - 1)
+
+
 @dataclass(frozen=True)
 class Point:
     corner: str = 'tt'
@@ -139,7 +145,7 @@ def _ramp(center, slew, level):
     return ((center - half, 1 - level), (center + half, level))
 
 
-def pin_waves(contract, stimulus):
+def pin_waves(contract, stimulus, *, final_idle_rise=False):
     """Return normalized PWL points, with only public input pins driven."""
     _validate(contract, stimulus)
     point = stimulus.point
@@ -176,7 +182,12 @@ def pin_waves(contract, stimulus):
         drive(clock, center, 1)
         drive(clock, center + point.period_ps / 2, 0)
 
-    return {pin: tuple([*points, (stimulus.end_ps, levels[pin])]) for pin, points in waves.items()}
+    stop = stimulus.end_ps
+    if final_idle_rise:
+        drive(select['name'], stop-point.period_ps/4, 1-select['active'])
+        drive(clock, stop, 1)
+        stop += point.period_ps/4
+    return {pin: tuple([*points, (stop, levels[pin])]) for pin, points in waves.items()}
 
 
 def observed_pins(contract, stimulus):
@@ -196,7 +207,7 @@ def _spice_nodes(contract):
             for index, pin in enumerate(contract.terminals)}
 
 
-def spice_deck(contract, stimulus, *, circuit_file='circuit.cdl', model_file=None):
+def spice_deck(contract, stimulus, *, circuit_file='circuit.cdl', model_file=None, final_idle_rise=False):
     """Render a transient for a loaded macro hierarchy in contract CDL order."""
     point = stimulus.point
     voltage, temperature, _ = corner_conditions(point.corner)
@@ -212,14 +223,16 @@ def spice_deck(contract, stimulus, *, circuit_file='circuit.cdl', model_file=Non
         lines.append(f'.lib "{model_file}" {corner_key(point.corner)}')
     lines += [f'.temp {temperature}', f'Vsupply {nodes[supply]} 0 {voltage:g}',
               f'Xmacro {" ".join(nodes[pin] for pin in contract.terminals)} {contract.data["master"]}']
-    for index, (pin, points) in enumerate(pin_waves(contract, stimulus).items()):
+    waves = pin_waves(contract, stimulus, final_idle_rise=final_idle_rise)
+    for index, (pin, points) in enumerate(waves.items()):
         lines.append(f'Vinput{index} {nodes[pin]} 0 PWL(')
         lines.extend(f'+ {time:.15g}p {level * voltage:.15g}' for time, level in points)
         lines.append('+ )')
     for index, pin in enumerate(output):
         lines.append(f'Cload{index} {nodes[pin]} 0 {point.load_ff:g}f')
     probes = ' '.join(f'v({nodes[pin]})' for pin in observed_pins(contract, stimulus))
-    lines += [f'.tran {point.max_step_ps:g}p {stimulus.end_ps:g}p 0 {point.max_step_ps:g}p',
+    stop = waves[contract.data['sample']['pin']][-1][0]
+    lines += [f'.tran {point.max_step_ps:g}p {stop:g}p 0 {point.max_step_ps:g}p',
               '.control', 'set wr_vecnames', 'set wr_singlescale', 'set numdgt=15', f'save {probes}', 'run',
               f'wrdata waveform.dat {probes}', 'quit', '.endc', '.end', '']
     return '\n'.join(lines)
@@ -320,11 +333,20 @@ def read_timing(contract, stimulus, wave, *, measure_rails=True):
     period = stimulus.point.period_ps
     center, _ = wave.edge(clock, True, 4.75 * period, 5.25 * period)
     next_center, _ = wave.edge(clock, True, 5.75 * period, 6.25 * period)
+    end = readback_windows(stimulus)['neighbor_readback'][1]
     adjacent = word_bits(pins, stimulus.neighbor_data)
+    following = contract.data['version'] != 1
     timing = {}
     for pin, bit in word_bits(pins, stimulus.after).items():
         crossing, slew = wave.edge(pin, bool(bit), center, next_center)
         timing[pin] = dict(edge='rise' if bit else 'fall', delay_ps=crossing - center, transition_ps=slew)
+        if following:
+            edge = delay = transition = None
+            if adjacent[pin] != bit:
+                n_cross, transition = wave.edge(pin, bool(adjacent[pin]), next_center, end)
+                edge = 'rise' if adjacent[pin] else 'fall'
+                delay = n_cross - next_center
+            timing[pin].update(neighbor_edge=edge, neighbor_delay_ps=delay, neighbor_transition_ps=transition)
         if not measure_rails:
             continue
         rail = SETTLED_HIGH if bit else SETTLED_LOW
@@ -332,8 +354,7 @@ def read_timing(contract, stimulus, wave, *, measure_rails=True):
         neighbor_cross = None
         if adjacent[pin] != bit:
             rail = SETTLED_HIGH if adjacent[pin] else SETTLED_LOW
-            neighbor_cross = wave.crossing(pin, rail, bool(adjacent[pin]), next_center,
-                                           readback_windows(stimulus)['neighbor_readback'][1]) - next_center
+            neighbor_cross = wave.crossing(pin, rail, bool(adjacent[pin]), next_center, end) - next_center
         timing[pin].update(rail_crossing_ps=settle - center, neighbor_rail_crossing_ps=neighbor_cross)
     return timing
 
@@ -438,10 +459,14 @@ def validate_evidence(contract, stimulus, evidence):
         if evidence.keys() != {'readback', 'timing'} or not isinstance(timing, dict) or timing.keys() != set(pins):
             raise ValueError('Missing per-bit propagation timing')
         adjacent = word_bits(pins, stimulus.neighbor_data)
+        keys = {'edge', 'delay_ps', 'transition_ps', 'rail_crossing_ps', 'neighbor_rail_crossing_ps'}
+        following = contract.data['version'] != 1
+        neighbor_keys = {'neighbor_edge', 'neighbor_delay_ps', 'neighbor_transition_ps'}
+        if following:
+            keys.update(neighbor_keys)
         for pin, bit in word_bits(pins, stimulus.after).items():
             record = timing[pin]
-            if (not isinstance(record, dict) or record.keys() != {
-                    'edge', 'delay_ps', 'transition_ps', 'rail_crossing_ps', 'neighbor_rail_crossing_ps'}
+            if (not isinstance(record, dict) or record.keys() != keys
                     or record['edge'] != ('rise' if bit else 'fall')
                     or any(not _finite(record[k]) or not 0 < record[k] <= READBACK_OPEN_PS
                            for k in ('delay_ps', 'transition_ps', 'rail_crossing_ps'))
@@ -452,4 +477,14 @@ def validate_evidence(contract, stimulus, evidence):
                     or (adjacent[pin] != bit and (not _finite(neighbor_cross)
                                                   or not 0 < neighbor_cross <= READBACK_OPEN_PS))):
                 raise ValueError(f'{pin}: invalid propagation timing')
+            if following:
+                if adjacent[pin] == bit:
+                    valid = all(record[key] is None for key in neighbor_keys)
+                else:
+                    delay, transition = record['neighbor_delay_ps'], record['neighbor_transition_ps']
+                    valid = (record['neighbor_edge'] == ('rise' if adjacent[pin] else 'fall')
+                             and _finite(delay) and 0 < delay < neighbor_cross
+                             and _finite(transition) and 0 < transition <= READBACK_OPEN_PS)
+                if not valid:
+                    raise ValueError(f'{pin}: invalid following-read propagation timing')
     return passed

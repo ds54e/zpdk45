@@ -61,7 +61,20 @@ The published digital library has
 '''
 
 [[blocks]]
-when = "release_14"
+when = "release_15"
+text = '''
+**Release 1.5, predictive only.** `make pdk` installs the same base kit as in
+1.4. The source tree adds characterization and release installation tools for
+banked 8×2 and 8×4 SRAM macros, tools to characterize standard-cell and SRAM
+clock-driver power views and extract native routed digital SPEF, and a routed
+SRAM controller example with standalone verification scripts.
+[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
+[Release notes](docs/release-notes.md#15) · [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_14_only"
 text = '''
 **Release 1.4, predictive only.** It adds wire extraction
 for saved layouts, routed thick-oxide LVS and a low-dropout regulator example.

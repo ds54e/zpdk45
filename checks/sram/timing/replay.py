@@ -167,7 +167,7 @@ class _Receipts:
         # Builds of the same pinned version can have different binaries.
         # Qualify the local binary on the exact numbered extraction in that case.
         source, inputs = next(iter(self.cores.values()))
-        numbering = qualified_numbering(source, inputs['tt'].circuit)
+        numbering = qualified_numbering(source, inputs['tt'].circuit, self.contract)
         directory, current = qualify(self.work, self.contract, numbering)
         verify_freeze(self.frozen, freeze_inputs(self.contract, current, self.shards))
         record = read_json(directory/'qualification-result.json')
@@ -176,19 +176,31 @@ class _Receipts:
         return current
 
 
-def _winner(claimed, actual, point, side):
-    if claimed != actual:
+def _winner(claimed, actual, point, side, contract):
+    if contract.data['version'] == 1:
+        phase_matches = 'phase' not in claimed and 'phase' not in actual
+    else:
+        phase_matches = actual.get('phase') in ('target', 'neighbor') and claimed.get('phase') == actual['phase']
+    if claimed != actual or not phase_matches:
         corner, pin, edge, slew, load, quantity = point
+        phase = '' if phase_matches else f'; expected phase {actual.get("phase")!r}, claimed {claimed.get("phase")!r}'
         raise ReplayRefusal(
             f'{corner} {pin} {edge} {slew:g} ps / {load:g} fF {quantity} {side}: '
             f'bound differs from verified case {Case(**actual["case"]).label}, piece {actual["piece"]}; '
-            f'claimed case {Case(**claimed["case"]).label}, piece {claimed["piece"]}')
+            f'claimed case {Case(**claimed["case"]).label}, piece {claimed["piece"]}{phase}')
 
 
 def _read_bounds(receipts, sources, corner, points):
     """Rebuild extrema in freeze order, including each winning history and piece."""
-    name = f'read-{corner}'
-    rows = [receipts.case(name, case) for case in receipts.shards[name]
+    expected = {name for name in inventory(receipts.contract) if name.startswith('read-')}
+    actual = {name for name in receipts.shards if name.startswith('read-')}
+    if missing := expected - actual:
+        raise ReplayRefusal(f'Missing replay read shard {min(missing)}')
+    if unexpected := actual - expected:
+        raise ReplayRefusal(f'Unexpected replay read shard {min(unexpected)}')
+    base = f'read-{corner}'
+    names = [name for name in receipts.shards if name == base or name.startswith(f'{base}-')]
+    rows = [receipts.case(name, case) for name in names for case in receipts.shards[name]
             if (case.clock_ps, case.load_ff) in points]
     _match_read_bounds(rows, sources, receipts.contract)
     return rows
@@ -202,7 +214,7 @@ def _match_read_bounds(rows, sources, contract):
             try:
                 claimed = propagation[point]
                 for side in ('earliest', 'latest'):
-                    _winner(claimed[side], row[side], point, side)
+                    _winner(claimed[side], row[side], point, side, contract)
                 if claimed['beyond_maximum_load'] is not False:
                     raise ValueError('replay propagation bound marked beyond maximum load')
             except (KeyError, ValueError, ReplayRefusal) as exc:
@@ -253,7 +265,7 @@ class _Replay:
 
     @property
     def label(self):
-        stimulus = ('DOUT[1:0]' if self.target.kind == 'read'
+        stimulus = (f'DOUT[{len(self.primary["evidence"]["timing"])-1}:0]' if self.target.kind == 'read'
                     else f'signed trial {self.saved["offset_ps"]} ps')
         return (f'{self.case.label} ({self.target.label}, {stimulus}, '
                 f'primary piece {self.primary["id"]}, independent piece {self.saved["piece"]})')
@@ -323,7 +335,7 @@ def _named_control(name, check, expected):
     raise ReplayRefusal(f'Negative control accepted {name}')
 
 
-def _controls(rows, propagation):
+def _controls(rows, propagation, contract):
     # Change the numeric evidence while retaining the same case and piece.
     sample = rows[0]
     case, piece = Case(**sample['case']), sample['piece']
@@ -343,15 +355,20 @@ def _controls(rows, propagation):
     bound = propagation[point]
     winner = bound['earliest']
     winning_case = Case(**winner['case'])
-    other_case = replace(winning_case, history=1-winning_case.history)
+    # The base shard has paired target histories. A bank or interior-row
+    # winner can have just one history and can come from the following read.
+    paired_case = winning_case if contract.data['version'] == 1 else case
+    other_case = replace(paired_case, history=1-winning_case.history)
     other = next(row for row in rows if Case(**row['case']) == other_case)
     value = other['evidence']['timing'][pin]['delay_ps']
     if not winner['value'] <= value <= bound['latest']['value']:
         raise ReplayRefusal(f'{other_case.label} {pin} delay_ps piece {other["piece"]}: invalid control envelope')
     substituted = dict(value=value, case=other['case'], piece=other['piece'])
+    if contract.data['version'] != 1:
+        substituted['phase'] = 'target'
     history = _named_control(
         'substituted history',
-        lambda: _winner(substituted, winner, point, 'earliest'),
+        lambda: _winner(substituted, winner, point, 'earliest', contract),
         f'claimed case {other_case.label}, piece {other["piece"]}')
     return corrupt, history
 
@@ -372,16 +389,21 @@ def _compare_fresh(contract, item, fresh):
                     raise ReplayRefusal(f'{view} signed scalar {bound*1000:g} ps does not cover {required:g} ps')
         return dict(offset_ps=difference)
 
+    on_grid = item.case.mode == 'on-grid'
     differences = {}
     for pin, bit in actual['timing'].items():
         for quantity, value in bit.items():
-            if quantity != 'edge' and value is not None:
+            if type(value) in (int, float):
                 difference = abs(value-reference['timing'][pin][quantity])
                 differences[quantity] = max(differences.get(quantity, 0), difference)
+        if on_grid and contract.data['version'] != 1:
+            # compare_replay checked this exact stimulus against its primary.
+            # The verified installed extrema can come from other cases or phases.
+            continue
         for quantity in _TABLES:
             value = bit[quantity]
             low, high = item.bounds[pin, quantity]
-            if item.case.mode == 'on-grid':
+            if on_grid:
                 for view, entry in zip(_VIEWS, (low, high), strict=True):
                     difference = abs(value-entry)
                     if difference >= _READ_TOLERANCE_PS:
@@ -452,7 +474,7 @@ def qualify_replay(work, kit, freeze, collection):
         points = {point for case in shards[f'replay-{corner}'] if case.pin == 'read'
                   for point in _read_points(replay_target(contract, case), case.mode == 'on-grid')}
         read_rows.extend(_read_bounds(receipts, sources, corner, points))
-    controls = _controls(read_rows, propagation)
+    controls = _controls(read_rows, propagation, contract)
     write_json(run/'controls.json', controls)
     trials = tuple(_prepare(contract, installed, cases, propagation,
                             lambda *args: _raw_reference(receipts, owners, *args),
@@ -532,11 +554,11 @@ def prepare_release_replay(contract, record, pairs, shards):
     cases = [case for corner in CORNERS_ORDER for case in shards[f'replay-{corner}']]
     saved = {Case(**row['case']): row for row in record['cases']['replays']}
     grid = {Case(**row['case']): row for row in reference['grid']}
-    expected_grid = set(grid_cases(contract, shards))
+    expected_grid = tuple(grid_cases(contract, shards))
     primary = reference['primary']
     if saved.keys() != set(cases) or set(primary) != {row['primary_piece'] for row in saved.values()}:
         raise ReplayRefusal('record.json: missing or unexpected replay references')
-    if grid.keys() != expected_grid or len(grid) != len(reference['grid']):
+    if grid.keys() != set(expected_grid) or len(grid) != len(reference['grid']):
         raise ReplayRefusal('record.json: missing, duplicate or unexpected replay grid references')
 
     owners = {case: name for name, members in shards.items() for case in members if case in grid}
@@ -561,14 +583,14 @@ def prepare_release_replay(contract, record, pairs, shards):
                 raise ReplayRefusal(f'{case.label}: invalid replay grid bracket')
             endpoints = ((row['fail_piece'], low), (row['pass_piece'], high))
         for identity, offset in endpoints:
-            if identity not in qualified[owners[case]]:
+            if identity not in qualified.get(owners[case], ()):
                 raise ReplayRefusal(f'{case.label}: grid piece {identity} has no qualified receipt')
             check_piece(case, identity, offset)
 
     propagation = _index_propagation(record['bounds']['propagation'], 'installed record')
-    read_rows = [row for case, row in grid.items() if case.kind == 'read']
+    read_rows = [grid[case] for case in expected_grid if case.kind == 'read']
     _match_read_bounds(read_rows, {'installed record': propagation}, contract)
-    controls = _controls(read_rows, propagation)
+    controls = _controls(read_rows, propagation, contract)
 
     def reference_for(case, target, on_grid):
         row = saved[case]

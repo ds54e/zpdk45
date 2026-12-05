@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 
-from generators.digital.liberty.config import corner_conditions
+from generators.digital.liberty.config import corner_conditions, corner_key
 from generators.sram.timing.stimulus import readback_windows, validate_evidence
 
 
@@ -38,7 +38,13 @@ class Inputs:
                 raise ValueError(f'Missing {name} identity')
 
 
-def qualified_inputs(directory, contract, measurements, *, model, grid, tool, required_corners=('tt',)):
+@dataclass(frozen=True)
+class MemberInputs(Inputs):
+    numbering: bytes
+
+
+def qualified_inputs(directory, contract, measurements, *, model, grid, tool,
+                     required_corners=('tt',), numbering=None):
     """Consume the exact files from a successful routed-core qualification."""
     manifest_bytes = (directory / 'loads.json').read_bytes()
     manifest = json.loads(manifest_bytes)
@@ -60,7 +66,13 @@ def qualified_inputs(directory, contract, measurements, *, model, grid, tool, re
     for name, content in files.items():
         if _hash(content) != manifest['files'][name]:
             raise ValueError(f'Stale routed-core load digest for {name}')
-    return Inputs(files['loaded.spice'], files['core.gds'], manifest_bytes, model, grid, tool)
+    args = (files['loaded.spice'], files['core.gds'], manifest_bytes, model, grid, tool)
+    if contract.data['version'] == 1:
+        return Inputs(*args)
+    declaration = ['.subckt', contract.data['master'], *contract.terminals]
+    if not any(line.split() == declaration for line in files['loaded.spice'].decode('ascii').splitlines()):
+        raise ValueError('Loaded circuit does not declare the selected SRAM master and terminals')
+    return MemberInputs(*args, numbering=numbering)
 
 
 def piece_key(contract, stimulus, inputs, deck):
@@ -70,12 +82,20 @@ def piece_key(contract, stimulus, inputs, deck):
 
 
 def piece_key_from_hashes(contract, stimulus, identities, deck):
+    deck_bytes = deck.encode('ascii')
+    point = stimulus.point
+    if contract.data['version'] != 1:
+        if 'numbering' not in identities:
+            raise ValueError('Missing RC numbering identity')
+        identities = dict(identities, master=_hash(contract.data['master'].encode('ascii')),
+                          model_section=_hash(corner_key(point.corner).encode('ascii')),
+                          deck=_hash(deck_bytes))
     return dict(
         contract=contract.sha256,
         **identities,
         history=_hash(_canonical(stimulus.cycles())),
-        stimulus=_hash(_canonical([asdict(stimulus), readback_windows(stimulus)]) + deck.encode('ascii')),
-        corner=_hash(_canonical(corner_conditions(stimulus.point.corner))),
+        stimulus=_hash(_canonical([asdict(stimulus), readback_windows(stimulus)]) + deck_bytes),
+        corner=_hash(_canonical(corner_conditions(point.corner))),
     )
 
 

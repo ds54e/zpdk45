@@ -313,6 +313,8 @@ def sta_top(contract):
 
 
 def verify_sta(work, contract):
+    from generators.digital.flow.scripts import read_liberty
+
     roles = ports_by_role(contract)
     clock, select, enable, write_data, output = (roles[role]['name'] for role in
         ('clock', 'select', 'write_enable', 'write_data', 'read_data'))
@@ -328,8 +330,9 @@ def verify_sta(work, contract):
     (work / 'top.v').write_text(sta_top(contract), encoding='ascii')
 
     def run_sta(label, lib, cs, we):
+        loading = read_liberty(work / lib)
         rows = ['read_liberty -min standard-min.lib', 'read_liberty -max standard-max.lib',
-                f'read_liberty {lib}', 'read_verilog top.v', 'link_design pilot_sta',
+                loading.rstrip(), 'read_verilog top.v', 'link_design pilot_sta',
                 f'create_clock -name clk -period 1.0 [get_ports {clock}]',
                 f'set_input_delay -clock clk 0.1 [get_ports {{{data_pin}}}]',
                 f'set_case_analysis {cs} [get_ports {select}]',
@@ -731,8 +734,35 @@ write_json(work / 'qualification-result.json', result)
     return dict(counts=counts, measurements=measurements, tool_versions=versions)
 
 
+def cli():
+    import argparse
+    from functools import partial
+
+    from checks.sram.core.check import electrical_work
+    from checks.sram.pilot.family import run as run_master
+    from generators.sram.contract import member_names
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--out', required=True, type=Path)
+    stage = parser.add_mutually_exclusive_group()
+    stage.add_argument('--heavy', action='store_true')
+    stage.add_argument('--master', choices=member_names())
+    parser.add_argument('--core-result', type=Path)
+    parser.add_argument('--external-wire-ff', type=float)
+    options = parser.parse_args()
+    if options.external_wire_ff is not None and (
+            not math.isfinite(options.external_wire_ff) or options.external_wire_ff < 0):
+        parser.error('--external-wire-ff must be finite and nonnegative')
+    if not options.master and (options.core_result is not None or options.external_wire_ff is not None):
+        parser.error('Per-master pilot inputs require --master')
+    sys.argv[1:] = ['--out', str(options.out)]
+    if options.master:
+        return main(electrical_work(options.master, 'pilot'), partial(
+            run_master, master=options.master, core_result=options.core_result,
+            external_wire_ff=options.external_wire_ff))
+    name = 'sram/pilot-heavy' if options.heavy else 'sram/pilot'
+    return main(name, partial(run, heavy=options.heavy))
+
+
 if __name__ == '__main__':
-    if '--heavy' in sys.argv:
-        sys.argv.remove('--heavy')
-        sys.exit(main('sram/pilot-heavy', lambda work: run(work, heavy=True)))
-    sys.exit(main('sram/pilot', run))
+    sys.exit(cli())

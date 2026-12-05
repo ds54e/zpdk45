@@ -168,6 +168,30 @@ SPDX-License-Identifier: Apache-2.0
   [Analytical basis and criteria](../checks/models/thkox/ac_criteria.py) ·
   [Frozen target tables](../models/targets/thkox/ac13/)
 
+- **SRAM controller clock and load constraints (2026-12-04).** Adopt a 2.0 ns
+  period with equal phases, a 40 ps clock source slew, 0 ns external input
+  and output delays, and a 4 fF load on registered outputs as project values.
+  Qualify `CLKBUF_X4` with one SRAM `CLK` sink at 2.0 ns and a project allocation
+  of 4 fF for external wire at high RC in addition to the characterized SRAM
+  `CLK` pin capacitance.
+  A single fixed set keeps timing and routing runs comparable and gives the
+  clock driver a load target before the routed net is measured.
+  [SDC constraints](../examples/digital/sram_ctrl/sram_ctrl.sdc) ·
+  [SRAM controller example](../examples/digital/sram_ctrl/README.md#clock-and-load-constraints)
+
+- **State-dependent digital power (2026-11-29).** Keep the Liberty `when`
+  tables for each input state and retain the existing power tolerances.
+  OpenSTA 3.1.0 gives equal weight to multiple `when` tables on a
+  combinational output for the same related input. The power check records
+  an out-of-band internal-power reading as a reader limit only when
+  three conditions hold. Independent ngspice replay of both edges of
+  every contributing table agrees within 3% or 0.02 fJ, whichever is
+  larger, at the measured slew and load. OpenSTA matches the equal-weight
+  mean within rounding tolerance. The exercised state's table power
+  agrees with the connected circuit measurement within the usual
+  in-circuit band of 15% or 5 nW, whichever is larger.
+  In release 1.5 and later, see “State-dependent digital power” in the [model limits](limits.md).
+
 - **Unloaded thick-oxide pair (2026-11-23).** The project
   approved exploring two body-tied transistors on a settled 1.8 V supply.
   The 2010 Precision Analog/RF Driver column gives a reported oxide thickness
@@ -721,6 +745,26 @@ SPDX-License-Identifier: Apache-2.0
   and combined their effects. The project kept the existing model.
   The Python SPICE writer also offers an experimental model that solves
   complete parallel sections when selected.
+
+- **Separate SRAM power Liberty view (2026-11-29).** Use a dedicated,
+  marked `*.power.lib` file for power analysis. Its self-holding state
+  lets the power analyzer account for activity on the SRAM outputs and
+  downstream loads. The power reader checks the view against the
+  corresponding late timing file, including its identity, operating
+  conditions and pins. Timing and synthesis reject either the power-only
+  markers or the self-holding state group, even after the file is renamed.
+  The published timing libraries stay free of the self-holding group.
+
+- **4×2 SRAM standby measurement (2026-11-29).** In the separate
+  power-analysis view, standby leakage is the supply power 32 periods
+  after the clock stops. The stopped-clock window increases from 20 to
+  32 periods (51 ns) at the typical, slow and fast corners (TT, SS and FF).
+  The period-to-period drift limit stays at 0.1%.
+  The transient simulation can retry the anchor measurements at 1.5 ps
+  between 2 ps and 1 ps. At the fast corner (−40 °C), standby leakage is
+  about 0.092 µW. Charge on internal nodes in the control gates and at the
+  sense-amplifier tails relaxes slowly through weakly conducting series
+  nMOS transistors. That relaxation remains visible at such low leakage.
 
 ## Predictive core check
 

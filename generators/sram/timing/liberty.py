@@ -4,6 +4,7 @@
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from itertools import product
 from sys import float_info
 
@@ -11,7 +12,9 @@ from generators.digital.liberty.characterize.config import GRIDS
 from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.parse import numbers, parse
 from generators.sram.contract import load_contract
+from generators.sram.timing.power import ClockPower, EdgeEnergy, MODE_LEVELS
 from generators.sram.timing.stimulus import Point, READBACK_OPEN_PS, ports_by_role
+from generators.sram.timing.view_guard import POWER_ATTRIBUTE, POWER_MARKER, POWER_NAME_SUFFIX, refuse_power_only
 
 
 _GRID = GRIDS['final']
@@ -29,6 +32,7 @@ _SI_PREFIX_EXPONENT = {'f': -15, 'p': -12, 'n': -9}
 _PERIOD = 'minimum_period'
 _LEAKAGE_UNIT = 'uW'
 _CAPACITANCE_FIELDS = ('rise_capacitance', 'fall_capacitance', 'capacitance')
+_POWER_TEMPLATE = 'clock_power'
 
 
 def _check_units():
@@ -107,6 +111,7 @@ class Measurements:
     clock_limits: Mapping[str, float]
     input_capacitance: Mapping[str, Sequence[float]] | None = None
     leakage_power: float | None = None
+    clock_power: ClockPower | None = None
 
 
 def _endpoint_bits(contract, endpoint):
@@ -186,6 +191,35 @@ def _input_pins(contract):
                  for pin in contract.port_bits[port['name']])
 
 
+def _power_conditions(contract):
+    conditions = {mode['name']: mode['when'] for mode in contract.data['modes']}
+    if conditions != {'read': 'CS & !WE', 'write': 'CS & WE', 'idle': '!CS'}:
+        raise ValueError('Clock power requires the three exclusive SRAM mode predicates')
+    return {mode: conditions[mode] for mode in MODE_LEVELS}
+
+
+def _validated_power(power, contract):
+    _power_conditions(contract)
+    if (not isinstance(power, ClockPower) or not isinstance(power.modes, Mapping) or
+            not isinstance(power.slew_ps, Sequence)):
+        raise ValueError('Expected clock power slew and mode tables')
+    _require_members(power.modes, MODE_LEVELS, 'Clock power modes')
+    axis = tuple(_number(value, 'Clock power slew', 'ps', positive=True) for value in power.slew_ps)
+    if not axis or any(left >= right for left, right in zip(axis, axis[1:])):
+        raise ValueError('Clock power slew axis must be nonempty and strictly increasing')
+    modes = {}
+    for mode, values in power.modes.items():
+        if not isinstance(values, EdgeEnergy):
+            raise ValueError(f'{mode}: expected rise and fall power tables')
+        edges = []
+        for edge in (values.rise_fj, values.fall_fj):
+            if not isinstance(edge, Sequence) or len(edge) != len(axis):
+                raise ValueError(f'{mode}: expected one power value per clock slew')
+            edges.append(tuple(_number(value, mode, 'fJ') for value in edge))
+        modes[mode] = EdgeEnergy(*edges)
+    return ClockPower(axis, modes)
+
+
 def _validated(record, contract, inventory, limits):
     if not isinstance(record.tables, Mapping):
         raise ValueError('Timing arcs: expected a mapping')
@@ -197,6 +231,11 @@ def _validated(record, contract, inventory, limits):
     measured = record.input_capacitance is not None
     if measured != (record.leakage_power is not None):
         raise ValueError('Measured views require input capacitance and leakage power')
+    power = record.clock_power
+    if power is not None:
+        if not measured:
+            raise ValueError('Clock power fixtures require measured-format capacitance and leakage')
+        power = _validated_power(power, contract)
     capacitances, leakage = None, None
     if measured:
         if not isinstance(record.input_capacitance, Mapping):
@@ -229,7 +268,7 @@ def _validated(record, contract, inventory, limits):
                 tuple(_time(value, f'{label}[{i},{j}]', positive=kind.endswith('_transition'))
                       for j, value in enumerate(row))
                 for i, row in enumerate(rows))
-    return Measurements(record.corner, tables, clock_limits, capacitances, leakage)
+    return Measurements(record.corner, tables, clock_limits, capacitances, leakage, power)
 
 
 def _operating_conditions(corner):
@@ -300,6 +339,12 @@ def _quoted_list(values):
     return '"' + ', '.join(map(str, values)) + '"'
 
 
+def _power_values(values):
+    # ps to ns for the slew axis, fJ to pJ for energy (pF * V**2).
+    # Scale the decimal spelling to preserve every float across readback.
+    return _quoted_list(Decimal(str(value)).scaleb(-3) for value in values)
+
+
 class _Writer:
     def __init__(self):
         self.lines = []
@@ -318,7 +363,8 @@ class _Writer:
 
     def attributes(self, attrs):
         quoted = {'time_unit', 'voltage_unit', 'leakage_power_unit', 'bus_naming_style', 'voltage_name',
-                  'related_power_pin', 'related_ground_pin', 'related_pin', 'when'}
+                  'related_power_pin', 'related_ground_pin', 'related_pin', 'when', 'clocked_on',
+                  'next_state', 'function'}
         for name, value in attrs.items():
             if isinstance(value, tuple):
                 self.line(f'{name} ({", ".join(value)});')
@@ -350,6 +396,16 @@ def _emit_pin(out, contract, pin, attrs, record):
         out.line(f'values ("{record.clock_limits[_PERIOD]}");')
         out.end()
         out.end()
+        if record.clock_power is not None:
+            for mode, condition in _power_conditions(contract).items():
+                energies = record.clock_power.modes[mode]
+                out.begin('internal_power')
+                out.attributes({'when': condition})
+                for edge, values in (('rise', energies.rise_fj), ('fall', energies.fall_fj)):
+                    out.begin(f'{edge}_power', _POWER_TEMPLATE)
+                    out.line(f'values ({_power_values(values)});')
+                    out.end()
+                out.end()
     for arc, tables in record.tables.items():
         if arc.pin != pin:
             continue
@@ -372,17 +428,28 @@ def _emit_pin(out, contract, pin, attrs, record):
     out.end()
 
 
-def _emit(contract, record, name):
+def _output_state_attrs(contract):
+    return {'clocked_on': contract.data['sample']['pin'], 'next_state': 'IQ'}
+
+
+def _emit(contract, record, name, *, timing_sha256=None):
     out = _Writer()
     measured = record.input_capacitance is not None
     output = next(p for p in contract.data['ports_in_order'] if p['role'] == 'read_data')
     beyond = ', '.join(f'{ff:g}' for ff in _GRID.loads_ff if ff > output['max_capacitance_ff'])
-    out.line('/* Predictive ZPDK45 SRAM timing view. */')
+    if timing_sha256 is None:
+        out.line('/* Predictive ZPDK45 SRAM timing view. */')
+    else:
+        out.line(f'/* {POWER_MARKER}: Power analysis only. Unusable for functional simulation, timing or synthesis. */')
+        out.line(f'/* Timing view SHA-256: {timing_sha256} */')
     out.line(f'/* {output["name"]} load columns beyond max_capacitance ({_LOAD_UNIT}): {beyond}. */')
     if measured:
         out.line(f'/* Legal-load readback opens at {READBACK_OPEN_PS} ps. '
                  f'Overload columns were measured with a {2 * Point().period_ps:g} ps cycle. */')
     out.begin('library', name)
+    if timing_sha256 is not None:
+        out.line(f'define ({POWER_ATTRIBUTE}, library, string);')
+        out.line(f'{POWER_ATTRIBUTE} : "power_only";')
     out.attributes(_library_attributes(contract, record.corner, measured))
     out.group('operating_conditions', record.corner, _operating_conditions(record.corner))
     ports = contract.data['ports_in_order']
@@ -397,11 +464,18 @@ def _emit(contract, record, name):
             out.attributes({f'variable_{i}': variable})
             out.line(f'index_{i} ({_quoted_list(axis)});')
         out.end()
+    if record.clock_power is not None:
+        out.begin('power_lut_template', _POWER_TEMPLATE)
+        out.attributes({'variable_1': 'input_transition_time'})
+        out.line(f'index_1 ({_power_values(record.clock_power.slew_ps)});')
+        out.end()
     out.begin('cell', contract.data['master'])
     out.attributes({'is_macro_cell': 'true'})
     if measured:
         out.attributes({'cell_leakage_power': record.leakage_power})
     out.group('memory', '', _memory(contract))
+    if timing_sha256 is not None:
+        out.group('ff', 'IQ, IQN', _output_state_attrs(contract))
     for port in ports:
         name = port['name']
         if port['direction'] == 'inout':
@@ -411,6 +485,8 @@ def _emit(contract, record, name):
         if 'range' in port:
             out.begin('bus', name)
             out.attributes({'bus_type': _type_name(port), **attrs})
+        if timing_sha256 is not None and port['role'] == 'read_data':
+            attrs = {**attrs, 'function': 'IQ'}
         for pin in contract.port_bits[name]:
             _emit_pin(out, contract, pin, attrs, record)
         if 'range' in port:
@@ -497,7 +573,46 @@ def _scalar(value, label):
     return values[0]
 
 
-def _read_pin(group, pin, attrs, inventory, limits, tables, capacitances):
+def _read_scaled_power_row(value, label):
+    if not isinstance(value, tuple) or len(value) != 1:
+        raise ValueError(f'{label}: expected one numeric row')
+    _numeric(value, label, complex_attribute=True)
+    return tuple(float(Decimal(number.strip()).scaleb(3)) for number in value[0].split(','))
+
+
+def _read_power_template(group):
+    label = 'Clock power slew template'
+    _children(group, [], label)
+    _attributes(group, {'variable_1': 'input_transition_time'}, label, additional=('index_1',))
+    return _read_scaled_power_row(group.attrs['index_1'], label)
+
+
+def _read_power_groups(groups, contract, axis):
+    conditions = _power_conditions(contract)
+    seen = set()
+    modes = {}
+    names = {condition: mode for mode, condition in conditions.items()}
+    for group in groups:
+        when = group.attrs.get('when')
+        if group.args or when not in names or when in seen:
+            raise ValueError(f'Unexpected or overlapping clock power condition {when!r}')
+        seen.add(when)
+        _attributes(group, {'when': when}, 'Clock internal power')
+        expected = [(f'{edge}_power', (_POWER_TEMPLATE,)) for edge in ('rise', 'fall')]
+        children = _children(group, expected, f'Clock power {when}')
+        edges = []
+        for key in expected:
+            table = children[key]
+            label = f'Clock power {when} {table.name}'
+            _children(table, [], label)
+            _attributes(table, {}, label, additional=('values',))
+            edges.append(_read_scaled_power_row(table.attrs['values'], label))
+        modes[names[when]] = EdgeEnergy(*edges)
+    _require_members(modes, conditions, 'Clock power modes')
+    return ClockPower(axis, modes)
+
+
+def _read_pin(group, pin, attrs, inventory, limits, tables, capacitances, power_groups=None):
     widths = tuple(limit for limit in limits if limit != _PERIOD)
     measured = capacitances is not None
     fields = _CAPACITANCE_FIELDS if measured and attrs['direction'] == 'input' else ()
@@ -509,6 +624,9 @@ def _read_pin(group, pin, attrs, inventory, limits, tables, capacitances):
             raise ValueError(f'{pin} capacitance: expected the larger edge capacitance')
         capacitances[pin] = rise, fall
     for timing in group.groups:
+        if power_groups is not None and timing.name == 'internal_power':
+            power_groups.append(timing)
+            continue
         if timing.name != 'timing' or timing.args:
             raise ValueError(f'{pin}: unexpected group {timing.name} {timing.args}')
         if _PERIOD in limits and timing.attrs.get('timing_type') == _PERIOD:
@@ -536,19 +654,27 @@ def _pin_group(port):
     return 'bus' if 'range' in port else 'pin'
 
 
-def _read_cell(cell, contract, inventory, limits, measured):
+def _read_cell(cell, contract, inventory, limits, measured, power_axis, power_only):
     field = 'cell_leakage_power'
     _attributes(cell, {'is_macro_cell': 'true'}, 'SRAM cell', additional=(field,) if measured else ())
     leakage = _scalar(cell.attrs[field], field) if measured else None
     capacitances = {} if measured else None
     ports = contract.data['ports_in_order']
-    expected = [('memory', ()), *((_pin_group(port), (port['name'],)) for port in ports)]
+    expected = [('memory', ())]
+    state = 'ff', ('IQ', 'IQN')
+    if power_only:
+        expected.append(state)
+    expected.extend((_pin_group(port), (port['name'],)) for port in ports)
     groups = _children(cell, expected, 'SRAM cell', ordered=measured)
     memory = groups['memory', ()]
     _attributes(memory, _memory(contract), 'SRAM memory')
     _children(memory, [], 'SRAM memory')
+    if power_only:
+        _attributes(groups[state], _output_state_attrs(contract), 'Output state stub')
+        _children(groups[state], [], 'Output state stub')
 
     tables, clock_limits = {}, {}
+    power_groups = [] if power_axis is not None else None
     for port in ports:
         name = port['name']
         kind = _pin_group(port)
@@ -563,25 +689,37 @@ def _read_cell(cell, contract, inventory, limits, measured):
             bits = contract.port_bits[name]
             members = _children(group, [('pin', (bit,)) for bit in bits],
                                 f'{name} bus member order', ordered=True)
+            if power_only and port['role'] == 'read_data':
+                attrs = {**attrs, 'function': 'IQ'}
             for bit in bits:
                 _read_pin(members['pin', (bit,)], bit, attrs, inventory, (), tables, capacitances)
         elif name == contract.data['sample']['pin']:
             clock_limits = _read_pin(group, name, {'clock': 'true', **attrs},
-                                     inventory, limits, tables, capacitances)
+                                     inventory, limits, tables, capacitances, power_groups)
         else:
             _read_pin(group, name, attrs, inventory, (), tables, capacitances)
-    return tables, clock_limits, capacitances, leakage
+    power = _read_power_groups(power_groups, contract, power_axis) if power_groups is not None else None
+    return tables, clock_limits, capacitances, leakage, power
 
 
-def read_library(text, corner, view, *, contract=None, measured=False):
+def read_library(text, corner, view, *, contract=None, measured=False, power=False):
     """Parse a fixture or timing view and fail closed on contract or table differences."""
+    refuse_power_only(text)
+    return _read_library(text, corner, view, contract=contract, measured=measured, power=power)
+
+
+def _read_library(text, corner, view, *, contract, measured, power, power_only=False):
     _check_units()
     contract = contract if contract is not None else load_contract()
     name = library_name(contract, corner, view)
+    attrs = _library_attributes(contract, corner, measured)
+    if power_only:
+        name += POWER_NAME_SUFFIX
+        attrs = {**attrs, 'define': (POWER_ATTRIBUTE, 'library', 'string'), POWER_ATTRIBUTE: 'power_only'}
     lib = parse(text)
     if lib.args != (name,):
         raise ValueError(f'Expected SRAM library {name}, got {lib.args}')
-    _attributes(lib, _library_attributes(contract, corner, measured), 'SRAM library')
+    _attributes(lib, attrs, 'SRAM library')
     buses = [p for p in contract.data['ports_in_order'] if 'range' in p]
     master = contract.data['master']
     expected = [('operating_conditions', (corner,)), ('cell', (master,))]
@@ -590,6 +728,9 @@ def read_library(text, corner, view, *, contract=None, measured=False):
     if measured:
         del templates['constraint']
     expected += [('lu_table_template', (template,)) for template in templates]
+    power_template = 'power_lut_template', (_POWER_TEMPLATE,)
+    if power:
+        expected.append(power_template)
     groups = _children(lib, expected, 'SRAM library')
     conditions = groups['operating_conditions', (corner,)]
     _attributes(conditions, _operating_conditions(corner), 'Operating conditions')
@@ -602,7 +743,9 @@ def read_library(text, corner, view, *, contract=None, measured=False):
     _read_templates(groups, templates)
     inventory = arc_tables(contract)
     limits = contract.data['timing']['clock_limits']
-    cell = _read_cell(groups['cell', (master,)], contract, inventory, limits, measured)
+    axis = _read_power_template(groups[power_template]) if power else None
+    cell = _read_cell(groups['cell', (master,)], contract, inventory, limits, measured, axis,
+                      power_only)
     return _validated(Measurements(corner, *cell), contract, inventory, limits)
 
 
@@ -628,11 +771,13 @@ def _emit_pair(early, late, contract, *, release_bounds):
     early, late = (_validated(record, contract, inventory, limits) for record in (early, late))
     measured = early.input_capacitance is not None
     check_pair_bounds(early, late, release_bounds=release_bounds)
-
+    power = early.clock_power is not None
+    if power and release_bounds:
+        raise ValueError('Clock power tables are only supported in prototype fixtures')
     result = {}
     for view, name, record in zip(('min', 'max'), names, (early, late), strict=True):
         text = _emit(contract, record, name)
-        if read_library(text, corner, view, contract=contract, measured=measured) != record:
+        if read_library(text, corner, view, contract=contract, measured=measured, power=power) != record:
             raise ValueError(f'{name}: measurements differ after Liberty round trip')
         result[name + '.lib'] = text
     return result
@@ -646,6 +791,8 @@ def check_pair_bounds(early, late, *, release_bounds=True):
     if measured and (early.input_capacitance != late.input_capacitance or
                      early.leakage_power != late.leakage_power):
         raise ValueError('SRAM Liberty pair requires identical input capacitance and leakage power')
+    if early.clock_power != late.clock_power:
+        raise ValueError('SRAM Liberty pair requires identical clock power tables')
     for arc, kinds in early.tables.items():
         for kind, rows in kinds.items():
             delay = kind in ('cell_rise', 'cell_fall')

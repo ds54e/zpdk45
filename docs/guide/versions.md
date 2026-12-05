@@ -28,6 +28,11 @@ If the version field reads `1.4`, you are using Release 1.4. See the
 [release notes](../release-notes.md#14) for wire extraction, routed thick-oxide
 LVS and the regulator example.
 
+If the version field reads `1.5`, you are using Release 1.5. The source tree
+adds SRAM release and installation tools, digital power characterization,
+native routed SPEF extraction and standalone checks for the routed SRAM
+controller. See the [release notes](../release-notes.md#15).
+
 The kit includes 53 standard cells and six Liberty files, a minimum and
 a maximum file at each of the typical, slow and fast corners. The flow
 loads the minimum file for early timing and the maximum file for late

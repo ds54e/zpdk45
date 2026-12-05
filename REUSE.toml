@@ -42,6 +42,9 @@ SPDX-License-Identifier = "Apache-2.0"
 # The package lists are passed verbatim as arguments to the package manager.
 [[annotations]]
 path = [
+    "checks/digital/sram_ctrl/fixtures/*.json",
+    "checks/digital/sram_ctrl/fixtures/*.spef",
+    "checks/digital/sram_ctrl/fixtures/*.vcd.txt",
     "checks/examples/expected.json",
     "checks/examples/ldo/spec.json",
     "checks/top/fixture.json",

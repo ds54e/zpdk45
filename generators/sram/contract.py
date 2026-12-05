@@ -11,10 +11,23 @@ from pathlib import Path
 import re
 from types import MappingProxyType
 
+from generators.sram.family import FAMILY, Member
+
 CONTRACT_PATH = Path(__file__).with_name('macro.json')
 _IDENTIFIER = r'[A-Za-z_][A-Za-z0-9_]*'
+_LIBRARY = rf'libs\.ref/{_IDENTIFIER}/'
+_LEGACY_SHAPE = (1, 1, 4, 2)
 _CONTROL_STATES = tuple(product((0, 1), repeat=2))
 _RAIL_ROLES = {'primary_power', 'primary_ground'}
+
+# Digests of the published contracts. Version 2 uses the canonical JSON
+# encoding so validation can also accept an equivalent JSON representation.
+# Keep these identities in sync with changes to the catalog or its template.
+CATALOG_CONTRACT_SHA256 = {
+    'ZPDK45_SRAM_4X2': '1f8de942626d3e4b60bd39c14c20fc5e1b4beec0984757058383031e798521de',
+    'ZPDK45_SRAM_8X2': 'ac3f2376bc060e7826e5ca0eaa4d351eb1ea9415b35925943d952f2095123fd5',
+    'ZPDK45_SRAM_8X4': 'ed5a05d614f87aefab2c8d6e77c4591ba46cd540979a13e0c01133257f95551f',
+}
 
 
 @dataclass(frozen=True)
@@ -25,6 +38,7 @@ class MacroContract:
     port_bits: Mapping[str, tuple[str, ...]]
     terminals: tuple[str, ...]
     sha256: str
+    raw: bytes
 
 
 def _fields(value, label, required, optional=''):
@@ -63,8 +77,6 @@ def _ports(data):
 
     by_role, port_bits = {}, {}
     for port in _array(data['ports_in_order'], 'ports_in_order'):
-        # The SS load sweep met the 700 ps window at every slew through
-        # 4 fF (latest 671.269 ps). All 8 and 16 fF points missed it.
         required = 'name direction width role'
         if isinstance(port, dict) and port.get('role') == 'read_data':
             required += ' max_capacitance_ff'
@@ -279,25 +291,140 @@ def _freeze(value):
     return value
 
 
-def load_contract(path: str | Path = CONTRACT_PATH) -> MacroContract:
-    """Load a revision-1 contract and hash the exact bytes that were validated."""
-    raw = Path(path).read_bytes()
-    data = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object)
+def _catalog():
+    members, libraries = {}, set()
+    for member in FAMILY:
+        if member.master in members:
+            raise ValueError(f'Duplicate SRAM master {member.master}')
+        if member.library in libraries:
+            raise ValueError(f'Duplicate SRAM library identity {member.library}')
+        if (type(member.words) is not int or type(member.bits_per_word) is not int
+                or member.master != f'ZPDK45_SRAM_{member.words}X{member.bits_per_word}'):
+            raise ValueError(f'SRAM master/shape disagreement for {member.master}')
+        if not _matches(member.library, _LIBRARY):
+            raise ValueError(f'Invalid SRAM library path {member.library!r}')
+        members[member.master] = member
+        libraries.add(member.library)
+    return members
+
+
+def member_names() -> tuple[str, ...]:
+    """Return the fixed master names in catalog order."""
+    return tuple(_catalog())
+
+
+def array_master(contract):
+    """Return the storage array name used in the generated layout and CDL."""
+    words, bits = contract.data['words'], contract.data['bits_per_word']
+    return 'SRAM_ARRAY' if (words, bits) == _LEGACY_SHAPE[2:] else f'SRAM_ARRAY_{words}X{bits}'
+
+
+def _read_json(raw):
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object)
+
+
+def _encode_resolved(data):
+    return (json.dumps(data, indent=2, sort_keys=True, allow_nan=False) + '\n').encode('utf-8')
+
+
+def _resolved_data(data, member: Member):
+    data.update(version=2, master=member.master, library=member.library,
+                words=member.words, bits_per_word=member.bits_per_word)
+    bus_widths = {'word_address': (member.words - 1).bit_length(),
+                  'write_data': member.bits_per_word, 'read_data': member.bits_per_word}
+    for port in data['ports_in_order']:
+        role = port['role']
+        if role in bus_widths:
+            width = bus_widths[role]
+            port.update(width=width, range=[width - 1, 0])
+        if role == 'read_data':
+            port['max_capacitance_ff'] = member.output_load_ff
+    return data
+
+
+def _validate_shape(data):
+    version = data['version']
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError(f'Unsupported SRAM contract revision {version!r}')
+    shape = tuple(data[key] for key in ('banks', 'ports', 'words', 'bits_per_word'))
+    members = _catalog()
+    sizes = {_LEGACY_SHAPE[2:]} if version == 1 else {
+        (member.words, member.bits_per_word) for member in members.values()
+    }
+    if any(type(size) is not int for size in shape) or shape[:2] != (1, 1) or shape[2:] not in sizes:
+        raise ValueError(f'Unsupported SRAM shape (banks, ports, words, bits per word): {shape}')
+    master = data['master']
+    if not _matches(master, _IDENTIFIER):
+        raise ValueError(f'Invalid SRAM master {master!r}')
+    member = members.get(master)
+    if member and shape[2:] != (member.words, member.bits_per_word):
+        raise ValueError(f'SRAM master/shape disagreement for {member.master}')
+    if member is None and (version == 2 or _matches(master, r'ZPDK45_SRAM_[0-9]+X[0-9]+')):
+        raise ValueError(f'Unknown SRAM master {master!r}')
+    if version == 2 and shape == _LEGACY_SHAPE:
+        raise ValueError(f'Unsupported SRAM contract revision {version} for {member.master}')
+    return member
+
+
+def _load_contract(raw):
+    data = _read_json(raw)
     _fields(data, 'SRAM contract', 'version master library banks ports words bits_per_word '
             'ports_in_order scalar_bit_format address_encoding data_mapping sample initial modes timing')
-    if type(data['version']) is not int or data['version'] != 1:
-        raise ValueError(f'Unsupported SRAM contract revision {data["version"]!r}')
-    shape = tuple(data[key] for key in ('banks', 'ports', 'words', 'bits_per_word'))
-    if any(type(size) is not int for size in shape) or shape != (1, 1, 4, 2):
-        raise ValueError(f'Unsupported SRAM shape (banks, ports, words, bits per word): {shape}')
-    if not _matches(data['master'], _IDENTIFIER):
-        raise ValueError(f'Invalid SRAM master {data["master"]!r}')
-    if not _matches(data['library'], rf'libs\.ref/{_IDENTIFIER}/'):
+    member = _validate_shape(data)
+    if not _matches(data['library'], _LIBRARY):
         raise ValueError(f'Invalid SRAM library path {data["library"]!r}')
 
     ports, port_bits, terminals = _ports(data)
     controls = (ports['select']['name'], ports['write_enable']['name'])
     modes = _modes(data, ports, controls)
     _timing(data, ports, port_bits, controls, modes)
+    if data['version'] == 2:
+        output = ports['read_data']
+        limit = output['max_capacitance_ff']
+        # The template comparison allowed equal integer and float limits.
+        output['max_capacitance_ff'] = member.output_load_ff
+        identity = hashlib.sha256(_encode_resolved(data)).hexdigest()
+        output['max_capacitance_ff'] = limit
+        if limit != member.output_load_ff or identity != CATALOG_CONTRACT_SHA256.get(member.master):
+            raise ValueError(f'Resolved SRAM contract differs from catalog member {member.master}')
     return MacroContract(_freeze(data), MappingProxyType(port_bits), terminals,
-                         hashlib.sha256(raw).hexdigest())
+                         hashlib.sha256(raw).hexdigest(), raw)
+
+
+def load_contract(path: str | Path = CONTRACT_PATH) -> MacroContract:
+    """Load a legacy or resolved contract and hash the exact validated bytes."""
+    return _load_contract(Path(path).read_bytes())
+
+
+def validate_contract(contract: MacroContract) -> MacroContract:
+    """Check the supplied fields against the bytes and return the validated snapshot."""
+    _validate_shape(contract.data)
+    if not isinstance(contract.raw, bytes):
+        raise ValueError('SRAM contract raw data must be bytes')
+    validated = _load_contract(contract.raw)
+    if contract.sha256 != validated.sha256:
+        raise ValueError('SRAM contract SHA-256 differs from its raw bytes')
+    if contract.data != validated.data:
+        raise ValueError('SRAM contract data differs from its raw bytes')
+    if (tuple(contract.port_bits.items()) != tuple(validated.port_bits.items())
+            or contract.terminals != validated.terminals):
+        raise ValueError('SRAM contract scalar ports differ from its raw bytes')
+    return validated
+
+
+def resolve_member(master: str) -> MacroContract:
+    """Resolve one catalog master to its immutable interface and JSON bytes."""
+    members = _catalog()
+    if not isinstance(master, str) or master not in members:
+        raise ValueError(f'Unknown SRAM master {master!r}')
+    member = members[master]
+    raw = CONTRACT_PATH.read_bytes()
+    template = _read_json(raw)
+    if master == template['master']:
+        contract = _load_contract(raw)
+        output = next(port for port in contract.data['ports_in_order'] if port['role'] == 'read_data')
+        if (template['library'], template['words'], template['bits_per_word'], output['max_capacitance_ff']) != (
+                member.library, member.words, member.bits_per_word, member.output_load_ff):
+            raise ValueError(f'Legacy SRAM contract differs from catalog member {master}')
+        return contract
+    return _load_contract(_encode_resolved(_resolved_data(template, member)))

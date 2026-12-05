@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Generate the fixed SRAM abstract from the macro's GDS."""
+"""Generate a fixed SRAM abstract from the selected master's GDS."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -178,7 +178,92 @@ def _accesses(physical, contract):
     return pins
 
 
-def _obstruction_groups(layer, occupied, exposed, inputs):
+def _maximal_bands(polygon, min_length):
+    """Find horizontal rectangles that cannot grow within an orthogonal polygon."""
+    import klayout.db as db
+
+    levels = sorted({edge.p1.y for edge in polygon.each_edge()})
+    bounds = polygon.bbox()
+    metal = db.Region(polygon)
+    slabs = []
+    for bottom, top in zip(levels, levels[1:]):
+        slab = metal & db.Region(db.Box(bounds.left, bottom, bounds.right, top))
+        slabs.append([(box.left, box.right) for piece in slab.each()
+                      if (box := piece.bbox()).width() >= min_length])
+    slabs.append([])
+
+    for start, slab in enumerate(slabs[:-1]):
+        intervals = slab
+        below = slabs[start-1] if start else ()
+        for end in range(start + 1, len(slabs)):
+            # Intersect the available length across every slab in the band.
+            continuing = [(max(left, a), min(right, b)) for left, right in intervals
+                          for a, b in slabs[end] if min(right, b) - max(left, a) >= min_length]
+            for left, right in intervals:
+                if (left, right) not in continuing and not any(
+                        a <= left and right <= b for a, b in below):
+                    yield db.Box(left, levels[start], right, levels[end])
+            intervals = continuing
+            if not intervals:
+                break
+
+
+def _parallel_runs(occupied, exposed, tiers):
+    """Keep the spacing width of a drawn band even at branches and access cuts."""
+    import klayout.db as db
+
+    if not tiers:
+        return
+    for polygon in occupied.each():
+        for transform in (db.Trans(), db.Trans.M45):
+            oriented = polygon.transformed(transform)
+            limit = oriented.bbox()
+            lengths = [length for width, length in tiers
+                       if min(limit.width(), limit.height()) > width and limit.width() >= length]
+            if not lengths:
+                continue
+            mask = exposed.transformed(transform)
+            for band in _maximal_bands(oriented, min(lengths)):
+                width = min(band.width(), band.height())
+                lengths = [run for threshold, run in tiers if width > threshold and band.width() >= run]
+                if not lengths:
+                    continue
+                available = db.Region(band) - mask
+                if available.area() == band.area():
+                    yield width, _bounds(band.transformed(transform))
+                    continue
+                for piece in available.each():
+                    for clipped in _maximal_bands(piece, min(lengths)):
+                        yield width, _bounds(clipped.transformed(transform))
+
+
+def _preserve_runs(layer, occupied, exposed, groups, inputs):
+    import klayout.db as db
+
+    tiers = [(rule['conditions']['width_gt_nm'] / inputs.dbu_nm,
+              rule['conditions']['length_gt_nm'] / inputs.dbu_nm)
+             for rule in inputs.rules if rule['kind'] == 'wide_space' and layer in rule['layers']]
+    if not tiers:
+        return groups
+    widths = {box: width for width, boxes in groups for box in boxes if width is not None}
+    candidates = _parallel_runs(occupied, db.Region([db.Box(*box) for box in exposed]), tiers)
+    for width, box in sorted(set(candidates), reverse=True):
+        left, bottom, right, top = box
+        if not any(value >= width and a <= left and b <= bottom and right <= c and top <= d
+                   for (a, b, c, d), value in widths.items()):
+            widths[box] = width
+
+    # Keep the original partition where it already carries enough spacing.
+    # A new run can overlap other rectangles, but each rectangle has one rule width.
+    updated = defaultdict(list)
+    for box, width in widths.items():
+        updated[width].append(box)
+    plain = [box for width, boxes in groups if width is None for box in boxes if box not in widths]
+    return [(width, sorted(updated[width])) for width in sorted(updated, reverse=True)] + (
+        [(None, plain)] if plain else [])
+
+
+def _obstruction_groups(layer, occupied, exposed, inputs, *, preserve_runs=False):
     """Preserve drawn wire widths before clipping access windows or slicing bends."""
     import klayout.db as db
 
@@ -196,6 +281,7 @@ def _obstruction_groups(layer, occupied, exposed, inputs):
                 width = min(box.width(), box.height())
                 if width > nominal:
                     wide[width].insert(box)
+    groups = []
     for width in [*sorted(wide, reverse=True), None]:
         region = remaining if width is None else remaining & wide[width]
         if width is not None:
@@ -203,7 +289,9 @@ def _obstruction_groups(layer, occupied, exposed, inputs):
         rectangles = [_bounds(p.bbox()) for p in region.decompose_trapezoids_to_region().each()]
         blocked = difference(rectangles, exposed)
         if blocked:
-            yield width, sorted(blocked)
+            groups.append((width, sorted(blocked)))
+    yield from (_preserve_runs(layer, occupied.merged(), exposed, groups, inputs)
+                if preserve_runs else groups)
 
 
 def generate(gds_path, *, outline_layer, contract=None):
@@ -244,10 +332,11 @@ def generate(gds_path, *, outline_layer, contract=None):
             out += ['    END', f'  END {pin}']
 
     # As with the IO views, obstruct drawn routing outside the exported
-    # access windows. Decompose paths and orthogonal polygons exactly.
+    # access windows. Keep the established partition where it preserves spacing.
     obstructions = []
     for layer, occupied in physical.occupied.items():
-        for width, boxes in _obstruction_groups(layer, occupied, exposed[layer], inputs):
+        for width, boxes in _obstruction_groups(layer, occupied, exposed[layer], inputs,
+                                                preserve_runs=True):
             rule = '' if width is None else f' DESIGNRULEWIDTH {um(width)}'
             obstructions += [f'    LAYER {layer}{rule} ;', *map(rect, boxes)]
     if obstructions:

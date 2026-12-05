@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
+import re
 
 
 FILENAME = 'extraction_corners.json'
@@ -131,8 +132,10 @@ def load_corner(selector, *, kit_root, temperature_c=REFERENCE_TEMPERATURE_C):
         metadata = _decode(marker.read_bytes())
     except (ValueError, InvalidOperation) as exc:
         raise ValueError(f'{marker}: {exc}') from exc
-    if not isinstance(metadata, dict) or metadata.get('version') != RELEASE:
-        raise ValueError(f'{marker}: {FILENAME} requires kit release {RELEASE}')
+    version = metadata.get('version') if isinstance(metadata, dict) else None
+    if (not isinstance(version, str) or not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version)
+            or tuple(map(int, version.split('.'))) < tuple(map(int, RELEASE.split('.')))):
+        raise ValueError(f'{marker}: {FILENAME} requires kit release {RELEASE} or later')
     if temperature_c != REFERENCE_TEMPERATURE_C:
         raise ValueError(f'{FILENAME}: only {REFERENCE_TEMPERATURE_C} °C is supported')
     if not isinstance(selector, str) or selector not in _APPROVED:

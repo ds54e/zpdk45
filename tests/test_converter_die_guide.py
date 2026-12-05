@@ -283,6 +283,7 @@ class ConverterDieGuideTests(unittest.TestCase):
         liberty = self.kit/simulate.LIBERTY_PATH
         liberty.mkdir(parents=True)
         (liberty/'record.json').touch()
+        (liberty/'typical.lib').write_text('library (typical) {}\n', encoding='ascii')
 
         def synthesize(runner, *_args):
             (runner.out/'synth.json').write_text('{"modules": {"ramp_ctrl": {}}}')

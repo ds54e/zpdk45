@@ -65,6 +65,16 @@ LVS and the regulator example.
 '''
 
 [[blocks]]
+when = "release_15"
+text = '''
+
+If the version field reads `1.5`, you are using Release 1.5. The source tree
+adds SRAM release and installation tools, digital power characterization,
+native routed SPEF extraction and standalone checks for the routed SRAM
+controller. See the [release notes](../release-notes.md#15).
+'''
+
+[[blocks]]
 text = '''
 
 The kit includes 53 standard cells and six Liberty files, a minimum and

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fast coverage for the user wire extraction command and electrical oracle."""
 from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 import io
 import json
 from pathlib import Path
@@ -29,18 +30,33 @@ class LayoutRCCommand(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+        checkout = self.checkout = self.root/'checkout'
+        shutil.copytree(ROOT/'tech', checkout/'tech')
+        marker = checkout/'tech/kit.json'
+        config = release.read(marker)
+        config.update(version='1.5', selectable_versions=['1.4', '1.5'])
+        marker.write_text(json.dumps(config))
+        devices = ('nfet_core', 'pfet_core', 'tap')
+        for name in (*layout_rc.READERS, 'generators/pex/rules.json',
+                     *(f'devices/{device}.json' for device in devices)):
+            path = checkout/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT/name, path)
+        self.enterContext(patch.object(layout_rc, 'selected_corner',
+                                       partial(layout_rc.selected_corner, root=checkout)))
+
         self.kit = self.root/'relocated'
         self.kit.mkdir()
         for name in ('tech', 'devices'):
             (self.kit/name).mkdir()
-        for name, data in release.Projection().data.items():
+        for name, data in release.Projection(checkout/'tech').data.items():
             (self.kit/'tech'/name).write_text(json.dumps(data))
-        for name in ('nfet_core', 'pfet_core', 'tap'):
+        for name in devices:
             shutil.copyfile(ROOT/'devices'/f'{name}.json', self.kit/'devices'/f'{name}.json')
-        (self.kit/'tech/kit.json').write_text('{"version":"1.4"}')
-        generate.install_corners(self.kit, selected=(1, 4), owner='1.4')
-        generate.install_layout_ports(self.kit, selected=(1, 4))
-        generate.install_layout_rc(self.kit, selected=(1, 4))
+        (self.kit/'tech/kit.json').write_text('{"version":"1.5"}')
+        generate.install_corners(self.kit, selected=(1, 5), owner='1.4')
+        generate.install_layout_ports(self.kit, selected=(1, 5))
+        generate.install_layout_rc(self.kit, selected=(1, 5))
         shutil.copyfile(ROOT/'generators/pex/rules.json', self.kit/'libs.tech/pex/rules.json')
         self.gds, self.spice, self.placements, self.output = (
             self.root/name for name in ('layout.gds', 'reference.spice', 'placements.json', 'protected.spice'))
@@ -93,7 +109,13 @@ class LayoutRCCommand(unittest.TestCase):
             wrong_cell = [value if value != 'MY_INV' else 'WRONG' for value in self.cli]
             self.status(wrong_cell, 2, '--cell must exactly match')
             self.assertEqual(self.output.read_text(), 'existing bytes\n')
-            self.status(self.cli, 0, '"rc_corner": "typ"')
+            checkout_marker = self.checkout/'tech/kit.json'
+            kit_marker = self.kit/'tech/kit.json'
+            for version in ('1.4', '1.5'):
+                with self.subTest(version=version):
+                    checkout_marker.write_text(json.dumps(release.read(checkout_marker) | {'version': version}))
+                    kit_marker.write_text(json.dumps({'version': version}))
+                    self.status(self.cli, 0, '"rc_corner": "typ"')
             self.assertEqual(self.output.read_text(), 'mock deck\n')
 
     def test_missing_policy_and_stale_technology_preserve_existing_output(self):
@@ -101,6 +123,7 @@ class LayoutRCCommand(unittest.TestCase):
             (self.kit/corners.INSTALLED, None, 'missing extraction input libs.tech/pex/extraction_corners.json'),
             (self.kit/'tech/layers.json', b'{}', 'stale installed technology: tech/layers.json'),
             (self.kit/'tech/kit.json', b'{"version":"1.3"}', 'requires kit release 1.4'),
+            (self.kit/'tech/kit.json', b'{"version":"1.4"}', 'installed kit release differs from the checkout'),
             (self.kit/'devices/tap.json', b'{}', 'stale installed device contract: devices/tap.json'),
             (self.kit/'libs.tech/pex/rules.json', b'{}', 'stale installed extraction technology'),
             (self.kit/layout_rc.MODULE, b'# obsolete reader', 'stale installed reader'),
@@ -121,6 +144,13 @@ class LayoutRCCommand(unittest.TestCase):
             self.assertEqual(verifier.call_args.kwargs['timeout'], 2.5)
             self.assertEqual(tool.call_args.kwargs['timeout'], 2.5)
             self.assertEqual(self.output.read_text(), 'mock deck\n')
+
+    def test_checkout_before_1_4_is_refused(self):
+        marker = self.checkout/'tech/kit.json'
+        marker.write_text(json.dumps(release.read(marker) | {
+            'version': '1.3', 'selectable_versions': ['1.3', '1.4']}))
+        self.status(self.cli, 2, 'requires checkout release 1.4 or later')
+        self.assertEqual(self.output.read_text(), 'existing bytes\n')
 
     def test_release_ownership_and_downgrade(self):
         owner = release.checkout_ownership()

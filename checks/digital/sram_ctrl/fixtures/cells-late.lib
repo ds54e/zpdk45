@@ -1,0 +1,134 @@
+/*
+SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+SPDX-License-Identifier: Apache-2.0
+*/
+/* Synthetic project values, private to the scorer tests. */
+library (cells_late) {
+  delay_model : table_lookup;
+  time_unit : "1ns";
+  voltage_unit : "1V";
+  current_unit : "1mA";
+  leakage_power_unit : "1nW";
+  capacitive_load_unit (1, pf);
+  nom_process : 1;
+  nom_voltage : 1.0;
+  nom_temperature : 25;
+  default_operating_conditions : fixture;
+  operating_conditions (fixture) { process : 1; voltage : 1.0; temperature : 25; }
+  input_threshold_pct_rise : 50;
+  output_threshold_pct_rise : 50;
+  slew_lower_threshold_pct_rise : 20;
+  slew_upper_threshold_pct_rise : 80;
+  input_threshold_pct_fall : 50;
+  output_threshold_pct_fall : 50;
+  slew_lower_threshold_pct_fall : 20;
+  slew_upper_threshold_pct_fall : 80;
+  default_max_transition : 0.30;
+  lu_table_template (delay) {
+    variable_1 : input_net_transition;
+    variable_2 : total_output_net_capacitance;
+    index_1 ("0.01, 0.30");
+    index_2 ("0.001, 0.1");
+  }
+  lu_table_template (constraint) {
+    variable_1 : constrained_pin_transition;
+    variable_2 : related_pin_transition;
+    index_1 ("0.01, 0.30");
+    index_2 ("0.01, 0.30");
+  }
+  cell (FBUF) {
+    area : 1;
+    cell_leakage_power : 1;
+    pg_pin (VDD) { pg_type : primary_power; voltage_name : "VDD"; }
+    pg_pin (VSS) { pg_type : primary_ground; voltage_name : "VSS"; }
+    pin (A) {
+      direction : input;
+      capacitance : 0.003;
+      related_power_pin : VDD;
+      related_ground_pin : VSS;
+      internal_power () {
+        rise_power (scalar) { values ("0.003"); }
+        fall_power (scalar) { values ("0.002"); }
+      }
+    }
+    pin (Y) {
+      direction : output;
+      function : "A";
+      max_capacitance : 0.1;
+      related_power_pin : VDD;
+      related_ground_pin : VSS;
+      timing () {
+        related_pin : "A";
+        timing_type : combinational;
+        timing_sense : positive_unate;
+        cell_rise (delay) { values ("0.0500, 0.0500", "0.0500, 0.0500"); }
+        cell_fall (delay) { values ("0.0530, 0.0530", "0.0530, 0.0530"); }
+        rise_transition (delay) { values ("0.0300, 0.0300", "0.0300, 0.0300"); }
+        fall_transition (delay) { values ("0.0340, 0.0340", "0.0340, 0.0340"); }
+      }
+    }
+  }
+  cell (FREG) {
+    area : 2;
+    cell_leakage_power : 2;
+    ff (IQ, IQN) { clocked_on : "CLK"; next_state : "D"; }
+    pg_pin (VDD) { pg_type : primary_power; voltage_name : "VDD"; }
+    pg_pin (VSS) { pg_type : primary_ground; voltage_name : "VSS"; }
+    pin (CLK) {
+      direction : input;
+      capacitance : 0.004;
+      related_power_pin : VDD;
+      related_ground_pin : VSS;
+      clock : true;
+      timing () {
+        related_pin : "CLK";
+        timing_type : min_pulse_width;
+        rise_constraint (scalar) { values ("0.2500"); }
+        fall_constraint (scalar) { values ("0.2800"); }
+      }
+      timing () {
+        related_pin : "CLK";
+        timing_type : minimum_period;
+        rise_constraint (scalar) { values ("0.6000"); }
+      }
+      internal_power () {
+        rise_power (scalar) { values ("0.006"); }
+        fall_power (scalar) { values ("0.003"); }
+      }
+    }
+    pin (D) {
+      direction : input;
+      capacitance : 0.003;
+      related_power_pin : VDD;
+      related_ground_pin : VSS;
+      timing () {
+        related_pin : "CLK";
+        timing_type : setup_rising;
+        rise_constraint (constraint) { values ("0.0900, 0.0900", "0.0900, 0.0900"); }
+        fall_constraint (constraint) { values ("0.0950, 0.0950", "0.0950, 0.0950"); }
+      }
+      timing () {
+        related_pin : "CLK";
+        timing_type : hold_rising;
+        rise_constraint (constraint) { values ("0.0400, 0.0400", "0.0400, 0.0400"); }
+        fall_constraint (constraint) { values ("0.0450, 0.0450", "0.0450, 0.0450"); }
+      }
+    }
+    pin (Q) {
+      direction : output;
+      function : "IQ";
+      max_capacitance : 0.1;
+      related_power_pin : VDD;
+      related_ground_pin : VSS;
+      timing () {
+        related_pin : "CLK";
+        timing_type : rising_edge;
+        timing_sense : non_unate;
+        cell_rise (delay) { values ("0.1650, 0.1650", "0.1650, 0.1650"); }
+        cell_fall (delay) { values ("0.1680, 0.1680", "0.1680, 0.1680"); }
+        rise_transition (delay) { values ("0.0340, 0.0340", "0.0340, 0.0340"); }
+        fall_transition (delay) { values ("0.0380, 0.0380", "0.0380, 0.0380"); }
+      }
+    }
+  }
+}

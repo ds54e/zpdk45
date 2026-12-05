@@ -17,6 +17,7 @@ from generators.digital.stdcells.generate import FILLERS
 from generators.digital.stdcells.install import LIBRARY, VERILOG_VIEW
 from generators.digital.stdcells.lef import SITE
 from generators.klayout.generate import xml_text
+from generators.sram.timing.view_guard import refuse_power_only
 
 CONFIG_DIR = Path('libs.tech/librelane')
 TECH_LEF = Path('libs.tech/lef/zpdk45.tech.lef')
@@ -40,11 +41,21 @@ def timing_views(kit, config):
     pairs = {}
     for key, corner in CORNER_NAMES.items():
         expected = libraries.timing(key)
-        if tuple(Path(path) for path in configured[corner]) != expected:
+        paths = tuple(Path(path) for path in configured[corner])
+        contents = {}
+        for path in paths:
+            if path.is_file():
+                raw = path.read_bytes()
+                try:
+                    refuse_power_only(raw.decode('ascii'))
+                except ValueError as exc:
+                    raise LibraryError(f'{path.name}: {exc}') from exc
+                contents[path] = raw
+        if paths != expected:
             raise LibraryError(f'Incorrect LibreLane early/late Liberty binding for {corner}')
         for path in expected:
             digest = libraries.record['files'][path.name].get('sha256')
-            if sha256(path.read_bytes()).hexdigest() != digest:
+            if path not in contents or sha256(contents[path]).hexdigest() != digest:
                 raise LibraryError(f'Incorrect LibreLane Liberty file identity: {path.name}')
         pairs[key] = expected
     return pairs

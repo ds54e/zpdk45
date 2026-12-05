@@ -1,15 +1,23 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Install the SRAM views and verify SRAM records."""
+from collections import Counter
+from contextlib import contextmanager, suppress
+import fcntl
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+from tempfile import mkdtemp
+from uuid import uuid4
 
 from generators.digital.liberty.characterize.identity import json_bytes
 from generators.digital.liberty.record import digest
-from generators.sram.contract import load_contract
+from generators.sram.contract import CATALOG_CONTRACT_SHA256, array_master, load_contract, resolve_member
+from generators.sram.family import FAMILY
 from generators.sram.liberty_release import (
-    MEASURED, _read_bytes, _unique_fields, read_release_pairs, stage_release,
+    MEASURED, SYNTHETIC, _read_bytes, _unique_fields, read_release_pairs, stage_release,
 )
 from generators.sram.liberty_release import read_fixture_pairs as read_fixture_pairs
 from generators.sram.liberty_release import write_fixture_record as write_fixture_record
@@ -17,13 +25,24 @@ from generators.sram.liberty_release import write_fixture_record as write_fixtur
 
 _VIEW_RECORD = 'views.json'
 _VIEW_CONTRACT = 'macro.json'
-_VIEW_LIBRARY = Path('libs.ref/zpdk45_sram')
+_DEFAULT_MASTER = 'ZPDK45_SRAM_4X2'
+_FAMILY_LIBRARIES = {member.master: Path(member.library) for member in FAMILY}
+_VIEW_LIBRARY = _FAMILY_LIBRARIES[_DEFAULT_MASTER]
+_GENERATIONS = _VIEW_LIBRARY.parent / '.sram-generations'
 _RELEASE_SOURCE = Path(__file__).resolve().parents[2] / 'sram/liberty'
 _LOADER = Path('libs.tech/openroad/zpdk45_sram.tcl')
+_TECH_LEF = Path('libs.tech/lef/zpdk45.tech.lef')
+_STD_LEF = Path('libs.ref/zpdk45_std/lef/zpdk45_std.lef')
 
 
 def _present(path):
-    return path.exists() or path.is_symlink()
+    return path.is_symlink() or path.exists()
+
+
+def _loader_path(contract):
+    if contract.data['version'] == 1:
+        return _LOADER
+    return _LOADER.with_name(f'{contract.data["master"].lower()}.tcl')
 
 
 def _view_names(contract):
@@ -137,7 +156,8 @@ def _check_cdl_view(definitions, contract):
 
     rows = range(contract.data['words'])
     bits = range(contract.data['bits_per_word'])
-    array = definitions.get('SRAM_ARRAY')
+    array_name = array_master(contract)
+    array = definitions.get(array_name)
     array_ports = [*(f'WL{row}' for row in rows),
                    *(net for bit in bits for net in (f'BL{bit}', f'BLB{bit}')), 'VDD', 'VSS']
     expected = {f'Xsite{row}{bit}': [f'BL{bit}', f'BLB{bit}', f'WL{row}',
@@ -147,8 +167,8 @@ def _check_cdl_view(definitions, contract):
         raise ValueError(f'expected a {len(rows)} by {len(bits)} storage array')
     if array[1] != expected:
         raise ValueError('storage array site connections differ')
-    if [card for card in top[1].values() if card[-1] == 'SRAM_ARRAY'] != [
-        array_ports + ['SRAM_ARRAY']
+    if [card for card in top[1].values() if card[-1] == array_name] != [
+        array_ports + [array_name]
     ]:
         raise ValueError('master must connect one storage array in positional order')
 
@@ -276,12 +296,12 @@ def _device_wells(kit, models, inputs):
 
 
 def _check_gds_site(layout, top, definitions, contract, inputs, wells):
-    from collections import Counter
     import klayout.db as db
 
-    arrays = [inst for inst in top.each_inst() if inst.cell.name == 'SRAM_ARRAY']
+    array_name = array_master(contract)
+    arrays = [inst for inst in top.each_inst() if inst.cell.name == array_name]
     if len(arrays) != 1 or arrays[0].size() != 1:
-        raise ValueError('expected one physical SRAM_ARRAY instance')
+        raise ValueError(f'expected one physical {array_name} instance')
     sites = list(arrays[0].cell.each_inst())
     count = contract.data['words'] * contract.data['bits_per_word']
     if (len(sites) != count
@@ -393,10 +413,10 @@ def _check_lef_view(raw, physical, contract, inputs):
         raise ValueError('unexpected content after LEF END LIBRARY')
 
 
-def _check_core_cdl(definitions):
+def _check_core_cdl(definitions, contract):
     from generators.sram.core.schematic import render
 
-    expected = _cdl_definitions(render().encode('ascii'))
+    expected = _cdl_definitions(render(contract).encode('ascii'))
     if definitions.keys() != expected.keys():
         raise ValueError('subcircuit inventory differs from the accepted core')
     for cell, (want_pins, want_instances) in expected.items():
@@ -408,19 +428,18 @@ def _check_core_cdl(definitions):
                 raise ValueError(f'{cell}/{name}: connections or parameters differ from the accepted core')
 
 
-def _check_core_annotations(layout, top, core, annotations):
-    from collections import Counter
+def _check_core_annotations(layout, cell, tech, annotations, locations, terminals=()):
     import klayout.db as db
 
     expected_labels, expected_markers = Counter(), {}
     bounds = db.Box()
-    for pin, (layer, x, y) in core.labels.items():
-        spec = core.tech.layers[layer]
+    for pin, (layer, x, y) in locations.items():
+        spec = tech.layers[layer]
         number, purposes = spec['gds_layer'], spec['purposes']
         expected_labels[(number, purposes['label'], pin, x, y)] += 1
         bounds += db.Box(x, y, x, y)
-        if pin in core.contract.terminals:
-            half = int(core.tech.value('width', layer)) // 2
+        if pin in terminals:
+            half = int(tech.value('width', layer)) // 2
             coords = (x - half, y - half, x + half, y + half)
             expected_markers[(number, purposes['pin'], *coords)] = pin
             bounds += db.Box(*coords)
@@ -430,7 +449,7 @@ def _check_core_annotations(layout, top, core, annotations):
         index = layout.find_layer(*layer)
         if index is None:
             continue
-        for shape in top.shapes(index).each():
+        for shape in cell.shapes(index).each():
             if purpose == 'label' and shape.is_text():
                 label = shape.text
                 labels[(*layer, label.string, label.x, label.y)] += 1
@@ -438,27 +457,27 @@ def _check_core_annotations(layout, top, core, annotations):
                 box = shape.box
                 markers[(*layer, box.left, box.bottom, box.right, box.top)] += 1
             else:
-                raise ValueError(f'{top.name}: unexpected shape on {purpose} layer {layer}')
+                raise ValueError(f'{cell.name}: unexpected shape on {purpose} layer {layer}')
     if labels != expected_labels:
         layer, datatype, pin, *_ = min((expected_labels - labels) or (labels - expected_labels))
         raise ValueError(f'{pin}: label on layer {layer}/{datatype} differs from the accepted core')
     wanted = Counter(expected_markers.keys())
     if markers != wanted:
         marker = min((wanted - markers) or (markers - wanted))
-        pin = expected_markers.get(marker, top.name)
+        pin = expected_markers.get(marker, cell.name)
         raise ValueError(f'{pin}: pin marker on layer {marker[0]}/{marker[1]} differs from the accepted core')
     return bounds
 
 
 def _check_core_gds(layout, core, outline_layer):
     """Bind the staged layout drawing to the accepted layout model before comparing LEF."""
-    from collections import Counter
     import klayout.db as db
     from generators.sram.core.layout import OUTLINE_LAYER, standard
 
     master = core.contract.data['master']
+    array = core.array.master
     stdcells = {name for name, _, _ in core.instances}
-    drawings = {master: core.rectangles, 'SRAM_ARRAY': core.array.edges.rectangles,
+    drawings = {master: core.rectangles, array: core.array.edges.rectangles,
                 'SITE': core.array.site.rectangles}
     drawings.update({name: standard(name).rectangles for name in stdcells})
     if {cell.name for cell in layout.each_cell()} != drawings.keys():
@@ -466,16 +485,21 @@ def _check_core_gds(layout, core, outline_layer):
 
     annotations = {(spec['gds_layer'], purpose): key for spec in core.tech.layers.values()
                    for key, purpose in spec['purposes'].items() if key in ('pin', 'label')}
+    annotated_cells = {master: core.labels}
+    if not core.legacy:
+        annotated_cells[array] = core.array.pins | core.array.probes
     bounds = {}
     for name, rectangles in drawings.items():
+        cell = layout.cell(name)
         expected = Counter((r.layer, r.datatype, r.x1, r.y1, r.x2, r.y2) for r in rectangles)
         actual = Counter()
         for index in layout.layer_indexes():
             info = layout.get_info(index)
             layer = (info.layer, info.datatype)
-            if name == master and (layer == outline_layer or layer in annotations):
+            if ((name == master and layer == outline_layer)
+                    or (name in annotated_cells and layer in annotations)):
                 continue
-            for shape in layout.cell(name).shapes(index).each():
+            for shape in cell.shapes(index).each():
                 if not shape.is_box():
                     raise ValueError(f'{name}: unexpected non-rectangle on {info}')
                 box = shape.box
@@ -486,12 +510,16 @@ def _check_core_gds(layout, core, outline_layer):
         bounds[name] = db.Box()
         for _, _, *coords in expected:
             bounds[name] += db.Box(*coords)
+        if name in annotated_cells:
+            terminals = core.contract.terminals if name == master else ()
+            bounds[name] += _check_core_annotations(
+                layout, cell, core.tech, annotations, annotated_cells[name], terminals)
 
-    top_instances = [('SRAM_ARRAY', db.Trans(*core.array_origin))]
+    top_instances = [(array, db.Trans(*core.array_origin))]
     top_instances.extend((name, db.Trans(x, y)) for name, x, y in core.instances)
     site_instances = [('SITE', db.Trans(2 * (p.column % 2), p.column % 2 != p.row % 2, *p.point(0, 0)))
                       for p in core.array.placements]
-    placements = {master: top_instances, 'SRAM_ARRAY': site_instances}
+    placements = {master: top_instances, array: site_instances}
     for name in drawings:
         cell = layout.cell(name)
         actual = Counter((inst.cell.name, inst.trans) for inst in cell.each_inst()
@@ -500,8 +528,7 @@ def _check_core_gds(layout, core, outline_layer):
             raise ValueError(f'{name}: placements differ from the accepted core')
 
     top = layout.cell(master)
-    bounds[master] += _check_core_annotations(layout, top, core, annotations)
-    for name in ('SRAM_ARRAY', master):
+    for name in (array, master):
         for child, trans in placements[name]:
             bounds[name] += bounds[child].transformed(trans)
     outlines = list(top.shapes(layout.find_layer(*outline_layer)).each())
@@ -511,7 +538,7 @@ def _check_core_gds(layout, core, outline_layer):
                          f'on layer {OUTLINE_LAYER}')
 
 
-def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED):
+def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED, master=None):
     from generators.pcells.tapvia import Inputs
     from generators.sram.lef import read_layout
     from generators.sram.verilog import render
@@ -523,13 +550,24 @@ def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED):
         if contract_path.is_symlink() or not contract_path.is_file():
             raise ValueError('expected a regular SRAM contract file')
         contract = load_contract(contract_path)
-        if Path(contract.data['library']) != _VIEW_LIBRARY:
+        if master is not None and contract.sha256 != CATALOG_CONTRACT_SHA256[master]:
+            raise ValueError(f'contract differs from catalog master {master}')
+        if master is not None:
+            library = _FAMILY_LIBRARIES[master]
+        else:
+            library = _VIEW_LIBRARY if core is None else Path(core.contract.data['library'])
+        if Path(contract.data['library']) != library:
             raise ValueError('contract library differs from the SRAM install path')
+        if core is not None and (contract.sha256 != core.contract.sha256
+                                 or contract.data['master'] != core.contract.data['master']):
+            raise ValueError('contract identity differs from the accepted core')
     except (OSError, ValueError) as exc:
         raise ValueError(f'{_VIEW_CONTRACT}: {exc}') from exc
     files = _view_record(directory, contract)
     liberty = directory / 'liberty'
     with_liberty = _present(liberty)
+    if master is not None and not with_liberty:
+        raise ValueError('liberty: missing SRAM Liberty release')
     _check_view_inventory(directory, files, with_liberty=with_liberty)
     pairs = read_release_pairs(liberty, contract, provenance=provenance) if with_liberty else {}
     gds, cdl, lef, behavior, stub = _view_names(contract)
@@ -546,7 +584,7 @@ def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED):
         definitions = _cdl_definitions(contents[cdl])
         models = _check_cdl_view(definitions, contract)
         if core is not None:
-            _check_core_cdl(definitions)
+            _check_core_cdl(definitions, contract)
     except ValueError as exc:
         raise ValueError(f'{cdl}: {exc}') from exc
 
@@ -584,27 +622,52 @@ def _verify_view_directory(directory, kit, *, core=None, provenance=MEASURED):
     return contract, tuple(directory / name for name in _view_names(contract)), pairs
 
 
-def verify_views(kit):
-    """Verify the installed views and return the contract and five core view paths."""
+def verify_views(kit, *, provenance=None):
+    """Verify the measured default master and return its contract and view paths.
+
+    In a family kit, explicitly permitted synthetic provenance may be supplied
+    for the other masters, as in verify_family.
+    """
     kit = Path(kit).resolve()
     directory = kit / _VIEW_LIBRARY
     if directory.parent.is_symlink():
         raise ValueError(f'{directory.parent.name}: symbolic links are unsafe in an SRAM kit')
-    loader = kit / _LOADER
+    if not directory.parent.is_dir():
+        raise ValueError(f'{directory.name}: expected an SRAM library directory')
+    with _library_lock(directory.parent, fcntl.LOCK_SH):
+        if directory.is_symlink():
+            _generation_alias(directory)
+            if provenance is not None and provenance.get(_DEFAULT_MASTER, MEASURED) != MEASURED:
+                raise ValueError(f'{_DEFAULT_MASTER}: expected measured provenance')
+            return _verify_family(kit, provenance)[_DEFAULT_MASTER]
+        if provenance:
+            raise ValueError('SRAM family provenance requires an installed family')
+        return _verify_installed_views(kit, directory, kit / _LOADER)
+
+
+def _verify_installed_views(kit, directory, loader, *, core=None, provenance=MEASURED):
+    _check_library_path(directory)
     has_liberty = _present(directory / 'liberty')
     has_loader = _present(loader)
-    if has_liberty or has_loader:
+    if core is not None or has_liberty or has_loader:
         _check_loader_path(loader)
+        if core is not None and not (has_liberty or has_loader):
+            raise ValueError(f'{loader.name}: missing SRAM Liberty release and loader')
         if not has_loader:
             raise ValueError(f'{loader.name}: missing SRAM loader for installed liberty')
         if not has_liberty:
             raise ValueError(f'liberty: missing SRAM release for installed {loader.name}')
-    contract, views, pairs = _verify_view_directory(directory, kit)
-    if pairs:
-        expected = _loader_bytes(kit, directory, contract, pairs)
-        if _read_bytes(loader, context='kit') != expected:
-            raise ValueError(f'{loader.name}: bytes differ from regenerated SRAM loader')
+    contract, views, pairs = _verify_view_directory(directory, kit, core=core, provenance=provenance)
+    if pairs and _read_bytes(loader, context='kit') != _loader_bytes(kit, directory, contract, pairs):
+        raise ValueError(f'{loader.name}: bytes differ from regenerated SRAM loader')
     return contract, views
+
+
+def _check_library_path(directory):
+    if directory.parent.is_symlink():
+        raise ValueError(f'{directory.parent.name}: symbolic links are unsafe in an SRAM kit')
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise ValueError(f'{directory.name}: expected an SRAM library directory')
 
 
 def _check_loader_path(loader):
@@ -615,35 +678,63 @@ def _check_loader_path(loader):
         raise ValueError(f'{loader.name}: expected a regular SRAM loader file')
 
 
-def _loader_bytes(kit, directory, contract, macro_pairs):
-    from generators.digital.flow.scripts import quote, read_liberty
+def _loader_inputs(kit):
     from generators.digital.library import LIBERTY_PATH, read
     from generators.digital.techlef.generate import generate as tech_lef
 
-    tech_lef_name = 'libs.tech/lef/zpdk45.tech.lef'
-    actual = _read_bytes(_kit_input(kit, tech_lef_name), context='kit')
+    actual = _read_bytes(_kit_input(kit, _TECH_LEF), context='kit')
+    for name in ('layers', 'rules', 'stack'):
+        _kit_input(kit, f'tech/{name}.json')
     try:
         expected = tech_lef(kit / 'tech').encode('ascii')
     except (OSError, KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f'{tech_lef_name}: cannot regenerate from installed technology: {exc}') from exc
+        raise ValueError(f'{_TECH_LEF}: cannot regenerate from installed technology: {exc}') from exc
     if actual != expected:
-        raise ValueError(f'{tech_lef_name}: bytes differ from the technology LEF regenerated from installed inputs')
+        raise ValueError(f'{_TECH_LEF}: bytes differ from the technology LEF regenerated from installed inputs')
+    _kit_input(kit, _STD_LEF)
+    _kit_input(kit, LIBERTY_PATH / 'record.json')
+    return read(_kit_input(kit, LIBERTY_PATH, directory=True))
 
-    std_lef_name = 'libs.ref/zpdk45_std/lef/zpdk45_std.lef'
-    _kit_input(kit, std_lef_name)
+
+def _standard_pair(kit, standard, corner):
+    from generators.digital.library import LIBERTY_PATH
+
+    pair = standard.timing(corner)
+    if len(pair) != 2:
+        raise ValueError(f'{corner}: SRAM loader requires standard-cell min and max Liberty')
+    bindings = {}
+    for absolute in pair:
+        path = LIBERTY_PATH / absolute.name
+        _kit_input(kit, path)
+        expected = standard.record['files'][path.name].get('sha256')
+        if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected):
+            raise ValueError(f'{path}: invalid standard-cell SHA-256')
+        bindings[path] = expected
+    return bindings
+
+
+def _macro_bindings(directory):
+    record = json.loads((directory / 'liberty/record.json').read_bytes())
+    return record['provenance'], {entry['filename']: entry['sha256'] for entry in record['files']}
+
+
+def _loader_bytes(kit, directory, contract, macro_pairs):
+    from generators.digital.flow.scripts import quote
+    from generators.sram.timing.view_guard import tcl_check
 
     def installed(path):
         return f'[file join $sram_kit {quote(path.as_posix())}]'
 
     def pair_commands(pair):
-        commands = read_liberty(pair)
-        for path in pair:
-            commands = commands.replace(quote(path), installed(path))
-        return commands.splitlines()
+        return [f'read_liberty -{mode} {installed(path)}'
+                for mode, path in zip(('min', 'max'), pair, strict=True)]
 
-    standard = read(_kit_input(kit, LIBERTY_PATH, directory=True))
-    macro_record = json.loads((directory / 'liberty/record.json').read_bytes())
-    macro_hashes = {entry['filename']: entry['sha256'] for entry in macro_record['files']}
+    standard = _loader_inputs(kit)
+    library = Path(contract.data['library'])
+    provenance, macro_hashes = _macro_bindings(directory)
+    # The published 4×2 loader stays byte-identical and authenticates Liberty by hash.
+    published_default = contract.data['master'] == _DEFAULT_MASTER and provenance == MEASURED
+    power_guard = () if published_default else tcl_check()
     lines = [
         # REUSE-IgnoreStart
         '# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors',
@@ -655,6 +746,7 @@ def _loader_bytes(kit, directory, contract, macro_pairs):
         '}',
         'proc zpdk45::check_sram_liberty {path expected} {',
         '  if {![file isfile $path]} { error "$path: missing Liberty view" }',
+        *power_guard,
         '  if {[catch {exec sha256sum < $path} result]} { error "$path: cannot check SHA-256: $result" }',
         '  if {[lindex $result 0] ne $expected} { error "$path: SHA-256 differs from record.json" }',
         '}',
@@ -663,16 +755,11 @@ def _loader_bytes(kit, directory, contract, macro_pairs):
         '  switch -exact -- $corner {',
     ]
     for corner, macro in macro_pairs.items():
-        pair = tuple(LIBERTY_PATH / path.name for path in standard.timing(corner))
-        if len(pair) != 2:
-            raise ValueError(f'{corner}: SRAM loader requires standard-cell min and max Liberty')
-        macro = tuple(_VIEW_LIBRARY / path.relative_to(directory) for path in macro)
+        bindings = _standard_pair(kit, standard, corner)
+        pair = tuple(bindings)
+        macro = tuple(library / path.relative_to(directory) for path in macro)
         lines.append(f'    {corner} {{')
-        for path in pair:
-            _kit_input(kit, path)
-            expected = standard.record['files'][path.name].get('sha256')
-            if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected):
-                raise ValueError(f'{path}: invalid standard-cell SHA-256')
+        for path, expected in bindings.items():
             lines.append(f'      check_sram_liberty {installed(path)} {expected}')
         for path in macro:
             lines.append(f'      check_sram_liberty {installed(path)} {macro_hashes[path.name]}')
@@ -680,11 +767,416 @@ def _loader_bytes(kit, directory, contract, macro_pairs):
         lines.append('    }')
     lines.extend(['    default { error "Unknown SRAM Liberty corner: $corner" }', '  }',
                   '  if {[llength [info commands ::read_lef]]} {'])
-    for name in (tech_lef_name, std_lef_name):
-        lines.append(f'    read_lef {installed(Path(name))}')
+    for path in (_TECH_LEF, _STD_LEF):
+        lines.append(f'    read_lef {installed(path)}')
     lef = next(name for name in _view_names(contract) if name.startswith('lef/'))
-    lines.extend([f'    read_lef {installed(_VIEW_LIBRARY / lef)}', '  }', '}', ''])
+    lines.extend([f'    read_lef {installed(library / lef)}', '  }', '}', ''])
     return '\n'.join(lines).encode('ascii')
+
+
+def _family_loader_bytes(kit, libraries, generation):
+    from generators.digital.flow.scripts import quote
+    from generators.digital.liberty.config import CORNERS
+
+    standard = _loader_inputs(kit)
+    lines = [
+        # REUSE-IgnoreStart
+        '# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors',
+        '# SPDX-License-Identifier: Apache-2.0',
+        # REUSE-IgnoreEnd
+        '# Source this file and call zpdk45::load_sram with tt, ss or ff and an optional master list.',
+    ]
+    for master, (directory, _, _) in libraries.items():
+        for name in (_VIEW_RECORD, 'liberty/record.json'):
+            path = _FAMILY_LIBRARIES[master] / name
+            lines.append(f'# SHA-256 {path} {digest(_read_bytes(directory / name))}')
+
+    def binding(path, sha256):
+        return f'{quote(path.as_posix())} {sha256}'
+
+    lines.extend([
+        'namespace eval zpdk45 {',
+        '  variable sram_kit [file dirname [file dirname [file dirname [file normalize [info script]]]]]',
+        '  variable sram_standard {}',
+        '  variable sram_macros {}',
+        '  variable sram_lefs {}',
+    ])
+    for corner in CORNERS:
+        bindings = _standard_pair(kit, standard, corner)
+        for path, sha256 in bindings.items():
+            if digest(_read_bytes(kit / path, context='kit')) != sha256:
+                raise ValueError(f'{path}: SHA-256 differs from record.json')
+        pair = ' '.join(binding(path, sha256) for path, sha256 in bindings.items())
+        lines.append(f'  dict set sram_standard {corner} {{{pair}}}')
+    std_lefs = ' '.join(binding(path, digest(_read_bytes(kit / path, context='kit')))
+                        for path in (_TECH_LEF, _STD_LEF))
+    lines.append(f'  variable sram_std_lefs {{{std_lefs}}}')
+    for master, (directory, contract, pairs) in libraries.items():
+        library = generation / _FAMILY_LIBRARIES[master].name
+        _, hashes = _macro_bindings(directory)
+        for corner, paths in pairs.items():
+            pair = ' '.join(binding(library / path.relative_to(directory), hashes[path.name])
+                            for path in paths)
+            lines.append(f'  dict set sram_macros {master} {corner} {{{pair}}}')
+        lef = next(name for name in _view_names(contract) if name.startswith('lef/'))
+        lef_binding = binding(library / lef, digest(_read_bytes(directory / lef)))
+        lines.append(f'  dict set sram_lefs {master} {{{lef_binding}}}')
+    lines.extend([
+        '}',
+        'proc zpdk45::check_sram_file {kit path expected view} {',
+        '  set resolved [file normalize [file join $kit $path]]',
+        # Tcl normalizes parent components but leaves a final symlink intact.
+        '  set seen {}',
+        '  while {![catch {file readlink $resolved} target]} {',
+        '    if {[dict exists $seen $resolved]} { error "$path: symbolic link cycle" }',
+        '    dict set seen $resolved 1',
+        '    set resolved [file normalize [file join [file dirname $resolved] $target]]',
+        '  }',
+        '  set root [file split $kit]',
+        '  if {[lrange [file split $resolved] 0 [expr {[llength $root] - 1}]] ne $root} {',
+        '    error "$path: resolves outside the installed kit"',
+        '  }',
+        '  if {![file isfile $resolved]} { error "$path: missing $view view" }',
+        '  if {[catch {exec sha256sum < $resolved} result]} { error "$path: cannot check SHA-256: $result" }',
+        '  if {[lindex $result 0] ne $expected} { error "$path: SHA-256 differs from installed binding" }',
+        '  return $resolved',
+        '}',
+        f'proc zpdk45::load_sram {{corner {{masters {_DEFAULT_MASTER}}}}} {{',
+        '  variable sram_kit',
+        '  variable sram_standard',
+        '  variable sram_macros',
+        '  variable sram_lefs',
+        '  variable sram_std_lefs',
+        '  if {![dict exists $sram_standard $corner]} { error "Unknown SRAM Liberty corner: $corner" }',
+        '  if {![llength $masters]} { error "Expected at least one SRAM master" }',
+        '  set pairs [list [dict get $sram_standard $corner]]',
+        '  set lefs [list $sram_std_lefs]',
+        '  set seen {}',
+        '  foreach master $masters {',
+        '    if {![dict exists $sram_macros $master]} { error "Unknown SRAM master: $master" }',
+        '    if {[dict exists $seen $master]} { error "Duplicate SRAM master: $master" }',
+        '    dict set seen $master 1',
+        '    lappend pairs [dict get $sram_macros $master $corner]',
+        '    lappend lefs [dict get $sram_lefs $master]',
+        '  }',
+        '  set has_lef [llength [info commands ::read_lef]]',
+        '  set checked_pairs {}',
+        '  set checked_lefs {}',
+        '  foreach pair $pairs lef_group $lefs {',
+        '    set checked_pair {}',
+        '    foreach {path expected} $pair { lappend checked_pair'
+        ' [check_sram_file $sram_kit $path $expected Liberty] }',
+        '    lappend checked_pairs $checked_pair',
+        '    set checked_lef_group {}',
+        '    if {$has_lef} {',
+        '      foreach {path expected} $lef_group { lappend checked_lef_group'
+        ' [check_sram_file $sram_kit $path $expected LEF] }',
+        '    }',
+        '    lappend checked_lefs $checked_lef_group',
+        '  }',
+        '  foreach pair $checked_pairs lef_group $checked_lefs {',
+        '    foreach side {min max} path $pair { read_liberty -$side $path }',
+        '    foreach path $lef_group { read_lef $path }',
+        '  }',
+        '}',
+        '',
+    ])
+    return '\n'.join(lines).encode('ascii')
+
+
+def _family_provenance(masters, provenance):
+    provenance = {} if provenance is None else provenance
+    for master, kind in provenance.items():
+        if master not in masters:
+            raise ValueError(f'{master}: provenance supplied for an unselected SRAM master')
+        if kind not in (MEASURED, SYNTHETIC):
+            raise ValueError(f'{master}: invalid SRAM Liberty provenance {kind!r}')
+    return {master: provenance.get(master, MEASURED) for master in masters}
+
+
+@contextmanager
+def _library_lock(parent, mode):
+    if parent.is_symlink() or not parent.is_dir():
+        raise ValueError(f'{parent.name}: expected a regular SRAM library parent directory')
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, mode)
+        yield
+    finally:
+        os.close(fd)
+
+
+def verify_family(kit, *, provenance=None):
+    """Verify the selected-family kit and return its masters, contracts and view paths.
+
+    Supply a master-to-provenance mapping to explicitly permit synthetic records.
+    Each master not listed in the mapping is required to have measured timing.
+    Copies of a family kit must preserve its relative library symlinks.
+    """
+    kit = Path(kit).resolve()
+    with _library_lock(kit / _VIEW_LIBRARY.parent, fcntl.LOCK_SH):
+        return _verify_family(kit, provenance)
+
+
+def _generation_alias(directory):
+    """Read the relative generation link used by a public family library."""
+    if directory.is_symlink():
+        target = Path(os.readlink(directory))
+        if (len(target.parts) == 3 and target.parts[0] == _GENERATIONS.name
+                and re.fullmatch(r'[0-9a-f]{32}', target.parts[1])
+                and target.name == directory.name):
+            return _VIEW_LIBRARY.parent / target
+    raise ValueError(f'{directory.name}: expected a relative SRAM generation link')
+
+
+def _verify_family(kit, provenance):
+    loader = kit / _LOADER
+    _check_loader_path(loader)
+    actual_loader = _read_bytes(loader, context='kit')
+    directories = {master: kit / library for master, library in _FAMILY_LIBRARIES.items()
+                   if _present(kit / library)}
+    if not directories:
+        raise ValueError('No SRAM family libraries in the installed kit')
+    kinds = _family_provenance(directories, provenance)
+    targets = {master: _generation_alias(directory) for master, directory in directories.items()}
+    generations = {target.parent for target in targets.values()}
+    if len(generations) != 1:
+        raise ValueError('SRAM family libraries point to different generations')
+    generation, = generations
+    if {path.name for path in _kit_input(kit, generation, directory=True).iterdir()} != {
+            target.name for target in targets.values()}:
+        raise ValueError(f'{generation}: SRAM generation inventory differs from the family links')
+    libraries, verified = {}, {}
+    for master, target in targets.items():
+        try:
+            directory = _kit_input(kit, target, directory=True)
+            if directory != kit / target:
+                raise ValueError(f'{target}: expected a regular SRAM generation library')
+            contract, views, pairs = _verify_view_directory(
+                directory, kit, master=master, provenance=kinds[master])
+        except ValueError as exc:
+            raise ValueError(f'{master}: {exc}') from exc
+        libraries[master] = directory, contract, pairs
+        verified[master] = contract, tuple(directories[master] / path.relative_to(directory)
+                                           for path in views)
+    if actual_loader != _family_loader_bytes(kit, libraries, generation):
+        raise ValueError(f'{loader.name}: bytes differ from regenerated SRAM family loader')
+    return verified
+
+
+def _stage_views(kit, stage, source, provenance, *, expected_contract=None, family=False):
+    from generators.sram.core.layout import Core, OUTLINE_LAYER
+    from generators.sram.core.schematic import write_cdl
+    from generators.sram.lef import generate
+    from generators.sram.verilog import write as write_verilog
+
+    core = Core() if expected_contract is None else Core(expected_contract)
+    contract = core.contract
+    names = _view_names(contract)
+    gds, cdl, lef, _, _ = (stage / name for name in names)
+    for path in (gds, cdl, lef):
+        path.parent.mkdir(parents=True)
+    liberty = stage / 'liberty'
+    stage_release(Path(source), liberty, contract)
+    if not family and expected_contract is not None and not liberty.is_dir():
+        raise ValueError(f'{contract.data["master"]}: missing or empty SRAM Liberty source')
+    core.write_gds(gds)
+    if expected_contract is None:
+        write_cdl(cdl)
+    else:
+        write_cdl(cdl, contract)
+    lef.write_text(generate(gds, outline_layer=OUTLINE_LAYER, contract=contract), encoding='ascii')
+    write_verilog(stage / 'verilog', contract)
+    (stage / _VIEW_CONTRACT).write_bytes(contract.raw)
+    files = {name: digest((stage / name).read_bytes()) for name in names}
+    (stage / _VIEW_RECORD).write_bytes(json_bytes(dict(
+        schema=1, contract_sha256=contract.sha256, files=files)))
+    contract, _, pairs = _verify_view_directory(
+        stage, kit, core=core, provenance=provenance,
+        master=contract.data['master'] if family else None)
+    return contract, pairs
+
+
+def _publish(kit, work, staged, *, generation=None, member=None):
+    # Serialise publishers and keep the prior family available for rollback.
+    with _library_lock(kit / _VIEW_LIBRARY.parent, fcntl.LOCK_EX):
+        if member is not None:
+            directory = kit / member.data['library']
+            _check_library_path(directory)
+            backups = {directory: work / 'previous'}
+            loader = kit / _loader_path(member)
+        else:
+            backups = {kit / _VIEW_LIBRARY: work / 'previous'}
+            for master, library in _FAMILY_LIBRARIES.items():
+                directory = kit / library
+                if master != _DEFAULT_MASTER and (generation is not None or directory.is_symlink()):
+                    backups[directory] = work / f'previous-{library.name}'
+                if generation is not None and master != _DEFAULT_MASTER:
+                    member_loader = kit / _LOADER.with_name(f'{master.lower()}.tcl')
+                    _check_loader_path(member_loader)
+                    backups[member_loader] = work / f'previous-{member_loader.name}'
+                if directory in backups:
+                    if directory.is_symlink():
+                        _generation_alias(directory)
+                    elif _present(directory) and not directory.is_dir():
+                        raise ValueError(f'{directory.name}: expected an SRAM library directory')
+            loader = kit / _LOADER
+        new_loader = staged.get(loader)
+        if new_loader is not None or _present(loader):
+            _check_loader_path(loader)
+        previous_loader = work / 'previous-loader'
+        old_loader = loader.is_file()
+        staged_generation = work / 'generation'
+        made_parent = False
+        made_loader_parent = False
+        moves = []
+
+        def move(source, destination):
+            moves.append((source, destination))
+            source.rename(destination)
+
+        try:
+            if new_loader is not None and not loader.parent.is_dir():
+                loader.parent.mkdir(parents=True)
+                made_loader_parent = True
+            if old_loader:
+                os.link(loader, previous_loader)
+            if generation is not None:
+                parent = generation.parent
+                if _present(parent):
+                    if parent.is_symlink() or not parent.is_dir():
+                        raise ValueError(f'{parent.name}: expected a regular SRAM generation directory')
+                else:
+                    parent.mkdir()
+                    made_parent = True
+                if _present(generation):
+                    raise ValueError(f'{generation.name}: SRAM generation already exists')
+                staged_generation.rename(generation)
+            for destination, backup in backups.items():
+                if _present(destination):
+                    move(destination, backup)
+            for destination, path in staged.items():
+                if destination != loader:
+                    move(path, destination)
+            # An already sourced family loader uses its own generation. New
+            # sources see the complete previous or complete replacement file.
+            if new_loader is not None:
+                new_loader.rename(loader)
+            elif old_loader:
+                loader.unlink()
+        except BaseException:
+            activated = new_loader is not None and not _present(new_loader)
+            if activated or (old_loader and not _present(loader)):
+                if _present(previous_loader):
+                    previous_loader.replace(loader)
+                elif activated:
+                    loader.unlink()
+            for source, destination in reversed(moves):
+                if _present(destination) and not _present(source):
+                    destination.rename(source)
+            # A Tcl process may already hold the newly sourced loader.
+            if generation is not None and not activated:
+                if not _present(staged_generation):
+                    generation.rename(staged_generation)
+                if made_parent:
+                    generation.parent.rmdir()
+            if made_loader_parent:
+                with suppress(OSError):
+                    loader.parent.rmdir()
+            previous_loader.unlink(missing_ok=True)
+            raise
+
+
+def _discard_stage(work):
+    # Check every backup directory before removing any part of the backup.
+    with suppress(OSError):
+        pending = [work]
+        while pending:
+            folder = pending.pop()
+            if not folder.stat().st_mode & 0o222 or not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
+                return
+            pending.extend(path for path in folder.iterdir() if not path.is_symlink() and path.is_dir())
+        shutil.rmtree(work)
+
+
+def _install(kit, sources, provenance, *, family=False, required=(), member=None):
+    kit = Path(kit).resolve()
+    parent = kit / _VIEW_LIBRARY.parent
+    if parent.is_symlink():
+        raise ValueError(f'{parent.name}: symbolic links are unsafe in an SRAM kit')
+    if member is not None:
+        _check_library_path(kit / member.data['library'])
+        _check_loader_path(kit / _loader_path(member))
+    parent.mkdir(parents=True, exist_ok=True)
+    work = Path(mkdtemp(prefix='.sram-views-', dir=parent))
+    generation = _GENERATIONS / uuid4().hex if family else None
+    staged, libraries = {}, {}
+    try:
+        for master, library in _FAMILY_LIBRARIES.items():
+            if master not in sources:
+                continue
+            stage = work / 'generation' / library.name if family else work / 'new'
+            try:
+                expected_contract = resolve_member(master) if family else member
+                contract, pairs = _stage_views(kit, stage, sources[master], provenance[master],
+                                               expected_contract=expected_contract, family=family)
+            except ValueError as exc:
+                if family:
+                    raise ValueError(f'{master}: {exc}') from exc
+                raise
+            if family:
+                link = work / library.name
+                link.symlink_to((generation / library.name).relative_to(library.parent),
+                                target_is_directory=True)
+                staged[kit / library] = link
+            else:
+                staged[kit / library] = stage
+            libraries[master] = stage, contract, pairs
+        loader = work / 'new-loader'
+        loader_path = _LOADER
+        if family:
+            loader.write_bytes(_family_loader_bytes(kit, libraries, generation))
+        else:
+            (stage, contract, pairs), = libraries.values()
+            loader_path = _loader_path(contract)
+            if pairs:
+                loader.write_bytes(_loader_bytes(kit, stage, contract, pairs))
+        if loader.is_file():
+            staged[kit / loader_path] = loader
+        for name in sorted(required):
+            path = Path(name)
+            library = Path(contract.data['library'])
+            candidate = loader if path == loader_path else staged[kit / library] / path.relative_to(library)
+            if not candidate.is_file():
+                raise ValueError(f'{name}: missing required SRAM timing file from sram/liberty')
+        _publish(kit, work, staged, generation=kit / generation if family else None, member=member)
+    except BaseException:
+        # Keep the backup available if rollback itself failed.
+        if not any(work.glob('previous*')):
+            with suppress(OSError):
+                shutil.rmtree(work)
+        raise
+
+    _discard_stage(work)
+    return {master: kit / _FAMILY_LIBRARIES[master] for master in libraries}
+
+
+def install_family(kit, sources, *, provenance=None):
+    """Install the selected master-to-Liberty-source mapping and return library paths.
+
+    Each source must hold a complete release record and three min/max pairs.
+    Synthetic releases require an explicit master-to-provenance mapping.
+    When copying the kit, preserve its relative library symlinks. Older
+    generations remain available to Tcl processes that already sourced a loader.
+    """
+    if not sources:
+        raise ValueError('Select at least one SRAM master to install')
+    for master in sources:
+        if master not in _FAMILY_LIBRARIES:
+            raise ValueError(f'Unknown SRAM master {master!r}')
+    kinds = _family_provenance(sources, provenance)
+    paths = {master: Path(source).absolute() for master, source in sources.items()}
+    return _install(kit, paths, kinds, family=True)
 
 
 def install_views(kit):
@@ -696,100 +1188,33 @@ def install_views(kit):
     return _install_views(kit, _RELEASE_SOURCE, provenance=MEASURED, required=required)
 
 
-def _install_views(kit, source, *, provenance, required=()):
-    """Stage and verify the library and loader before publishing either."""
-    from contextlib import suppress
-    import fcntl
-    import os
-    import shutil
-    from tempfile import mkdtemp
+def _resolve_install_member(master):
+    contract = resolve_member(master)
+    if contract.data['version'] == 1:
+        raise ValueError(f'{master}: use install_views or verify_views for the legacy SRAM')
+    return contract
 
-    from generators.sram.contract import CONTRACT_PATH
-    from generators.sram.core.layout import Core, OUTLINE_LAYER
-    from generators.sram.core.schematic import write_cdl
-    from generators.sram.lef import generate
-    from generators.sram.verilog import write as write_verilog
 
+def install_member_views(kit, master, source, *, provenance=MEASURED):
+    """Install the selected SRAM member and its release views."""
+    contract = _resolve_install_member(master)
+    return _install_views(kit, source, provenance=provenance, contract=contract)
+
+
+def verify_member_views(kit, master, *, provenance=MEASURED):
+    """Verify the selected SRAM member and return its contract and core view paths."""
+    from generators.sram.core.layout import Core
+
+    contract = _resolve_install_member(master)
     kit = Path(kit).resolve()
-    core = Core()
-    contract = core.contract
-    destination = kit / contract.data['library']
-    if destination.parent.is_symlink():
-        raise ValueError(f'{destination.parent.name}: symbolic links are unsafe in an SRAM kit')
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(mkdtemp(prefix='.sram-views-', dir=destination.parent))
-    stage, previous = work / 'new', work / 'previous'
-    new_loader, previous_loader = work / 'new-loader', work / 'previous-loader'
-    loader = kit / _LOADER
-    try:
-        names = _view_names(contract)
-        gds, cdl, lef, _, _ = (stage / name for name in names)
-        for path in (gds, cdl, lef):
-            path.parent.mkdir(parents=True)
-        stage_release(source, stage / 'liberty', contract)
-        core.write_gds(gds)
-        write_cdl(cdl)
-        lef.write_text(generate(gds, outline_layer=OUTLINE_LAYER, contract=contract), encoding='ascii')
-        write_verilog(stage / 'verilog', contract)
-        shutil.copyfile(CONTRACT_PATH, stage / _VIEW_CONTRACT)
-        files = {name: digest((stage / name).read_bytes()) for name in names}
-        (stage / _VIEW_RECORD).write_bytes(json_bytes(dict(
-            schema=1, contract_sha256=contract.sha256, files=files)))
-        _, _, pairs = _verify_view_directory(stage, kit, core=core, provenance=provenance)
-        if pairs:
-            new_loader.write_bytes(_loader_bytes(kit, stage, contract, pairs))
-        for name in sorted(required):
-            path = Path(name)
-            staged = new_loader if path == _LOADER else stage / path.relative_to(_VIEW_LIBRARY)
-            if not staged.is_file():
-                raise ValueError(f'{name}: missing required SRAM timing file from sram/liberty')
+    directory = kit / contract.data['library']
+    with _library_lock(directory.parent, fcntl.LOCK_SH):
+        return _verify_installed_views(kit, directory, kit / _loader_path(contract),
+                                       core=Core(contract), provenance=provenance)
 
-        # Serialise publishers without leaving a lock file in the kit.
-        parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(parent, fcntl.LOCK_EX)
-            if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
-                raise ValueError(f'{destination.name}: expected an SRAM library directory')
-            has_loader = _present(loader)
-            if pairs or has_loader:
-                _check_loader_path(loader)
-            if pairs:
-                loader.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                if has_loader:
-                    loader.rename(previous_loader)
-                if destination.exists():
-                    destination.rename(previous)
-                stage.rename(destination)
-                if pairs:
-                    new_loader.rename(loader)
-            except BaseException:
-                if pairs and not new_loader.exists():
-                    loader.rename(new_loader)
-                if not stage.exists():
-                    destination.rename(stage)
-                if previous.exists():
-                    previous.rename(destination)
-                if previous_loader.exists():
-                    previous_loader.rename(loader)
-                raise
-        finally:
-            os.close(parent)
-    except BaseException:
-        # Keep the backup available if rollback itself failed.
-        if not (previous.exists() or previous_loader.exists()):
-            with suppress(OSError):
-                shutil.rmtree(work)
-        raise
 
-    # Check every backup directory before removing any part of the backup.
-    with suppress(OSError):
-        pending = [work]
-        while pending:
-            folder = pending.pop()
-            if not folder.stat().st_mode & 0o222 or not os.access(folder, os.R_OK | os.W_OK | os.X_OK):
-                break
-            pending.extend(path for path in folder.iterdir() if not path.is_symlink() and path.is_dir())
-        else:
-            shutil.rmtree(work)
-    return destination
+def _install_views(kit, source, *, provenance, required=(), contract=None):
+    """Stage and verify the library and loader before publishing either."""
+    master = _DEFAULT_MASTER if contract is None else contract.data['master']
+    return _install(kit, {master: source}, {master: provenance},
+                    required=required, member=contract)[master]

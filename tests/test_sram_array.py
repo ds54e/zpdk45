@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """Cross-check the physical probes, positional hierarchy and transistor intent."""
 from collections import Counter
+from dataclasses import replace
 import unittest
 
 from checks.sram.array.check import REFERENCE, wordlines
+from checks.sram.core.family import decoder_truth, verify_decoder
+from checks.sram.core.reference import reference_cdl, swap_upper_decode
 from generators.klayout.netlist_ref import flatten, subcircuits
-from generators.sram.contract import load_contract
+from generators.sram.contract import load_contract, resolve_member
 from generators.sram.core.array import Array
+from generators.sram.core.layout import Core
 from generators.sram.core.schematic import render
 
 
@@ -144,3 +148,62 @@ class CircuitIntentTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, f'WL{address} did not release'):
                 wordlines(times, volts, 0, address)
             volts[selected] = [0]*len(times)
+
+
+class DeeperMasters(unittest.TestCase):
+    MASTERS = (('ZPDK45_SRAM_8X2', 'SRAM_ARRAY_8X2', 2, 96),
+               ('ZPDK45_SRAM_8X4', 'SRAM_ARRAY_8X4', 4, 192))
+
+    def test_hierarchy_and_ports_match_independent_intent(self):
+        for master, array, bits, storage in self.MASTERS:
+            with self.subTest(master=master):
+                contract = resolve_member(master)
+                actual, expected = render(contract), reference_cdl(master)
+                cells = subcircuits(actual)[0]
+                intent = subcircuits(expected)[0]
+                self.assertEqual(cells.keys(), intent.keys())
+                self.assertEqual(cells[master.lower()][1], [
+                    'CLK', 'CS', 'WE', 'A[2]', 'A[1]', 'A[0]',
+                    *(f'DIN[{b}]' for b in reversed(range(bits))),
+                    *(f'DOUT[{b}]' for b in reversed(range(bits))), 'VDD', 'VSS'])
+                for key, (name, ports, body) in cells.items():
+                    with self.subTest(cell=name):
+                        self.assertEqual((name, ports), intent[key][:2])
+                        if name in (master, array):
+                            self.assertCountEqual([card[1:] for card in body],
+                                                  [card[1:] for card in intent[key][2]])
+                        else:
+                            self.assertEqual(mos_inventory(actual, name), mos_inventory(expected, name))
+                self.assertEqual(sum(mos_inventory(actual, array).values()), storage)
+
+    def test_full_one_hot_truth_and_swapped_upper_bit(self):
+        for master, _, _, _ in self.MASTERS:
+            with self.subTest(master=master):
+                contract = resolve_member(master)
+                truth = verify_decoder(render(contract), contract)
+                self.assertEqual(truth, [[[]]*8, [[f'WL{r}'] for r in range(8)]])
+                wrong = swap_upper_decode(reference_cdl(master))
+                with self.assertRaisesRegex(AssertionError, 'wordline truth table'):
+                    verify_decoder(wrong, contract)
+                self.assertEqual(decoder_truth(wrong, master), [truth[0], truth[1][4:] + truth[1][:4]])
+
+    def test_layout_places_all_sites_and_connects_each_decoder(self):
+        for master, name, bits, _ in self.MASTERS:
+            with self.subTest(master=master):
+                core = Core(resolve_member(master))
+                array = core.array
+                self.assertEqual(array.master, name)
+                self.assertEqual([(p.row, p.column) for p in array.placements],
+                                 [(r, b) for r in range(8) for b in range(bits)])
+                for row in range(8):
+                    _, layer, (_, y) = core.contacts[f'Xdecode{row}', 'Y']
+                    self.assertEqual(layer, 'metal1')
+                    self.assertEqual(y, core.array_origin[1] + array.pins[f'WL{row}'][2])
+                self.assertEqual(set(core.contract.terminals) - core.labels.keys(), set())
+
+    def test_resolved_contract_fields_cannot_disagree_with_bytes(self):
+        contract = resolve_member(self.MASTERS[0][0])
+        faulty = replace(contract, terminals=contract.terminals[::-1])
+        for generator in (Core, Array, render):
+            with self.subTest(generator=generator), self.assertRaisesRegex(ValueError, 'scalar ports'):
+                generator(faulty)

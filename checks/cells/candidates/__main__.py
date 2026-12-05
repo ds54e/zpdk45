@@ -20,12 +20,41 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--delay-study', action='store_true')
 mode.add_argument('--scan-timing', action='store_true')
 mode.add_argument('--scan-counter', type=Path, metavar='BUILD_DIR')
+mode.add_argument('--sram-clock-pilot', type=float, metavar='WIRE_FF')
+mode.add_argument('--sram-clock-physical', action='store_true')
+mode.add_argument('--sram-clock-grid', type=float, metavar='WIRE_FF')
+mode.add_argument('--sram-clock-electrical', type=float, metavar='WIRE_FF')
+mode.add_argument('--qualify-sram-clock', type=float, metavar='WIRE_FF',
+                  help='qualify the owner-confirmed SRAM clock envelope from native pieces')
 mode.add_argument('--cell', choices=CANDIDATES)
 args = parser.parse_args()
 if args.delay_study:
     study()
 elif args.scan_timing:
     measure_scan()
+elif args.sram_clock_pilot is not None:
+    from checks.liberty.sram_clock_sta import baseline as clock_baseline
+    from .sram_clock import pilot as clock_pilot
+
+    work = Path('build/clock-driver')
+    clock_baseline(work/'baseline', args.sram_clock_pilot)
+    clock_pilot(work/'pilot', args.sram_clock_pilot)
+elif args.sram_clock_physical:
+    from .sram_clock_physical import physical as clock_physical
+
+    clock_physical(Path('build/clock-driver/physical'))
+elif args.sram_clock_grid is not None:
+    from checks.liberty.sram_clock_grid import collect as clock_grid
+
+    clock_grid(Path('build/clock-driver/grid'), args.sram_clock_grid)
+elif args.sram_clock_electrical is not None:
+    from checks.liberty.sram_clock_electrical import driven_sram
+
+    driven_sram(Path('build/clock-driver/electrical'), args.sram_clock_electrical)
+elif args.qualify_sram_clock is not None:
+    from checks.liberty.sram_clock_qualification import qualify_clock
+
+    qualify_clock(Path('build/clock-driver'), args.qualify_sram_clock)
 elif args.scan_counter is not None:
     try:
         demonstrate_scan(args.scan_counter)

@@ -40,6 +40,7 @@ USER_PAGES = (
     'docs/guide/thick-oxide.md', 'docs/guide/analog-flow.md',
     'docs/guide/corners-and-monte-carlo.md', 'docs/guide/own-layout.md',
 )
+RELEASE_15_REFERENCE = re.compile(r'(?<![\w.])v?1\.5(?![\w]|\.\d)|release-notes\.md#15', re.I)
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -718,12 +719,16 @@ def user_pages(root, selection):
         'spiral': selection.includes('devices/ind_spiral.json'),
         'oxide': selection.oxide,
         'oxide_before_14': selection.oxide and selection.version < (1, 4),
-        'release_11': selection.version == (1, 1),
+        'release_10': selection.version < (1, 1),
+        'release_11': (1, 1) <= selection.version < (1, 2),
         'release_12': selection.version >= (1, 2),
         'release_12_only': selection.version == (1, 2),
+        'release_12_to_14': (1, 2) <= selection.version < (1, 5),
         'release_13': selection.version >= (1, 3),
         'release_13_only': selection.version == (1, 3),
         'release_14': selection.version >= (1, 4),
+        'release_14_only': selection.version == (1, 4),
+        'release_15': selection.version >= (1, 5),
     }
     pages = {}
     for name in USER_PAGES:
@@ -757,7 +762,10 @@ def user_pages(root, selection):
                     body.append(block.get('otherwise', ''))
                     continue
             body.append(block['text'])
-        pages[path] = SPDX_HEADER + '\n\n' + ''.join(body)
+        text = ''.join(body)
+        if not available['release_15'] and (match := RELEASE_15_REFERENCE.search(text)):
+            raise ValueError(f'{path}: later release reference {match[0]!r}')
+        pages[path] = SPDX_HEADER + '\n\n' + text
     return pages
 
 

@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from generators.pcells.tapvia import Inputs, ROOT
 from .architecture import load
-from .generate import ALL_NAMES, build, topology
+from .generate import ALL_NAMES, SRAM_CLOCK_PROTOTYPE, build, topology
 from .junction import decimal
 
 SITE = 'zpdk45_core'
@@ -110,7 +110,7 @@ def abstract(cell, *, root=ROOT, architecture=None):
     """
     i = Inputs(root)
     arch = load(root) if architecture is None else architecture
-    if cell.name not in ALL_NAMES:
+    if cell.name not in (*ALL_NAMES, SRAM_CLOCK_PROTOTYPE):
         raise ValueError('Unknown standard cell')
     site = Fraction(str(arch['site_pitch_nm'])) / i.dbu_nm
     height = Fraction(str(arch['row_height_nm'])) / i.dbu_nm

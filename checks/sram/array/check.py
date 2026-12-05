@@ -103,22 +103,20 @@ def read_outputs(volts, sample, row, word):
     return result
 
 
-def run(work):
+def physical_array(model, work, reference=REFERENCE):
     import klayout.db as db
 
-    version = timed_run([executable('ngspice'), '--version'], work/'ngspice-version.log', mode='version',
-                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
     array = work/'array.gds'
-    model = Array()
     model.write_gds(array)
     app = executable('klayout')
     report = work/'array.lvsdb'
-    assert lvs.run_mixed(array, REFERENCE, report, app, 'SRAM_ARRAY') == 0, (
+    assert lvs.run_mixed(array, reference, report, app, model.master) == 0, (
         'Tapped storage array differs from physical row/column intent')
     database = db.LayoutVsSchematic()
     database.read(str(report))
     devices = list(database.netlist().top_circuit().each_device())
-    assert len(devices) == 48, 'Expected eight six-transistor sites'
+    sites = model.contract.data['words'] * model.contract.data['bits_per_word']
+    assert len(devices) == 6*sites, f'Expected {sites} six-transistor sites'
 
     # Exchange only the labels on two physical rows in the emitted GDS.
     layout = db.Layout()
@@ -134,8 +132,17 @@ def run(work):
         shape.text_string = swapped_names[shape.text_string]
     swapped = work/'swapped_wl.gds'
     layout.write(str(swapped))
-    swapped_lvs = lvs.run_mixed(swapped, REFERENCE, work/'swapped_wl.lvsdb', app, 'SRAM_ARRAY')
+    swapped_lvs = lvs.run_mixed(swapped, reference, work/'swapped_wl.lvsdb', app, model.master)
     assert swapped_lvs == 1, 'Expected LVS mismatch for swapped WL0 and WL1 labels'
+    return len(devices), swapped_lvs
+
+
+def run(work):
+    import klayout.db as db
+
+    version = timed_run([executable('ngspice'), '--version'], work/'ngspice-version.log', mode='version',
+                        capture_output=True, text=True, check=True, timeout=VERSION_HANG_GUARD_S).stdout
+    storage_mos, swapped_lvs = physical_array(Array(), work)
 
     schematic = render()
     (work/'core.cdl').write_text(schematic)
@@ -190,7 +197,7 @@ def run(work):
     else:
         raise AssertionError('Crossed DIN and DOUT escaped the physical storage check')
 
-    return dict(counts=dict(storage_mos=len(devices), writes=len(state), reads=len(outputs),
+    return dict(counts=dict(storage_mos=storage_mos, writes=len(state), reads=len(outputs),
                             negative_controls=3),
                 measurements=dict(contract_sha256=load_contract().sha256, wordlines=selected,
                                   dout_volts_lsb_first=outputs, decode_alias=detected,

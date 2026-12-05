@@ -11,6 +11,7 @@ if __name__ == '__main__':
 import json
 import math
 from collections import Counter
+from generators.klayout.release import Projection
 from generators.sram.timing.stimulus import Point
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -532,11 +533,17 @@ def grid_lines(root=ROOT):
 
 
 
-def liberty_lines(root=None):
+def liberty_lines(root=None, *, release_15=None):
     from checks.liberty.history import release_sample
     from generators.digital.liberty.config import CORNERS
 
-    record = (ROOT if root is None else Path(root))/'liberty/record.json'
+    root = Path(root) if root is not None else ROOT
+    if release_15 is None:
+        tech = root/'tech'
+        # A standalone Liberty directory has no release selection of its own.
+        selection = Projection(tech) if tech.is_dir() else Projection()
+        release_15 = selection.version >= (1, 5)
+    record = root/'liberty/record.json'
     stored = json.loads(record.read_text())
     grid = stored['grid']
     slews = ', '.join(f'{v:g}' for v in grid['slews_ps'])
@@ -799,6 +806,30 @@ The largest absolute difference is {1000*absolute['maximum']:.6g} ps. The median
             f'The cells with states at or below typical at the slow corner are {cells}.']
     lines += ['', 'These are descriptive counts, with no leakage ordering criterion.',
               'All leakage values must be finite and positive.', '']
+    if not release_15:
+        return lines
+    lines += [
+        '### State-dependent digital power', '',
+        'In the 1.5 digital power evaluation, the pinned OpenSTA 3.1.0 reader',
+        'gives equal weight to multiple `when` internal-power tables for the',
+        'same combinational input-to-output arc. The Liberty tables retain the',
+        'energy measured for each input state. At 20 ps input slew and 4 fF load,',
+        'the equal-weight mean of rise-plus-fall energy differs from each state’s',
+        'own energy across TT, SS and FF by −41% to +39% for `OAI31_X1` input `B`,',
+        '−39% to +37% for `AOI31_X1` input `B`, −34% to +36% for `OAI221_X1`',
+        'input `C`, −33% to +34% for `AOI221_X1` input `C`, and up to +27% for',
+        '`XNOR2_X1` input `B`. Over the full characterized 7×7 grid, deviations',
+        'reach −42% and +43% for `OAI31_X1` input `B`.', '',
+        'For `MUX2_X1` with `A=0, B=1`, toggling select gave OpenSTA internal',
+        'power up to +21.35% at TT, +18.38% at SS and +15.09% at FF compared',
+        'with the connected ngspice circuit. The power check records this',
+        'difference separately when independent replay of both edges of every',
+        'contributing table agrees within 3% or 0.02 fJ, whichever is larger,',
+        'at the measured slew and load, the reported power matches the',
+        'equal-weight mean within rounding tolerance, and the exercised state’s',
+        'table power agrees with the circuit measurement within 15% or 5 nW,',
+        'whichever is larger.', '',
+    ]
     return lines
 
 
@@ -1710,7 +1741,7 @@ def sram_timing_lines(root, collection=None):
 
 def render(root=ROOT, *, sram_timing=None):
     from generators.klayout.lvs import ROUTED_IO_SETUP
-    from generators.klayout.release import Projection, device_contracts
+    from generators.klayout.release import device_contracts
     root=Path(root)
     selection = Projection(root/'tech')
     release_14 = selection.version >= (1, 4)
@@ -2085,7 +2116,7 @@ def render(root=ROOT, *, sram_timing=None):
     lines += sram_timing_lines(root, sram_timing)
     lines += platform_lines()
     lines += flow_lines()
-    lines += liberty_lines(root)
+    lines += liberty_lines(root, release_15=selection.version >= (1, 5))
     lines += leakage
     lines += analog_lines(root)
     if release_14 and selection.includes('docs/guide/ldo.md'):

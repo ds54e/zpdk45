@@ -1457,8 +1457,8 @@ with patch.object(runner, 'run_checks', return_value=rows):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['1.3', '1.4'])
-        self.assertIn('1.2', REFUSED_VERSIONS)
+        self.assertEqual(pair, ['1.4', '1.5'])
+        self.assertIn('1.3', REFUSED_VERSIONS)
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)
         for tag in pair:
@@ -1471,7 +1471,7 @@ with patch.object(runner, 'run_checks', return_value=rows):
 
         def refusals():
             before = self.selection_state(root)
-            for tag in REFUSED_VERSIONS:
+            for tag in (*REFUSED_VERSIONS, '1.2'):
                 with self.subTest(refused=tag, populated=archive.exists()):
                     result = subprocess.run(['make', 'kit-version', f'VERSION={tag}', f'PYTHON={sys.executable}'],
                                             cwd=root, capture_output=True, text=True)

@@ -20,7 +20,6 @@ from checks.examples.ldo import measure
 from examples.analog import schematic
 from examples.analog.ldo import bench
 from generators.klayout import release
-from tests.release_support import NEWER, OLDER, OLDER_NUMBER
 
 SPEC = bench.load_spec()
 DUT = """.subckt REGULATOR VIN VSS VREF IBIAS VOUT FB
@@ -457,7 +456,7 @@ class ReleaseTests(unittest.TestCase):
         owners = release.checkout_ownership()
         for name in (*product, 'tests/test_ldo_bench.py'):
             self.assertEqual(owners.files[name], '1.4')
-            self.assertFalse(owners.includes(name, OLDER_NUMBER))
+            self.assertFalse(owners.includes(name, (1, 3)))
             self.assertTrue(owners.includes(name, (1, 4)))
 
         BUILD.mkdir(exist_ok=True)
@@ -467,7 +466,7 @@ class ReleaseTests(unittest.TestCase):
                 '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
             kit = source/'build/pdk'
             marker = source/'tech/kit.json'
-            config = json.loads(marker.read_text())
+            config = dict(json.loads(marker.read_text()), selectable_versions=['1.3', '1.5'])
 
             def install(version):
                 marker.write_text(json.dumps(config | {'version': version}))
@@ -475,7 +474,8 @@ class ReleaseTests(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-            install(NEWER)
+            install('1.5')
+            self.assertEqual(release.kit_version(kit/'tech'), (1, 5))
             for name in product:
                 self.assertEqual((kit/name).read_bytes(), (bench.ROOT/name).read_bytes())
             probe = subprocess.run([sys.executable, '-B', '-c',
@@ -483,6 +483,17 @@ class ReleaseTests(unittest.TestCase):
                                     'assert measure.bench.load_spec()["schema_version"] == 1'],
                                    cwd=kit, capture_output=True, text=True)
             self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
-            install(OLDER)
+            install('1.3')
+            self.assertEqual(release.kit_version(kit/'tech'), (1, 3))
             for name in product:
                 self.assertFalse((kit/name).exists(), name)
+            probe = ('from pathlib import Path\n'
+                     'from checks.examples.ldo.views.check import relocate\n'
+                     'relocate(Path("build/pdk"), Path("build"))\n')
+            for selected in ('1.3', '1.5'):
+                with self.subTest(selected=selected):
+                    marker.write_text(json.dumps(config | {'version': selected}))
+                    result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=source,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stdout+result.stderr)
+                    self.assertIn('ValueError: select and install kit 1.4 or later', result.stderr)

@@ -27,6 +27,7 @@ from checks.pex.post_sim.check import verify_saved_inputs
 from env.lock import load_lock
 from examples.analog.ldo import bench, generate
 from examples.analog.schematic import selectors
+from generators.klayout import release
 from generators.pex import corners
 from models.passive.generate import Inputs
 
@@ -246,7 +247,7 @@ def run(work):
                   density_warnings=sum(drc['density_by_rule'].values()),
                   layout_devices=sum(lvs['device_classes'].values()), rc_corners=0,
                   schematic_cases=0, extracted_cases=0, paired_cases=0, negative_controls=0)
-    measurements = dict(kit_version='.'.join(map(str, views.RELEASE)),
+    measurements = dict(kit_version='.'.join(map(str, release.kit_version(kit/'tech'))),
                         directory=str(work.relative_to(ROOT)),
                         mask_ports=pins, drc=drc, lvs=lvs, extraction={},
                         schematic={}, extracted={}, paired={}, controls=[])

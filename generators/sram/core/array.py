@@ -5,7 +5,8 @@ from dataclasses import dataclass
 
 from examples.sram.tile.layout import Drawing, Site
 from generators.pcells.tapvia import Inputs
-from generators.sram.contract import load_contract
+from generators.sram.contract import array_master as array_master
+from generators.sram.contract import load_contract, validate_contract
 
 
 @dataclass(frozen=True)
@@ -23,9 +24,10 @@ class Placement:
 
 class Array:
     """One tapped master, its placements, edge conductors and named probe points."""
-    def __init__(self):
-        contract = load_contract().data
-        rows, columns = contract['words'], contract['bits_per_word']
+    def __init__(self, contract=None):
+        self.contract = load_contract() if contract is None else validate_contract(contract)
+        self.master = array_master(self.contract)
+        rows, columns = self.contract.data['words'], self.contract.data['bits_per_word']
         self.tech = Inputs()
         site = self.site = Site(self.tech)
         self.placements = tuple(Placement(r, c, site.width, site.height)
@@ -75,7 +77,7 @@ class Array:
 
         layout = db.Layout()
         layout.dbu = float(self.tech.dbu_nm / 1000)
-        top = layout.create_cell('SRAM_ARRAY')
+        top = layout.create_cell(self.master)
         site = layout.create_cell('SITE')
         for cell, drawing in ((site, self.site), (top, self.edges)):
             for rect in drawing.rectangles:
@@ -85,10 +87,15 @@ class Array:
             flip_x, flip_y = p.column % 2, p.row % 2
             trans = db.Trans(2 * flip_x, flip_x != flip_y, *p.point(0, 0))
             top.insert(db.CellInstArray(site.cell_index(), trans))
-        for name, (layer, x, y) in (self.pins | self.probes).items():
-            entry = self.tech.layers[layer]
-            labels = top.shapes(layout.layer(entry['gds_layer'], entry['purposes']['label']))
-            labels.insert(db.Text(name, db.Trans(x, y)))
+        self.label_gds(layout, top)
         options = db.SaveLayoutOptions()
         options.gds2_write_timestamps = False
         layout.write(str(path), options)
+
+    def label_gds(self, layout, cell):
+        import klayout.db as db
+
+        for name, (layer, x, y) in (self.pins | self.probes).items():
+            entry = self.tech.layers[layer]
+            labels = cell.shapes(layout.layer(entry['gds_layer'], entry['purposes']['label']))
+            labels.insert(db.Text(name, db.Trans(x, y)))

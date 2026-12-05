@@ -8,17 +8,22 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from checks.sram.abstract.check import (
-    Abstract, PROBE_LAYER, PROBE_OBSTRUCTION, RoutingFixture, WIDE_RAIL,
-    _check_route_outputs, _check_route_readback, _faults, _route_fixture, check, read_lef,
+    Abstract, PROBE_LAYER, RoutingFixture, STEPPED_RAIL_BAND, STEPPED_RAIL_PIECES,
+    _check_parallel_runs, _check_route_outputs, _check_route_readback, _faults,
+    _probe_obstruction, _read_checked_abstract, _region, _replace_rectangle, _route_fixture,
+    check, read_lef,
 )
 from generators.pcells.tapvia import Inputs, ROOT
 from generators.sram.contract import load_contract
-from generators.sram.lef import generate
+from generators.sram.lef import _obstruction_groups, generate
+from generators.sram.verilog import write as write_verilog
 
 OUTLINE_LAYER = (1000, 0)  # Local fixture annotation, outside the process layers.
 OUTLINE = (-405, 105, 11600, 2605)
 CLOCK_LANDING = (35, 440, 195, 580)
 ISLAND = (35, 940, 195, 1080)
+WIDE_RAIL = (0, 0, 59660, 280)
+PROBE_OBSTRUCTION = (39340, 350, 59380, 490)
 
 
 def draw(path, inputs, contract, *, missing_label=None, omit_via=False, short_labels=False):
@@ -139,6 +144,14 @@ class SramAbstract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f'CDL port order.*{re.escape(high)}.*{re.escape(low)}'):
             self.check_views()
 
+    def test_reversed_verilog_address_range(self):
+        behavior, stub = write_verilog(self.gds.parent, self.contract)
+        options = self.options | dict(verilog_paths=(behavior, stub))
+        check(self.gds, self.lef, self.cdl, **options)
+        stub.write_text(stub.read_text().replace(f'[1:0] {self.address}', f'[0:1] {self.address}'))
+        with self.assertRaisesRegex(ValueError, rf'Verilog .*port .*{self.address}.*\(0, 1\)'):
+            check(self.gds, self.lef, self.cdl, **options)
+
     def test_lef_pin_on_unconnected_metal(self):
         # The replacement rectangle has metal underneath on the correct layer.
         self.change_pin(self.clock, lambda pin: pin.replace('RECT 0.0175 0.22 0.0975 0.29',
@@ -238,6 +251,52 @@ class SramAbstract(unittest.TestCase):
         self.assertEqual(abstract.rule_widths[layer, sliver], 200)
         self.assertFalse(any(layer.startswith('via') for layer, box in abstract.rule_widths))
 
+    def test_crossing_wide_obstructions_retain_both_parallel_runs(self):
+        import klayout.db as db
+
+        horizontal = (0, 3900, 10000, 4100)
+        vertical = (4700, 0, 5300, 8000)
+        occupied = db.Region([db.Box(*box) for box in (horizontal, vertical)])
+        clipped = (20, 3900, 160, 4100)
+        groups = list(_obstruction_groups('metal1', occupied, [clipped], self.inputs,
+                                          preserve_runs=True))
+        self.assertTrue(any(width == 200 and (160, 3900, 10000, 4100) in boxes
+                            for width, boxes in groups))
+        self.assertTrue(any(width == 600 and vertical in boxes for width, boxes in groups))
+        drawn = db.Region([db.Box(*box) for _, boxes in groups for box in boxes])
+        self.assertTrue((drawn ^ (occupied - db.Region(db.Box(*clipped)))).is_empty())
+
+    def test_stepped_wide_obstruction_retains_full_band_in_both_axes(self):
+        import klayout.db as db
+
+        layer = 'metal1'
+        tiers = [(rule['conditions']['width_gt_nm'] / self.inputs.dbu_nm,
+                  rule['conditions']['length_gt_nm'] / self.inputs.dbu_nm)
+                 for rule in self.inputs.rules if rule['kind'] == 'wide_space' and layer in rule['layers']]
+        for transform in (db.Trans(), db.Trans.M45):
+            with self.subTest(transform=str(transform)):
+                occupied = db.Region([db.Box(*box).transformed(transform)
+                                      for box in STEPPED_RAIL_PIECES]).merged()
+                band = db.Box(*STEPPED_RAIL_BAND).transformed(transform)
+                expected = (band.left, band.bottom, band.right, band.top)
+                legacy = list(_obstruction_groups(layer, occupied, [], self.inputs))
+                preserved = list(_obstruction_groups(layer, occupied, [], self.inputs,
+                                                     preserve_runs=True))
+                self.assertFalse(any(width == 280 and expected in boxes for width, boxes in legacy))
+                self.assertTrue(any(width == 280 and expected in boxes for width, boxes in preserved))
+                for groups in (legacy, preserved):
+                    widths = {(layer, box): width for width, boxes in groups if width is not None
+                              for box in boxes}
+                    boxes = [box for _, rectangles in groups for box in rectangles]
+                    exported = Abstract('fixture', (0, 0), (4000, 4000), {}, {layer: boxes}, widths)
+                    drawn = db.Region([db.Box(*box) for box in boxes])
+                    self.assertTrue((drawn ^ occupied).is_empty())
+                    if groups is legacy:
+                        with self.assertRaisesRegex(ValueError, r'LEF metal1: wide parallel run'):
+                            _check_parallel_runs(layer, occupied, db.Region(), exported, tiers)
+                    else:
+                        _check_parallel_runs(layer, occupied, db.Region(), exported, tiers)
+
     def test_untested_orientation(self):
         self.lef.write_text(re.sub(r'(  SIZE .*? ;\n)', r'\1  SYMMETRY X Y ;\n',
                                    self.lef.read_text()))
@@ -260,21 +319,25 @@ class SramRealAbstract(unittest.TestCase):
         options = dict(outline_layer=OUTLINE_LAYER, contract=core.contract)
         source = generate(gds, **options)
         lef.write_text(source)
-        check(gds, lef, cdl, **options)
+        actual, physical = _read_checked_abstract(gds, lef, cdl, inputs=core.tech, **options)
         units = int(1000 / core.tech.dbu_nm)
-        actual = read_lef(lef, units)
         self.assertEqual(tuple(actual.pins), core.contract.terminals)
         self.assertEqual(actual.rule_widths['metal1', WIDE_RAIL], 280)
         self.assertEqual(actual.origin, (0, 980))
         self.assertEqual(actual.size, (65360, 80430))
         self.assertEqual(set(actual.obstructions), {'metal1', 'metal2', 'metal3', 'metal4',
                                                     'via1', 'via2', 'via3'})
-        fixture = _route_fixture(work/'access.def', actual, core.tech)
+        fixture = _route_fixture(work/'access.def', actual, core.tech, physical.conductors)
         self.assertEqual(fixture.pitch, core.pitch)
         self.assertEqual(set(fixture.supplies), {'VDD', 'VSS'})
         self.assertEqual(len(fixture.endpoints), 2*len(actual.pins)+4)
+        for side, expected_x in (('left', fixture.track[0]), ('right', fixture.track[2])):
+            left, bottom, right, top = fixture.endpoints['TOP', 'probe', f'probe_{side}', PROBE_LAYER]
+            self.assertEqual((left + right) // 2, expected_x)
+            self.assertEqual(expected_x % fixture.pitch, 0)
+            self.assertEqual((bottom, top), (fixture.track[1], fixture.track[3]))
 
-        faults = _faults(gds, lef, cdl, actual, units, options)
+        faults = _faults(gds, lef, cdl, actual, units, options, PROBE_OBSTRUCTION)
         self.assertEqual(lef.read_text(), source)
         self.assertRegex(faults['off-metal'], r'^LEF CLK: .*off its metal4 conductor')
         self.assertRegex(faults['missing-obstruction'], r'^LEF metal3: obstruction differs')
@@ -282,12 +345,15 @@ class SramRealAbstract(unittest.TestCase):
         off_metal = read_lef(work/'off-metal.lef', units)
         changed_pins = [pin for pin in actual.pins if actual.pins[pin] != off_metal.pins[pin]]
         self.assertEqual(changed_pins, ['CLK'])
+        self.assertEqual(off_metal.pins['CLK'].geometry, actual.pins['CS'].geometry)
         self.assertEqual(off_metal.obstructions, actual.obstructions)
         omitted = read_lef(work/'missing-obstruction.lef', units)
         self.assertEqual(omitted.pins, actual.pins)
         remaining = dict(actual.obstructions)
         remaining[PROBE_LAYER] = [box for box in remaining[PROBE_LAYER] if box != PROBE_OBSTRUCTION]
         self.assertEqual(omitted.obstructions, remaining)
+        with self.assertRaisesRegex(ValueError, 'LEF OBS: expected one target rectangle on metal3, found 0'):
+            _replace_rectangle(source, 'OBS', PROBE_LAYER, (0, 0, 1, 1), [], units)
 
 
 class SramRouteReadback(unittest.TestCase):
@@ -305,6 +371,13 @@ class SramRouteReadback(unittest.TestCase):
                        'WIRE probe - metal3 0 20 100 30\n'
                        'WIRE probe - metal3 90 10 100 30\n')
         self.straight = 'WIRE probe - metal3 5 10 95 20\n'
+
+    def test_probe_obstruction_skips_floating_metal(self):
+        floating = (280, 210, 840, 350)
+        connected = (280, 490, 840, 630)
+        abstract = Abstract('fixture', (0, 0), (1120, 840), {}, {PROBE_LAYER: [floating, connected]})
+        conductors = {'CLK': {PROBE_LAYER: _region([connected])}}
+        self.assertEqual(_probe_obstruction(abstract, Inputs(), (0, 0), conductors), connected)
 
     def test_probe_must_route_both_ends_without_using_the_blocked_track(self):
         _check_route_readback(self.ports+self.detour, self.fixture, self.abstract)
@@ -337,7 +410,8 @@ class SramRouteReadback(unittest.TestCase):
                   'WIRE probe - via3 2 12 8 18\n')
         _check_route_readback(bridge+'WIRE probe - via3 92 12 98 18\n', self.fixture, self.abstract)
         for cut in ('', 'WIRE probe - via2 92 12 98 18\n', 'WIRE probe - via3 82 12 88 18\n'):
-            with self.subTest(cut=cut), self.assertRaisesRegex(AssertionError, 'route probe endpoints are disconnected'):
+            with (self.subTest(cut=cut),
+                  self.assertRaisesRegex(AssertionError, 'route probe endpoints are disconnected')):
                 _check_route_readback(bridge+cut, self.fixture, self.abstract)
 
     def test_placement_and_endpoint_readback(self):

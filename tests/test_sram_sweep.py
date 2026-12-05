@@ -20,10 +20,50 @@ from checks.sram.timing.samples import (
     check_bracket, check_saved_assembly, compare_case, inventory_errors, ordered,
     summarize, verify_freeze, verify_replays,
 )
-from generators.sram.contract import load_contract
-from generators.sram.timing.pieces import Inputs
+from generators.sram.contract import load_contract, resolve_member
+from generators.sram.timing.pieces import Inputs, MemberInputs
 from generators.sram.timing.stimulus import Waveform, observed_pins, word_bits
 from generators.sram.timing import sweep
+from tests.test_sram_pilot import level
+
+
+LIVE_READ_CASE = sweep.Case('setup', 'tt', pin='A[1]', mode='read', direction='fall', clock_ps=2, data_ps=2)
+LIVE_READ_WORDS = (3, 0, 1, 3, 2)
+
+
+def write_probe_evidence(contract, plan, words):
+    def bounds(word):
+        return {pin: [float(bit)] * 2 for pin, bit in word_bits(contract.port_bits['DOUT'], word).items()}
+
+    return dict(readback={str(i): bounds(word) for i, word in enumerate(words, plan.probe_cycle - 1)},
+                output_hold=bounds(plan.prime_word), offset_ps=plan.constraint.offset_ps)
+
+
+def write_probe_waveform(work, contract, plan, words, *, unsettled_cycles=()):
+    """Write a synthetic TT trace with legal input edges and the given output words."""
+    waves = sweep.probe_waves(contract, plan)
+    pins = observed_pins(contract, plan)
+    outputs = contract.port_bits['DOUT']
+    waves.update({pin: [(0., 0)] for pin in outputs})
+    for cycle, word in enumerate(words, plan.probe_cycle - 1):
+        t = cycle * plan.point.period_ps
+        bits = word_bits(outputs, word)
+        if cycle in unsettled_cycles:
+            bits['DOUT[0]'] = .5
+        for pin, bit in bits.items():
+            previous = waves[pin][-1][1]
+            if bit != previous:
+                waves[pin].extend(((t + 20, previous), (t + 30, bit)))
+    for pin in outputs:
+        waves[pin].append((plan.end_ps, waves[pin][-1][1]))
+    nodes = sweep._spice_nodes(contract)
+    times = sorted({t for pin in pins for t, _ in waves[pin]})
+    columns = ['time', *(f'v({nodes[pin]})' for pin in pins)]
+    with (work/'waveform.dat').open('w', encoding='ascii') as stream:
+        stream.write(' '.join(columns) + '\n')
+        for t in times:
+            stream.write(' '.join(map(str, (t * 1e-12, *(level(waves[pin], t) for pin in pins)))) + '\n')
+    (work/'supply.dat').write_text(f'time i(vsupply)\n0 0\n{plan.end_ps * 1e-12} 0\n', encoding='ascii')
 
 
 def record_successful_simulation(work, name=None, *, timeout=None, mode=None, case=None, omp_thread_limit=None):
@@ -37,11 +77,14 @@ class SweepTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.contract = load_contract()
+        cls.live_contract = resolve_member('ZPDK45_SRAM_8X2')
         cls.shards = sweep.inventory(cls.contract)
         cls.old_shards = sweep.inventory(cls.contract, split=False)
         cls.cases = cls.old_shards['write-tt-r0-h0']
         cls.inputs = {corner: Inputs(b'circuit', b'layout', b'loads', b'model', b'grid', b'tool')
                       for corner in sweep.CORNERS}
+        cls.live_inputs = {corner: MemberInputs(**vars(item), numbering=b'numbering')
+                           for corner, item in cls.inputs.items()}
 
     def test_approved_inventory_and_job_costs(self):
         counts = Counter(c.kind for cases in self.shards.values() for c in cases)
@@ -140,11 +183,7 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(all(bound['beyond_maximum_load'] for bound in summarize(rows, contract)['propagation']))
 
     def evidence(self, plan, level):
-        def bounds(word):
-            return {pin: [float(bit)] * 2 for pin, bit in word_bits(self.contract.port_bits['DOUT'], word).items()}
-        return dict(readback={str(i): bounds(word) for i, word in
-                              enumerate(plan.expected(level), plan.probe_cycle - 1)},
-                    output_hold=bounds(plan.prime_word), offset_ps=plan.constraint.offset_ps)
+        return write_probe_evidence(self.contract, plan, plan.expected(level))
 
     def test_fail_pass_wrong_word_unreadable_sentinel_and_missing_readback(self):
         for case in self.cases:
@@ -168,6 +207,204 @@ class SweepTests(unittest.TestCase):
         evidence['output_hold']['DOUT[0]'] = [0., 1.]
         with self.assertRaisesRegex(ValueError, 'output hold: unsettled'):
             sweep.probe_verdict(self.contract, plan, evidence)
+
+    def test_live_address_read_metastability_moves_setup_and_hold_brackets(self):
+        contract = self.live_contract
+        passing_edges = {}
+        for kind, boundary in (('setup', 10.), ('hold', -10.)):
+            case = replace(LIVE_READ_CASE, kind=kind)
+            plan = sweep.plan_for(contract, case, boundary)
+            self.assertEqual(case.label, f'{kind}/tt/0/0/A[1]/read/fall/2/2/2/1')
+            self.assertEqual(plan.expected(0), [3, 1, 1, 3, 2])
+            self.assertEqual(plan.expected(1), [3, 2, 1, 3, 2])
+
+            def passes(offset):
+                trial = sweep.plan_for(contract, case, offset)
+                sampled = trial.sampled if offset > boundary else 1 - trial.sampled
+                words = LIVE_READ_WORDS if offset == boundary else trial.expected(sampled)
+                return sweep.probe_verdict(contract, trial, write_probe_evidence(contract, trial, words))
+
+            self.assertIs(passes(boundary), False)
+            bounds = sweep.bisect_constraint(passes, *sweep.FULL_SEARCH_PS)
+            self.assertEqual((bounds['fail_ps'], bounds['pass_ps']), (boundary, boundary + 1))
+            passing_edges[kind] = bounds['pass_ps']
+        self.assertGreater(sum(passing_edges.values()), 0)
+
+    def test_metastable_read_never_accepts_bad_priming_or_cell_readback(self):
+        contract = self.live_contract
+        plan = sweep.plan_for(contract, LIVE_READ_CASE, 10.)
+        cycle = plan.probe_cycle
+        wrong_word = 'Wrong target, neighbor or sentinel readback'
+        for index in (cycle - 1, cycle + 1, cycle + 2, cycle + 3):
+            for pin in contract.port_bits['DOUT']:
+                with self.subTest(cycle=index, pin=pin):
+                    evidence = write_probe_evidence(contract, plan, LIVE_READ_WORDS)
+                    window = evidence['readback'][str(index)]
+                    window[pin] = [1. - window[pin][0]] * 2
+                    with self.assertRaisesRegex(ValueError, wrong_word):
+                        sweep.probe_verdict(contract, plan, evidence)
+                    probe = evidence['readback'][str(cycle)]
+                    probe_bounds = probe['DOUT[0]']
+                    probe['DOUT[0]'] = [.3, .7]
+                    probe_error = f'cycle {cycle}: unsettled output DOUT[0]'
+                    with self.assertRaises(sweep.UnsettledReadbackWord) as caught:
+                        sweep.probe_verdict(contract, plan, evidence)
+                    self.assertEqual(str(caught.exception), probe_error)
+                    window[pin] = [.3, .7]
+                    first_error = f'cycle {index}: unsettled output {pin}' if index < cycle else probe_error
+                    with self.assertRaises(sweep.UnsettledReadbackWord) as caught:
+                        sweep.probe_verdict(contract, plan, evidence)
+                    self.assertEqual(str(caught.exception), first_error)
+                    probe['DOUT[0]'] = probe_bounds
+                    with self.assertRaises(sweep.UnsettledReadbackWord) as caught:
+                        sweep.probe_verdict(contract, plan, evidence)
+                    self.assertEqual(str(caught.exception), f'cycle {index}: unsettled output {pin}')
+
+    def test_metastable_read_requires_a_valid_measured_offset(self):
+        contract = self.live_contract
+        for probe_state in ('wrong word', 'unsettled', 'expected word'):
+            for trial_offset, offset in ((10., 10.1), (10., float('nan')), (10., float('inf')),
+                                         (10., None), (1., True)):
+                with self.subTest(probe_state=probe_state, offset=offset):
+                    plan = sweep.plan_for(contract, LIVE_READ_CASE, trial_offset)
+                    words = plan.expected(plan.sampled) if probe_state == 'expected word' else LIVE_READ_WORDS
+                    evidence = write_probe_evidence(contract, plan, words)
+                    if probe_state == 'unsettled':
+                        evidence['readback'][str(plan.probe_cycle)]['DOUT[0]'] = [.3, .7]
+                    evidence['offset_ps'] = offset
+                    with self.assertRaisesRegex(ValueError, 'Measured offset differs from trial'):
+                        sweep.probe_verdict(contract, plan, evidence)
+
+    def test_metastable_read_refuses_malformed_probe_bounds(self):
+        contract = self.live_contract
+        plan = sweep.plan_for(contract, LIVE_READ_CASE, 10.)
+        cycle = plan.probe_cycle
+        for bounds, reason in (([float('nan'), 1.], 'invalid readback bounds'),
+                               ([0., float('inf')], 'invalid readback bounds'),
+                               ([.9, .1], 'invalid readback bounds'),
+                               (None, 'missing readback pin DOUT[1]')):
+            for unsettled_followup in (False, True):
+                with self.subTest(bounds=bounds, unsettled_followup=unsettled_followup):
+                    evidence = write_probe_evidence(contract, plan, LIVE_READ_WORDS)
+                    window = evidence['readback'][str(cycle)]
+                    window['DOUT[0]'] = [.3, .7]
+                    if bounds is None:
+                        del window['DOUT[1]']
+                    else:
+                        window['DOUT[1]'] = bounds
+                    if unsettled_followup:
+                        evidence['readback'][str(cycle + 1)]['DOUT[0]'] = [.3, .7]
+                    with self.assertRaises(ValueError) as caught:
+                        sweep.probe_verdict(contract, plan, evidence)
+                    self.assertIs(type(caught.exception), ValueError)
+                    self.assertEqual(str(caught.exception), f'cycle {cycle}: {reason}')
+
+    def test_stuck_at_zero_read_still_refuses_an_unbracketed_search(self):
+        contract = self.live_contract
+        attempted = []
+
+        def passes(offset):
+            attempted.append(offset)
+            plan = sweep.plan_for(contract, LIVE_READ_CASE, offset)
+            return sweep.probe_verdict(contract, plan, write_probe_evidence(contract, plan, LIVE_READ_WORDS))
+
+        with self.assertRaisesRegex(ValueError, '^Unbracketed constraint search$'):
+            sweep.bisect_constraint(passes, *sweep.FULL_SEARCH_PS)
+        self.assertEqual(attempted, [-64., 64.])
+
+    def prepare_saved_write_probe(self, root, contract, inputs, case, plan, words, *,
+                                  folder='pieces', unsettled_cycles=()):
+        deck = sweep.deck_for(contract, plan)
+        inp = inputs[case.corner]
+        key = sweep.piece_key(contract, plan, inp, deck)
+        path = root/folder/sweep.digest(sweep.canonical(key))
+        path.mkdir(parents=True)
+        (path/'bench.cir').write_bytes(deck.encode('ascii'))
+        sweep.atomic_json(path/'stimulus.json', asdict(plan))
+        (path/'circuit.cdl').write_bytes(inp.circuit)
+        (path/sweep.MODEL_FILES[case.corner]).write_bytes(inp.model)
+        record_successful_simulation(path)
+        write_probe_waveform(path, contract, plan, words, unsettled_cycles=unsettled_cycles)
+        return path, key
+
+    def test_clean_write_probe_receipts_revalidate_byte_for_byte(self):
+        contract, inputs = self.live_contract, self.live_inputs
+        cases = tuple(replace(LIVE_READ_CASE, pin=pin, mode=mode) for pin, mode in
+                      (('A[1]', 'read'), ('A[1]', 'write'), ('WE', 'selected'), ('CS', 'read'), ('CS', 'write')))
+        offsets = (-64., 64., 0., 32., 16., 24., 20., 18., 19.)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sweep, 'ngspice') as launch:
+            root = Path(tmp)
+            expected_cases = {}
+            for case in cases:
+                trials = {}
+                for offset in offsets:
+                    plan = sweep.plan_for(contract, case, offset)
+                    passed = offset >= 19.
+                    words = plan.expected(plan.sampled if passed else 1 - plan.sampled)
+                    path, key = self.prepare_saved_write_probe(root, contract, inputs, case, plan, words)
+                    wave = Waveform.read(path/'waveform.dat', contract, plan)
+                    evidence = sweep.probe_evidence(contract, plan, wave)
+                    evidence['energy_fj'] = sweep.access_energy(path/'supply.dat', plan)
+                    receipt = sweep.receipt(key, passed, evidence, self.binary)
+                    sweep.atomic_json(path/'piece.json', receipt)
+                    trials[offset] = receipt['id']
+                expected = dict(case=asdict(case), fail_ps=18., pass_ps=19., estimate_ps=18.5, resolution_ps=1,
+                                fail_piece=trials[18.], pass_piece=trials[19.], trials=list(trials.values()))
+                sweep.save_case(sweep.case_path(root, case), expected, case.label)
+                expected_cases[case] = sweep.canonical(expected) + b'\n'
+
+            saved = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
+            collector = sweep.Store(root, contract, inputs, collecting=True)
+            for case, expected in expected_cases.items():
+                with self.subTest(case=case.label):
+                    result = sweep.run_case(collector, case)
+                    self.assertEqual(sweep.canonical(result) + b'\n', expected)
+                    sweep.save_case(sweep.case_path(root, case), result, case.label)
+            sweep.require_verified_pieces(collector, 'clean write probes')
+            self.assertEqual((collector.launched, collector.reused), (0, len(cases) * len(offsets)))
+            launch.assert_not_called()
+            self.assertEqual({path: path.read_bytes() for path in root.rglob('*') if path.is_file()}, saved)
+
+    def test_preexisting_metastable_read_refusal_flags_the_new_measurement(self):
+        contract, inputs = self.live_contract, self.live_inputs
+        case = LIVE_READ_CASE
+        plan = sweep.plan_for(contract, case, 10.)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, key = self.prepare_saved_write_probe(root, contract, inputs, case, plan, LIVE_READ_WORDS,
+                                                       folder='refusals')
+            sweep.atomic_json(path/'refusal.json', dict(
+                key=key, id=path.name, case=asdict(case), passed=False, stage='measurement',
+                ngspice_binary_sha256=self.binary, files=sweep.probe_files(path),
+                error=f'Wrong target, neighbor or sentinel readback: {list(LIVE_READ_WORDS)}'))
+            store = sweep.Store(root, contract, inputs, collecting=True)
+            with self.assertRaisesRegex(ValueError, 'Refused probe now yields a measurement'):
+                store.trial(case, 10.)
+            self.assertEqual((store.launched, store.reused), (0, 0))
+
+    def test_saved_write_refusal_keeps_the_first_unsettled_cycle_error(self):
+        contract, inputs = self.live_contract, self.live_inputs
+        case = replace(LIVE_READ_CASE, pin='DIN[1]', mode='write')
+        offset = 10.
+        plan = sweep.plan_for(contract, case, offset)
+        cycle = plan.probe_cycle
+        error = f'cycle {cycle}: unsettled output DOUT[0]'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, key = self.prepare_saved_write_probe(
+                root, contract, inputs, case, plan, plan.expected(plan.sampled),
+                folder='refusals', unsettled_cycles=(cycle, cycle + 1))
+            sweep.atomic_json(path/'refusal.json', dict(
+                key=key, id=path.name, case=asdict(case), passed=False, stage='measurement',
+                ngspice_binary_sha256=self.binary, files=sweep.probe_files(path), error=error))
+            saved = {file: file.read_bytes() for file in path.iterdir()}
+            store = sweep.Store(root, contract, inputs, collecting=True)
+            with self.assertRaises(sweep.CaseRefusal) as caught:
+                store.trial(case, offset)
+            self.assertEqual(str(caught.exception), error)
+            self.assertEqual(caught.exception.details['refused_piece'], path.name)
+            self.assertEqual(store.verified_refusals, {path.name})
+            self.assertEqual({file: file.read_bytes() for file in path.iterdir()}, saved)
 
     def test_interrupted_probe_reuses_only_verified_completed_pieces(self):
         case = self.cases[0]

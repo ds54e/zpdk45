@@ -1,0 +1,697 @@
+{
+  "$comment": "Synthetic project fixture values.",
+  "nets": {
+    "clk": {
+      "driver": "clk",
+      "terminals": {
+        "clk": "port",
+        "clockbuf/A": "input"
+      }
+    },
+    "cclk": {
+      "driver": "clockbuf/Y",
+      "terminals": {
+        "clockbuf/Y": "output",
+        "launch_d/CLK": "input",
+        "launch_a/CLK": "input",
+        "launch_cs/CLK": "input",
+        "launch_we/CLK": "input",
+        "memory/CLK": "input",
+        "capture_r/CLK": "input",
+        "capture_c/CLK": "input"
+      }
+    },
+    "data_in": {
+      "driver": "data_in",
+      "terminals": {
+        "data_in": "port",
+        "launch_d/D": "input"
+      }
+    },
+    "addr_in": {
+      "driver": "addr_in",
+      "terminals": {
+        "addr_in": "port",
+        "launch_a/D": "input"
+      }
+    },
+    "cs_in": {
+      "driver": "cs_in",
+      "terminals": {
+        "cs_in": "port",
+        "launch_cs/D": "input"
+      }
+    },
+    "we_in": {
+      "driver": "we_in",
+      "terminals": {
+        "we_in": "port",
+        "launch_we/D": "input"
+      }
+    },
+    "wd": {
+      "driver": "launch_d/Q",
+      "terminals": {
+        "launch_d/Q": "output",
+        "memory/WD": "input"
+      }
+    },
+    "addr": {
+      "driver": "launch_a/Q",
+      "terminals": {
+        "launch_a/Q": "output",
+        "memory/A": "input",
+        "capture_c/D": "input"
+      }
+    },
+    "cs": {
+      "driver": "launch_cs/Q",
+      "terminals": {
+        "launch_cs/Q": "output",
+        "memory/CS": "input"
+      }
+    },
+    "we": {
+      "driver": "launch_we/Q",
+      "terminals": {
+        "launch_we/Q": "output",
+        "memory/WE": "input"
+      }
+    },
+    "rd": {
+      "driver": "memory/Q",
+      "terminals": {
+        "memory/Q": "output",
+        "capture_r/D": "input"
+      }
+    },
+    "qread": {
+      "driver": "capture_r/Q",
+      "terminals": {
+        "capture_r/Q": "output",
+        "qread": "port"
+      }
+    },
+    "qctrl": {
+      "driver": "capture_c/Q",
+      "terminals": {
+        "capture_c/Q": "output",
+        "qctrl": "port"
+      }
+    }
+  },
+  "unannotated_drivers": {},
+  "clocks": {
+    "core": {
+      "period_ns": [
+        1.999,
+        2.001
+      ],
+      "high_ns": [
+        0.799,
+        0.801
+      ],
+      "low_ns": [
+        1.199,
+        1.201
+      ]
+    }
+  },
+  "clock_pins": [
+    "memory/CLK",
+    "launch_d/CLK",
+    "capture_r/CLK"
+  ],
+  "slew_ns": {
+    "clk": [
+      0,
+      0.05
+    ],
+    "clockbuf/A": [
+      0,
+      0.05
+    ],
+    "clockbuf/Y": [
+      0.029,
+      0.035
+    ],
+    "launch_d/CLK": [
+      0,
+      0.05
+    ],
+    "launch_a/CLK": [
+      0,
+      0.05
+    ],
+    "launch_cs/CLK": [
+      0,
+      0.05
+    ],
+    "launch_we/CLK": [
+      0,
+      0.05
+    ],
+    "memory/CLK": [
+      0.029,
+      0.035
+    ],
+    "capture_r/CLK": [
+      0,
+      0.05
+    ],
+    "capture_c/CLK": [
+      0,
+      0.05
+    ],
+    "data_in": [
+      0,
+      0.05
+    ],
+    "launch_d/D": [
+      0,
+      0.05
+    ],
+    "addr_in": [
+      0,
+      0.05
+    ],
+    "launch_a/D": [
+      0,
+      0.05
+    ],
+    "cs_in": [
+      0,
+      0.05
+    ],
+    "launch_cs/D": [
+      0,
+      0.05
+    ],
+    "we_in": [
+      0,
+      0.05
+    ],
+    "launch_we/D": [
+      0,
+      0.05
+    ],
+    "launch_d/Q": [
+      0,
+      0.05
+    ],
+    "memory/WD": [
+      0,
+      0.05
+    ],
+    "launch_a/Q": [
+      0.033,
+      0.039
+    ],
+    "memory/A": [
+      0,
+      0.05
+    ],
+    "capture_c/D": [
+      0,
+      0.05
+    ],
+    "launch_cs/Q": [
+      0,
+      0.05
+    ],
+    "memory/CS": [
+      0,
+      0.05
+    ],
+    "launch_we/Q": [
+      0,
+      0.05
+    ],
+    "memory/WE": [
+      0,
+      0.05
+    ],
+    "memory/Q": [
+      0,
+      0.05
+    ],
+    "capture_r/D": [
+      0,
+      0.05
+    ],
+    "capture_r/Q": [
+      0,
+      0.05
+    ],
+    "qread": [
+      0,
+      0.05
+    ],
+    "capture_c/Q": [
+      0,
+      0.05
+    ],
+    "qctrl": [
+      0,
+      0.05
+    ]
+  },
+  "load_pf": {
+    "clk": {
+      "total": [
+        0.0049,
+        0.0051
+      ]
+    },
+    "data_in": {
+      "total": [
+        0.0049,
+        0.0051
+      ]
+    },
+    "addr_in": {
+      "total": [
+        0.0049,
+        0.0051
+      ]
+    },
+    "cs_in": {
+      "total": [
+        0.0049,
+        0.0051
+      ]
+    },
+    "we_in": {
+      "total": [
+        0.0049,
+        0.0051
+      ]
+    },
+    "addr": {
+      "total": [
+        0.0109,
+        0.0111
+      ]
+    },
+    "wd": {
+      "total": [
+        0.0069,
+        0.0071
+      ]
+    },
+    "cs": {
+      "total": [
+        0.0059,
+        0.0061
+      ]
+    },
+    "we": {
+      "total": [
+        0.0059,
+        0.0061
+      ]
+    },
+    "rd": {
+      "total": [
+        0.0049,
+        0.0051
+      ]
+    },
+    "qread": {
+      "total": [
+        0.0059,
+        0.0061
+      ]
+    },
+    "qctrl": {
+      "total": [
+        0.0059,
+        0.0061
+      ]
+    },
+    "cclk": {
+      "pin": [
+        0.0319,
+        0.0321
+      ],
+      "wire": [
+        0.0059,
+        0.0061
+      ],
+      "total": [
+        0.0379,
+        0.0381
+      ]
+    }
+  },
+  "modes": {
+    "read": {
+      "case": {
+        "memory/CS": 1,
+        "memory/WE": 0
+      },
+      "unconstrained": {},
+      "paths": [
+        {
+          "name": "controller",
+          "kind": "controller",
+          "launch": "launch_a/Q",
+          "capture": "capture_c/D",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.09,
+              0.095
+            ],
+            "hold": [
+              0.025,
+              0.03
+            ]
+          }
+        },
+        {
+          "name": "read-address",
+          "kind": "read-address",
+          "launch": "launch_a/Q",
+          "capture": "memory/A",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.135,
+              0.14
+            ],
+            "hold": [
+              0.042,
+              0.047
+            ]
+          },
+          "arc": {
+            "from": "memory/CLK",
+            "to": "memory/A",
+            "role": "constraint",
+            "edge": "rise",
+            "when": "CS & !WE"
+          }
+        },
+        {
+          "name": "read-data",
+          "kind": "read-data",
+          "launch": "memory/Q",
+          "capture": "capture_r/D",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.09,
+              0.095
+            ],
+            "hold": [
+              0.025,
+              0.03
+            ]
+          },
+          "arc": {
+            "from": "memory/CLK",
+            "to": "memory/Q",
+            "role": "clock-to-output",
+            "edge": "rise",
+            "when": "CS & !WE"
+          }
+        }
+      ]
+    },
+    "write": {
+      "case": {
+        "memory/CS": 1,
+        "memory/WE": 1
+      },
+      "unconstrained": {
+        "capture_r/D": {
+          "from": "memory/CLK",
+          "to": "memory/Q",
+          "when": "CS & !WE"
+        }
+      },
+      "paths": [
+        {
+          "name": "controller",
+          "kind": "controller",
+          "launch": "launch_a/Q",
+          "capture": "capture_c/D",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.09,
+              0.095
+            ],
+            "hold": [
+              0.025,
+              0.03
+            ]
+          }
+        },
+        {
+          "name": "write-address",
+          "kind": "write-address",
+          "launch": "launch_a/Q",
+          "capture": "memory/A",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.105,
+              0.11
+            ],
+            "hold": [
+              0.03,
+              0.035
+            ]
+          },
+          "arc": {
+            "from": "memory/CLK",
+            "to": "memory/A",
+            "role": "constraint",
+            "edge": "rise",
+            "when": "CS & WE"
+          }
+        },
+        {
+          "name": "write-data",
+          "kind": "write-data",
+          "launch": "launch_d/Q",
+          "capture": "memory/WD",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.115,
+              0.12
+            ],
+            "hold": [
+              0.035,
+              0.04
+            ]
+          },
+          "arc": {
+            "from": "memory/CLK",
+            "to": "memory/WD",
+            "role": "constraint",
+            "edge": "rise",
+            "when": "CS & WE"
+          }
+        }
+      ]
+    },
+    "chip-select": {
+      "case": {
+        "memory/WE": 1
+      },
+      "unconstrained": {
+        "capture_r/D": {
+          "from": "memory/CLK",
+          "to": "memory/Q",
+          "when": "CS & !WE"
+        }
+      },
+      "paths": [
+        {
+          "name": "controller",
+          "kind": "controller",
+          "launch": "launch_a/Q",
+          "capture": "capture_c/D",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.09,
+              0.095
+            ],
+            "hold": [
+              0.025,
+              0.03
+            ]
+          }
+        },
+        {
+          "name": "chip-select",
+          "kind": "chip-select",
+          "launch": "launch_cs/Q",
+          "capture": "memory/CS",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.095,
+              0.1
+            ],
+            "hold": [
+              0.028,
+              0.033
+            ]
+          },
+          "arc": {
+            "from": "memory/CLK",
+            "to": "memory/CS",
+            "role": "constraint",
+            "edge": "rise",
+            "when": "WE"
+          }
+        }
+      ]
+    },
+    "write-enable": {
+      "case": {
+        "memory/CS": 1
+      },
+      "unconstrained": {},
+      "paths": [
+        {
+          "name": "controller",
+          "kind": "controller",
+          "launch": "launch_a/Q",
+          "capture": "capture_c/D",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.09,
+              0.095
+            ],
+            "hold": [
+              0.025,
+              0.03
+            ]
+          }
+        },
+        {
+          "name": "write-enable",
+          "kind": "write-enable",
+          "launch": "launch_we/Q",
+          "capture": "memory/WE",
+          "edges": [
+            [
+              "rise",
+              "rise"
+            ],
+            [
+              "fall",
+              "fall"
+            ]
+          ],
+          "margins_ns": {
+            "setup": [
+              0.1,
+              0.105
+            ],
+            "hold": [
+              0.032,
+              0.037
+            ]
+          },
+          "arc": {
+            "from": "memory/CLK",
+            "to": "memory/WE",
+            "role": "constraint",
+            "edge": "rise",
+            "when": "CS"
+          }
+        }
+      ]
+    }
+  }
+}

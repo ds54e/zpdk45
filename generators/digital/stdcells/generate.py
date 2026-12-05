@@ -34,6 +34,7 @@ SCALED_DRIVES = ('NOR4_X2', 'DFFR_X2', 'DFF_X2', 'DFF_X4',
 GENERIC_NAMES = (C1_NAMES+C2_NAMES+C3_NAMES+C4_NAMES+C5_NAMES+C6_NAMES
                  +GROUPED_GATES+SCALED_DRIVES+(SCAN_CELL,))
 ALL_NAMES = NAMES+GENERIC_NAMES
+SRAM_CLOCK_PROTOTYPE = 'CLKBUF_X4'
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ def topology(name):
         return [(tag+'N','n',y,a,'VSS'),(tag+'P','p',y,a,'VDD')]
     def tg(tag,a,b,gn,gp):
         return [(tag+'N','n',b,gn,a),(tag+'P','p',b,gp,a)]
-    if name in ('CLKBUF_X1','CLKBUF_X2'):
+    if name in ('CLKBUF_X1','CLKBUF_X2', SRAM_CLOCK_PROTOTYPE):
         return topology('BUF_X'+name[-1])
     if name in ('DFFR_X1','DLH_X1'):
         def nand(tag,a,b,y):
@@ -310,7 +311,7 @@ def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None):
     if any(not low <= p['W'] <= high for _,p in params.values()) or u(L)!=rule('POLY.1'):
         raise ValueError('Outside X1 template envelope: W=115..250 nm, L=POLY.1')
     ports,rows=topology(name)
-    generic = name in GENERIC_NAMES
+    generic = name in GENERIC_NAMES or name == SRAM_CLOCK_PROTOTYPE
     paired = name == 'DFF_X1' or (generic and name not in FILLERS)
     height=u(arch['row_height_nm'])
     if name in FILLERS:
@@ -455,7 +456,7 @@ def build(name, *, Wn=200, Wp=200, L=50, pitch=190, root=ROOT, rail=None):
             for polarity,row in (('n',nr),('p',pr)):
                 identity,_,d,g,src=row
                 xs,cy,contacts=diffusion(polarity,[gx],[src,d],[identity])
-                if name in C4_NAMES and polarity=='p' and d=='Y':
+                if name in (*C4_NAMES, SRAM_CLOCK_PROTOTYPE) and polarity=='p' and d=='Y':
                     drain_contacts.append(contacts[1])
                 for side,(x,net) in enumerate(zip(xs,(src,d))):
                     if net in ('VDD','VSS'): continue
@@ -567,8 +568,9 @@ def negative(cell,kind,root=ROOT):
         gx=gates[1]
         shapes=[replace(r,x1=r.x1-int(i.grid),x2=r.x2-int(i.grid)) if r.layer==layer and r.x1==gx and r.y1<a.y1 else r for r in shapes]
     elif kind=='missing_drain':
-        if cell.name not in ('NAND2_X1','INV_X4') or not cell.drain_contacts: raise ValueError('Expected pMOS drain contact')
-        removed=cell.drain_contacts[:1] if cell.name=='INV_X4' else cell.drain_contacts
+        if cell.name not in ('NAND2_X1','INV_X4', SRAM_CLOCK_PROTOTYPE) or not cell.drain_contacts:
+            raise ValueError('Expected pMOS drain contact')
+        removed=cell.drain_contacts if cell.name=='NAND2_X1' else cell.drain_contacts[:1]
         shapes=[r for j,r in enumerate(shapes) if j not in removed]
     elif kind=='m1_spacing':
         # Place one isolated box 62.5 nm left of the existing DFF VSS rail.

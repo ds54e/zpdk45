@@ -204,6 +204,52 @@ class ShardPlanTests(unittest.TestCase):
         self.assertEqual(json.loads(lines[3])['shard'], 'b')
         self.cli('verify', '--jsonl', self.out)
 
+    def test_all_priorities_and_legacy_default(self):
+        self.compile()
+        implicit = self.out.read_bytes()
+        shard = self.plan['shards'][0]
+        shard['priority'] = 2
+        self.compile()
+        self.assertEqual(self.out.read_bytes(), implicit)
+        self.plan['shards'] = [dict(shard, priority=priority, shard=f'b{priority}', name=f'timing-b{priority}')
+                               for priority in range(4)]
+        self.compile()
+        rows = [json.loads(line) for line in self.out.read_bytes().splitlines()]
+        self.assertEqual(len(rows), 4)
+        for priority, row in enumerate(rows):
+            self.assertEqual((row['priority'], row['tier']), (priority, f'P{priority}'))
+            self.assertEqual(row['key'], f'p{priority}:timing:{row["input_digest"][:16]}:b{priority}')
+        self.cli('verify', '--jsonl', self.out)
+
+    def test_verify_refuses_invalid_priorities_and_cross_mismatches(self):
+        self.plan['shards'][0]['priority'] = 1
+        self.compile()
+        row = json.loads(self.out.read_bytes())
+        for changes, diagnostic in (({'priority': -1}, 'priority'),
+                                    ({'priority': 4}, 'priority'),
+                                    ({'priority': True}, 'priority'),
+                                    ({'tier': 'P2'}, 'tier'),
+                                    ({'key': 'p2' + row['key'][2:]}, 'key'),
+                                    ({'input_digest': '0' * 64}, 'input_digest')):
+            with self.subTest(changes=changes):
+                self.out.write_text(json.dumps(dict(row, **changes)), encoding='utf-8')
+                self.cli('verify', '--jsonl', self.out, code=2, diagnostic=diagnostic)
+
+    def test_append_and_verify_refuse_cross_priority_duplicate_shards(self):
+        self.plan['shards'][0]['priority'] = 1
+        self.compile()
+        initial = self.out.read_bytes()
+        self.compile(extra=['--append'])
+        self.assertEqual(self.out.read_bytes(), initial)
+
+        self.plan['shards'][0].update(priority=2, name='timing-renamed')
+        self.refuse_compile(extra=['--append'], diagnostic='duplicate logical shard')
+        self.compile()
+        duplicate = self.out.read_bytes()
+        self.assertEqual(json.loads(duplicate)['input_digest'], json.loads(initial)['input_digest'])
+        self.out.write_bytes(initial + duplicate)
+        self.cli('verify', '--jsonl', self.out, code=2, diagnostic='line 2: duplicate logical shard')
+
     def test_append_refuses_invalid_existing_records(self):
         self.compile()
         row = json.loads(self.out.read_bytes())
@@ -516,7 +562,8 @@ class ShardPlanTests(unittest.TestCase):
         for field, value in (('name', 'a' * 42), ('name', 'Upper'), ('name', 'under_score'),
                              ('hours', 25), ('hours', 0), ('threads', True), ('mem_gb', 0), ('mem_gb', 257),
                              ('cmd', 'echo a\necho b'), ('cmd', 'echo a\0b'), ('cmd', 'echo a\rb'),
-                             ('priority', 1), ('priority', True), ('host', 'Bad_Host'), ('purpose', '  ')):
+                             ('priority', -1), ('priority', 4), ('priority', True),
+                             ('host', 'Bad_Host'), ('purpose', '  ')):
             with self.subTest(field=field, value=value):
                 plan = copy.deepcopy(self.plan)
                 plan['shards'][0][field] = value

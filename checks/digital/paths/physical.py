@@ -281,6 +281,8 @@ def read_spef(text):
         elif key == '*PORTS':
             section = 'ports'
         elif key in ('*CONN', '*CAP', '*RES'):
+            if fields:
+                raise ValueError(f'Trailing fields on SPEF section header {key}')
             expected = {'*CONN': 'net', '*CAP': 'conn', '*RES': 'cap'}[key]
             if section != expected:
                 raise ValueError(f'Unexpected {key} section')

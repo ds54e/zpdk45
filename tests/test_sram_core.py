@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from checks.sram.core import bench, check
 from generators.sram.core import layout, loads
+from generators.sram.contract import member_names, resolve_member
 from generators.sram.lef import _accesses, read_layout
 
 
@@ -99,8 +100,46 @@ class RoutedCore(unittest.TestCase):
     def test_klayout_load_module_parses_with_python39_grammar(self):
         ast.parse(Path(loads.__file__).read_text(),feature_version=(3,9))
 
+    def test_route_comparison_and_bench_probes_follow_the_member(self):
+        for master in member_names()[1:]:
+            with self.subTest(master=master):
+                contract = resolve_member(master)
+                words, bits = contract.data['words'], contract.data['bits_per_word']
+                circuit = loads.Circuit(layout.Core(contract))
+                self.assertEqual(circuit.master, master)
+                aliases = {key: key for points in circuit.points.values() for key in points}
+                obs = bench.probes(aliases, words, bits)
+                self.assertEqual(obs[f'wl7{bits-1}qb'], f'v(xdut.xsite7{bits-1}_mqbaccess_g)')
+                for net, paths in check.reference_paths(words, bits).items():
+                    for _, source, target in paths:
+                        self.assertNotEqual(circuit.points[net][source], circuit.points[net][target])
+
 
 class LoadQualification(unittest.TestCase):
+    def test_load_point_must_be_on_its_physical_net(self):
+        pya = ModuleType('pya')
+        pya.Point = lambda x, y: (x, y)
+        pya.Region, pya.Layout, pya.LayoutVsSchematic = Mock(), Mock(), Mock()
+        database = pya.LayoutVsSchematic.return_value
+        request = dict(gds='core.gds', active_layer=(1, 0),
+                       points={'BL0': {'BL0': ('metal1', 0, 0), 'access': ('metal1', 1, 0)}})
+        root = SimpleNamespace(cluster_id=1)
+        for probe in (None, SimpleNamespace(cluster_id=2)):
+            database.probe_net.side_effect = (root, root, probe)
+            with (self.subTest(probe=probe), patch.dict(sys.modules, {'pya': pya}),
+                  patch('generators.pex.extract.technology', return_value={'grid_nm': 1, 'dbu_nm': .5}),
+                  self.assertRaisesRegex(ValueError, 'BL0: access is not connected to its physical net')):
+                loads.native_loads(request, 'core.lvsdb')
+        database.shapes_of_net.assert_not_called()
+
+    def test_disconnected_far_wordline_tap_is_rejected(self):
+        points = {'WL7': (), 'Xsite73_Mqbaccess_G': ()}
+        network = dict(ports={'WL7': 0, 'Xsite73_Mqbaccess_G': 1}, edges=[(0, 1, 20.)],
+                       caps_ff=[(1, 1.)])
+        check.check_rc_connectivity('WL7', points, network)
+        self.assertEqual(check.wl_tap_control(points, network, 7, 3),
+                         'WL7: disconnected RC port Xsite73_Mqbaccess_G')
+
     def test_resistance_and_capacitance_qualification_reject_changes(self):
         wire = dict(ports={'start':0,'end':2},edges=[(0,1,20.),(1,2,30.)],
                     caps_ff=[(0,1.),(1,2.),(2,1.)],two_port={'far':50.})
@@ -251,7 +290,8 @@ class PhysicalJudgements(unittest.TestCase):
         database = Mock()
         top = database.netlist.return_value.top_circuit.return_value
         top.each_net.return_value = nets
-        top.each_device.return_value = circuit.cards
+        devices = [Mock(parameter=Mock(return_value=1)) for _ in circuit.cards]
+        top.each_device.return_value = devices
         database.layer_by_name.side_effect = lambda layer: MagicMock() if layer == 'ptap' else layer
         database.probe_net.side_effect = lambda layer, point: nets[point[0]]
 
@@ -273,6 +313,10 @@ class PhysicalJudgements(unittest.TestCase):
             self.assertEqual(set(controls), {'junction_source_area', 'junction_access_drain'})
             self.assertTrue(controls['junction_source_area'].startswith('BL0 n:'))
             self.assertTrue(controls['junction_access_drain'].startswith('Q00 n:'))
+            devices[0].parameter.return_value = 2
+            with self.assertRaisesRegex(AssertionError, 'Extracted MOS count including parallel devices'):
+                check.check_junctions(database, circuit, cdl)
+            devices[0].parameter.return_value = 1
             damaged = cdl.replace('PS=600e-9', 'PS=601e-9', 1)
             with self.assertRaisesRegex(AssertionError, 'BL0 n: extracted junction area/perimeter'):
                 check.check_junctions(database, circuit, damaged)
@@ -300,15 +344,66 @@ class PhysicalJudgements(unittest.TestCase):
 
     def test_all_deliberate_faults_are_required(self):
         controls = {'crossed_wordline', 'removed_via', 'ignored_cs',
-                    'junction_source_area', 'junction_access_drain'}
+                    'junction_source_area', 'junction_access_drain', 'swapped_gate', 'swapped_body'}
         self.assertEqual(check.control_errors(controls), [])
         for missing in sorted(controls):
             with self.subTest(missing=missing):
                 self.assertEqual(check.control_errors(controls-{missing}),
                                  ['Incomplete deliberate fault coverage'])
 
+    def test_device_binding_controls_change_one_terminal_at_a_time(self):
+        nets = ['Q00', 'WL0', 'BL0', 'VSS']
+        circuit = SimpleNamespace(cards=[('Xsite00_Mqaccess', nets, [], 'nfet_core', [])])
+        attempts = []
+
+        def refuse(database, changed):
+            attempts.append(changed.cards[0][1])
+            raise AssertionError('MOS terminal bindings differ: native and written signatures')
+
+        with patch.object(check, 'check_device_bindings', side_effect=refuse):
+            self.assertEqual(set(check.device_binding_controls(Mock(), circuit)),
+                             {'swapped_gate', 'swapped_body'})
+        self.assertEqual(attempts, [['Q00', 'WL1', 'BL0', 'VSS'], ['Q00', 'WL0', 'BL0', 'VDD']])
+        self.assertEqual(circuit.cards[0][1], ['Q00', 'WL0', 'BL0', 'VSS'])
+        with (patch.object(check, 'check_device_bindings'),
+              self.assertRaisesRegex(AssertionError, 'swapped_gate: expected a MOS terminal mismatch')):
+            check.device_binding_controls(Mock(), circuit)
+
 
 class CycleTrace(unittest.TestCase):
+    def test_extended_history_writes_and_reads_every_lane_and_address(self):
+        for master in member_names():
+            contract = resolve_member(master)
+            words, bits = contract.data['words'], contract.data['bits_per_word']
+            with self.subTest(master=master):
+                accesses = bench.operations(words, bits, extended=True)
+                state, results = {}, []
+                output = None
+                for access in accesses:
+                    if access.mode == 'write':
+                        state[access.address] = access.data
+                    if access.mode == 'read':
+                        output = state[access.address]
+                    values = [output >> b & 1 for b in reversed(range(bits))] if output is not None else []
+                    results.append(dict(mode=access.mode, writing=access.writing, address=access.address,
+                                        data=access.data, measured_dout=values))
+                bench.coverage(results, words, bits, extended=True)
+                mask = (1 << bits)-1
+                initial = {r.address: r.data for r in accesses[:2*words] if r.mode == 'write'}
+                self.assertEqual([initial[a] ^ initial[a^1] for a in range(words)], [mask]*words)
+                self.assertEqual([initial[a] ^ initial[a^(words//2)] for a in range(words)], [mask]*words)
+                if words == 8:
+                    for address in (3, 4, 7):
+                        preceding = [a for a, b in zip(results, results[1:])
+                                     if a['mode'] == 'idle' and a['address'] == 0 and
+                                     b['mode'] == 'read' and b['address'] == address]
+                        self.assertEqual(len(preceding), 2)
+                    for a, b in zip(results, results[1:]):
+                        if a['mode'] == 'idle' and a['address'] == 0 and b['address'] == 4:
+                            a['address'] = 4
+                    with self.assertRaisesRegex(AssertionError, 'Missing idle-to-bank reads'):
+                        bench.coverage(results, words, bits, extended=True)
+
     def test_stimulus_covers_complementary_words_immediate_reads_and_idle(self):
         rows = bench.operations()
         pairs = [(op.address,op.data) for op in rows if op.mode == 'write']
@@ -331,6 +426,48 @@ class CycleTrace(unittest.TestCase):
         ignored = bench.sources(rows, 1., ignore_cs=True)[1]
         self.assertEqual(disabled, 'Vcs cs 0 PWL(0p 0)')
         self.assertEqual(ignored, 'Vcs cs 0 PWL(0p 0 20p 0 30p 1 245p 1 255p 0)')
+
+    def test_slow_clock_changes_only_the_edge_slew(self):
+        rows = bench.operations(8, 4)
+        fast, *inputs = bench.sources(rows, 1., words=8, bits=4)
+        slow, *slow_inputs = bench.sources(rows, 1., words=8, bits=4, clock_slew_ps=160)
+        self.assertEqual(inputs, slow_inputs)
+        self.assertTrue(fast.startswith('Vclk clk 0 PWL(0p 0 145p 0 155p 1 545p 1 555p 0 '))
+        fields = slow.removeprefix('Vclk clk 0 PWL(').removesuffix(')').split()
+        axis = [float(at.removesuffix('p')) for at in fields[::2]]
+        volts = [float(v) for v in fields[1::2]]
+        for rising, center in ((True, bench.RISE), (False, bench.FALL)):
+            start = bench.edge_time(axis, volts, .2 if rising else .8, rising)
+            end = bench.edge_time(axis, volts, .8 if rising else .2, rising)
+            self.assertAlmostEqual(end - start, 160)
+            self.assertAlmostEqual((start + end) / 2, center)
+
+    def test_slow_bank_corner_failure_reaches_core_verdict(self):
+        contract = resolve_member('ZPDK45_SRAM_8X2')
+
+        def judge(tag, volts, rows, vdd, words, bits, **kwargs):
+            if tag in ('disabled-cs', 'ignored-cs'):
+                errors = ['unselected WL2 high', 'write driver active during idle'] if tag == 'ignored-cs' else []
+                return [dict(errors=errors)]
+            errors = ['bit 0 signed differential at _sense'] if tag == 'sf-clk160' else []
+            return [dict(cycle=1, mode='read', errors=errors, minimum_delta_v=.1,
+                         selected_min_q_separation_v=.9, phase=[dict(sense_margin_ps=20)])]
+
+        def simulate(work, contract, aliases, corner, rows, *, tag=None, **options):
+            return tag or corner, {}
+
+        with (TemporaryDirectory() as tmp, patch.object(bench, 'simulate', side_effect=simulate) as sim,
+              patch.object(bench, 'judge', side_effect=judge), patch.object(bench, 'replay_samples'),
+              patch.object(bench, 'coverage')):
+            work = Path(tmp)
+            corners, _, errors = bench.traces(work, contract, {}, extended=True)
+            self.assertEqual(set(corners), set(bench.CORNERS_VT))
+            self.assertEqual({call.args[3] for call in sim.call_args_list
+                              if call.kwargs.get('clock_slew_ps') == 160}, {'ss', 'sf'})
+            self.assertEqual(errors, ['sf-clk160 cycle 1 read: bit 0 signed differential at _sense'])
+            slow = json.loads((work/'slow-clock-summary.json').read_text())
+            self.assertEqual(slow['ss']['failed_cycles'], 0)
+            self.assertEqual(slow['sf']['failed_cycles'], 1)
 
     def test_measured_public_inputs_must_match_the_intended_edge(self):
         row = dict(cycle=0, selected=True, writing=False, address=2, data=1,
@@ -464,7 +601,7 @@ class CycleTrace(unittest.TestCase):
             self.assertEqual(path.read_bytes(), (serial/path.name).read_bytes(), path.name)
 
     @staticmethod
-    def fixture():
+    def fixture(words=4):
         rows = [bench.Access(True,True,0,2),bench.Access(True,False,0,0),
                 bench.Access(False,False,1,3),bench.Access(False,True,0,1)]
         period = bench.PERIOD_PS
@@ -474,7 +611,7 @@ class CycleTrace(unittest.TestCase):
         def draw(net, fn):
             volts[net] = [fn(t//period, t%period) for t in axis]
 
-        for r in range(4):
+        for r in range(words):
             for b in range(2):
                 value = int(b == 1)
                 for side in ('q','qb'):
@@ -497,6 +634,56 @@ class CycleTrace(unittest.TestCase):
             draw(f'outb{b}',lambda i,t:1-value)
             draw(f'y{b}',lambda i,t:value)
         return rows, axis, volts
+
+    def test_slow_falling_edge_tail_belongs_to_its_write_cycle(self):
+        rows, axis, volts = self.fixture()
+        for bit in range(2):
+            for branch in ('q', 'qb'):
+                volts[f'wl0{bit}{branch}'][590:810] = [1]*220
+            for line in ('bl', 'blb'):
+                volts[f'pre{bit}_{line}'][610:910] = [1]*300
+            line = 'blb' if bit else 'bl'
+            volts[f'drive{bit}_{line}'][595:810] = [1]*215
+        fast = bench.judge(axis, volts, rows, 1.)
+        self.assertIn('write driver active during read', fast[1]['errors'])
+        slow = bench.judge(axis, volts, rows, 1., clock_slew_ps=160)
+        self.assertEqual([row['errors'] for row in slow], [[]]*4)
+        volts['drive0_bl'][940:942] = [1, 1]
+        slow = bench.judge(axis, volts, rows, 1., clock_slew_ps=160)
+        self.assertIn('write driver active during read', slow[1]['errors'])
+
+    def test_slow_dout_observation_respects_the_qualified_settling_time(self):
+        rows, axis, volts = self.fixture()
+        volts['y0'][800:1630] = [1]*830
+        fast = bench.judge(axis, volts, rows, 1.)
+        self.assertIn('DOUT[0] settled', fast[1]['errors'])
+        slow = bench.judge(axis, volts, rows, 1., clock_slew_ps=160)
+        self.assertEqual([row['errors'] for row in slow], [[]]*4)
+        volts['y0'][1630:1651] = [1]*21
+        slow = bench.judge(axis, volts, rows, 1., clock_slew_ps=160)
+        self.assertIn('DOUT[0] settled', slow[1]['errors'])
+
+    def test_banked_sense_lead_measures_the_signed_crossing(self):
+        rows, axis, volts = self.fixture(words=8)
+        good = bench.judge(axis, volts, rows, 1., 8, 2)[1]
+        self.assertEqual(good['errors'], [])
+        for lane in good['phase']:
+            self.assertAlmostEqual(lane['sense_margin_ps'], 100.15)
+        volts['sense0'][1049:1150] = [1]*101
+        early = bench.judge(axis, volts, rows, 1., 8, 2)[1]
+        self.assertAlmostEqual(early['phase'][0]['sense_margin_ps'], -.85)
+        self.assertIn('bit 0 sense precedes 50 mV crossing', early['errors'])
+
+    def test_legacy_trace_keeps_its_shape_with_extended_diagnostics_available(self):
+        rows, axis, volts = self.fixture()
+        legacy = bench.judge(axis, volts, rows, 1.)
+        extended = bench.judge(axis, volts, rows, 1., extended=True)
+        for trace in legacy, extended:
+            self.assertEqual([row['errors'] for row in trace], [[]]*4)
+        self.assertEqual(set(legacy[1]['phase'][0]), {'bit', 'wl_on_ps', 'wl_off_ps', 'sense_on_ps'})
+        self.assertNotIn('idle_peak_v', legacy[2])
+        self.assertTrue(extended[1]['phase'][0]['differential'])
+        self.assertTrue(extended[2]['idle_peak_v'])
 
     def test_trace_refuses_each_phase_and_data_fault(self):
         rows,axis,volts = self.fixture()

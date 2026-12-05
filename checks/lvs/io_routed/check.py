@@ -305,6 +305,12 @@ def finger_control(out, kit, counts):
             counts['layout_refusals'] += 1
 
 
+def select_early_checkout(checkout):
+    marker = checkout/'tech/kit.json'
+    marker.write_text(json.dumps(release.read(marker) | {
+        'version': '1.3', 'selectable_versions': ['1.3', '1.4']}))
+
+
 def release_cases(out, kit):
     early_kit = out/'early-kit'
     pdk.install_inputs(early_kit, release.Projection(selected=(1, 3)))
@@ -315,8 +321,7 @@ def release_cases(out, kit):
                    'generators/symbols'):
         shutil.copytree(ROOT/folder, early_checkout/folder, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
-    marker = early_checkout/'tech/kit.json'
-    marker.write_text(json.dumps(json.loads(marker.read_text()) | {'version': '1.3'}))
+    select_early_checkout(early_checkout)
     inverter = guarded_cases.baselines()[0]
     path, source = out/'core.gds', out/'core.cdl'
     guarded_cases.write_layout(inverter, path)

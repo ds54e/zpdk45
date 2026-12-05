@@ -226,6 +226,20 @@ for name, path in list(SCRIPTS.items()):
 # These executable helpers run as part of the named aggregate check.
 CHILD_SCRIPTS = {'checks/models/tt_targets.py': 'models',
                  'checks/pcells/application.py': 'pcells/technology'}
+# These checks are invoked separately and do not publish kit status rows.
+STANDALONE_SCRIPTS = {'checks/digital/routed_power/check.py',
+                      'checks/digital/routed_rc/check.py',
+                      'checks/digital/routed_spef/check.py',
+                      'checks/digital/sram_ctrl/functional.py',
+                      'checks/digital/sram_ctrl/physical.py',
+                      'checks/digital/sram_ctrl/routed_power.py',
+                      'checks/digital/sram_ctrl/routed_spef.py',
+                      'checks/digital/sram_ctrl/score.py',
+                      'checks/liberty/power/check.py',
+                      'checks/liberty/power/clkbuf.py',
+                      'checks/liberty/power/production.py',
+                      'checks/sram/pilot/family.py',
+                      'checks/sram/power/coupon.py'}
 
 
 def unregistered(root=ROOT):
@@ -240,6 +254,7 @@ def unregistered(root=ROOT):
     found.update(path for path in CHILD_SCRIPTS if (root/path).is_file())
     registered = {path for name, path in SCRIPTS.items() if name in CHECKS}
     registered.update(path for path, owner in CHILD_SCRIPTS.items() if owner in CHECKS)
+    registered.update(STANDALONE_SCRIPTS)
     return sorted(path for path in found-registered if release.includes(path))
 
 
