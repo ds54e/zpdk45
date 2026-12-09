@@ -15,11 +15,11 @@ to those inputs and to the route's native flow receipt.
 
 from dataclasses import dataclass
 from hashlib import sha256
-import json
 from math import fsum, isclose, isfinite
 from pathlib import PurePosixPath
 import re
 
+from checks.contract_core import JSON_FORMATS
 from checks.digital.routed_spef import reader as spef_reader
 from checks.digital.sram_ctrl import functional, physical, routed_power, routed_spef
 from generators.digital.flow.choices import CLOCK_BUFFERS, WIRE_BUFFERS
@@ -111,22 +111,18 @@ def completed(report, label):
     require('error' not in report, f'{label} tool reported an error')
 
 
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        require(key not in result, f'Duplicate JSON field {key}')
-        result[key] = value
-    return result
-
-
-def invalid_constant(value):
-    raise InvalidEvidence(f'Invalid JSON number {value}')
-
-
 def json_float(value):
     result = float(value)
     require(isfinite(result), f'Invalid JSON number {value}')
     return result
+
+
+_decoder = JSON_FORMATS['sram_ctrl_exit'].decoder(InvalidEvidence, real=json_float)
+unique_object = _decoder.object_pairs_hook
+
+
+def invalid_constant(value):
+    return _decoder.parse_constant(value)
 
 
 @dataclass(frozen=True)
@@ -144,8 +140,7 @@ class Artifacts:
     def json(self, digest, label):
         raw = self.read(digest, label)
         try:
-            return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object,
-                              parse_constant=invalid_constant, parse_float=json_float)
+            return _decoder.decode(raw.decode('utf-8'))
         except (ValueError, RecursionError) as error:
             raise InvalidEvidence(f'Invalid {label} JSON: {error}') from error
 

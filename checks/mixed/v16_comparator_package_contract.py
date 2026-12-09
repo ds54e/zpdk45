@@ -28,6 +28,8 @@ import json
 from pathlib import Path
 import re
 
+from checks.contract_core import SHA256 as DIGEST, ContractSchema, JSON_FORMATS, load_json_bounded, path_collisions
+from tools.strict_io import parse_strict_json
 from examples.analog.sim import benches
 from generators.digital.platform.choices import TRACK_OFFSET_GRID_STEPS
 
@@ -58,7 +60,6 @@ MAX_COORD = 2**31 - 1
 ASCII_SPACE = ' \t\r\n\v\f'
 TOKEN = re.compile(r'[!-~]{1,128}')
 DECIMAL = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?')
-DIGEST = re.compile(r'[0-9a-f]{64}')
 PATH_PART = re.compile(r'[A-Za-z0-9_.+-]{1,128}')
 LEF_TOKEN = re.compile(r'"[^"\r\n]*+"|#[^\r\n]*+|[^\s;"]++|[;"]', re.ASCII)
 NETLIST_WORD = re.compile(r'\S+', re.ASCII)
@@ -76,6 +77,9 @@ class ComparatorPackageVerdict:
 
 class InvalidEvidence(ValueError):
     pass
+
+
+_schema = ContractSchema(InvalidEvidence)
 
 
 def require(condition, diagnostic):
@@ -129,9 +133,7 @@ def named_object(value, limit, label, *, literal=False):
     return dict(value) if literal else dict(zip(aliases, value.values()))
 
 
-def digest(value, label):
-    require(type(value) is str and len(value) == 64 and DIGEST.fullmatch(value), f'{label}: invalid SHA-256')
-    return value
+digest = _schema.scalar(str, 'invalid SHA-256', DIGEST.fullmatch)
 
 
 def digest_map(value, keys, label):
@@ -153,10 +155,7 @@ def installed(value, label):
 
 
 def check_path_collisions(paths, label):
-    for path in paths:
-        parts = path.split('/')
-        require(all('/'.join(parts[:index]) not in paths for index in range(1, len(parts))),
-                f'{label}: ancestor/descendant installed path collision')
+    require(next(path_collisions(paths), None) is None, f'{label}: ancestor/descendant installed path collision')
 
 
 def blob(value, limit, label, *, text=True):
@@ -248,11 +247,10 @@ class BoundedJson:
     def __init__(self, source, label):
         self.source = source
         self.label = label
-        self.decoder = json.JSONDecoder(parse_int=self.parse_int, parse_float=self.parse_float,
-                                        parse_constant=self.nonfinite)
+        self.decoder = JSON_FORMATS['comparator_package'].decoder(
+            InvalidEvidence, label, integer=self.parse_int, real=self.parse_float)
 
     def parse_int(self, source):
-        require(len(source) <= 11, f'{self.label}: oversized JSON integer')
         return integer(int(source), self.label, -MAX_COORD, MAX_COORD)
 
     def parse_float(self, source):
@@ -260,9 +258,6 @@ class BoundedJson:
         value = Decimal(source)
         decimal(value, self.label)
         return value
-
-    def nonfinite(self, _):
-        raise InvalidEvidence(f'{self.label}: non-finite JSON number')
 
     def space(self, index):
         return JSON_SPACE.match(self.source, index).end()
@@ -335,10 +330,10 @@ def box(value, label):
 
 def read_project():
     tech = {name: (ROOT / name).read_bytes() for name in TECH_FILES}
-    layers, rules, stack = (json.loads(source, parse_float=Decimal) for source in tech.values())
+    layers, rules, stack = (load_json_bounded(source) for source in tech.values())
     rules = {rule['id']: rule for rule in rules['rules']}
-    design = json.loads((ROOT / 'examples/analog/design/comparator.json').read_bytes())
-    devices = {name: json.loads((ROOT / 'devices' / (name + '.json')).read_bytes())
+    design = parse_strict_json((ROOT / 'examples/analog/design/comparator.json').read_bytes(), 'comparator')
+    devices = {name: parse_strict_json((ROOT / 'devices' / (name + '.json')).read_bytes(), name)
                for name in {device['device'] for device in design['devices']}}
     return tech, Technology(layers, rules, stack), design, devices
 

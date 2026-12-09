@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "provenance": "project_value",
+  "topology": "series_rl_die_shunt_c",
+  "profiles": {
+    "nominal": {
+      "r_ohm": 0.15,
+      "l_nh": 1.0,
+      "c_pf": 0.4,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    },
+    "low_inductance": {
+      "r_ohm": 0.08,
+      "l_nh": 0.5,
+      "c_pf": 0.3,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    },
+    "high_inductance": {
+      "r_ohm": 0.25,
+      "l_nh": 2.5,
+      "c_pf": 0.6,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    }
+  }
+}

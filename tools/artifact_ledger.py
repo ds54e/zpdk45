@@ -122,7 +122,7 @@ ARTIFACTS = (
         ('tech/**', 'devices/**', 'models/lib/**', STDCELLS, *KIT_IMPORTS,
          'generators/sram/*.py', 'generators/sram/*.json',
          'generators/sram/core/*.py', 'generators/sram/timing/*.py',
-         TIMING_RECEIPT, 'liberty/*.lib', SRAM_RECEIPT, 'sram/liberty/*.lib',
+         TIMING_RECEIPT, 'liberty/*.lib', 'liberty/v40/*.lib', 'liberty/v40/*.json', SRAM_RECEIPT, 'sram/liberty/*.lib',
          'checks/examples/ldo/conditions/check.py', 'checks/examples/ldo/measure.py',
          'checks/examples/ldo/spec.json', 'checks/pex/io/**', 'checks/pex/layout_ports/**',
          'checks/pex/layout_rc/**', 'checks/pex/post_sim/**', 'tests/test_io_pex.py', 'tests/test_layout_ports.py',
@@ -196,9 +196,9 @@ ARTIFACTS = (
         'routed_power_closure',
         ('build/**/counter4/result.json', 'build/**/sram_ctrl/result.json', 'build/**/closure-manifest.json'),
         ('checks/digital/routed_power/**', 'checks/digital/sram_ctrl/routed_power.py',
-         'tools/v15_release_closure.py'),
+         'tools/release_closure.py'),
         ('stdcell_power', 'clkbuf_power', 'clkbuf_handoff', 'sram_ctrl_spef', 'sram_core_and_a2'),
-        'Rerun both routed power checks and run python -m tools.v15_release_closure seal.',
+        'Rerun both routed power checks and run python -m tools.release_closure seal.',
     ),
     ArtifactSpec(
         'release_status',
@@ -222,10 +222,10 @@ PRODUCERS = {
     'sram_ctrl_spef': ('checks/digital/sram_ctrl/spef_handoff.py', 'generators/digital/flow/identity.py',
                       'tools/zpdk45_flow.py'),
     'routed_power_closure': ('checks/digital/routed_power/check.py', 'checks/digital/sram_ctrl/routed_power.py',
-                             'tools/v15_release_closure.py'),
+                             'tools/release_closure.py'),
     'release_status': ('checks/run_all.py', 'checks/status_inputs.py', 'checks/lvs/power_erc.py',
                        'checks/models/qualification_matrix.py', 'checks/pex/kelvin.py',
-                       'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py', 'tools/v21_interop_closure.py'),
+                       'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py', 'tools/interop_closure.py'),
 }
 # Keep this inventory independent of the glob. Adding a module to the live
 # binding changes the receipt inputs and requires reviewing the ledger.

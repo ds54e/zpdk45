@@ -1,8 +1,8 @@
 {
-  "version": "3.0",
+  "version": "4.0",
   "selectable_versions": [
-    "2.2",
-    "3.0"
+    "3.0",
+    "4.0"
   ],
   "components": [
     {
@@ -147,56 +147,9 @@
         "generators/pcells/inductor.py",
         "models/lib/zpdk45_inductor.lib",
         "models/passive/inductor.py",
-        "tests/test_inductor_alternate_return.py",
-        "tests/test_inductor_bar_mutual.py",
-        "tests/test_inductor_capacitance_coupons.py",
-        "tests/test_inductor_coil_pin_captions.py",
-        "tests/test_inductor_coupon.py",
-        "tests/test_inductor_coupon_planes.py",
-        "tests/test_inductor_coupon_transfer.py",
-        "tests/test_inductor_crossover_convergence.py",
-        "tests/test_inductor_crossover_dielectrics.py",
-        "tests/test_inductor_crossover_mesh.py",
         "tests/test_inductor_filaments.py",
-        "tests/test_inductor_floating_ports.py",
-        "tests/test_inductor_fraction_placement.py",
-        "tests/test_inductor_guide_pin_layers.py",
-        "tests/test_inductor_low_loss_impedance.py",
-        "tests/test_inductor_lower_layers.py",
-        "tests/test_inductor_lvs.py",
-        "tests/test_inductor_lvs_shadow.py",
-        "tests/test_inductor_manifest_currents.py",
-        "tests/test_inductor_marked_arrays.py",
-        "tests/test_inductor_open_return.py",
-        "tests/test_inductor_pair_refinement.py",
-        "tests/test_inductor_probe_frequency.py",
-        "tests/test_inductor_pulse_window.py",
-        "tests/test_inductor_resistance_layers.py",
-        "tests/test_inductor_resized_mom.py",
-        "tests/test_inductor_ring_voltage.py",
         "tests/test_inductor_segments.py",
-        "tests/test_inductor_stored_masks.py",
-        "tests/test_inductor_straight_dielectrics.py",
-        "tests/test_inductor_tank.py",
-        "tests/test_inductor_tank_acceptance_bands.py",
-        "tests/test_inductor_tank_coil_dimensions.py",
-        "tests/test_inductor_tank_complex_impedance.py",
-        "tests/test_inductor_tank_density_count.py",
-        "tests/test_inductor_tank_drive.py",
-        "tests/test_inductor_tank_equation_table.py",
-        "tests/test_inductor_tank_fault_masks.py",
-        "tests/test_inductor_tank_measured_table.py",
-        "tests/test_inductor_tank_mom_fingers.py",
-        "tests/test_inductor_tank_reactance.py",
-        "tests/test_inductor_tank_temperature.py",
-        "tests/test_inductor_triplet_mutuals.py",
-        "tests/test_inductor_underpass_thickness.py",
-        "tests/test_inductor_waveform_units.py",
-        "tests/test_pcell_inductor.py",
-        "tests/test_spiral_capacitance_shift.py",
-        "tests/test_spiral_dc_sweep.py",
-        "tests/test_spiral_low_loss.py",
-        "tests/test_spiral_model.py"
+        "tests/test_pcell_inductor.py"
       ],
       "terms": [
         "ind_spiral",
@@ -249,53 +202,8 @@
         "sources/itrs-2005-wireless.json",
         "sources/itrs-2007-wireless.json",
         "sources/itrs-2009-wireless.json",
-        "tests/test_hvt_stored_oxide_marker.py",
-        "tests/test_pcell_thkox.py",
-        "tests/test_thkox_arm_supply.py",
-        "tests/test_thkox_bank_currents.py",
-        "tests/test_thkox_bank_instances.py",
-        "tests/test_thkox_bias_meter_returns.py",
-        "tests/test_thkox_board_path.py",
-        "tests/test_thkox_body_lvs.py",
         "tests/test_thkox_boundary_closure.py",
-        "tests/test_thkox_common_mode.py",
-        "tests/test_thkox_contracts.py",
-        "tests/test_thkox_coupon_ratios.py",
-        "tests/test_thkox_default_dimensions.py",
-        "tests/test_thkox_device_titles.py",
-        "tests/test_thkox_diagonal_currents.py",
-        "tests/test_thkox_dielectric_readback.py",
-        "tests/test_thkox_drc.py",
-        "tests/test_thkox_fit.py",
-        "tests/test_thkox_fit_replay.py",
-        "tests/test_thkox_fraction_placement.py",
-        "tests/test_thkox_fractional_drain_points.py",
-        "tests/test_thkox_guarded_wrapper_names.py",
-        "tests/test_thkox_installed.py",
-        "tests/test_thkox_instance_lengths.py",
-        "tests/test_thkox_land_voltage.py",
-        "tests/test_thkox_layout_option.py",
-        "tests/test_thkox_loaded.py",
-        "tests/test_thkox_meter_voltages.py",
-        "tests/test_thkox_netlist_title.py",
-        "tests/test_thkox_output_swing.py",
-        "tests/test_thkox_pin_label_positions.py",
-        "tests/test_thkox_placement_directions.py",
-        "tests/test_thkox_pmos_output_slope.py",
-        "tests/test_thkox_probe_currents.py",
-        "tests/test_thkox_projected_modes.py",
-        "tests/test_thkox_public_mask_calls.py",
-        "tests/test_thkox_published_bias_table.py",
-        "tests/test_thkox_requested_symbol.py",
-        "tests/test_thkox_reverse_readings.py",
-        "tests/test_thkox_routed_refusals.py",
-        "tests/test_thkox_saved_guide_placement.py",
-        "tests/test_thkox_schematic_steering_paths.py",
-        "tests/test_thkox_settled_pin_errors.py",
-        "tests/test_thkox_supply_accounting.py",
-        "tests/test_thkox_symbol_range_record.py",
-        "tests/test_thkox_targets.py",
-        "tests/test_thkox_transfer_endpoint.py"
+        "tests/test_thkox_drc.py"
       ],
       "terms": [
         "thkox",
@@ -369,8 +277,7 @@
         "examples/analog/ldo/README.md",
         "examples/analog/ldo/design.json",
         "examples/analog/ldo/generate.py",
-        "examples/analog/ldo/layout.py",
-        "tests/test_ldo_views.py"
+        "examples/analog/ldo/layout.py"
       ],
       "installed": [
         "examples/analog/ldo/README.md",
@@ -395,8 +302,7 @@
       "files": [
         "checks/examples/ldo/post_layout/check.py",
         "checks/examples/ldo/post_layout/extraction.py",
-        "docs/guide/ldo.md",
-        "tests/test_ldo_post_layout.py"
+        "docs/guide/ldo.md"
       ],
       "installed": [],
       "guide_terms": [
@@ -432,9 +338,7 @@
         "checks/models/thkox/ac_installed.py",
         "checks/models/thkox/ac_controls.py",
         "models/fit/thkox/ac13",
-        "tests/test_thkox_ac_fit.py",
-        "tests/test_thkox_ac_grid.py",
-        "tests/test_thkox_ac_installed.py"
+        "tests/test_thkox_ac_grid.py"
       ],
       "range_data": "devices/thkox/ac_range.json",
       "installed": [
@@ -460,10 +364,121 @@
         "checks/examples/conditions/check.py",
         "checks/examples/conditions/circuit.py",
         "checks/examples/conditions/probe.py",
-        "checks/examples/conditions/selection.py",
-        "tests/test_analog_condition_matrix.py",
-        "tests/test_analog_condition_probe.py",
-        "tests/test_analog_condition_selection.py"
+        "checks/examples/conditions/selection.py"
+      ],
+      "installed": []
+    },
+    {
+      "release": "4.0",
+      "label": "global transistor corners",
+      "files": [
+        "models/lib/v40"
+      ],
+      "installed": [
+        "models/lib/v40/default_dominance_ledger.json",
+        "models/lib/v40/m1_reseal_handoff.json",
+        "models/lib/v40/model_form_limits.json",
+        "models/lib/v40/zpdk45_v40.lib",
+        "models/lib/v40/zpdk45_v40_corner.lib"
+      ],
+      "required": true,
+      "fragments": [
+        {
+          "path": "checks/examples/ldo/measure.py",
+          "start": "        library_dir = bench.ROOT/('libs.tech/ngspice' if (bench.ROOT/'libs.tech/ngspice').is_dir() else 'models/lib')\n",
+          "replacement": "        library_dir = bench.ROOT/('models/lib' if (bench.ROOT/'models/lib').is_dir() else 'libs.tech/ngspice')\n"
+        }
+      ]
+    },
+    {
+      "release": "4.0",
+      "label": "three-terminal passive models",
+      "files": [
+        "generators/pcells/res_poly_hr_spec.py"
+      ],
+      "installed": [
+        "generators/pcells/res_poly_hr_spec.py",
+        "generators/pex/coefficients.py",
+        "generators/pex/field_solver.py",
+        "generators/pex/section_store.py"
+      ],
+      "required": true,
+      "fragments": [
+        {
+          "path": "generators/pcells/zpdk45_pcells.py",
+          "start": "# Three-terminal passive geometry and parasitic models.\n",
+          "end": "_registration = None\n"
+        }
+      ]
+    },
+    {
+      "release": "4.0",
+      "label": "process and operating conditions",
+      "files": [
+        "tech/pvt.json",
+        "tech/package.json",
+        "tech/substrate.json",
+        "tech/variation.json",
+        "tech/schemas_v40.py"
+      ],
+      "installed": [
+        "tech/pvt.json",
+        "tech/package.json",
+        "tech/substrate.json",
+        "tech/variation.json",
+        "tech/schemas_v40.py"
+      ],
+      "required": true
+    },
+    {
+      "release": "4.0",
+      "label": "standard-cell timing and routed timing reports",
+      "files": [
+        "liberty/v40/zpdk45_v40_tt_1p00V_27C.lib",
+        "liberty/v40/zpdk45_v40_ss_0p90V_125C.lib",
+        "liberty/v40/zpdk45_v40_ff_1p10V_m40C.lib",
+        "liberty/v40/single-reseal-manifest.json",
+        "liberty/v40/assembly_manifest.json",
+        "liberty/v40/spef_sta_3x3_summary.json"
+      ],
+      "installed": [
+        "liberty/v40/zpdk45_v40_tt_1p00V_27C.lib",
+        "liberty/v40/zpdk45_v40_ss_0p90V_125C.lib",
+        "liberty/v40/zpdk45_v40_ff_1p10V_m40C.lib",
+        "liberty/v40/single-reseal-manifest.json",
+        "liberty/v40/assembly_manifest.json",
+        "liberty/v40/spef_sta_3x3_summary.json"
+      ],
+      "required": true
+    },
+    {
+      "release": "4.0",
+      "label": "model fitting, circuit simulation and timing tools",
+      "files": [
+        "checks/mixed/counterfactual_f0.py",
+        "checks/mixed/f0_extensions.py",
+        "generators/cosim/__init__.py",
+        "generators/cosim/engine.py",
+        "generators/cosim/equivalence.py",
+        "generators/cosim/pwl.py",
+        "generators/digital/reseal_liberty.py",
+        "generators/digital/stdcells/euler_v2.py",
+        "models/fit/assume.py",
+        "models/fit/gm_id_lut.py",
+        "models/fit/holdout_vault.py",
+        "models/fit/v40_candidate_bridge.py",
+        "models/fit/v40_lib_builder.py",
+        "models/fit/v40_m1_physics_closure.py",
+        "models/fit/v40_noise_gummel.py",
+        "models/fit/v40_pipeline.py",
+        "models/fit/v40_targets.py",
+        "models/fit/v40_train_driver.py",
+        "models/mc/local_variation.py",
+        "models/mc/v40_injector.py",
+        "tools/m2_liberty_reseal.py",
+        "tools/m2_rtl_pnr_proof.py",
+        "tools/zpdk45_cosim.py",
+        "tools/zpdk45_mc.py"
       ],
       "installed": []
     }

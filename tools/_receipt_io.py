@@ -13,7 +13,7 @@ import struct
 from tempfile import TemporaryDirectory
 
 from tools.clkbuf_handoff import _rename_noreplace
-from tools.v15_release_closure import open_directory, open_entry, output_lock, safe_path
+from tools.release_closure import open_directory, open_entry, output_lock, safe_path
 
 RECEIPT = 'receipt.json'
 RECEIPT_LIMIT = 128 * 1024

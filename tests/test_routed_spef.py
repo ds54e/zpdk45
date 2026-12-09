@@ -4,6 +4,7 @@
 from dataclasses import replace
 from decimal import Decimal
 import math
+from types import SimpleNamespace as NS
 import unittest
 
 from checks.digital.routed_spef.fixture import (
@@ -11,6 +12,7 @@ from checks.digital.routed_spef.fixture import (
 )
 from checks.digital.routed_spef.oracle import EXCLUSIONS, hand_oracle, negative_controls, remove_net
 from checks.digital.routed_spef.reader import equivalent_resistance, read_spef
+from generators.digital.rcx.native import node_coordinates
 from generators.digital.rcx.spef import (
     Ground, Mutual, Point, Resistor, escape_name, read_identity, serialize, unescape_name,
 )
@@ -135,6 +137,18 @@ class RoutedSpefTest(unittest.TestCase):
         for model, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 serialize(model, INVENTORY)
+
+    def test_colliding_polygon_ports_move_only_to_a_free_unclaimed_centre(self):
+        node = lambda i, kind, x: NS(object_id=lambda: i, layer=lambda: 0, port_index=lambda: i, type=lambda: kind,
+                                     location=lambda: NS(center=lambda: NS(x=x * .0005, y=0.)))  # micrometres
+        for kinds, own, *spots in (('VP', 400, 100, 400), ('VP', 200, 100, 100), ('VV', 400, 100, 100), ('PP', 300, 100, 100), ('PP', 400, 300, 400)):
+            nodes, ids = [node(*row) for row in zip(range(1, 6), f'V{kinds}VV', (0, 100, 100, 200, 500))], range(6)
+            poly = {0: {i: NS(bbox=lambda x=x: NS(center=lambda: NS(x=x, y=0))) for i, x in ((2, 300), (3, own))}}
+            points, anchors = node_coordinates(NS(RNode=NS(PolygonPort='P')), nodes, ids, ids, poly, {0: 'metal4'}, .0005)
+            model, want = self._with_wire(TAP, nodes={i: Point(*points[i]) for i in points}), [[x, 0, 'metal4'] for x in spots]
+            self.assertEqual(([points[2], points[3]], anchors[1:3]), (want, [[2, want[0]], [3, want[1]]]))
+            if spots == [100, 100]: self.assertRaisesRegex(ValueError, 'Coincident.*ideal join', serialize, model, INVENTORY)
+            else: self.assertEqual(serialize(model, INVENTORY), self.text)
 
     def test_equal_coordinates_on_different_layers_are_distinct(self):
         tap = self.network.nets[TAP]

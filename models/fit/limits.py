@@ -2382,7 +2382,7 @@ def render(root=ROOT, *, sram_timing=None):
     if selection.version >= (2, 2):
         lines += [
             '## Version 2.2 standalone OpenRCX rules limits', '',
-            'The [standalone rules generator](../tools/v22_openrcx_rules.py) emits',
+            'The [standalone rules generator](../tools/openrcx_rules.py) emits',
             '`DIAGMODEL OFF`. Its OpenRCX 2.0 qualification covers isolated minimum-width',
             'wires and 1×/1× minimum-width via routes with arms 128 wire widths long.', '',
             '- For minimum-width wires above or below minimum-pitch parallel wires, total',
@@ -2393,10 +2393,69 @@ def render(root=ROOT, *, sram_timing=None):
             '  reads up to 22.5% low. Wider wires use the minimum-width resistance table.', '',
             'Use native extraction for cross-layer nets, wider wires and',
             'via routes outside the qualified geometry. The separate',
-            '[`DIAGMODEL ON` investigation](../tools/v22_openrcx_diagmodel.py) failed',
+            '[`DIAGMODEL ON` investigation](../tools/openrcx_diagmodel.py) failed',
             'qualification because OpenRCX added mutual capacitance to the unchanged ground',
             'capacitance. On the aligned coupon with a wider upper wire, `DIAGMODEL ON`',
             'reads mutual capacitance 12.96% low against the field-solver calculation.', '',
+        ]
+    if selection.version >= (4, 0):
+        fit_record = Path('models/lib/v40/m1_reseal_handoff.json')
+        scores = json.loads((root/fit_record).read_text(encoding='utf-8'))['winners']
+        lines += [
+            '## Release 4.0 transistor library fit', '',
+            'The 52 of 56 target rows at the top of this page describe only the base',
+            'transistor libraries in `libs.tech/ngspice/`. The additional BSIM4.8 libraries',
+            'in `models/lib/v40/` were used to build the 4.0 Liberty files. The table shows',
+            'the measured fit for the nominal 4.0 models.', '',
+            '| Transistor family | Fit target rows passed | Largest relative error |',
+            '| --- | ---: | ---: |',
+        ]
+        for family in ('nfet_core', 'pfet_core', 'nfet_hvt', 'pfet_hvt', 'nfet_thkox', 'pfet_thkox'):
+            score = scores[family]
+            lines.append(f'| `{family}` | {score["target_passed"]} of {score["target_total"]} '
+                         f'| {round(score["max_rel_err"], 2)} |')
+        lines += [
+            '',
+            'For each core family, six unmeasured mismatch rows count as misses.',
+            'Short-channel saturation currents agree closely with the base library at the',
+            'compared points. Leakage and thick-oxide rows that test several quantities',
+            'account for most misses. The',
+            f'[fit record](../{fit_record}) includes the SHA-256 hash of the nominal library.', '',
+            '## Release 4.0 routed timing', '',
+            'The three Liberty files under `liberty/v40/` each hold the same 53 `euler_v2`',
+            'cells, one file per corner (159 cell entries in all). The 47 cells with timing',
+            'arcs have measured seven-by-seven tables in every corner. The three fillers,',
+            'the tap cell and the two tie cells have none. The receipts in',
+            '`liberty/v40/spef_sta_3x3_summary.json` record 54 routed OpenSTA cases:',
+            '`sram_ctrl`, `ramp_ctrl` and `fracn`, each with three wire corners, three',
+            'process, voltage and temperature corners and two sequential pad-site',
+            'settings. All 54 cases have 0 router violations, no double counting and',
+            'positive setup slack. None passes the full gate: 0 of 54 pass and 54 fail.',
+            'The gate requires accepted extraction and four limits: extraction truncation',
+            'of at most 10%, hold slack of at least 0 ps, a transition of at most 120 ps',
+            'and a load of at most 128 fF. These limits are unchanged. Extraction is',
+            'accepted only if truncation stays within 10% and every per-net capacitance',
+            'estimate stays within its computed bounds; it was rejected in all 54 cases.',
+            'Each row covers 9 cases, and the ranges and maxima run over those cases.', '',
+            '| Design | Nets | Pad sites | Truncation | Setup slack (ps) | Hold slack (ps) '
+            '| Largest transition (ps) | Largest load (fF) |',
+            '| --- | ---: | ---: | ---: | --- | --- | ---: | ---: |',
+            '| `sram_ctrl` | 43 | 0 | 38.039% | +1785.1 to +1902.9 | -50.3 to -24.4 | 101.0 | 7.3 |',
+            '| `sram_ctrl` | 43 | 4 | 25.805% | +1790.1 to +1905.5 | -45.4 to -22.5 | 99.8 | 6.8 |',
+            '| `ramp_ctrl` | 80 | 0 | 8.070% | +1503.1 to +1776.6 | +15.7 to +29.7 | 180.2 | 11.1 |',
+            '| `ramp_ctrl` | 80 | 4 | 14.830% | +1567.5 to +1804.8 | +21.5 to +40.8 | 160.4 | 9.9 |',
+            '| `fracn` | 2,966 | 0 | 32.662% | +159.9 to +2313.6 | +24.6 to +48.3 | 2098.9 | 135.7 |',
+            '| `fracn` | 2,966 | 4 | 40.419% | +345.9 to +2395.6 | +25.1 to +50.6 | 1998.9 | 129.5 |', '',
+            '- `sram_ctrl` fails the truncation and hold limits in all 18 cases and',
+            '  meets the transition and load limits.',
+            '- `ramp_ctrl` with 0 pad sites meets the truncation, hold and load limits in',
+            '  all 9 cases, yet extraction was rejected in all 9. Five of the 9 exceed the',
+            '  transition limit; the other four meet all four numeric limits and fail only',
+            '  because extraction was rejected. With 4 pad sites all 9 cases exceed the',
+            '  truncation limit and 3 also exceed the transition limit.',
+            '- `fracn` exceeds the truncation and transition limits in all 18 cases and the',
+            '  load limit in 6 of them. Its total negative slack is 0 ps in every case,',
+            '  and its smallest setup slack is +159.9 ps.', '',
         ]
     return '\n'.join(lines)
 

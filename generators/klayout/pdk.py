@@ -130,8 +130,11 @@ def install_inputs(out, projection=None):
         marker['non_mos_devices'] = sorted(non_mos_devices)
     (out/'tech/kit.json').write_text(json.dumps(marker)+'\n')
     # The spiral PCell builds the standard-library Segment objects of the inductance model.
+    passive_modules = projection.ownership.required_installed(
+        projection.version, source='generators/pcells/res_poly_hr_spec.py')
     for name in ('generators/inductor/geometry.py', 'generators/pex/__init__.py',
-                 'generators/pex/rules.py', 'env/python_requirement.py'):
+                 'generators/pex/rules.py', 'env/python_requirement.py',
+                 *(path for path in sorted(passive_modules) if path.startswith('generators/pex/'))):
         if not projection.includes(name):
             continue
         target = out/name
@@ -232,22 +235,38 @@ register(pya, root)
     first_exercise_install(out)
     from generators.pex.generate import install as pex_install
     pex_install(out)
-    install_post_sim_sources(out, selected=release.kit_version())
+    selected = release.kit_version()
+    install_post_sim_sources(out, selected=selected)
+    install_v40_assets(out, selected=selected)
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(ROOT/name, out/name)
     shutil.copytree(ROOT/'LICENSES', out/'LICENSES', dirs_exist_ok=True)
     from generators.sram.install import install_views
     install_views(out)
     # Clear release-owned outputs of an earlier build into the same directory.
-    later = release.later_components(release.kit_version())
+    later = release.later_components(selected)
     if later:
+        parents = {parent for group in later for name in group['installed']
+                   for parent in (out/name).parents if parent.is_relative_to(out)}
         for path in sorted(out.rglob('*'), reverse=True):
             relative = path.relative_to(out).as_posix()
             if path.is_file() and release.later_file(relative, later):
                 path.unlink()
-            elif path.is_dir() and release.later_file(relative + '/', later) and not any(path.iterdir()):
+            elif (path.is_dir() and (path in parents or release.later_file(relative + '/', later))
+                  and not any(path.iterdir())):
                 path.rmdir()
     return out
+
+
+def install_v40_assets(out, *, selected):
+    if selected < (4, 0):
+        return
+    owners = release.checkout_ownership()
+    for source in ('models/lib/v40', 'tech/pvt.json', 'liberty/v40/assembly_manifest.json'):
+        for name in sorted(owners.required_installed(selected, source=source)):
+            target = out/name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT/name, target)
 
 
 def install_post_sim_sources(out, *, selected):
@@ -274,6 +293,8 @@ def install_ldo_bench(out):
             header = (ROOT/name).read_text().splitlines()[:2]
             target.write_text('\n'.join([*header, '"""Shared waveform interpolation."""',
                                          '', '', getsource(crossing)]))
+        elif name == 'checks/examples/ldo/measure.py':
+            target.write_text(release.installed_text(name))
         else:
             shutil.copyfile(ROOT/name, target)
     if release.includes('examples/analog/ldo/generate.py'):

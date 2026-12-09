@@ -365,9 +365,9 @@ output directory for each run.
 
 ```sh
 make pdk
-python tools/v17_converter_closure.py run --pdk build/pdk --out build/converter-closure \
+python tools/converter_closure.py run --pdk build/pdk --out build/converter-closure \
   --vin-slice 0/5 --pex-corners typ
-python tools/v17_converter_closure.py verify --closure build/converter-closure
+python tools/converter_closure.py verify --closure build/converter-closure
 ```
 
 Only 0.550 V and 0.625 V passed on the extracted die at the typical wire

@@ -51,12 +51,12 @@ LAUNCHES = {
     'checks/pex/layout_rc/check.py': {'script_path': ('script_path',)},
     'checks/pex/qualification.py': {'runner': ('runner',)},
     'checks/sram/core/check.py': {'script': ('script',)},
-    'tools/v22_analog_pex_ext.py': {'deck': (), 'macro': ('macro',)},
-    'tools/v22_integrated_closure.py': {'work / mirrored.LVS_SCRIPT.name': ()},
-    'tools/v22_mirrored_block_closure.py': {'work / LVS_SCRIPT.name': ()},
-    'tools/v22_openrcx_rules.py': {'driver': ('driver',)},
-    'tools/v22_sram_tile_invariance.py': {'generated': ()},
-    'tools/v30_tiled_sram_compiler.py': {'script': ()},
+    'tools/analog_pex_ext.py': {'deck': (), 'macro': ('macro',)},
+    'tools/integrated_closure.py': {'work / mirrored.LVS_SCRIPT.name': ()},
+    'tools/mirrored_block_closure.py': {'work / LVS_SCRIPT.name': ()},
+    'tools/openrcx_rules.py': {'driver': ('driver',)},
+    'tools/sram_tile_invariance.py': {'generated': ()},
+    'tools/sram_tiled_compiler.py': {'script': ()},
     'tools/zpdk45_drc.py': {'selector': (), 'generated': ()},
     'tools/zpdk45_lvs.py': {'script': ()},
     'tools/zpdk45_pex.py': {'generators/pex/command.py': ()},
@@ -82,6 +82,7 @@ except SyntaxError:
 else:
     raise RuntimeError("Python 3.12 syntax control compiled")
 sys.path.insert(0, str(Path.cwd()))
+from generators.pcells.zpdk45_pcells import register
 from generators.pex import spice_writer
 print("KLayout Python 3.9 compatibility passed")
 '''
@@ -304,10 +305,16 @@ def write(runner):
             command = interpreter_command(probe)
             installed = pdk.build(scratch/'pdk')
             sources = application_sources(ROOT, installed)
+            pcell_library = 'generators/pcells/zpdk45_pcells.py'
+            self.assertIn(pcell_library, sources)
+            self.assertIn('installed/' + pcell_library, sources)
             self.assertIn('installed/libs.tech/klayout/lvs/zpdk45_reference.py', sources)
             self.assertIn('installed/libs.tech/klayout/pymacros/zpdk45.lym', sources)
             from generators.klayout import release
             selected = release.kit_version()
+            self.assertIn('def res_poly_hr(', sources[pcell_library])
+            self.assertEqual('def res_poly_hr(' in sources['installed/' + pcell_library], selected >= (4, 0))
+            self.assertEqual('installed/generators/pcells/res_poly_hr_spec.py' in sources, selected >= (4, 0))
             self.assertEqual((installed/release.AC_RANGE).is_file(), selected >= (1, 3))
             self.assertEqual('installed/examples/analog/ldo/bench.py' in sources, selected >= (1, 4))
             (scratch/'sources.json').write_text(json.dumps(sources))

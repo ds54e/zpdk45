@@ -63,7 +63,8 @@ def declaration_errors(name, document, projection):
             rows.extend((kind, row) for row in document[kind])
     elif name == 'tech/rules.json':
         rows.extend(('rules', row) for row in document['rules'])
-    elif name.startswith('tech/') and name in owners.files:
+    elif (name.startswith('tech/') and name in owners.files
+          and (name in ('tech/hvt.json', 'tech/thkox.json') or 'rules' in document)):
         parent = release.checked_release(document.get('release'), name)
         if release.version(parent) != release.version(owners.files[name]):
             yield f'{name}: release {parent} differs from declared owner {owners.files[name]}'
@@ -236,7 +237,12 @@ def expected_files(selected):
                 '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
             marker = source / 'tech/kit.json'
             config = json.loads(marker.read_bytes())
-            config['version'] = '.'.join(map(str, full))
+            full_tag = '.'.join(map(str, full))
+            if full_tag not in config['selectable_versions']:
+                # The installer requires a pair, even in this private checkout.
+                # Keep the active release selectable alongside the full reference.
+                config['selectable_versions'] = [config['version'], full_tag]
+            config['version'] = full_tag
             marker.write_text(json.dumps(config))
             subprocess.run([sys.executable, '-B', '-m', 'generators.klayout.pdk', '--out', str(target)],
                            cwd=source, check=True, stdout=subprocess.DEVNULL)

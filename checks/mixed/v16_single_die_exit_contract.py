@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Verify a release-bound converter and dual-voltage IO ring evidence bundle.
-
-Supply the current installed-file and input digests, pinned tool versions and
+"""Verify a release-bound converter and dual-voltage IO ring evidence bundle.Supply the current installed-file and input digests, pinned tool versions and
 the approved plan in `live`, independently of the historical run. The plan
 defines the top cell, exact matrix, named controls and guide wiring. The verifier
 compares snapshots and receipts without reading files or running tools. The
@@ -25,10 +23,11 @@ Freshness is relative to the supplied live snapshot and run identity.
 """
 
 from dataclasses import dataclass
-from hashlib import sha256
 import json
 from math import isfinite
 import re
+
+from checks.contract_core import SHA256 as _SHA256, ContractSchema, JSON_FORMATS, receipt_digest
 
 
 _RELEASES = frozenset(('1.6', '1.7'))
@@ -55,7 +54,6 @@ _SCOPE = (
 _MAX_DEPTH = 64
 _MAX_NODES = 1_000_000
 _MAX_JSON_BYTES = 32 * 1024 * 1024
-_SHA256 = re.compile(r'[0-9a-f]{64}')
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,22 +86,11 @@ class _Invalid(ValueError):
     pass
 
 
-def _require(condition, where, message):
-    if not condition:
-        raise _Invalid(f'{where}: {message}')
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
-def _unique_fields(pairs):
-    obj = {}
-    for key, value in pairs:
-        _require(key not in obj, 'JSON', 'duplicate object key')
-        obj[key] = value
-    return obj
-
-
-def _json_integer(text):
-    _require(len(text) <= 21, 'JSON', 'integer exceeds 64 bits')
-    return int(text)
+_JSON = JSON_FORMATS['single_die_exit']
 
 
 def _check_tree(value):
@@ -135,9 +122,7 @@ def _check_tree(value):
     visit(value, 0)
 
 
-def _hash(record):
-    raw = json.dumps(record, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
-    return sha256(raw.encode('utf-8')).hexdigest()
+_hash = receipt_digest
 
 
 def record_sha256(record):
@@ -155,25 +140,14 @@ def _decode(bundle):
     if type(bundle) is str:
         _require(len(bundle) <= _MAX_JSON_BYTES and len(bundle.encode('utf-8')) <= _MAX_JSON_BYTES,
                  'JSON', 'document too large')
-        bundle = json.loads(bundle, object_pairs_hook=_unique_fields, parse_int=_json_integer)
+        bundle = _JSON.decode(bundle, _Invalid)
     _check_tree(bundle)
     return bundle
 
 
-def _record(value, fields, where):
-    _require(type(value) is dict and value.keys() == set(fields.split()), where,
-             f'expected fields {fields}')
-    return value
-
-
-def _array(value, where):
-    _require(type(value) is list, where, 'expected an array')
-    return value
-
-
-def _text(value, where):
-    _require(type(value) is str and bool(value.strip()), where, 'expected nonempty text')
-    return value
+_record = _schema.fields('expected fields {fields}', words=True)
+_array = _schema.scalar(list, 'expected an array')
+_text = _schema.scalar(str, 'expected nonempty text', str.strip)
 
 
 def _texts(value, where):
@@ -182,24 +156,10 @@ def _texts(value, where):
     return value
 
 
-def _digest(value, where):
-    _require(type(value) is str and _SHA256.fullmatch(value), where, 'expected a SHA-256 digest')
-    return value
-
-
-def _integer(value, where):
-    _require(type(value) is int, where, 'expected an integer')
-    return value
-
-
-def _boolean(value, where):
-    _require(type(value) is bool, where, 'expected a boolean')
-    return value
-
-
-def _number(value, where):
-    _require(type(value) in (int, float), where, 'expected a number')
-    return value
+_digest = _schema.scalar(str, 'expected a SHA-256 digest', _SHA256.fullmatch)
+_integer = _schema.scalar(int, 'expected an integer')
+_boolean = _schema.scalar(bool, 'expected a boolean')
+_number = _schema.scalar((int, float), 'expected a number')
 
 
 def _range(value, where):
@@ -209,9 +169,7 @@ def _range(value, where):
     return value
 
 
-def _map(value, where):
-    _require(type(value) is dict and bool(value), where, 'expected a nonempty object')
-    return value
+_map = _schema.scalar(dict, 'expected a nonempty object', bool)
 
 
 def _digest_map(value, where):

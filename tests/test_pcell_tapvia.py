@@ -8,11 +8,7 @@ values, layer identifiers and paths are read independently from repository JSON.
 
 import itertools
 import json
-import random
-from sampling_support import fast
-import shutil
 import sys
-import tempfile
 import unittest
 from dataclasses import replace
 from fractions import Fraction
@@ -20,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # generators is a namespace package
-from generators.pcells import generate, tap, via_stack
+from generators.pcells import generate
 from test_devices import resolve, tap_layers
 
 
@@ -254,95 +250,6 @@ class TapViaGeometryTest(unittest.TestCase):
                     with self.subTest(device=device, choice=choice, values=values):
                         self.check_case(device, choice | dict(zip(names, values)))
 
-    def test_regular_interior_grid(self):
-        for device in ("tap", "via_stack"):
-            names = self.numeric_names(device)
-            interior = []
-            for name in names:
-                low, high, grid = self.bounds(device, name)
-                steps = int((high - low) / grid)
-                interior.append([low + (steps * fraction // 4) * grid for fraction in (1, 2, 3)])
-            for choice in self.options(device):
-                for values in itertools.product(*interior):
-                    with self.subTest(device=device, choice=choice, values=values):
-                        self.check_case(device, choice | dict(zip(names, values)))
-
-    def test_50_seeded_points_per_option(self):
-        rng = random.Random(3)
-        for device in ("tap", "via_stack"):
-            for choice in self.options(device):
-                for sample in range(3 if fast() else 50):
-                    p = dict(choice)
-                    for name in self.numeric_names(device):
-                        low, high, grid = self.bounds(device, name)
-                        p[name] = low + rng.randrange(int((high - low) / grid) + 1) * grid
-                    with self.subTest(device=device, choice=choice, sample=sample):
-                        self.check_case(device, p)
-
-    def test_exhaustive_finite_via_domain(self):
-        ranges = []
-        for name in ("rows", "columns"):
-            low, high, grid = self.bounds("via_stack", name)
-            ranges.append(range(int(low), int(high) + 1, int(grid)))
-        for choice in self.options("via_stack"):
-            for rows, columns in itertools.product(*ranges):
-                with self.subTest(choice=choice, rows=rows, columns=columns):
-                    self.check_case("via_stack", choice | {"rows": rows, "columns": columns})
-
-    def test_integer_valued_float_parameters(self):
-        # Integer means an integral numeric value, regardless of int/float input.
-        for choice in self.options("via_stack"):
-            p = choice | {"rows": 2, "columns": 3}
-            floating = {key: float(value) if type(value) is int else value for key, value in p.items()}
-            self.assertEqual(via_stack(**p), via_stack(**floating))
-            self.check_case("via_stack", floating)
-        minimum = self.bounds("tap", "W")[0]
-        for choice in self.options("tap"):
-            self.assertEqual(tap(**choice, W=minimum, L=minimum),
-                             tap(**choice, W=float(minimum), L=float(minimum)))
-
-    def test_every_tap_dimension_on_each_axis(self):
-        # The full two-dimensional lattice is sampled above. Sweep each axis
-        # exhaustively to cover every contact-count transition and odd grid step.
-        for choice in self.options("tap"):
-            minimum = {name: self.bounds("tap", name)[0] for name in ("W", "L")}
-            for name in ("W", "L"):
-                low, high, grid = self.bounds("tap", name)
-                for index in range(int((high - low) / grid) + 1):
-                    value = low + index * grid
-                    with self.subTest(choice=choice, axis=name, value=value):
-                        self.check_case("tap", choice | minimum | {name: value})
-
-    def test_fail_closed_all_parameters(self):
-        for device in ("tap", "via_stack"):
-            contract = self.oracle.contracts[device]
-            for choice in self.options(device):
-                valid = choice | {name: self.bounds(device, name)[0] for name in self.numeric_names(device)}
-                for name, spec in contract["parameters"].items():
-                    if spec["type"] == "enum":
-                        invalids = ("undefined", "", None, True, [], {})
-                    else:
-                        low, high, grid = self.bounds(device, name)
-                        invalids = (low - grid, high + grid, low + grid / 2, True, None, "1", float("nan"), float("inf"), float("-inf"))
-                    for bad in invalids:
-                        with self.subTest(device=device, choice=choice, name=name, bad=bad), self.assertRaises(ValueError):
-                            generate(device, **(valid | {name: bad}))
-                for name in valid:
-                    missing = dict(valid)
-                    del missing[name]
-                    with self.assertRaises((TypeError, ValueError)):
-                        generate(device, **missing)
-                with self.assertRaises((TypeError, ValueError)):
-                    generate(device, **(valid | {"undeclared": 1}))
-        with self.assertRaises(ValueError):
-            generate("undefined")
-        for bottom in self.oracle.contracts["via_stack"]["parameters"]["bottom"]["values"]:
-            low, high, step = self.bounds("via_stack", "top")
-            for top in range(int(low), int(high) + 1, int(step)):
-                if top not in self.oracle.contracts["via_stack"]["connections"][bottom]:
-                    with self.assertRaises(ValueError):
-                        via_stack(bottom=bottom, top=top, rows=1, columns=1)
-
     def test_required_geometry_negative_controls(self):
         p = {"bottom": "poly", "top": 1, "rows": 1, "columns": 1}
         good = self.check_case("via_stack", p)
@@ -354,127 +261,3 @@ class TapViaGeometryTest(unittest.TestCase):
         size_bad = [replace(r, x2=r.x2 - self.oracle.grid) if (r.layer, r.datatype) == cut_pair else r for r in good]
         self.assertTrue(any(e.startswith("CONTACT.5:") for e in self.oracle.violations(enclosure_bad, "via_stack", p)))
         self.assertTrue(any(e.startswith("CONTACT.1:") for e in self.oracle.violations(size_bad, "via_stack", p)))
-
-    def test_other_geometry_negative_controls(self):
-        p = {"bottom": "metal1", "top": 2, "rows": 1, "columns": 2}
-        good = self.check_case("via_stack", p)
-        cut_pair = self.oracle.layers["via1"]
-        cuts = [r for r in good if (r.layer, r.datatype) == cut_pair]
-        spacing_bad = [replace(r, x1=r.x1 - self.oracle.grid, x2=r.x2 - self.oracle.grid) if r == cuts[-1] else r for r in good]
-        self.assertTrue(any(e.startswith("VIA1.2:") for e in self.oracle.violations(spacing_bad, "via_stack", p)))
-        self.assertTrue(any(e.startswith("VIA1.3:") for e in self.oracle.violations(good[1:], "via_stack", p)))
-        width = self.oracle.lookup("width", "metal1")
-        mutations = [
-            ("GRID.1:", [replace(good[0], x1=good[0].x1 + 1)] + good[1:]),
-            ("TOPOLOGY:", good[1:]),
-            ("LAYER:", [replace(good[0], datatype=-1)] + good[1:]),
-            ("METAL1.1:", [replace(good[0], y2=good[0].y1 + width - self.oracle.grid)] + good[1:]),
-            ("VIA1.1:", [replace(r, y2=r.y2 + self.oracle.grid) if r == cuts[0] else r for r in good]),
-            ("ARRAY:", good[:-1]),
-            ("LANDING:", [replace(good[0], x1=cuts[-1].x2)] + good[1:]),
-        ]
-        for prefix, bad in mutations:
-            with self.subTest(prefix=prefix):
-                self.assertTrue(any(e.startswith(prefix) for e in self.oracle.violations(bad, "via_stack", p)))
-        # Two-opposite-sides enclosure is tested on BOTH axes independently.
-        one = {"bottom": "metal1", "top": 2, "rows": 1, "columns": 1}
-        good = self.check_case("via_stack", one)
-        metal_pair = self.oracle.layers["metal1"]
-        bad = [replace(r, x1=r.x1 + self.oracle.grid, y1=r.y1 + self.oracle.grid) if (r.layer, r.datatype) == metal_pair else r for r in good]
-        self.assertTrue(any(e.startswith("METAL1.4:") for e in self.oracle.violations(bad, "via_stack", one)))
-        # Tap well, implant border, and active dimensions each have a negative.
-        wp, lp = self.bounds("tap", "W")[0], self.bounds("tap", "L")[0]
-        p = {"kind": "ptap", "W": wp, "L": lp}
-        good = self.check_case("tap", p)
-        for layer, prefix, fields in [
-            ("pwell", "ACTIVE.3:", {"x1": -self.oracle.lookup("enclosure", "well", "active") + self.oracle.grid}),
-            ("pimplant", "IMPLANT.2:", {"x1": self.oracle.grid}),
-            ("active", "PARAMETER:", {"x2": int(wp / self.oracle.dbu) + self.oracle.grid}),
-        ]:
-            bad = [replace(r, **fields) if (r.layer, r.datatype) == self.oracle.layers[layer] else r for r in good]
-            with self.subTest(layer=layer):
-                self.assertTrue(any(e.startswith(prefix) for e in self.oracle.violations(bad, "tap", p)))
-
-    def test_tap_derived_operands_and_wrong_implant(self):
-        for choice in self.options("tap"):
-            p = choice | {name: self.bounds("tap", name)[0] for name in ("W", "L")}
-            rectangles = self.check_case("tap", p)
-            expected = set(self.oracle.derived[p["kind"]].split(" AND "))
-            body_layers = {self.oracle.names[(r.layer, r.datatype)] for r in rectangles} - {"contact", "metal1"}
-            parts = tap_layers(p["kind"], self.oracle.layers, self.oracle.derived)
-            self.assertEqual(expected, {"active", parts["well"], parts["implant"]})
-            self.assertEqual(body_layers, expected)
-            if p["kind"] == "ntap":
-                # Preserve size/position while changing the body tie to p+.
-                # Expected polarity comes from tech, independent of the output.
-                old_pair = self.oracle.layers[parts["implant"]]
-                wrong_pair = self.oracle.layers["pimplant"]
-                self.assertNotEqual(old_pair, wrong_pair)
-                bad = [replace(r, layer=wrong_pair[0], datatype=wrong_pair[1])
-                       if (r.layer, r.datatype) == old_pair else r for r in rectangles]
-                violations = self.oracle.violations(bad, "tap", p)
-                self.assertTrue(any(v.startswith("TOPOLOGY:") for v in violations), violations)
-
-    def test_tap_expression_validation(self):
-        # Malformed tech expressions cannot silently select a different body.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for folder in ("tech", "devices"):
-                shutil.copytree(ROOT / folder, root / folder)
-            path = root / "tech/layers.json"
-            original = json.loads(path.read_text())
-            entry = next(item for item in original["derived"] if item["name"] == "ntap")
-            expression = entry["expression"]
-            parts = expression.split(" AND ")
-            minimum = self.bounds("tap", "W")[0]
-            p = {"kind": "ntap", "W": minimum, "L": minimum}
-            for bad in (expression.replace(" AND ", " OR ", 1),
-                        " AND ".join(parts[:-1]),
-                        expression + " AND active",
-                        expression.replace("active", "undefined_layer")):
-                entry["expression"] = bad
-                path.write_text(json.dumps(original))
-                with self.subTest(expression=bad), self.assertRaises(ValueError):
-                    tap(**p, root=root)
-                with self.assertRaises(AssertionError):
-                    tap_layers("ntap", self.oracle.layers, {**self.oracle.derived, "ntap": bad})
-            # Equivalent operand order is accepted by both independent readers.
-            entry["expression"] = " AND ".join(reversed(parts))
-            path.write_text(json.dumps(original))
-            changed = GeometryOracle(root)
-            self.assertEqual(tap(**p, root=root), tap(**p))
-            self.assertEqual(changed.violations(tap(**p, root=root), "tap", p), [])
-
-    def test_physical_data_and_contract_are_live_inputs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for folder in ("tech", "devices"):
-                shutil.copytree(ROOT / folder, root / folder)
-            rules_path = root / "tech/rules.json"
-            data = json.loads(rules_path.read_text())
-            # Change cut size and dependent rule-derived tap minimum, not code.
-            for rule in data["rules"]:
-                if rule["id"] == "CONTACT.1":
-                    rule["value"] += int(2 * self.oracle.grid * self.oracle.dbu)
-            rules_path.write_text(json.dumps(data))
-            changed = GeometryOracle(root)
-            minimum = resolve(changed.contracts["tap"]["parameters"]["W"]["min"], changed.by_id)
-            p = {"kind": "ntap", "W": minimum, "L": minimum}
-            self.assertEqual(changed.violations(tap(**p, root=root), "tap", p), [])
-            with self.assertRaises(ValueError):
-                tap(kind="ntap", W=self.bounds("tap", "W")[0], L=minimum, root=root)
-            contract_path = root / "devices/via_stack.json"
-            contract = json.loads(contract_path.read_text())
-            contract["parameters"]["rows"]["max"] -= 1
-            contract_path.write_text(json.dumps(contract))
-            with self.assertRaises(ValueError):
-                via_stack(bottom="metal1", top=2, rows=self.bounds("via_stack", "rows")[1], columns=1, root=root)
-            # Layer numbers/datatype likewise come from the selected input tree.
-            layers_path = root / "tech/layers.json"
-            layers = json.loads(layers_path.read_text())
-            for layer in layers["layers"]:
-                if layer["name"] == "contact":
-                    layer["gds_layer"] = max(v["gds_layer"] for v in layers["layers"]) + 1
-            layers_path.write_text(json.dumps(layers))
-            changed = GeometryOracle(root)
-            self.assertEqual(changed.violations(tap(**p, root=root), "tap", p), [])

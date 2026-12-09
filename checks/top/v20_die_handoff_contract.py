@@ -27,12 +27,12 @@ from decimal import Decimal, InvalidOperation
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 
+from checks.contract_core import JSON_FORMATS, check_json_depth, directory, receipt_digest, regular_file_at
+from tools.strict_io import parse_strict_json
 from generators.klayout.netlist_ref import guarded_contracts, subcircuits
 from generators.top.description import ROTATIONS, SIDES, block_bounds, route_paths
 
@@ -115,45 +115,15 @@ def decimal(value, at):
     return result
 
 
+_JSON = JSON_FORMATS['die_handoff']
+
+
 def json_record(raw, at):
     """Check bytes and nesting before calling the decoder."""
     require(len(raw) <= MAX_JSON, at, 'JSON exceeds 1 MiB')
-    depth = 0
-    quoted = escaped = False
-    for byte in raw:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif byte == 92:
-                escaped = True
-            elif byte == 34:
-                quoted = False
-        elif byte == 34:
-            quoted = True
-        elif byte in (91, 123):
-            depth += 1
-            require(depth <= MAX_DEPTH, at, 'JSON nesting exceeds 24')
-        elif byte in (93, 125):
-            depth -= 1
-            require(depth >= 0, at, 'unbalanced JSON')
-
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            require(key not in result, at, f'duplicate JSON key {key!r}')
-            result[key] = value
-        return result
-
-    def whole(value):
-        require(len(value.lstrip('-')) <= 64, at, 'integer is out of range')
-        return int(value)
-
-    def constant(value):
-        raise InvalidInput(f'{at}: non-finite number {value}')
-
+    check_json_depth(raw, MAX_DEPTH, InvalidInput, f'{at}: JSON nesting exceeds 24', underflow=f'{at}: unbalanced JSON')
     try:
-        return json.loads(raw.decode('utf-8'), object_pairs_hook=pairs, parse_int=whole,
-                          parse_float=lambda value: decimal(value, at), parse_constant=constant)
+        return _JSON.decode(raw.decode('utf-8'), InvalidInput, at, real=lambda value: decimal(value, at))
     except (UnicodeError, json.JSONDecodeError) as error:
         raise InvalidInput(f'{at}: malformed JSON: {error}') from None
 
@@ -166,15 +136,6 @@ def relative_path(value, at):
 
 
 @contextmanager
-def directory(path, parent=None):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
-
-
-@contextmanager
 def regular_file(root, path, at):
     """Resolve each component beneath the open root without following symlinks."""
     with ExitStack() as stack:
@@ -182,12 +143,11 @@ def regular_file(root, path, at):
         try:
             for part in parts[:-1]:
                 root = stack.enter_context(directory(part, root))
-            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+            invalid_mode = InvalidInput(f'{at}: {path} is not a regular file')
+            stream = stack.enter_context(regular_file_at(root, parts[-1], invalid_mode))
         except OSError as error:
             raise InvalidInput(f'{at}: cannot open {path}: {error.strerror}') from None
-        with os.fdopen(fd, 'rb') as stream:
-            require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), at, f'{path} is not a regular file')
-            yield stream
+        yield stream
 
 
 def read_json(root, path):
@@ -482,7 +442,7 @@ class Schema:
 
 
 def record_digest(record):
-    return sha256(json.dumps(record, sort_keys=True, separators=(',', ':')).encode('ascii')).hexdigest()
+    return receipt_digest(record, ascii_only=True, allow_nan=True)
 
 
 def generating_digest(release, kit, tools, source, component, kind, layout=None):
@@ -810,7 +770,7 @@ def cdl_elements(definitions):
     devices = Path(__file__).resolve().parents[2]/'devices'
     primitives = {name: len(spec['terminals']) for name, spec in guarded_contracts().items()}
     for name in CDL_PASSIVES:
-        primitives[name] = len(json.loads((devices/f'{name}.json').read_bytes())['terminals'])
+        primitives[name] = len(parse_strict_json((devices / f'{name}.json').read_bytes(), name)['terminals'])
     calls, conductors = defaultdict(dict), defaultdict(list)
     for key, (name, ports, body) in definitions.items():
         require('0' not in ports, f'selected CDL {name}', 'global ground cannot be a formal port')

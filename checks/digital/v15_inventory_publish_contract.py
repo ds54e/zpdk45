@@ -14,6 +14,8 @@ import math
 from pathlib import PurePosixPath
 import re
 
+from checks.contract_core import ContractSchema, JSON_FORMATS, check_json_depth, receipt_digest
+
 
 CORNERS = {'tt': 'tt_1p00V_27C', 'ss': 'ss_0p90V_125C', 'ff': 'ff_1p10V_m40C'}
 VIEWS = {f'{tag}__{view}': (corner, view)
@@ -61,26 +63,11 @@ class _InvalidEvidence(ValueError):
     pass
 
 
-def _require(condition, diagnostic):
-    if not condition:
-        raise _InvalidEvidence(diagnostic)
+_schema = ContractSchema(_InvalidEvidence)
+_require = _schema.require
 
 
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        _require(key not in result, 'duplicate JSON key')
-        result[key] = value
-    return result
-
-
-def _json_int(text):
-    _require(len(text.lstrip('-')) <= 309, 'oversized integer')
-    return int(text)
-
-
-def _nonfinite(_text):
-    raise _InvalidEvidence('non-finite number')
+_JSON = JSON_FORMATS['inventory_publish']
 
 
 def _decode(raw):
@@ -88,23 +75,8 @@ def _decode(raw):
         _require(len(raw) <= MAX_TEXT, 'oversized evidence')
         raw = raw.decode('utf-8')
     _require(len(raw) <= MAX_TEXT, 'oversized evidence')
-    # Bound depth before the JSON decoder recurses. Brackets in strings are data.
-    depth, quoted, escaped = 0, False, -1
-    for match in re.finditer(r'["\\\[\]{}]', raw):
-        token = match[0]
-        if match.start() == escaped:
-            continue
-        if token == '"':
-            quoted = not quoted
-        elif quoted:
-            if token == '\\':
-                escaped = match.end()
-        elif token in '[{':
-            depth += 1
-            _require(depth <= MAX_DEPTH, 'evidence nesting exceeds limit')
-        elif token in ']}':
-            depth -= 1
-    return json.loads(raw, object_pairs_hook=_unique, parse_int=_json_int, parse_constant=_nonfinite)
+    check_json_depth(raw, MAX_DEPTH, _InvalidEvidence, 'evidence nesting exceeds limit')
+    return _JSON.decode(raw, _InvalidEvidence)
 
 
 def _preflight(value):
@@ -137,9 +109,7 @@ def _preflight(value):
         _require(size <= MAX_TEXT, 'oversized evidence')
 
 
-def _identity(value):
-    raw = json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
-    return sha256(raw.encode('utf-8')).hexdigest()
+_identity = receipt_digest
 
 
 def _fields(value, keys, where):

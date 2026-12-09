@@ -16,12 +16,16 @@ from unittest.mock import patch
 from checks.guide.pages import BLOCK
 from generators.klayout.manifest import validate_manifest
 from tests.test_user_guide import FENCE
-from tools import zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top
+from tools import (
+    zpdk45_assume, zpdk45_cosim, zpdk45_drc, zpdk45_f0_die, zpdk45_fill, zpdk45_flow,
+    zpdk45_lvs, zpdk45_mc, zpdk45_pdn_synth, zpdk45_pex, zpdk45_top,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT/'docs/guide/exit-codes.md'
 VERSION = 'KLayout ' + validate_manifest()['tools']['klayout']['version'] + '\n'
-COMMANDS = (zpdk45_drc, zpdk45_fill, zpdk45_flow, zpdk45_lvs, zpdk45_pex, zpdk45_top)
+COMMANDS = (zpdk45_assume, zpdk45_cosim, zpdk45_drc, zpdk45_f0_die, zpdk45_fill, zpdk45_flow,
+            zpdk45_lvs, zpdk45_mc, zpdk45_pdn_synth, zpdk45_pex, zpdk45_top)
 HIDDEN_MARKDOWN = re.compile(rf'{FENCE.pattern}|<!--.*?(?:-->|\Z)', FENCE.flags)
 ATX_HEADING = re.compile(r'^ {0,3}(#{1,6})(?=[ \t]|$)', re.M)
 COMMAND_TABLE = re.compile(
@@ -47,6 +51,8 @@ def source_exit_codes(source, filename):
     for node in ast.walk(ast.parse(source, filename=filename)):
         match node:
             case ast.Return(value=value):
+                codes.update(literal_codes(value))
+            case ast.Call(func=ast.Attribute(value=ast.Name(id='parser'), attr='exit'), args=[value, *_]):
                 codes.update(literal_codes(value))
             case ast.Call(func=(ast.Attribute(value=ast.Name(id='sys'), attr='exit')
                                | ast.Name(id='SystemExit')), args=[value]):
@@ -197,8 +203,9 @@ class GuideExitCodes(unittest.TestCase):
                   '    if flag:\n'
                   '        sys.exit(3 if flag else -4)\n'
                   '    return 5 if flag else 6 if flag else +7\n'
-                  'raise SystemExit(8 if flag else 9)\n')
-        self.assertEqual(source_exit_codes(source, 'example.py'), {3, -4, 5, 6, 7, 8, 9})
+                  'raise SystemExit(8 if flag else 9)\n'
+                  'parser.exit(10, "reason")\n')
+        self.assertEqual(source_exit_codes(source, 'example.py'), {3, -4, 5, 6, 7, 8, 9, 10})
 
     def test_source_rejects_undocumented_timeout_and_value_error_codes(self):
         rows = self.table_rows()
@@ -218,6 +225,67 @@ class GuideExitCodes(unittest.TestCase):
                 message = re.escape(f'{path.name}: undocumented exit codes [{code}]')
                 with self.assertRaisesRegex(AssertionError, rf'^{message}$'):
                     self.assert_source_codes_documented(path.name, changed, rows[path.name])
+
+    @staticmethod
+    def command_status(command, args, **kwargs):
+        try:
+            status = command.main(args, **kwargs)
+        except SystemExit as exc:
+            return exc.code
+        return 0 if status is None else status
+
+    def cases_assume(self):
+        inventory = self.work/'inventory.json'
+        spec = self.work/'spec.json'
+        inventory.write_text('{"gain": []}')
+        spec.write_text('{"nominal":{"x":1},"assumptions":{"x":[0.5,1.5]},"defaults":{}}')
+        args = ['--inventory', str(inventory), str(spec), 'evaluate']
+        def evaluate(argv, *, input, **kwargs):
+            result = dict(metrics={'gain': json.loads(input)['x']}, inventory={'gain': []},
+                          circuit_sha256='0' * 64)
+            return CompletedProcess(argv, 0, json.dumps(result).encode())
+        with patch.object(zpdk45_assume, 'guarded_run', side_effect=evaluate):
+            yield 'Assumption audit passed', self.command_status(zpdk45_assume, args)
+        spec.unlink()
+        yield ('Invalid audit input, evaluator failure or an undeclared dominant default',
+               self.command_status(zpdk45_assume, args))
+        yield 'Invalid command arguments', self.command_status(zpdk45_assume, [])
+
+    def cases_cosim(self):
+        args = ['counterfactual', str(self.reference)]
+        yield ('Simulation or comparison result written',
+               self.command_status(zpdk45_cosim, args, counterfactual=lambda spec: spec))
+        yield 'Invalid input or simulation error', self.command_status(zpdk45_cosim, args)
+
+    def cases_f0_die(self):
+        args = ['verify', '--receipt', str(self.work/'receipt')]
+        with patch.object(zpdk45_f0_die, 'verify_receipt') as verify:
+            yield 'Experiment receipt written or verified', self.command_status(zpdk45_f0_die, args)
+            verify.assert_called_once_with(self.work/'receipt')
+        yield ('Invalid input, simulation failure or invalid receipt',
+               self.command_status(zpdk45_f0_die, args))
+
+    def cases_mc(self):
+        import numpy as np
+
+        spec = self.work/'mc.json'
+        parameters = dict(correlation_length=1e-6, families={
+            name: dict(avt=0, amu=0, spatial_vt=0, spatial_mu=0) for name in zpdk45_mc.FAMILIES})
+        spec.write_text(json.dumps(dict(terminals=[], devices=[], corner='tt', seed=1,
+                                        parameters=parameters)))
+        with patch.object(zpdk45_mc, 'run', return_value=np.zeros((4, 7))):
+            yield 'Monte Carlo samples written', self.command_status(zpdk45_mc, [str(spec)])
+        yield 'Invalid input or simulation error', self.command_status(zpdk45_mc, [str(self.reference)])
+
+    def cases_pdn_synth(self):
+        spec = self.work/'budget.json'
+        spec.write_text(json.dumps(dict(die=dict(width_um=100, height_um=100), domains={
+            port: dict(I_max_ma=5, ir_max_mv=5) for port in zpdk45_pdn_synth.PORTS})))
+        args = ['synthesize', str(spec)]
+        yield 'Supply network sized or verified', self.command_status(zpdk45_pdn_synth, args)
+        spec.write_text('{}')
+        yield 'Invalid current budget, network report or output', self.command_status(zpdk45_pdn_synth, args)
+        yield 'Invalid command arguments', self.command_status(zpdk45_pdn_synth, [])
 
     def cases_drc(self):
         def invoke(argv, timeout=300, *, stream_rule=None):

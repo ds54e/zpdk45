@@ -25,16 +25,13 @@ the published descriptive observations for each corner independently.
 
 import argparse
 from bisect import bisect_left, bisect_right
-from contextlib import contextmanager
 from decimal import Decimal
 from fractions import Fraction
 from hashlib import sha256
 from itertools import chain, groupby, product
 import json
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 import tomllib
 from typing import NamedTuple
@@ -77,7 +74,6 @@ ARTIFACTS = {*SOURCES.values(), 'corners.json'}
 for _case in CASES:
     ARTIFACTS.update(f'{_case}.{suffix}' for suffix in ('trace.json', 'vectors.json', 'rtl.vcd', 'mapped.vcd'))
 
-DIGEST = re.compile(r'[0-9a-f]{64}')
 IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_.$\[\]-]{0,79}')
 NUMBER = re.compile(r'[+-]?[0-9]{1,8}(?:\.[0-9]{1,16})?(?:[eE][+-]?[0-9]{1,2})?')
 VERILOG_NAME = re.compile(r'\\[!-~]+|[A-Za-z_$][A-Za-z0-9_$]*')
@@ -118,6 +114,9 @@ SAMPLER_CELLS = {'DFF_X1', 'DFF_X2', 'DFF_X4'}
 # Resolve shipped cells from their topology in isolated CLI and library calls.
 sys.path.insert(0, str(ROOT))
 try:
+    from checks.contract_core import (
+        JSON_FORMATS, SHA256 as DIGEST, ContractSchema, check_json_depth, directory, regular_file_at,
+    )
     from generators.digital.stdcells.generate import ALL_NAMES, topology
 finally:
     sys.path.pop(0)
@@ -129,24 +128,23 @@ class Invalid(ValueError):
     """Malformed or untrusted input."""
 
 
+_schema = ContractSchema(Invalid)
+
+
 def require(condition, message):
     if not condition:
         raise Invalid(message)
 
 
+_read_fields = _schema.fields('missing or unexpected fields')
+
+
 def fields(value, names, label):
-    require(type(value) is dict and value.keys() == set(names), f'{label}: missing or unexpected fields')
-    return value
+    return _read_fields(value, names, label)
 
 
-def digest(value, label):
-    require(type(value) is str and DIGEST.fullmatch(value), f'{label}: invalid SHA-256')
-    return value
-
-
-def identifier(value, label):
-    require(type(value) is str and IDENTIFIER.fullmatch(value), f'{label}: invalid identifier')
-    return value
+digest = _schema.scalar(str, 'invalid SHA-256', DIGEST.fullmatch)
+identifier = _schema.scalar(str, 'invalid identifier', IDENTIFIER.fullmatch)
 
 
 def unique_names(names, label):
@@ -174,11 +172,6 @@ def array(value, minimum, maximum, label):
     return value
 
 
-def integer(text):
-    require(len(text) <= 10, 'JSON integer out of bounds')
-    return int(text)
-
-
 def decimal(text):
     require(NUMBER.fullmatch(text), 'invalid JSON decimal')
     value = Decimal(text)
@@ -186,58 +179,30 @@ def decimal(text):
     return value
 
 
+_decoder = JSON_FORMATS['staged_converter_replay'].decoder(Invalid, real=decimal)
+object_pairs = _decoder.object_pairs_hook
+
+
+def integer(text):
+    return _decoder.parse_int(text)
+
+
 def reject_constant(_):
-    raise Invalid('non-finite JSON number')
-
-
-def object_pairs(pairs):
-    result, seen = {}, set()
-    for key, value in pairs:
-        folded = key.casefold()
-        require(folded not in seen, 'duplicate or case-colliding JSON key')
-        seen.add(folded)
-        result[key] = value
-    return result
+    return _decoder.parse_constant(_)
 
 
 def json_data(raw):
     require(len(raw) <= MAX_BYTES, 'JSON exceeds 1 MiB')
-    depth = 0
-    quoted = escaped = False
-    for byte in raw:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif byte == 92:
-                escaped = True
-            elif byte == 34:
-                quoted = False
-        elif byte == 34:
-            quoted = True
-        elif byte in (91, 123):
-            depth += 1
-            require(depth <= MAX_DEPTH, 'JSON nesting exceeds 24')
-        elif byte in (93, 125):
-            depth -= 1
-    return json.loads(raw.decode('utf-8'), object_pairs_hook=object_pairs, parse_int=integer,
-                      parse_float=decimal, parse_constant=reject_constant)
+    check_json_depth(raw, MAX_DEPTH, Invalid, 'JSON nesting exceeds 24')
+    return _decoder.decode(raw.decode('utf-8'))
 
 
-@contextmanager
 def bundle_directory(path):
-    fd = os.open(Path(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
+    return directory(Path(path))
 
 
 def read_artifact(directory, name, expected):
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    fd = os.open(name, flags, dir_fd=directory)
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        require(stat.S_ISREG(info.st_mode), f'{name}: expected a regular file')
+    with regular_file_at(directory, name, Invalid(f'{name}: expected a regular file')) as stream:
         raw = stream.read(MAX_BYTES + 1)
     require(0 < len(raw) <= MAX_BYTES, f'{name}: empty or exceeds 1 MiB')
     require(sha256(raw).hexdigest() == expected, f'{name}: SHA-256 anchor mismatch')

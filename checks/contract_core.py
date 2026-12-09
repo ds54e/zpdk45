@@ -3,15 +3,193 @@
 """Evidence and semantic checks shared by installed-kit contract verifiers."""
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException
 from fractions import Fraction
 from hashlib import sha256
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+
+
+class ContractSchema:
+    """Build field readers with a contract's evidence exception and diagnostics."""
+
+    def __init__(self, error):
+        self.error = error
+
+    def require(self, condition, label, message=None):
+        if not condition:
+            raise self.error(label if message is None else f"{label}: {message}")
+
+    def scalar(self, kinds, diagnostic, predicate=None):
+        """Read a scalar or container with an exact type and optional value constraint."""
+        def read(value, label):
+            matches = type(value) in kinds if type(kinds) is tuple else type(value) is kinds
+            if not matches or (predicate is not None and not predicate(value)):
+                raise self.error(f"{label}: {diagnostic}")
+            return value
+        return read
+
+    def fields(self, diagnostic, *, words=False, string_keys=False):
+        def read(value, keys, label):
+            names = keys.split() if words else keys
+            if (type(value) is not dict or (string_keys and any(type(k) is not str for k in value))
+                    or value.keys() != set(names)):
+                raise self.error(f"{label}: {diagnostic.format(fields=keys)}")
+            return value
+        return read
+
+
+class ContractDecoder(json.JSONDecoder):
+    def decode(self, text):
+        if text.startswith("\ufeff"):
+            raise json.JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", text, 0)
+        return super().decode(text)
+
+
+@dataclass(frozen=True)
+class JsonFormat:
+    """Wire rules for a contract's JSON objects and numeric literals."""
+
+    duplicate: str = "duplicate JSON key"
+    constant: str | None = "non-finite JSON number"
+    max_integer_chars: int | None = None
+    integer_error: str = "oversized JSON integer"
+    count_sign: bool = True
+    casefold_keys: bool = False
+    max_fields: int | None = None
+
+    def decoder(self, error, label=None, *, integer=int, real=float):
+        def fail(message):
+            raise error(message if label is None else f"{label}: {message}")
+
+        def object_pairs(pairs):
+            if self.max_fields is not None and len(pairs) > self.max_fields:
+                fail("oversized JSON object")
+            result = {}
+            seen = set() if self.casefold_keys else result
+            for key, value in pairs:
+                spelling = key.casefold() if self.casefold_keys else key
+                if spelling in seen:
+                    fail(self.duplicate.format(key=key))
+                if self.casefold_keys:
+                    seen.add(spelling)
+                result[key] = value
+            return result
+
+        def parse_int(token):
+            size = len(token) if self.count_sign else len(token.removeprefix("-"))
+            if size > self.max_integer_chars:
+                fail(self.integer_error)
+            return integer(token)
+
+        def reject_constant(token):
+            fail(self.constant.format(token=token))
+
+        return ContractDecoder(object_pairs_hook=object_pairs,
+                                parse_int=parse_int if self.max_integer_chars is not None else integer,
+                                parse_float=real, parse_constant=reject_constant if self.constant else None)
+
+    def decode(self, text, error, label=None, *, integer=int, real=float):
+        return self.decoder(error, label, integer=integer, real=real).decode(text)
+
+
+# Object-key and integer-token policies for the published evidence formats.
+JSON_FORMATS = {
+    'core': JsonFormat(duplicate='duplicate JSON key {key!r}', constant='nonfinite JSON constant {token}'),
+    'routed_layout_rc': JsonFormat(max_integer_chars=20),
+    'sram_ctrl_exit': JsonFormat(duplicate='Duplicate JSON field {key}', constant='Invalid JSON number {token}'),
+    'route_physical': JsonFormat(max_integer_chars=79),
+    'inventory_publish': JsonFormat(constant='non-finite number', max_integer_chars=309,
+                                    integer_error='oversized integer', count_sign=False),
+    'guide': JsonFormat(max_integer_chars=79, integer_error='oversized integer'),
+    'liberty_release': JsonFormat(max_integer_chars=128),
+    'routed_lvs_pex': JsonFormat(max_integer_chars=18, count_sign=False),
+    'comparator_package': JsonFormat(max_integer_chars=11),
+    'single_die_exit': JsonFormat(duplicate='JSON: duplicate object key', constant=None, max_integer_chars=21,
+                                  integer_error='JSON: integer exceeds 64 bits'),
+    'staged_converter_replay': JsonFormat(duplicate='duplicate or case-colliding JSON key', casefold_keys=True,
+                                          max_integer_chars=10, integer_error='JSON integer out of bounds'),
+    'family_install': JsonFormat(max_integer_chars=256, count_sign=False),
+    'family_replay': JsonFormat(max_integer_chars=18, count_sign=False, max_fields=1024),
+    'ring_handoff': JsonFormat(constant='non-finite number', max_integer_chars=17, integer_error='oversized integer'),
+    'die_handoff': JsonFormat(duplicate='duplicate JSON key {key!r}', constant='non-finite number {token}',
+                              max_integer_chars=64, integer_error='integer is out of range', count_sign=False),
+}
+
+
+# Skip whole strings, including escaped quotes. The final group distinguishes
+# an unterminated string without counting brackets in it toward nesting depth.
+_JSON_MARK = re.compile(r'"(?:[^"\\]++|\\.)*+(?P<end>")?|[{}\[\]]', re.S)
+
+
+def check_json_depth(text, maximum, error, overflow, *, underflow=None, unclosed=None, unbalanced=None):
+    if isinstance(text, (bytes, bytearray)):
+        # Only ASCII delimiters matter. Preserve the order of depth and UTF-8 checks.
+        text = text.decode("latin-1")
+    depth = 0
+    for match in _JSON_MARK.finditer(text):
+        char = text[match.start()]
+        if char in "[{":
+            depth += 1
+            if depth > maximum:
+                raise error(overflow)
+        elif char in "]}":
+            depth -= 1
+            if depth < 0 and underflow:
+                raise error(underflow)
+        elif unclosed and match["end"] is None:
+            raise error(unclosed)
+    if depth and unbalanced:
+        raise error(unbalanced)
+
+
+def receipt_digest(value, *, ascii_only=False, allow_nan=False):
+    """Hash the compact JSON payload, without a document's trailing newline."""
+    if ascii_only and not allow_nan:
+        from tools.strict_io import canonical_json
+        data = canonical_json(value).removesuffix(b"\n")
+    else:
+        data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=ascii_only,
+                          allow_nan=allow_nan).encode("utf-8")
+    return sha256(data).hexdigest()
+
+
+def path_collisions(paths):
+    """Yield the first file ancestor of each conflicting POSIX path."""
+    for path in paths:
+        parent = path.rpartition("/")[0]
+        while parent:
+            if parent in paths:
+                yield parent, path
+                break
+            parent = parent.rpartition("/")[0]
+
+
+@contextmanager
+def directory(path, parent=None):
+    from tools.strict_io import DIRECTORY_FLAGS
+    fd = os.open(path, DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def regular_file_at(parent, name, invalid_mode):
+    """Open one entry beneath a held directory without following a link or blocking on a FIFO."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise invalid_mode
+        yield stream
 
 
 class EvidenceError(Exception):
@@ -102,17 +280,7 @@ def _scan_json(raw, max_depth):
         raise EvidenceError("unclosed JSON string or container")
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise EvidenceError(f"duplicate JSON key {key!r}")
-        result[key] = value
-    return result
-
-
-def _reject_constant(token):
-    raise EvidenceError(f"nonfinite JSON constant {token}")
+_JSON = JSON_FORMATS['core']
 
 
 def _json_decimal(token):
@@ -133,8 +301,7 @@ def load_json_bounded(raw: bytes, *, max_bytes: int = MAX_JSON_BYTES, max_depth:
     raw = bytes(raw)
     _scan_json(raw, max_depth)
     try:
-        return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant,
-                          object_pairs_hook=_unique_object, parse_float=_json_decimal)
+        return _JSON.decode(raw.decode("utf-8"), EvidenceError, real=_json_decimal)
     except (ValueError, DecimalException, RecursionError) as error:
         raise EvidenceError("invalid UTF-8 JSON or unsupported numeric magnitude") from error
 
@@ -285,12 +452,8 @@ def _manifest(entries):
         if not is_sha256(digest) or path in normalized:
             raise EvidenceError(f"invalid or duplicate manifest entry for {path!r}")
         normalized[path] = digest
-    for path in normalized:
-        ancestor = path.rpartition("/")[0]
-        while ancestor:
-            if ancestor in normalized:
-                raise EvidenceError(f"manifest path collision: {ancestor!r} and {path!r}")
-            ancestor = ancestor.rpartition("/")[0]
+    for ancestor, path in path_collisions(normalized):
+        raise EvidenceError(f"manifest path collision: {ancestor!r} and {path!r}")
     return normalized
 
 

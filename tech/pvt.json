@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "provenance": "project_value",
+  "legacy_io_characterization_v": 1.8,
+  "legacy_io_characterization_temperature_c": 25,
+  "corners": {
+    "tt": {
+      "process": "tt",
+      "core_v": 1.0,
+      "io_v": 1.8,
+      "temperature_c": {"min": -40, "nom": 27, "max": 125}
+    },
+    "ss": {
+      "process": "ss",
+      "core_v": 0.9,
+      "io_v": 1.8,
+      "temperature_c": {"min": -40, "nom": 125, "max": 125}
+    },
+    "ff": {
+      "process": "ff",
+      "core_v": 1.1,
+      "io_v": 1.8,
+      "temperature_c": {"min": -40, "nom": -40, "max": 125}
+    },
+    "sf": {
+      "process": "sf",
+      "core_v": 1.0,
+      "io_v": 1.8,
+      "temperature_c": {"min": -40, "nom": 27, "max": 125}
+    },
+    "fs": {
+      "process": "fs",
+      "core_v": 1.0,
+      "io_v": 1.8,
+      "temperature_c": {"min": -40, "nom": 27, "max": 125}
+    },
+    "ff_125c": {
+      "process": "ff",
+      "core_v": 1.1,
+      "io_v": 1.98,
+      "temperature_c": {"min": -40, "nom": 125, "max": 125},
+      "provenance": "project_value"
+    }
+  }
+}

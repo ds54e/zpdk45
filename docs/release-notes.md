@@ -5,6 +5,57 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 release notes
 
+## 4.0
+
+`make pdk` installs the nominal and corner model libraries
+`models/lib/v40/zpdk45_v40.lib` and `models/lib/v40/zpdk45_v40_corner.lib`,
+three-terminal passives, and the technology records `tech/pvt.json`,
+`tech/package.json`, `tech/substrate.json` and `tech/variation.json`.
+Select the 650-file base kit with `make kit-version VERSION=3.0`, then run
+`make pdk`. The core suite has 60 checks.
+
+- The six transistor families use BSIM4.8 with `capmod=2` and `xpart=0.5`.
+  Gate-driven source and drain capacitances agree at the tested biases.
+  Driving source or drain can give unequal gate-charge derivatives in this
+  model form. See `models/lib/v40/model_form_limits.json` for the
+  family results. The accompanying `default_dominance_ledger.json`
+  records the dominant defaults, with zero undeclared.
+  The six model cards pass 21% to 86% of their fit target rows, with the
+  nMOS and pMOS thick-oxide cards passing 158 of 491 and 104 of 491 rows,
+  respectively (see the [fit record](../models/lib/v40/m1_reseal_handoff.json)
+  and [limits page](limits.md#release-40-transistor-library-fit)).
+- `generators/digital/stdcells/euler_v2.py` generates diffusion-shared cells.
+  The three additional Liberty files in `liberty/v40/` each hold the same 53
+  `euler_v2` cells, one file per corner (159 cell entries in all). The 47 cells
+  with timing arcs have measured seven-by-seven tables in every corner; the
+  three fillers, the tap cell and the two tie cells have none. The tables extend to
+  128 fF load and 120 ps slew, with `internal_power`, two-dimensional setup
+  and hold tables and cell-internal extraction.
+- `tools/m2_rtl_pnr_proof.py` checks post-route timing in OpenSTA using SPEF
+  across three wire corners and three process, voltage and temperature corners.
+  The 54 measured cases cover `sram_ctrl`, `ramp_ctrl` and `fracn` with 0 and
+  4 sequential pad sites. All 54 have 0 router violations, no double counting
+  and positive setup slack, but none passes the full gate. The gate requires
+  extraction to be accepted and four limits to hold: 10% truncation, 0 ps hold
+  slack, 120 ps transition and 128 fF load. The limits are unchanged.
+  Extraction is accepted only if truncation stays within 10% and every
+  per-net capacitance estimate stays within its computed bounds. It was
+  rejected in all 54 cases. All nine `ramp_ctrl` cases with 0 pad sites meet the
+  truncation limit and extraction was still rejected; five of them also exceed
+  the transition limit and the other four meet all four numeric limits.
+  `sram_ctrl` (43 nets) fails truncation and hold in every case. With 0 pad
+  sites its worst truncation is 38.039% and its hold slack ranges from -50.3 to
+  -24.4 ps. With 4 pad sites the worst truncation is 25.805% and hold slack
+  ranges from -45.4 to -22.5 ps. The
+  [limits page](limits.md#release-40-routed-timing) lists the other designs.
+- Use `tools/zpdk45_mc.py` for deterministic Monte Carlo sampling and
+  `tools/zpdk45_cosim.py` for mixed-signal co-simulation.
+  `checks/mixed/counterfactual_f0.py` compares simulations to attribute
+  changes in the F0 result. The `res_poly_hr` resistor and `cap_mom_v40`
+  capacitor PCells both include a substrate terminal.
+
+See the [model and flow limits](limits.md) and [product decisions](decisions.md).
+
 ## 3.0
 
 `make pdk` installs the same base 650-file kit as in 2.2. `make check`
@@ -12,28 +63,28 @@ runs the 60 core checks. See the [check results](status.md) for this
 checkout. The following predictive tools run separately from the installed
 kit and the core checks.
 
-- The [SRAM timing comparison](../tools/v30_sram_reduction_equivalence.py)
+- The [SRAM timing comparison](../tools/sram_reduction_equivalence.py)
   checks reduced simulation paths against full extracted 8×2 and 8×4 SRAM
   circuits. The comparisons cover the typical corner and the skewed
   fast-nMOS/slow-pMOS and slow-nMOS/fast-pMOS corners. The [product decisions](decisions.md)
   give the acceptance bands for timing, voltage and energy.
-- The [metal-fill test-structure tool](../tools/v30_pex_sparse_schur.py)
+- The [metal-fill test-structure tool](../tools/pex_sparse_schur.py)
   recomputes the resistance-capacitance network of a built-in 100 µm,
   three-wire test structure. A sparse two-dimensional field solver works
   on slices of the structure, accounts for floating fill, and supplies the
   capacitances used in the network reduction. The geometry is built into the
   tool, which has no arbitrary layout reader. The calculation omits 3D end
   effects.
-- The [tiled SRAM compiler](../tools/v30_tiled_sram_compiler.py) generates
+- The [tiled SRAM compiler](../tools/sram_tiled_compiler.py) generates
   physical, SPICE and Verilog views for small memories from 16×4 through 32×8.
   A characterized Liberty timing library is deferred.
-- The [Monte Carlo tool](../tools/v30_mc_yield_sensitivity.py) estimates
+- The [Monte Carlo tool](../tools/mc_yield_sensitivity.py) estimates
   yield sensitivity under Pelgrom local mismatch and global process variation.
-- The [vertical PNP and bandgap tool](../tools/v30_pnp_bandgap.py) generates
+- The [vertical PNP and bandgap tool](../tools/pnp_bandgap.py) generates
   predictive vertical PNP layouts and simulates a bandgap voltage reference.
   The closed-loop simulation uses an unfitted stand-alone vertical PNP model
   and a behavioral amplifier.
-- The [noise and supply tool](../tools/v30_noise_and_transient_ir.py)
+- The [noise and supply tool](../tools/noise_transient_ir.py)
   checks noise models in ngspice and synchronizes current draws to circuit
   activity to simulate transient voltage drop on multiple rails at once.
 
@@ -44,25 +95,25 @@ runs the 60 core checks. See the [check results](status.md) for this
 checkout. The following tools run separately from the installed kit and
 its core checks.
 
-- [Mirrored standard-cell rows](../tools/v22_mirrored_block_closure.py)
+- [Mirrored standard-cell rows](../tools/mirrored_block_closure.py)
   use half-width rails that join at shared row edges. The layout examples
-  check row and macro-edge taps, [diagonal abutment](../tools/v22_integrated_closure.py)
-  and [voltage drop and electromigration](../tools/v22_mirrored_flow_ir_em.py)
+  check row and macro-edge taps, [diagonal abutment](../tools/integrated_closure.py)
+  and [voltage drop and electromigration](../tools/mirrored_flow_ir_em.py)
   on a representative power grid.
-- [Utility cells and scan insertion](../tools/v22_utility_cells.py)
+- [Utility cells and scan insertion](../tools/utility_cells.py)
   cover integrated clock-gating cells, antenna diodes, decoupling capacitors
   and hold-delay cells. A separate example supplies the scan views for
   tool-driven insertion. The installed Liberty files retain their existing
   scan support for explicit instances.
-- [Timing characterization](../tools/v22_multicell_fast_harness.py) tests
+- [Timing characterization](../tools/multicell_fast_harness.py) tests
   shorter transient windows and starting the timing search from nearby
   results. It compares against full simulations across different kinds of
   cells, timing paths and corners, including setup and hold at all three
   corners. The installed timing tables continue to use their existing data.
-- [SRAM layout checks](../tools/v22_sram_tile_invariance.py) verify that the
+- [SRAM layout checks](../tools/sram_tile_invariance.py) verify that the
   full-width rail layout, netlists and interface definitions for the SRAM
   tiles stay unchanged as mirrored rows are added to the cell generator.
-- [OpenRCX rules](../tools/v22_openrcx_rules.py) are compared with the kit's
+- [OpenRCX rules](../tools/openrcx_rules.py) are compared with the kit's
   native extraction on routed examples and write a separate SPEF file.
   The generator uses `DIAGMODEL OFF` and is qualified only for isolated
   minimum-width wires and 1×/1× minimum-width via routes with arms 128 wire
@@ -75,7 +126,7 @@ its core checks.
   resistance table. Use native extraction for these cases. See the
   [standalone OpenRCX limits](limits.md#version-22-standalone-openrcx-rules-limits).
 
-  The [`DIAGMODEL ON` investigation](../tools/v22_openrcx_diagmodel.py)
+  The [`DIAGMODEL ON` investigation](../tools/openrcx_diagmodel.py)
   failed qualification with the outcome `negative_binary_additive_cgnd`.
   On responsive parallel wires at the typical corner, OpenRCX added coupling
   to the unchanged ground capacitance and read total capacitance 16.19% to
@@ -84,7 +135,7 @@ its core checks.
   perpendicular crossing produced zero cross-net coupling with all three
   rule variants. With `DIAGMODEL ON`, the aligned coupon with a wider upper
   wire reads mutual capacitance 12.96% low against the field-solver reference.
-- [Analog parasitic extraction](../tools/v22_analog_pex_ext.py) adds test
+- [Analog parasitic extraction](../tools/analog_pex_ext.py) adds test
   structures for multi-finger MOS transistors, poly resistors, MOM capacitors
   and interconnect from metal1 through metal6.
 
@@ -97,7 +148,7 @@ The source tree adds an [artifact dependency ledger](../tools/artifact_ledger.py
 batched cell DRC and LVS, and a check runner that adjusts to available
 process slots. A standalone [device qualification matrix](../checks/models/qualification_matrix.py)
 records which device cases are covered. Separate checks cover
-[wire-capacitance correlation](../tools/v21_pex_correlation_ladder.py),
+[wire-capacitance correlation](../tools/pex_correlation_ladder.py),
 [multidomain power electrical rules](../checks/lvs/power_erc.py) and a
 [four-terminal Kelvin interconnect coupon](../checks/pex/kelvin.py).
 These tools and standalone checks are available from the source tree.
@@ -120,7 +171,7 @@ in `make check` cover that base kit. See the [check results](status.md)
 for this checkout.
 
 The source tree adds generators and standalone verification scripts outside
-`make check`. The [`tools/v20_single_die_closure.py`](../tools/v20_single_die_closure.py)
+`make check`. The [`tools/single_die_closure.py`](../tools/single_die_closure.py)
 tool runs four stages and checks the resulting files and reports.
 
 1. `floorplan` checks design rules and bus connectivity on a separate abstract
@@ -163,8 +214,8 @@ Run the standalone checks with an installed kit and verify the resulting handoff
 Add `--run-controls` to exercise the handoff's fault controls during the run.
 
 ```sh
-python -m tools.v20_single_die_closure run --pdk build/pdk --out build/v20-closure
-python -m tools.v20_single_die_closure verify --closure build/v20-closure
+python -m tools.single_die_closure run --pdk build/pdk --out build/v20-closure
+python -m tools.single_die_closure verify --closure build/v20-closure
 ```
 
 These are predictive checks. Silicon validation, manufacturing sign-off and
@@ -177,7 +228,7 @@ in `make check` cover that base kit. See the [check results](status.md)
 for this checkout.
 
 The source tree adds generators, the converter verification tool
-(`tools/v17_converter_closure.py`), and standalone verification scripts
+(`tools/converter_closure.py`), and standalone verification scripts
 outside `make check`. They assemble and check the four-bit mixed-signal
 converter in an active banked IO ring. The flow covers a compact two-row
 extracted comparator, propagated-clock static timing analysis for the ramp
@@ -252,7 +303,7 @@ parasitic extraction. Generate the banked cell library with
 No banked IO Liberty (`.lib`) file is checked into Git or installed by default
 with `make pdk`. Build and characterize banked IO Liberty from the source
 tree with `generators/io/liberty_v16.py` and `tools/io_v16_pex_plan.py`.
-Verify closure with `tools/v16_banked_io_closure.py`. The default mode uses
+Verify closure with `tools/banked_io_closure.py`. The default mode uses
 synthetic analytic timing. Real extracted/STA timing requires all four inputs
 (`--liberty`, `--characterization`, `--extracted` and `--sta`).
 

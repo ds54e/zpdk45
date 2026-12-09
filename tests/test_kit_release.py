@@ -1,10 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exercise both technologies and the installed thin-oxide reader from one tree."""
+from functools import lru_cache
+from hashlib import sha256
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -13,39 +17,372 @@ import unittest
 from unittest.mock import patch
 
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
+from checks.status_inputs import install_receipt
 from generators.klayout import generate, lvs, pdk, release
+from generators.klayout.set_version import checkout_files, copy_checkout
 from generators.sram.install import verify_views
 from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
+from tools.fast_kit_fixture import (
+    MANIFEST, create_readonly_fixture, make_tech_overlay, teardown_readonly_fixture,
+)
 
 
-class KitReleaseTests(unittest.TestCase):
-    def test_ac_range_ownership_normalizes_relative_paths(self):
-        paths = (release.AC_RANGE, f'./{release.AC_RANGE}',
-                 'devices//thkox/ac_range.json', 'devices/thkox/./ac_range.json')
+def make_command(root, *targets, **kwargs):
+    return subprocess.run(['make', *targets, f'PYTHON={sys.executable}'], cwd=root,
+                          capture_output=True, text=True, **kwargs)
+
+
+def write_kit_marker(root, version, pair):
+    marker = root/'tech/kit.json'
+    config = dict(release.read(marker), version=version, selectable_versions=pair)
+    marker.write_text(json.dumps(config), encoding='utf-8')
+    return marker
+
+
+class SharedKitFixture:
+    """Keep immutable test inputs for a class and give tests private work trees."""
+
+    fixture_paths = None
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        build = release.ROOT/'build'
+        build.mkdir(exist_ok=True)
+        cls.fixture_root = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir=build)))
+        cls.fixtures = {}
+        cls.source = cls.source_fixture(cls.fixture_paths)
+
+    @classmethod
+    def seal(cls, source, name):
+        fixture = create_readonly_fixture(source, cls.fixture_root/name)
+        cls.addClassCleanup(teardown_readonly_fixture, fixture)
+        manifest_digest = sha256((fixture/MANIFEST).read_bytes()).digest()
+        directories = {path.relative_to(fixture) for path in fixture.rglob('*') if path.is_dir()}
+        cls.fixtures[fixture] = manifest_digest, directories
+        return fixture
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            for fixture, (manifest_digest, directories) in cls.fixtures.items():
+                manifest = (fixture/MANIFEST).read_bytes()
+                if sha256(manifest).digest() != manifest_digest:
+                    raise AssertionError(f'Fixture manifest changed: {fixture.name}')
+                expected = json.loads(manifest)['files']
+                actual = {}
+                actual_directories = set()
+                for path in (fixture, *fixture.rglob('*')):
+                    mode = path.lstat().st_mode
+                    if mode == stat.S_IFDIR | 0o555:
+                        if path != fixture:
+                            actual_directories.add(path.relative_to(fixture))
+                        continue
+                    if mode != stat.S_IFREG | 0o444:
+                        raise AssertionError(f'Fixture mode changed: {path}')
+                    if path != fixture/MANIFEST:
+                        actual[path.relative_to(fixture).as_posix()] = sha256(path.read_bytes()).hexdigest()
+                if actual != expected:
+                    changed = sorted(name for name in actual.keys() | expected.keys()
+                                     if actual.get(name) != expected.get(name))
+                    raise AssertionError(f'Fixture files changed: {fixture.name}: {changed}')
+                if actual_directories != directories:
+                    raise AssertionError(f'Fixture directories changed: {fixture.name}')
+        finally:
+            super().tearDownClass()
+
+    @classmethod
+    def source_fixture(cls, paths=None):
+        source = cls.fixture_root/'source'
+        if paths is None:
+            copy_checkout(release.ROOT, source)
+        else:
+            source.mkdir()
+            for name in ('tech', *paths):
+                path = release.ROOT/name
+                if path.is_dir():
+                    shutil.copytree(path, source/name, ignore=shutil.ignore_patterns('__pycache__'))
+                else:
+                    shutil.copy2(path, source/name)
+        cls.executables = cls.executable_modes(source)
+        fixture = cls.seal(source, 'checkout')
+        shutil.rmtree(source)
+        return fixture
+
+    @classmethod
+    def share_liberty_samples(cls):
+        from checks.liberty import history
+
+        # A sample is determined by the library bytes, corner and the
+        # checkout's unchanged standard-cell generator.
+        original = history.release_sample
+        cls.enterClassContext(patch.object(history, 'release_sample', lru_cache(maxsize=3)(original)))
+
+    @staticmethod
+    def executable_modes(root):
+        modes = {}
+        for path in root.rglob('*'):
+            mode = path.stat().st_mode
+            if stat.S_ISREG(mode) and mode & stat.S_IXUSR:
+                modes[path.relative_to(root)] = stat.S_IMODE(mode)
+        return modes
+
+    def scratch(self):
+        return Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.fixture_root)))
+
+    @classmethod
+    def create_checkout(cls, parent, *, writable=()):
+        # Release link checks resolve targets and require them to stay in the
+        # checkout. Digests also distinguish symlinks from ordinary files.
+        # Give each test its own directory entries and copy the inputs it edits.
+        # The installer copies license file modes into the kit. A subsequent
+        # build into that kit needs to be able to overwrite the installed copies.
+        return cls.overlay(cls.source, parent/'source', writable=('docs', 'README.md', 'LICENSES', *writable),
+                           local=True, executables=cls.executables)
+
+    def checkout(self, parent=None, *, writable=()):
+        return self.create_checkout(self.scratch() if parent is None else parent, writable=writable)
+
+    @staticmethod
+    def overlay(fixture, destination, *, writable=(), local=False, executables=None):
+        root = make_tech_overlay(fixture, destination)
+        writable = tuple(map(Path, writable))
+        executables = executables or {}
+
+        def place(source, target):
+            name = target.relative_to(root)
+            mode = executables.get(name)
+            if mode is not None or any(name.is_relative_to(path) for path in writable):
+                shutil.copyfile(source, target)
+                if mode is not None:
+                    target.chmod(mode)
+            else:
+                target.hardlink_to(source)
+
+        for path in root.iterdir():
+            if not path.is_symlink() or not (local or Path(path.name) in writable or path.name == MANIFEST):
+                continue
+            source = path.readlink()
+            path.unlink()
+            if path.name == MANIFEST:
+                continue
+            if source.is_dir():
+                for directory, _, filenames in os.walk(source):
+                    directory = Path(directory)
+                    target = path/directory.relative_to(source)
+                    target.mkdir()
+                    for filename in filenames:
+                        place(directory/filename, target/filename)
+            else:
+                place(source, path)
+        return root
+
+
+class InstalledKitFixture(SharedKitFixture):
+    @classmethod
+    def build_install_fixtures(cls, cases):
+        cls.installs = {}
+        for version, pair in cases.items():
+            with tempfile.TemporaryDirectory(dir=cls.fixture_root) as folder:
+                root = cls.create_checkout(Path(folder))
+                write_kit_marker(root, version, pair)
+                if (root/'build').exists():
+                    raise AssertionError('Expected a clean checkout for the kit build')
+                result = make_command(root, 'pdk')
+                if result.returncode:
+                    raise AssertionError(result.stdout + result.stderr)
+                kit = root/'build/pdk'
+                cls.installs[version] = (cls.seal(kit, f'installed-{version}'),
+                                         cls.executable_modes(kit),
+                                         install_receipt(root, version).read_bytes())
+
+    @staticmethod
+    def copy_install(fixture, modes, kit, *, writable=()):
+        if kit.exists():
+            shutil.rmtree(kit)
+        kit.parent.mkdir(exist_ok=True)
+        return SharedKitFixture.overlay(fixture, kit, local=True, writable=writable, executables=modes)
+
+    def seed_install(self, root, *, writable=()):
+        version = release.read(root/'tech/kit.json')['version']
+        fixture, modes, recorded = self.installs[version]
+        kit = self.copy_install(fixture, modes, root/'build/pdk', writable=writable)
+        receipt = install_receipt(root, version)
+        receipt.parent.mkdir(exist_ok=True)
+        receipt.write_bytes(recorded)
+        return kit
+
+
+def reuse_rendered_tables(root, cache):
+    """Reuse generated limits and IO reference tables for identical inputs.
+
+    The release command still renders the edited templates, checks all links,
+    binds the status to the current inputs, and commits or rolls back its files.
+    """
+    from checks.status_inputs import STATUS_INPUTS
+    from docs.guide import generate_reference as guide
+    from models.fit import limits
+
+    outputs = set(map(Path, (*guide.USER_PAGES, STATUS_INPUTS, 'docs/status.md', 'docs/limits.md')))
+    reference = Path(guide.DIRECTORY)
+    render_limits, render_io = limits.render, guide.io_page
+
+    @lru_cache(maxsize=1)
+    def source_digest(directory):
+        digest = sha256()
+        paths = set(checkout_files(directory))
+        # A directory at the optional record path is invalid but the checkout
+        # walker only yields files and links.
+        record = Path('sram/liberty/record.json')
+        if os.path.lexists(directory/record):
+            paths.add(record)
+        # Match the limits renderer's glob even for entries the walker omits.
+        paths.update(path.relative_to(directory) for path in (directory/'models/targets').glob('*.json'))
+        for path in sorted(paths):
+            if path in outputs or path.is_relative_to(reference) or path.is_relative_to(guide.TEMPLATE_DIRECTORY):
+                continue
+            source = directory/path
+            if not stat.S_ISREG(source.lstat().st_mode):
+                # Let the renderer validate the entry and report its own error.
+                return None
+            if path == Path('tech/kit.json'):
+                config = release.read(source)
+                release.selectable_versions(config)
+                del config['selectable_versions']
+                data = json.dumps(config, sort_keys=True).encode()
+            else:
+                data = source.read_bytes()
+            digest.update(os.fsencode(path) + b'\0' + sha256(data).digest())
+        return digest.digest()
+
+    def cached(name, directory, render, *, parameters=b''):
+        if directory != root:
+            return render()
+        digest = source_digest(directory)
+        if digest is None:
+            return render()
+        identity = sha256(digest + parameters).hexdigest()
+        path = cache/f'{name}-{identity}.md'
+        if not path.exists():
+            contents = render()
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=cache, delete=False) as pending:
+                pending.write(contents)
+            temporary = Path(pending.name)
+            temporary.chmod(0o444)
+            temporary.replace(path)
+        return path.read_bytes().decode('utf-8')
+
+    def cached_limits(directory):
+        return cached('limits', directory, lambda: render_limits(directory))
+
+    def cached_io(directory, measurements, selection=None):
+        parameters = json.dumps([measurements, selection.version if selection is not None else None]).encode()
+        return cached('io', directory, lambda: render_io(directory, measurements, selection),
+                      parameters=parameters)
+
+    limits.render = cached_limits
+    guide.io_page = cached_io
+
+
+class ReleasePagesFixture(SharedKitFixture):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.page_cache = cls.fixture_root/'rendered-pages'
+        cls.page_cache.mkdir()
+
+    def checkout(self, parent=None, *, writable=()):
+        module = 'generators/klayout/set_version.py'
+        root = super().checkout(parent, writable=(*writable, module))
+        code = root/module
+        program = code.read_text()
+        # Load the fixture after the transaction selects the incoming marker.
+        # The old marker may deliberately be a retired release.
+        entry = 'def generated_pages():\n'
+        hook = ("    if __name__ == '__main__':\n"
+                "        from tests.test_kit_release import reuse_rendered_tables\n"
+                f"        reuse_rendered_tables(ROOT, Path({str(self.page_cache)!r}))\n")
+        if entry not in program:
+            raise AssertionError(f'Cannot locate the page renderer in {module}')
+        code.write_text(program.replace(entry, entry + hook, 1))
+        return root
+
+
+class ReleasePageCacheTests(ReleasePagesFixture, unittest.TestCase):
+    def setUp(self):
+        self.page_cache = self.scratch()
+
+    def test_sram_record_symlink_is_refused_after_sibling_populates_cache(self):
+        regular, linked = self.checkout(), self.checkout()
+        record_path = Path('sram/liberty/record.json')
+        for root in (regular, linked):
+            record = root/record_path
+            record.with_name('record-copy.json').hardlink_to(record)
+        record = linked/record_path
+        record.unlink()
+        record.symlink_to('record-copy.json')
+        self.assertEqual(record.read_bytes(), (regular/record_path).read_bytes())
+        self.assert_refused_with_warm_cache(regular, linked, 'record.json: symbolic links are unsafe')
+
+    def test_target_directory_is_refused_after_sibling_populates_cache(self):
+        regular, invalid = self.checkout(), self.checkout()
+        (invalid/'models/targets/review-input.json').mkdir()
+        self.assert_refused_with_warm_cache(regular, invalid, 'Is a directory')
+
+    def assert_refused_with_warm_cache(self, regular, invalid, error):
+        marker = invalid/'tech/kit.json'
+        original = marker.read_bytes()
+        selected = next(version for version in SELECTABLE if version != release.read(marker)['version'])
+        command = [sys.executable, '-B', '-m', 'generators.klayout.set_version', '--', selected]
+
+        def assert_refused():
+            result = subprocess.run(command, cwd=invalid, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn(error, result.stderr)
+            self.assertEqual(marker.read_bytes(), original)
+            return result.stderr
+
+        cold_error = assert_refused()
+        self.assertEqual(list(self.page_cache.glob('limits-*.md')), [])
+        result = subprocess.run(command, cwd=regular, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(release.read(regular/'tech/kit.json')['version'], selected)
+        self.assertEqual(len(list(self.page_cache.glob('limits-*.md'))), 1)
+        self.assertEqual(assert_refused(), cold_error)
+
+
+class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.pairs = dict.fromkeys(SELECTABLE, SELECTABLE)
+        cls.pairs.setdefault(THIN_RELEASE, (THIN_RELEASE, NEWER))
+        cls.pairs.setdefault('1.2', ('1.2', '1.3'))
+        cls.build_install_fixtures(cls.pairs)
+        thin = cls.fixture_root/'thin-inputs'
+        pdk.install_inputs(thin, release.Projection(selected=THIN_NUMBER))
+        cls.thin = cls.seal(thin, 'thin')
+        shutil.rmtree(thin)
+
+    def thin_inputs(self):
+        return self.overlay(self.thin, self.scratch()/'kit', local=True)
+
+    def test_ac_range_ownership_normalizes_paths(self):
+        relative = (release.AC_RANGE, f'./{release.AC_RANGE}',
+                    'devices//thkox/ac_range.json', 'devices/thkox/./ac_range.json')
+        absolute = (str(release.ROOT / release.AC_RANGE),
+                    f'{release.ROOT}/./devices//thkox/./ac_range.json', f'/{release.ROOT / release.AC_RANGE}')
         declaration = {'schema_version': 1}
-        for relative in paths:
+        for spelling in (*relative, *absolute):
             for path_type in (str, Path, PurePosixPath):
-                path = path_type(relative)
+                path = path_type(spelling)
                 for selected in ((1, 1), (1, 2), (1, 3)):
-                    with self.subTest(relative=relative, path_type=path_type, selected=selected):
+                    with self.subTest(path=spelling, path_type=path_type, selected=selected):
                         included = selected == (1, 3)
                         self.assertEqual(release.includes(path, selected), included)
                         self.assertEqual(release.includes(path, selected, declaration), included)
-                self.assertIsNone(release.device_name(path, declaration))
-
-    def test_ac_range_ownership_normalizes_absolute_paths(self):
-        paths = (str(release.ROOT / release.AC_RANGE),
-                 f'{release.ROOT}/./devices//thkox/./ac_range.json',
-                 f'/{release.ROOT / release.AC_RANGE}')
-        declaration = {'schema_version': 1}
-        for absolute in paths:
-            for path_type in (str, Path, PurePosixPath):
-                path = path_type(absolute)
-                for selected in ((1, 1), (1, 2), (1, 3)):
-                    with self.subTest(absolute=absolute, path_type=path_type, selected=selected):
-                        included = selected == (1, 3)
-                        self.assertEqual(release.includes(path, selected), included)
-                        self.assertEqual(release.includes(path, selected, declaration), included)
+                if spelling in relative:
+                    self.assertIsNone(release.device_name(path, declaration))
 
     def test_absolute_release_paths_must_be_inside_the_kit_root(self):
         paths = (release.ROOT, release.ROOT.parent / release.AC_RANGE,
@@ -154,31 +491,30 @@ class KitReleaseTests(unittest.TestCase):
 
     def test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1(self):
         self.assertTrue(release.reached('1.2', NEWER_NUMBER), 'The newer kit must reach thick oxide')
-        cases = dict.fromkeys(SELECTABLE, SELECTABLE)
-        cases.setdefault(THIN_RELEASE, (THIN_RELEASE, NEWER))
-        cases.setdefault('1.2', ('1.2', '1.3'))
-        for version, pair in cases.items():
-            with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
-                source = Path(folder) / 'source'
-                shutil.copytree(pdk.ROOT, source, ignore=shutil.ignore_patterns(
-                    '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
-                marker = source / 'tech/kit.json'
-                marker.write_text(json.dumps(dict(release.read(marker), version=version, selectable_versions=pair)))
+        for version, pair in self.pairs.items():
+            with self.subTest(version=version):
+                source = self.checkout()
+                write_kit_marker(source, version, pair)
                 self.assertFalse((source/'build').exists())
-                result = subprocess.run(['make', 'pdk', f'PYTHON={sys.executable}'], cwd=source,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                installed = source/'build/pdk'
+                # This test explicitly rebuilds over the installed kit.
+                installed = self.seed_install(source, writable=('.',))
                 self.assertEqual(release.kit_version(installed/'tech'), release.version(version))
                 projection = release.Projection(source/'tech')
                 modules = 'generators/pcells'
-                expected = {p.name for p in (source/modules).glob('*.py')
-                            if projection.includes(f'{modules}/{p.name}')}
+                expected = {p.name for p in (source/modules).glob('*.py') if projection.includes(f'{modules}/{p.name}')}
                 self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
                 self.check_inventory_body_modes(installed, projection.version)
+                if version == '4.0':
+                    for name in ('models/lib/v40/zpdk45_v40.lib', 'models/lib/v40/zpdk45_v40_corner.lib',
+                                 'liberty/v40/zpdk45_v40_tt_1p00V_27C.lib', 'tech/variation.json'):
+                        self.assertEqual((installed/name).read_bytes(), (source/name).read_bytes())
+                    probe = ('import sys; from pathlib import Path; root = Path.cwd(); sys.path.insert(0, str(root))\n'
+                             'from generators.pcells.zpdk45_pcells import cap_mom_v40, res_poly_hr\n'
+                             'for d in (res_poly_hr(W=100, L=500, root=root), cap_mom_v40(fingers=2, L=8000, root=root)):\n'
+                             '    assert len(d.terminals) == 3 and f".subckt {d.name} " in d.spice()\n')
+                    subprocess.run([sys.executable, '-I', '-B', '-c', probe], cwd=installed, check=True)
                 if projection.version >= (1, 3):
-                    self.assertEqual((installed/release.AC_RANGE).read_bytes(),
-                                     (source/release.AC_RANGE).read_bytes())
+                    self.assertEqual((installed/release.AC_RANGE).read_bytes(), (source/release.AC_RANGE).read_bytes())
                 if version == '1.2':
                     self.check_ac_leaks(installed, projection.version)
                 self.assertEqual((installed/'examples/analog/ldo/bench.py').is_file(),
@@ -245,8 +581,7 @@ class KitReleaseTests(unittest.TestCase):
         before = {name: (kit/name).read_bytes() for name in required}
 
         (source/'sram/liberty').rename(source.parent/'withheld-liberty')
-        rebuild = subprocess.run(['make', 'pdk', f'PYTHON={sys.executable}'], cwd=source,
-                                 capture_output=True, text=True)
+        rebuild = make_command(source, 'pdk')
         self.assertNotEqual(rebuild.returncode, 0)
         self.assertIn('libs.ref/zpdk45_sram/liberty/record.json: missing required SRAM timing file',
                       rebuild.stderr)
@@ -311,14 +646,11 @@ class KitReleaseTests(unittest.TestCase):
                 self.assertEqual('ind_spiral' in lvs.reference_helper(data), later)
 
     def test_projected_install_and_faults(self):
-        with tempfile.TemporaryDirectory() as folder:
-            kit = Path(folder)
-            selected = THIN_NUMBER
-            pdk.install_inputs(kit, release.Projection(selected=selected))
-            for name in ('devices/ind_spiral.json', 'devices/thkox', 'tech/thkox.json',
-                         'generators/inductor/geometry.py', 'generators/pcells/inductor.py'):
-                self.assertFalse((kit/name).exists(), name)
-            read = """import sys
+        kit = self.thin_inputs()
+        for name in ('devices/ind_spiral.json', 'devices/thkox', 'tech/thkox.json',
+                     'generators/inductor/geometry.py', 'generators/pcells/inductor.py'):
+            self.assertFalse((kit/name).exists(), name)
+        read = """import sys
 from pathlib import Path
 sys.path.insert(0, str(Path.cwd()))
 from generators.pcells.contracts import load_contracts
@@ -328,58 +660,54 @@ tech = load_rules()
 assert tech.rules['PRJ.VT.1']['excluded_layers'] == []
 assert not {'inductor', 'thkox'}.intersection(tech.drawings)
 """
-            def probe():
-                return subprocess.run([sys.executable, '-IB', '-c', read], cwd=kit,
-                                      capture_output=True, text=True)
-            result = probe()
-            self.assertEqual(result.returncode, 0, result.stderr)
-            hvt = kit/'tech/hvt.json'
-            data = json.loads(hvt.read_bytes())
-            coverage, = (row for row in data['rules'] if row['kind'] == 'whole_gate_single_marker')
-            coverage['device_markers']['var_nmos'] = 'vth'
-            hvt.write_text(json.dumps(data))
-            bad = probe()
-            self.assertNotEqual(bad.returncode, 0)
-            self.assertIn('Invalid coverage replacement: PRJ.VT.1', bad.stderr)
+        def probe():
+            return subprocess.run([sys.executable, '-IB', '-c', read], cwd=kit,
+                                  capture_output=True, text=True)
+        result = probe()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hvt = kit/'tech/hvt.json'
+        data = json.loads(hvt.read_bytes())
+        coverage, = (row for row in data['rules'] if row['kind'] == 'whole_gate_single_marker')
+        coverage['device_markers']['var_nmos'] = 'vth'
+        hvt.write_text(json.dumps(data))
+        bad = probe()
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn('Invalid coverage replacement: PRJ.VT.1', bad.stderr)
 
     def test_lvs_identity_of_a_relocated_kit_is_independent_of_the_source_version(self):
-        with tempfile.TemporaryDirectory() as folder:
-            kit = Path(folder)
-            pdk.install_inputs(kit, release.Projection(selected=THIN_NUMBER))
-            (kit/'libs.tech').mkdir()
-            with patch.object(generate, 'KIT_RELEASE', THIN_NUMBER):
-                original = lvs.render_api(lvs.load_tech(kit/'tech'))
-            with patch.object(generate, 'KIT_RELEASE', NEWER_NUMBER):
-                self.assertEqual(lvs.render_api(lvs.load_tech(kit/'tech')), original)
+        kit = self.thin_inputs()
+        (kit/'libs.tech').mkdir()
+        with patch.object(generate, 'KIT_RELEASE', THIN_NUMBER):
+            original = lvs.render_api(lvs.load_tech(kit/'tech'))
+        with patch.object(generate, 'KIT_RELEASE', NEWER_NUMBER):
+            self.assertEqual(lvs.render_api(lvs.load_tech(kit/'tech')), original)
 
     def test_inventory_identifies_file_layer_rule_and_device(self):
-        with tempfile.TemporaryDirectory() as folder:
-            kit = Path(folder)
-            pdk.install_inputs(kit, release.Projection(selected=THIN_NUMBER))
-            files, errors = scan_contents(kit, THIN_NUMBER)
-            self.assertFalse(errors)
-            self.assertIn('tech/rules.json', files)
-            name = 'devices/ind_spiral.json'
-            shutil.copyfile(release.ROOT/name, kit/name)
-            cached = 'generators/pcells/__pycache__/inductor.cpython-312.pyc'
-            (kit/cached).parent.mkdir(exist_ok=True)
-            (kit/cached).write_bytes(b'')
-            future_major, future_minor = release.version(FUTURE)
-            layer_release = f'v{future_major}.{max(10, future_minor)}'
-            for filename, key, row in [
-                    ('layers', 'layers', {'name': 'future_layer', 'release': layer_release}),
-                    ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': f'v{FUTURE}'})]:
-                path = kit/'tech'/(filename+'.json')
-                data = json.loads(path.read_bytes())
-                data[key].append(row)
-                path.write_text(json.dumps(data))
-            (kit/'devices/planted.json').write_text(json.dumps(dict(name='later_device', release=FUTURE)))
-            number, = [number for number, layer in release.Projection(selected=THIN_NUMBER).excluded_gds.items()
-                       if layer == 'inductor']
-            (kit/'foreign.gds').write_bytes(struct.pack('>HBBH', 6, 13, 2, number))
-            _, errors = scan_contents(kit, THIN_NUMBER)
-            for label in (name, cached, 'future_layer', 'FUTURE.1', 'later_device', 'foreign.gds: inductor'):
-                self.assertIn(label, '\n'.join(errors))
+        kit = self.thin_inputs()
+        files, errors = scan_contents(kit, THIN_NUMBER)
+        self.assertFalse(errors)
+        self.assertIn('tech/rules.json', files)
+        name = 'devices/ind_spiral.json'
+        shutil.copyfile(release.ROOT/name, kit/name)
+        cached = 'generators/pcells/__pycache__/inductor.cpython-312.pyc'
+        (kit/cached).parent.mkdir(exist_ok=True)
+        (kit/cached).write_bytes(b'')
+        future_major, future_minor = release.version(FUTURE)
+        layer_release = f'v{future_major}.{max(10, future_minor)}'
+        for filename, key, row in [
+                ('layers', 'layers', {'name': 'future_layer', 'release': layer_release}),
+                ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': f'v{FUTURE}'})]:
+            path = kit/'tech'/(filename+'.json')
+            data = json.loads(path.read_bytes())
+            data[key].append(row)
+            path.write_text(json.dumps(data))
+        (kit/'devices/planted.json').write_text(json.dumps(dict(name='later_device', release=FUTURE)))
+        number, = [number for number, layer in release.Projection(selected=THIN_NUMBER).excluded_gds.items()
+                   if layer == 'inductor']
+        (kit/'foreign.gds').write_bytes(struct.pack('>HBBH', 6, 13, 2, number))
+        _, errors = scan_contents(kit, THIN_NUMBER)
+        for label in (name, cached, 'future_layer', 'FUTURE.1', 'later_device', 'foreign.gds: inductor'):
+            self.assertIn(label, '\n'.join(errors))
 
     def test_inventory_compares_installed_body_modes_with_source_projection(self):
         with tempfile.TemporaryDirectory() as folder:

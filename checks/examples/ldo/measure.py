@@ -390,7 +390,7 @@ def run_case(circuit, cell, *, view, corner, temperature_c, routed_rc=None, libr
     spec = bench.load_spec(spec_path)
     case = bench.select_case(spec, view, corner, temperature_c, routed_rc)
     if library_dir is None:
-        library_dir = bench.ROOT/('models/lib' if (bench.ROOT/'models/lib').is_dir() else 'libs.tech/ngspice')
+        library_dir = bench.ROOT/('libs.tech/ngspice' if (bench.ROOT/'libs.tech/ngspice').is_dir() else 'models/lib')
     build = Path(build or bench.ROOT/'build/ldo').resolve()
     build.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix=f'{view}-{corner}-', dir=build))

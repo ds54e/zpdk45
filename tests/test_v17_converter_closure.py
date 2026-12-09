@@ -20,7 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from generators.symbols.schematic import thkox_library_source
-from tools import v17_converter_closure as closure
+from tools import converter_closure as closure
 from tools import zpdk45_drc
 
 
@@ -464,7 +464,7 @@ class ClosureIOTests(unittest.TestCase):
 
     def test_cross_seed_canonical_disclosure(self):
         code = '''
-from tools import v17_converter_closure as c
+from tools import converter_closure as c
 c.terminal_control()
 from sys import stdout
 stdout.buffer.write(c.canonical({

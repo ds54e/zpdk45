@@ -42,6 +42,8 @@ from hashlib import sha256
 import json
 import re
 
+from checks.contract_core import SHA256 as _DIGEST, ContractSchema, JSON_FORMATS, check_json_depth, path_collisions
+
 
 _REPORTS = ('drc', 'lvs', 'pex', 'deck', 'schematic_sim', 'extracted_sim')
 _INPUTS = ('layout_gds', 'lengthened_gds', 'reference_cdl', 'schematic_deck', 'bench')
@@ -67,7 +69,6 @@ _BLOCK_METRICS = {
     'ring': (*(f'feed_{rail.lower()}_v' for rail in _RAILS), *(f'{name}_leakage_a' for name in _BREAKERS)),
 }
 _SENSITIVITY = ('resistance_ratio', 'capacitance_ratio')
-_DIGEST = re.compile(r'[0-9a-f]{64}')
 _TOKEN = re.compile(r'[A-Za-z0-9_$][A-Za-z0-9_.$:/!+\[\]-]{0,127}')
 _PATH_PART = re.compile(r'[A-Za-z0-9_.+-]{1,128}')
 _MAX_JSON_BYTES = 8 << 20
@@ -95,31 +96,11 @@ class _Invalid(ValueError):
     pass
 
 
-def _require(condition, message):
-    if not condition:
-        raise _Invalid(message)
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
-def _json_depth(text, label):
-    depth = 0
-    quoted = escaped = False
-    for char in text:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif char == '\\':
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in '[{':
-            depth += 1
-            _require(depth <= _MAX_JSON_DEPTH, f'{label}: JSON nesting too deep')
-        elif char in ']}':
-            depth -= 1
-            _require(depth >= 0, f'{label}: malformed JSON')
-    _require(not quoted and depth == 0, f'{label}: malformed JSON')
+_JSON = JSON_FORMATS['routed_lvs_pex']
 
 
 def _read_json(raw, label):
@@ -129,18 +110,9 @@ def _read_json(raw, label):
         text = raw.decode('utf-8')
     except UnicodeDecodeError:
         raise _Invalid(f'{label}: expected UTF-8') from None
-    _json_depth(text, label)
-
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            _require(key not in result, f'{label}: duplicate JSON key')
-            result[key] = value
-        return result
-
-    def integer(token):
-        _require(len(token.removeprefix('-')) <= 18, f'{label}: oversized JSON integer')
-        return int(token)
+    check_json_depth(text, _MAX_JSON_DEPTH, _Invalid, f'{label}: JSON nesting too deep',
+                     underflow=f'{label}: malformed JSON', unclosed=f'{label}: malformed JSON',
+                     unbalanced=f'{label}: malformed JSON')
 
     def decimal(token):
         _require(len(token) <= 64, f'{label}: oversized JSON number')
@@ -149,25 +121,14 @@ def _read_json(raw, label):
                  f'{label}: JSON number exponent out of range')
         return value
 
-    def constant(_token):
-        raise _Invalid(f'{label}: non-finite JSON number')
-
     try:
-        return json.loads(text, object_pairs_hook=pairs, parse_int=integer,
-                          parse_float=decimal, parse_constant=constant)
+        return _JSON.decode(text, _Invalid, label, real=decimal)
     except (json.JSONDecodeError, DecimalException):
         raise _Invalid(f'{label}: malformed JSON') from None
 
 
-def _fields(value, names, label):
-    _require(type(value) is dict and all(type(name) is str for name in value) and value.keys() == set(names),
-             f'{label}: wrong fields')
-    return value
-
-
-def _token(value, label):
-    _require(type(value) is str and _TOKEN.fullmatch(value), f'{label}: invalid token')
-    return value
+_fields = _schema.fields('wrong fields', string_keys=True)
+_token = _schema.scalar(str, 'invalid token', _TOKEN.fullmatch)
 
 
 def _namespace(names, label):
@@ -192,9 +153,7 @@ def _mapping(value, label):
     return value
 
 
-def _hash(value, label):
-    _require(type(value) is str and _DIGEST.fullmatch(value), f'{label}: invalid SHA-256')
-    return value
+_hash = _schema.scalar(str, 'invalid SHA-256', _DIGEST.fullmatch)
 
 
 def _integer(value, label, minimum=None):
@@ -210,9 +169,7 @@ def _number(value, label, *, nonnegative=False):
     return Fraction(value)
 
 
-def _boolean(value, label):
-    _require(type(value) is bool, f'{label}: expected boolean')
-    return value
+_boolean = _schema.scalar(bool, 'expected boolean')
 
 
 def _band(value, label):
@@ -249,9 +206,7 @@ def _installed(value, label):
             paths[path] = files[path] = digest
         roles[role] = paths
 
-    for path in files:
-        _require(not any(path[:i] in files for i, char in enumerate(path) if char == '/'),
-                 f'{label}: ancestor/descendant path collision')
+    _require(next(path_collisions(files), None) is None, f'{label}: ancestor/descendant path collision')
     return roles
 
 

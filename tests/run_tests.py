@@ -40,66 +40,30 @@ sys.path[:0] = [str(ROOT/'tests'), str(ROOT)]
 from checks.common import ELASTIC_SLOTS_ENV, elastic_job_ceiling, elastic_slot_reader, job_budget
 from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
 from generators.klayout.release import includes, kit_version
-from tools.v22_openrcx_rules import SWEEP_STORE_ENV
+from tools.openrcx_rules import SWEEP_STORE_ENV
 FULL_ONLY = {
-    'test_stdcell_spacing.SpacingTests.test_lower_band_spacing_and_enclosures_over_template_range',
-    'test_stdcell_spacing.SpacingTests.test_c0_spacing_template_sweep',
-    'test_stdcell_spacing.SpacingTests.test_c1_spacing_template_sweep',
-    'test_stdcell_spacing.SpacingTests.test_c2_spacing_template_sweep',
-    'test_stdcell_spacing.SpacingTests.test_c3_spacing_template_sweep',
-    'test_stdcell_spacing.SpacingTests.test_c4_spacing_template_sweep',
-    'test_stdcell_spacing.SpacingTests.test_c5_spacing_template_sweep',
-    'test_stdcell_spacing.SpacingTests.test_c6_spacing_template_sweep',
-    'test_stdcells.StdCells.test_template_full_range',
-    'test_stdcells.C1Cells.test_c1_full_template_envelope',
-    'test_stdcells.C2Cells.test_c2_full_template_envelope',
-    'test_stdcells.C3Cells.test_c3_full_template_envelope',
-    'test_stdcells.C4Cells.test_c4_full_template_envelope',
-    'test_stdcells.C5Cells.test_c5_full_template_envelope',
-    'test_stdcells.C6Cells.test_c6_full_template_envelope',
-    'test_cell_lef.CellLef.test_full_template_envelope',
     'test_stdcell_gds.StdcellGDS.test_ranges_and_fail_closed',
     'test_stdcell_gds.C6StdcellGDS.test_c6_geometry_over_template_envelope',
-
-    'test_pcell_tapvia.TapViaGeometryTest.test_regular_interior_grid',
-    'test_pcell_tapvia.TapViaGeometryTest.test_exhaustive_finite_via_domain',
-    'test_pcell_tapvia.TapViaGeometryTest.test_every_tap_dimension_on_each_axis',
-
-    'test_sram_family_replay.SramFamilyReplay.test_relocated_single_and_mixed_designs_at_rated_load',
-    'test_sram_family_replay.SramFamilyReplay.test_relocated_single_and_mixed_designs_between_grid_points',
-    'test_sram_family_replay.SramFamilyReplay.test_reversed_corner_sides_in_opensta',
-    'test_sram_family_replay.SramFamilyReplay.test_opensta_numeric_oracle_refuses_wrong_arrival',
-    'test_sram_family_replay.SramFamilyReplay.test_opensta_refuses_control_slew_outside_grid',
 }
 SHARDED = {'test_pcell_mos.MOSLayoutTests.test_drawn_m_range_and_dummies'}
 CLASS_FIXTURES = {
     'test_sram_liberty_release.SramLibertyRelease',
     'test_sram_liberty_release.SramMeasuredEvidence',
-    'test_sram_family_replay.SramFamilyReplay',
 }
-UNGROUPED_CLASSES = frozenset({'test_v30_tiled_sram_compiler.ReadMarginTests'})
+UNGROUPED_CLASSES = frozenset()
 
 # Start the longest measured groups first to shorten the end of the run.
 LONG_RUNNING_GROUPS = (
-    'test_v22_openrcx_rules.BaseSweepShardTests',
     'test_v22_openrcx_diagmodel.DiagSweepShardTests',
-    'test_v22_openrcx_rules.RulesTests',
     'test_v22_openrcx_diagmodel.LiveTests',
     'test_release_selection.ReleaseCommandTests.'
     'test_complete_command_checks_its_publication_and_preserves_runner_failure',
     'test_release_selection.ReleaseCommandTests.test_pages_and_installed_caches_across_version_changes',
-    'test_v30_tiled_sram_compiler.ReadMarginTests',
-    'test_v22_multicell_fast_harness.LiveEquivalenceTests',
     'test_release_selection.ReleaseCommandTests.'
     'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
     'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
-    'test_v30_tiled_sram_compiler.PhysicalTests',
-    'test_v30_pex_sparse_schur.ControlledReceiptTests',
-    'test_cell_junction.CellJunctionTests.test_width_corners_grid_and_seeded_joint_points',
     'test_release_selection.ReleaseCommandTests.test_saved_rows_follow_their_check_inputs',
-    'test_installed_liberty.InstalledLiberty.test_all_readers_accept_both_complete_final_releases',
     'test_release_selection.ReleaseCommandTests.test_selectable_kits_build_round_trip_and_refuse_other_versions',
-    'test_io_cells.IOCells.test_supply_pad_resistance_mesh_converges',
 )
 # Keep the legacy method-only names available to callers.
 LONG_RUNNING_TESTS = tuple(name for name in LONG_RUNNING_GROUPS if name.count('.') == 2)

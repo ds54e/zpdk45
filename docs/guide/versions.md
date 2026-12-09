@@ -61,6 +61,12 @@ installs the same base 650-file kit as in 2.1. The
 [release notes](../release-notes.md#22) describe the separate layout,
 characterization and extraction tools.
 
+If the version field reads `4.0`, the installed kit includes
+`models/lib/v40/`, `liberty/v40/` and `tech/variation.json`.
+Use `make kit-version VERSION=3.0` or `make kit-version VERSION=4.0`
+and then `make pdk` to build that release.
+See the [4.0 timing limits](../release-notes.md#40).
+
 If the version field reads `3.0`, you are using Release 3.0. `make pdk`
 installs the same base 650-file kit as in 2.2, and `make check` runs the 60
 core checks. The [release notes](../release-notes.md#30) describe the

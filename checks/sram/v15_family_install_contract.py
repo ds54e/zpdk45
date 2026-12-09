@@ -14,6 +14,8 @@ from math import isfinite
 import re
 from struct import Struct
 
+from checks.contract_core import SHA256 as _DIGEST, ContractSchema, JSON_FORMATS, receipt_digest
+
 
 _MEMBERS = {'4x2': (4, 2), '8x2': (8, 2), '8x4': (8, 4)}
 _CORNERS = {'tt': 'tt_1p00V_27C', 'ss': 'ss_0p90V_125C', 'ff': 'ff_1p10V_m40C'}
@@ -81,7 +83,6 @@ _INVENTORY_ENTRIES = 256
 _INVENTORY_BYTES = 256 * 1024 * 1024
 _LEF_TOKEN_LIMIT = 1_000_000
 _JSON_MARK = re.compile(r'["{}\[\]]')
-_DIGEST = re.compile(r'[0-9a-f]{64}')
 _STATUS_RELEASE = re.compile(
     r' {0,3}(?P<heading>#{1,6}[ \t]+)?Release[ \t]+(?P<version>[0-9]+(?:\.[0-9]+)+)'
     r'(?(heading)(?:[ \t]+#+)?)[ \t]*')
@@ -131,9 +132,8 @@ class _Invalid(ValueError):
     pass
 
 
-def _require(test, label, reason):
-    if not test:
-        raise _Invalid(f'{label}: {reason}')
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
 def _fields(value, keys, label):
@@ -142,9 +142,7 @@ def _fields(value, keys, label):
              label, f'expected fields {keys}')
 
 
-def _list(value, label):
-    _require(type(value) is list, label, 'expected an array')
-    return value
+_list = _schema.scalar(list, 'expected an array')
 
 
 def _string(value, label, *, empty=False):
@@ -157,9 +155,7 @@ def _zero(value, label):
     _require(type(value) is int and value == 0, label, 'expected exit_code == 0')
 
 
-def _digest(value, label):
-    _require(type(value) is str and len(value) == 64 and _DIGEST.fullmatch(value), label, 'invalid SHA-256')
-    return value
+_digest = _schema.scalar(str, 'invalid SHA-256', _DIGEST.fullmatch)
 
 
 def _path(value, label, *, absolute=False):
@@ -182,19 +178,11 @@ def _text(value, label):
         raise _Invalid(f'{label}: invalid UTF-8') from None
 
 
+_JSON = JSON_FORMATS['family_install']
+
+
 def _json(value, label):
     source = _text(value, label)
-
-    def unique(pairs):
-        result = {}
-        for key, entry in pairs:
-            _require(key not in result, label, 'duplicate JSON key')
-            result[key] = entry
-        return result
-
-    def integer(token):
-        _require(len(token.lstrip('-')) <= 256, label, 'oversized JSON integer')
-        return int(token)
 
     def real(token):
         number = float(token)
@@ -215,8 +203,7 @@ def _json(value, label):
             else:
                 depth -= 1
                 _require(depth >= 0, label, 'malformed JSON')
-        return json.loads(source, object_pairs_hook=unique, parse_int=integer,
-                          parse_float=real, parse_constant=real)
+        return _JSON.decode(source, _Invalid, label, real=real)
     except json.JSONDecodeError:
         raise _Invalid(f'{label}: malformed JSON') from None
 
@@ -226,7 +213,7 @@ def _hash(raw):
 
 
 def _binding(value):
-    return _hash(json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii'))
+    return receipt_digest(value, ascii_only=True)
 
 
 def _inventory(entries, label, *, payload=False):

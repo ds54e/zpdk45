@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check release invalidation and the ledger's checkout and CLI boundaries."""
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from dataclasses import FrozenInstanceError, replace
 from io import StringIO
 import json
@@ -15,6 +16,10 @@ from unittest.mock import patch
 
 from checks.status_inputs import GIT_ATTRIBUTES
 from tools import artifact_ledger as ledger
+from tools import integrated_closure as closure
+from tools import interop_closure as interop
+from tools import multicell_fast_harness as harness
+from tools.strict_io import parse_strict_json
 
 
 ROOT = ledger.ROOT
@@ -35,6 +40,24 @@ def cli(*args, seed='1', direct=False, cwd=ROOT):
         [sys.executable, '-B', *entry, *args], cwd=cwd,
         env={**os.environ, 'PYTHONHASHSEED': seed, 'PYTHONPATH': ''}, capture_output=True, check=False,
     )
+
+
+def synthetic_receipt(fraction):
+    """Build a characterization receipt using deterministic simulator measurements."""
+    def sequential(cell, method, rising, slew, clock, load, setup, hold, *, probe):
+        threshold = 10.5 if slew == 20 else 14.5
+        return {'delay': 1e-11} if min(setup, hold) >= threshold else None
+
+    measurement = dict(delay=1e-10, transition=2e-10, extended_to_full=False)
+    with (patch.object(harness, 'Simulator') as simulator,
+          patch.object(harness, 'measure_comb', return_value=measurement)):
+        simulator.return_value.execute.return_value = 'delay = 1e-10\ntransition = 2e-10\ny_before = 1\ny_after = 0\n'
+        simulator.return_value.sequential.side_effect = sequential
+        comb = harness.run_combinational_suite(Path('.'), None, audit_fraction=fraction)
+        seq = harness.run_sequential_suite(Path('.'), None, audit_fraction=fraction)
+    return dict(schema_version=1, tool_versions={'ngspice': '44.2'}, omp_thread_limit=1,
+                audit_fraction=fraction, half_window_ps=8, source_hashes=harness._source_hashes(ROOT),
+                combinational=comb, sequential=seq, summary=harness._summary(comb, seq))
 
 
 def seed_checkout(root):
@@ -58,6 +81,177 @@ def seed_checkout(root):
         (root/GIT_ATTRIBUTES).write_bytes((ROOT/GIT_ATTRIBUTES).read_bytes())
 
 
+class SavedReceiptTests(unittest.TestCase):
+    bench = 'generators/digital/liberty/bench.py'
+    fast = 'tools/fast_characterization.py'
+    old_fast = 'tools/v22_fast_characterization.py'
+
+    def test_replay_pre_promotion_interop_with_controls(self):
+        raw = ledger.verification_json(ledger.verify_ledger(ROOT)).encode()
+        old_path = raw.replace(b'"tools/release_closure.py"', b'"tools/v15_release_closure.py"')
+        old_hint = raw.replace(b'tools.release_closure seal.', b'tools.v15_release_closure seal.')
+        historical = old_path.replace(b'tools.release_closure seal.', b'tools.v15_release_closure seal.')
+        old_digest = interop.digest(historical)
+        current = 'tools/interop_closure.py'
+        old = 'tools/v21_interop_closure.py'
+        with (TemporaryDirectory() as directory,
+              patch.object(interop, 'verified_ledger_output', return_value=raw) as verified,
+              patch.object(interop, 'omp_scan', return_value=(1, [])),
+              patch.object(interop, 'hardening_evidence', return_value=interop.hardening_verdicts())):
+            out = Path(directory)/'capture'
+            record = interop.capture(out, run_controls=True)
+            self.assertEqual(record['negative']['ledger_omission'], current)
+            self.assertEqual(record['ledger']['verify_sha256'], interop.digest(raw))
+            self.assertEqual(interop.verify(out, allow_partial=True)['negative'], record['negative'])
+
+            def replay(checksum, omission, **changes):
+                payload = dict(record, ledger=dict(record['ledger'], verify_sha256=checksum),
+                               negative=dict(record['negative'], ledger_omission=omission), **changes)
+                sealed = dict(payload, receipt_sha256=interop.digest(interop.canonical(payload)))
+                (out/interop.RECEIPT).write_bytes(interop.canonical(sealed))
+                return interop.verify(out, allow_partial=True)
+
+            saved = replay(old_digest, old)
+            self.assertEqual(saved['ledger']['verify_sha256'], old_digest)
+            saved['negative']['ledger_omission'] = current
+            (out/interop.RECEIPT).write_bytes(interop.canonical(saved))
+            with self.assertRaisesRegex(ValueError, 'Receipt SHA-256 mismatch'):
+                interop.verify(out, allow_partial=True)
+
+            changed = bytearray.fromhex(old_digest)
+            changed[0] ^= 1
+            for checksum, omission, error in (
+                (changed.hex(), old, 'ledger evidence'),
+                (interop.digest(old_path), old, 'ledger evidence'),
+                (interop.digest(old_hint), old, 'ledger evidence'),
+                (old_digest, current, 'negative evidence'),
+                (interop.digest(raw), old, 'negative evidence'),
+                (old_digest, 'tools/v20_interop_closure.py', 'negative evidence'),
+            ):
+                with self.subTest(checksum=checksum, omission=omission), self.assertRaisesRegex(ValueError, error):
+                    replay(checksum, omission)
+            with self.assertRaisesRegex(ValueError, 'registration evidence'):
+                replay(old_digest, old, registration=dict(record['registration'], count=59))
+            verified.return_value = raw.replace(b'Run make pdk', b'Rebuild with make pdk')
+            with self.assertRaisesRegex(ValueError, 'ledger evidence'):
+                replay(old_digest, old)
+
+    def test_characterization_cli_and_pillar_check_legacy_hashes(self):
+        receipt = synthetic_receipt(0.05)
+        canonical = receipt['source_hashes']
+        self.assertEqual(canonical.keys(), {self.bench, self.fast})
+        legacy = {self.bench: canonical[self.bench], self.old_fast: canonical[self.fast]}
+        changed = bytearray.fromhex(canonical[self.fast])
+        changed[0] ^= 1
+        cases = (
+            (legacy, None),
+            ({**legacy, self.old_fast: changed.hex()}, 'Source hash mismatch'),
+            ({**legacy, self.fast: canonical[self.fast]}, 'Invalid source hashes'),
+            ({**legacy, 'unknown': canonical[self.fast]}, 'Invalid source hashes'),
+            ({self.old_fast: canonical[self.fast]}, 'Invalid source hashes'),
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory)/'receipt.json'
+            for hashes, error in cases:
+                raw = json.dumps(dict(receipt, source_hashes=hashes)).encode()
+                path.write_bytes(raw)
+                bundle = {path.name: raw}
+                with self.subTest(hashes=hashes), patch.object(sys, 'argv', ['harness', '--verify', str(path)]):
+                    if error is None:
+                        harness.main()
+                        result = closure.verify_pillar('fast_characterization', bundle, path.parent)
+                        self.assertEqual(result['receipt_sha256'], closure.sram.digest(raw))
+                    else:
+                        with redirect_stderr(StringIO()) as stderr, self.assertRaises(SystemExit) as refused:
+                            harness.main()
+                        self.assertEqual(refused.exception.code, 1)
+                        self.assertIn(error, stderr.getvalue())
+                        with self.assertRaisesRegex(ValueError, error):
+                            closure.verify_pillar('fast_characterization', bundle, path.parent)
+
+            # A matching file at the retired path cannot mask a changed promoted file.
+            root = path.parent
+            for name in (self.bench, self.fast, self.old_fast):
+                (root/name).parent.mkdir(parents=True, exist_ok=True)
+                (root/name).write_bytes((ROOT/(self.fast if name == self.old_fast else name)).read_bytes())
+            with (root/self.fast).open('ab') as stream:
+                stream.write(b' ')
+            with self.assertRaisesRegex(harness.EquivalenceError, 'Source hash mismatch'):
+                harness.verify_sources(dict(receipt, source_hashes=legacy), root)
+
+    def test_replay_pre_promotion_closure(self):
+        names = ('analog_pex_ext', 'fast_characterization', 'integrated_closure', 'mirrored_block_closure',
+                 'mirrored_flow_ir_em', 'multicell_fast_harness', 'openrcx_diagmodel', 'openrcx_rules',
+                 'sram_tile_invariance', 'utility_cells')
+
+        def block(directory):
+            for name in closure.VIEWS:
+                (directory/name).write_bytes(name.encode())
+            return {'transistors': 10}
+
+        with (TemporaryDirectory() as directory, patch.object(closure, 'build_diagonal_abutment_block', block),
+              patch.object(closure, 'job_budget', return_value=1),
+              patch.object(closure, 'build_sram_members', return_value={})):
+            out = Path(directory)/'closure'
+            captured = closure.capture(out)
+            self.assertEqual(closure.verify(out, allow_partial=True), captured)
+            audit = captured['audit']
+            ledger_rows = audit['artifact_ledger']
+            self.assertEqual(ledger_rows.keys(), {f'tools/{name}.py' for name in names})
+            local = audit['pillars']['fast_characterization']['local']
+            hashes = local['source_sha256']
+            self.assertEqual(hashes.keys(), {self.bench, self.fast})
+            old_rows = {f'tools/v22_{name}.py': ledger_rows[f'tools/{name}.py'] for name in names}
+            old_hashes = {self.bench: hashes[self.bench], self.old_fast: hashes[self.fast]}
+            audit['artifact_ledger'] = old_rows
+            local['source_sha256'] = old_hashes
+
+            def reseal(record):
+                (out/'receipt.json').unlink()
+                closure.sram.write_receipt(out, record)
+
+            reseal(captured)
+            self.assertEqual(closure.verify(out, allow_partial=True), captured)
+            with self.assertRaisesRegex(ValueError, 'partial verification requires'):
+                closure.verify(out)
+            changed = bytearray.fromhex(old_hashes[self.old_fast])
+            changed[-1] ^= 1
+            mixed_rows = dict(old_rows)
+            mixed_rows[self.fast] = mixed_rows.pop(self.old_fast)
+            for rows, sources in (
+                (mixed_rows, old_hashes), (old_rows, hashes), (ledger_rows, old_hashes),
+                ({**old_rows, 'tools/v22_unknown.py': []}, old_hashes),
+                ({**old_rows, self.old_fast: []}, old_hashes),
+                (old_rows, {**old_hashes, self.old_fast: changed.hex()}),
+            ):
+                with self.subTest(rows=rows, sources=sources):
+                    altered = deepcopy(captured)
+                    altered['audit']['artifact_ledger'] = rows
+                    altered['audit']['pillars']['fast_characterization']['local']['source_sha256'] = sources
+                    reseal(altered)
+                    with self.assertRaises(closure.REGRESSION):
+                        closure.verify(out, allow_partial=True)
+            reseal(dict(captured, geometry={'transistors': 11}))
+            with self.assertRaises(closure.REGRESSION):
+                closure.verify(out, allow_partial=True)
+            for name in closure.VIEWS:
+                view = out/name
+                original = view.read_bytes()
+                view.write_bytes(original + b'!')
+                artifacts = {**captured['artifacts'], name: closure.sram.digest(view.read_bytes())}
+                reseal(dict(captured, artifacts=artifacts))
+                with self.subTest(view=name), self.assertRaises(closure.REGRESSION):
+                    closure.verify(out, allow_partial=True)
+                view.write_bytes(original)
+            reseal(captured)
+            path = out/'receipt.json'
+            sealed = parse_strict_json(path.read_bytes(), path.name)
+            sealed['geometry']['transistors'] += 1
+            path.write_bytes(closure.sram.canonical(sealed))
+            with self.assertRaisesRegex(ValueError, 'SHA-256 disagrees'):
+                closure.verify(out, allow_partial=True)
+
+
 class ArtifactLedgerTests(unittest.TestCase):
     def test_live_ledger(self):
         result = ledger.verify_ledger(ROOT)
@@ -68,7 +262,7 @@ class ArtifactLedgerTests(unittest.TestCase):
 
     def test_v21_producers_are_audited(self):
         names = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py', 'checks/pex/kelvin.py',
-                 'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py', 'tools/v21_interop_closure.py')
+                 'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py', 'tools/interop_closure.py')
         self.assertTrue(set(names) <= set(ledger.PRODUCERS['release_status']))
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -86,8 +280,8 @@ class ArtifactLedgerTests(unittest.TestCase):
     def test_v21_source_changes_affect_expected_seals(self):
         status_only = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py',
                        'checks/models/qualification_matrix.json', 'checks/run_all.py',
-                       'tools/_receipt_io.py', 'tools/v21_interop_closure.py',
-                       'tools/v22_fast_characterization.py', 'tools/v22_sram_tile_invariance.py')
+                       'tools/_receipt_io.py', 'tools/interop_closure.py',
+                       'tools/fast_characterization.py', 'tools/sram_tile_invariance.py')
         for path in status_only:
             with self.subTest(path=path):
                 result = ledger.affected_artifacts([path])
@@ -141,7 +335,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
                 decoy = other/name
                 decoy.parent.mkdir(parents=True, exist_ok=True)
                 decoy.write_text('raise AssertionError("imported another checkout")\n', encoding='utf-8')
-            for entry in ('artifact_ledger.py', 'v21_interop_closure.py'):
+            for entry in ('artifact_ledger.py', 'interop_closure.py'):
                 with self.subTest(entry=entry):
                     result = subprocess.run(
                         [sys.executable, '-B', '-c', script, str(ROOT/'tools'/entry), str(other)],
@@ -212,7 +406,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
             'checks/pex/post_sim/check.py', 'examples/analog/ldo/bench.py',
             'generators/pex/layout_ports.py', 'generators/pex/layout_rc.py', 'generators/pex/thkox.py',
         }
-        components = json.loads((ROOT/'tech/kit.json').read_bytes())['components']
+        components = parse_strict_json((ROOT/'tech/kit.json').read_bytes(), 'tech/kit.json')['components']
         paths = {path for group in components if group.get('required') and copy_anchors.intersection(group['files'])
                  for path in group['installed']}
         paths.update(('examples/analog/hvt_inverter/inv_svt.cdl', 'examples/analog/hvt_inverter/inv_hvt.cdl',
@@ -440,7 +634,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
     def test_verify_cli_prints_json_and_reports_checkout_errors(self):
         result = cli('verify')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout)['status'], 'ok')
+        self.assertEqual(parse_strict_json(result.stdout, 'verify output')['status'], 'ok')
         errors, output = StringIO(), StringIO()
         with TemporaryDirectory() as directory, patch.object(ledger, 'ROOT', Path(directory)):
             with redirect_stderr(errors), redirect_stdout(output):
@@ -521,7 +715,8 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(first.stdout, second.stdout)
-        self.assertEqual(json.loads(first.stdout), ledger.affected_artifacts([SEAL_TABLE, ARCHITECTURE, BENCH]))
+        self.assertEqual(parse_strict_json(first.stdout, 'affected output'),
+                         ledger.affected_artifacts([SEAL_TABLE, ARCHITECTURE, BENCH]))
 
     def test_git_range_uses_nul_paths_and_reports_both_sides_of_a_rename(self):
         paths = [ARCHITECTURE, 'docs/new file\nname.md']
@@ -536,7 +731,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         self.assertIn('-z', command)
         self.assertEqual(command[-2:], ['base..head', '--'])
         self.assertEqual(git.call_args.kwargs['cwd'], ROOT)
-        self.assertEqual(json.loads(output.getvalue()), ledger.affected_artifacts(paths))
+        self.assertEqual(parse_strict_json(output.getvalue().encode(), 'affected output'), ledger.affected_artifacts(paths))
 
     def test_cli_refuses_malformed_ranges_and_paths(self):
         for args in (('--git-range', 'base...head'), ('--files', '../outside'),

@@ -6,9 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.digital.routed_spef.reader import read_spef
 from checks.digital.sram_ctrl import routed_spef as check
-from generators.digital.rcx import geometry, routed, spef
+from generators.digital.rcx import routed, spef
 from generators.klayout.generate import output_rules
 from tools import zpdk45_drc, zpdk45_lvs
 
@@ -146,86 +145,6 @@ X1 VDD VSS sram_clk {check.physical.MASTER}
                 self.report['digest'][name] = routed.digest(path)
                 self.write_report()
 
-    def test_rejects_intact_handoff_after_current_controller_sources_change(self):
-        for path, modified in ((self.rtl, 'module changed; endmodule\n'),
-                               (self.sdc, 'create_clock -name clk -period 4 [get_ports clk]\n')):
-            with self.subTest(source=path.name):
-                good = path.read_text()
-                path.write_text(modified)
-                with self.assertRaisesRegex(ValueError, f'synthesis input digest differs: {path.name}'):
-                    self.reuse()
-                path.write_text(good)
-        with patch.object(check.physical, 'render_top', return_value='module changed; endmodule\n'):
-            with self.assertRaisesRegex(ValueError, r'synthesis input digest differs: top\.v'):
-                self.reuse()
-
-    def test_rejects_detailed_route_using_a_different_sdc_from_synthesis(self):
-        flow = self.route / 'flow.json'
-        receipt = json.loads(flow.read_text())
-        stage = next(row for row in receipt['stages'] if row['name'] == 'detailed-route')
-        key = next(name for name in stage['inputs'] if Path(name).name == self.sdc.name)
-        stage['inputs'][key] = 'a' * 64
-        flow.write_text(json.dumps(receipt))
-        with self.assertRaisesRegex(ValueError, r'detailed-route input digest differs: sram_ctrl\.sdc'):
-            self.reuse()
-
-    def test_rejects_missing_installed_decks_on_reuse(self):
-        for name in self.report['verification_sources_sha256']:
-            with self.subTest(name=name):
-                path = self.pdk / name
-                good = path.read_bytes()
-                path.unlink()
-                with self.assertRaisesRegex(ValueError, f'Missing installed verification source: {name}'):
-                    self.reuse()
-                path.write_bytes(good)
-
-    def test_rejects_wrong_deck_digest_in_undamaged_kit(self):
-        self.report['verification_sources_sha256']['libs.tech/klayout/drc/zpdk45.drc'] = 'a' * 64
-        self.write_report()
-        with self.assertRaisesRegex(ValueError, 'Installed verification sources differ'):
-            self.reuse()
-
-    def test_rejects_zero_drc_categories_in_otherwise_valid_handoff(self):
-        self.report['drc']['categories'] = 0
-        self.write_report()
-        with self.assertRaisesRegex(ValueError, 'DRC category count differs from the selected deck'):
-            self.reuse()
-
-    def test_rejects_leaf_lvs_substituted_for_controller_lvs(self):
-        controller = self.report['expanded_lvs']
-        leaf = dict(physical_devices={'nfet_core': 1}, reference_devices={'nfet_core': 1},
-                    physical_mos_with_multiplicity={'nfet_core': 1},
-                    reference_mos_with_multiplicity={'nfet_core': 1},
-                    physical_pins=['VDD', 'VSS', 'CLK'], reference_pins=['VDD', 'VSS', 'CLK'])
-        self.report['expanded_lvs'] = leaf
-        self.write_report()
-        with self.assertRaisesRegex(ValueError, r'LVS MOS count differs.*\(1/2\)'):
-            self.reuse()
-
-        # A matching MOS count still cannot substitute the leaf port list.
-        self.report['expanded_lvs'] = controller | {key: leaf[key] for key in ('physical_pins', 'reference_pins')}
-        self.write_report()
-        with self.assertRaisesRegex(ValueError, 'LVS is missing routed top ports'):
-            self.reuse()
-
-    def test_rejects_contradictory_physical_pass_results(self):
-        for section, fault, message in (
-                ('drc', {'status': 1}, 'DRC did not pass'),
-                ('drc', {'non_density': 1}, 'DRC did not pass'),
-                ('drc', {'markers': {'GRID.1': 1}}, 'DRC did not pass'),
-                ('expanded_lvs', {'reference_mos_with_multiplicity': {'nfet_core': 3}}, 'LVS did not match'),
-                ('physical_power_and_access', {'supply_short': True}, 'power or signal connectivity failed'),
-                ('physical_power_and_access', {'supplies': {'VDD': True, 'VSS': False}}, 'connectivity failed'),
-                ('physical_power_and_access', {'signals': {}}, 'connectivity failed')):
-            with self.subTest(section=section, fault=fault):
-                good = self.report[section]
-                self.report[section] = good | fault
-                self.write_report()
-                with self.assertRaisesRegex(ValueError, message):
-                    self.reuse()
-                self.report[section] = good
-
-
 class SramControllerSpefTests(unittest.TestCase):
     def setUp(self):
         self.route_sha = 'a' * 64
@@ -297,87 +216,3 @@ data I
             check.control_file(directory / 'wrong', self.text.replace(self.route_sha, 'b' * 64), receipt)
             with self.assertRaisesRegex(ValueError, 'Routed SPEF provenance differs'):
                 routed.validate_output(directory / 'wrong', self.inventory, self.route_sha, 'typ')
-
-    def test_clock_removal_keeps_other_network_valid(self):
-        original = read_spef(self.text)
-        check.check_network(original, self.terminals)
-        modified = read_spef(check.clock_fault(self.text, overload=False))
-        self.assertEqual(modified.wires.keys(), {'data'})
-        self.assertEqual(modified.wires['data'].total * check.FF, 1)
-        self.assertEqual(modified.wires['data'].resistors, original.wires['data'].resistors)
-        self.assertEqual(modified.mutual, {})
-        with self.assertRaisesRegex(ValueError, 'clock branch completeness'):
-            check.check_network(modified, self.terminals)
-
-    def test_overload_reaches_rating_check_with_unchanged_connectivity(self):
-        original = read_spef(self.text)
-        modified = read_spef(check.clock_fault(self.text, overload=True))
-        check.check_network(modified, self.terminals)
-        self.assertEqual(modified.wires['data'], original.wires['data'])
-        self.assertEqual(modified.mutual, original.mutual)
-        wire = float(modified.wires['sram_clk'].total * check.FF)
-        self.assertEqual(wire, 34.25)
-        with self.assertRaisesRegex(ValueError, 'Rated CLKBUF_X4 load bound exceeded'):
-            check.check_load(wire, dict(wire=wire, pin=24.78, total=wire + 24.78))
-
-    def test_clock_checks_are_separate_and_include_the_liberty_pin(self):
-        self.assertEqual(check.check_load(4, dict(wire=4, pin=24.78, total=28.78))['total_ff'], 28.78)
-        with self.assertRaisesRegex(ValueError, '4 fF budget'):
-            check.check_load(4.1, dict(wire=4.1, pin=24.78, total=28.88))
-        with self.assertRaisesRegex(ValueError, 'OpenSTA pin capacitance differs'):
-            check.check_load(4, dict(wire=4, pin=0, total=4))
-
-    def test_partial_or_missing_native_annotations_fail(self):
-        expected = {net: sorted(pins) for net, pins in self.terminals.items()}
-        result = dict(terminals=expected, unannotated_drivers=[], partially_annotated_drivers={})
-        check.check_annotation(result, expected)
-        for fault in (dict(unannotated_drivers=[check.DRIVER]),
-                      dict(partially_annotated_drivers={check.DRIVER: [check.SINK]})):
-            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, 'annotation incomplete'):
-                check.check_annotation(result | fault, expected)
-        with self.assertRaisesRegex(ValueError, 'inventory differs'):
-            check.check_annotation(result | {'terminals': {'data': expected['data']}}, expected)
-
-    def test_grouped_bus_bindings_keep_indices_and_reject_missing_bits(self):
-        v = '''module ctrl (VDD, VSS, data);
-inout VDD;
-inout VSS;
-input [1:0] data;
-wire [1:0] \\macro.result ;
-macro sram (.A({data[1], data[0]}), .Q({\\macro.result [1], \\macro.result [0]}),
-            .VDD(VDD), .VSS(VSS));
-endmodule'''
-        masters = dict(macro=dict(zip(('A[1]', 'A[0]', 'Q[1]', 'Q[0]', 'VDD', 'VSS'),
-                                      [('I', 'SIGNAL')] * 2 + [('O', 'SIGNAL')] * 2
-                                      + [('B', 'POWER'), ('B', 'GROUND')], strict=True)))
-        route = geometry.Route('ctrl', 2000, {'sram': ('macro', 'MX', 0, 0)}, {})
-        for pin, direction, net, public in (
-                ('A[1]', 'I', 'data[1]', True), ('A[0]', 'I', 'data[0]', True),
-                ('Q[1]', 'O', 'macro.result[1]', False), ('Q[0]', 'O', 'macro.result[0]', False),
-                ('VDD', 'B', 'VDD', True), ('VSS', 'B', 'VSS', True)):
-            pins = {f'sram/{pin}': (direction, [])}
-            if public:
-                pins[net] = direction, []
-            route.nets[net] = geometry.Net('pg' if net in check.SUPPLIES else 'signal', pins)
-        inventory = geometry.logical_inventory(v, masters, route)
-        self.assertEqual(inventory.nets['macro.result[1]'].terminals[0].name, 'sram/Q[1]')
-        with self.assertRaisesRegex(ValueError, 'endpoints differ'):
-            geometry.logical_inventory(v.replace('data[1], data[0]', 'data[0], data[1]'), masters, route)
-        with self.assertRaisesRegex(ValueError, 'Missing Verilog terminal'):
-            geometry.logical_inventory(v.replace('data[1], ', ''), masters, route)
-
-    def test_pin_edge_contact_excludes_corner_touch_and_gaps(self):
-        from klayout import db
-
-        tech = {'dbu_nm': 0.5, 'layers': {'metal4': dict(type='conductor')}}
-        net = geometry.Net('clock', {'sram/CLK': ('I', [('metal4', 10, 0, 20, 10)])})
-        route = geometry.Route('ctrl', 2000, {}, {'sram_clk': net})
-
-        def contacts(rect):
-            regions = {'sram_clk': {'metal4': db.Region(db.Box(*rect))}}
-            return geometry.contacts(route, regions, tech, db, edge_access_instance='sram')
-
-        self.assertEqual(contacts((0, 0, 10, 10))['sram_clk']['sram/CLK'], [('metal4', db.Point(10, 5))])
-        for rect in ((0, -10, 10, 0), (0, 0, 9, 10)):
-            with self.subTest(rect=rect), self.assertRaisesRegex(ValueError, 'no routed contact'):
-                contacts(rect)

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from generators.top.description import ROTATIONS
-from tools import v20_single_die_closure as closure
+from tools import single_die_closure as closure
 
 
 def load_tests(loader, tests, pattern):
@@ -650,7 +650,7 @@ class LiveClosureTests(unittest.TestCase):
         env = os.environ.copy()
         for name in ('OMP_THREAD_LIMIT', 'OMP_NUM_THREADS'):
             env.pop(name, None)
-        command = [sys.executable, '-B', '-m', 'tools.v20_single_die_closure']
+        command = [sys.executable, '-B', '-m', 'tools.single_die_closure']
 
         def invoke(*args):
             result = subprocess.run([*command, *args], cwd=closure.ROOT, env=env, timeout=1800,

@@ -251,7 +251,13 @@ def guarded_run(argv, *, operation, timeout, capture_output=False, check=False,
                     error = pickle.loads(payload)
                     if isinstance(error, (OSError, ValueError)):
                         raise error
-            stdout, stderr = process.communicate(timeout=timeout)
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except UnicodeDecodeError:
+                if acknowledged:
+                    raise
+                raise AssertionError(f'{operation}: supervisor exited with status {process.returncode} '
+                                     'without acknowledging launch') from None
         except subprocess.TimeoutExpired as error:
             reap()
             raise FixtureHang(operation, timeout, output=error.output, stderr=error.stderr) from None
@@ -267,7 +273,10 @@ def guarded_run(argv, *, operation, timeout, capture_output=False, check=False,
         if not payload:
             missing = 'recording tool completion' if acknowledged else 'acknowledging launch'
             raise AssertionError(f'{operation}: supervisor exited with status {process.returncode} without {missing}')
-        outcome = pickle.loads(payload)
+        try:
+            outcome = pickle.loads(payload)
+        except Exception:
+            outcome = None
         if not acknowledged or process.returncode != 0 or type(outcome) is not int:
             raise AssertionError(f'{operation}: invalid tool completion record (supervisor status {process.returncode})')
         result = subprocess.CompletedProcess(argv, outcome, stdout, stderr)

@@ -20,7 +20,7 @@ from generators.sram.contract import resolve_member
 from generators.sram.timing.reduce_path import (
     OffState, cell_template, digest, load_bundle, reduce_path, retained_cells, slice_digests, verify_slice_isomorphism,
 )
-from tools import v30_sram_reduction_equivalence as harness
+from tools import sram_reduction_equivalence as harness
 
 
 def fixture(member='8x4', additional=()):
@@ -1300,7 +1300,7 @@ class DistributedA2Tests(unittest.TestCase):
     def test_hash_seed_canonical_outputs(self):
         script = """
 from tests.test_v30_sram_reduction_equivalence import DistributedA2Tests
-from tools import v30_sram_reduction_equivalence as harness
+from tools import sram_reduction_equivalence as harness
 
 fixture = DistributedA2Tests()
 try:

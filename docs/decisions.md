@@ -42,15 +42,15 @@ SPDX-License-Identifier: Apache-2.0
   audit remains `5%`, and any audit mismatch fails the check.
 
 - **Version 3.0 standalone parasitic extraction (2026-12-05).** The
-  [extractor](../tools/v30_pex_sparse_schur.py) uses 2D finite-volume slices
+  [extractor](../tools/pex_sparse_schur.py) uses 2D finite-volume slices
   of a built-in three-wire structure on each of metal1 through metal4.
 
 - **Version 3.0 standalone bandgap simulation (2026-12-05).** The
-  [bandgap bench](../tools/v30_pnp_bandgap.py) uses an unfitted vertical PNP
+  [bandgap bench](../tools/pnp_bandgap.py) uses an unfitted vertical PNP
   model and a behavioral amplifier.
 
 - **Version 3.0 standalone tiled SRAM compiler (2026-12-05).** The
-  [compiler](../tools/v30_tiled_sram_compiler.py) verifies physical tile and
+  [compiler](../tools/sram_tiled_compiler.py) verifies physical tile and
   array assembly, DRC, LVS and behavioral views. Characterized timing and
   Liberty library generation are deferred.
 
@@ -1205,3 +1205,38 @@ by rejecting genuine OpenSTA results when the table falls toward the
 extrapolated point. Across the measured integer-picosecond IO tables at slews
 from 2,878 to 5,079 ps, the allowance stays at or below `1.67e-5` (`0.057 ps`),
 about three orders of magnitude below the 50 ps release comparison band.
+
+## On-die decoupling in the F0 quiet schedule
+
+**2026-12-08.** The quiet-schedule recovery in `checks/mixed/counterfactual_f0.py` assumes
+a 50 pF on-die capacitor with 1.5 Ω in series. Both are project values
+recorded in every sealed receipt. Quiet-schedule recovery persisted across
+the tested ranges of 5–100 pF and 0.15–15 Ω.
+
+## Local threshold and mobility variation
+
+**2026-12-08.** Schema-1 inputs describe extracted threshold and current-factor mismatch.
+Both injectors use the full signed response in `models/mc/sensitivity.json`
+and the same diagonal scaling as `models/mc/generate.py`. With
+`c = S_vm/S_vv` and `r = S_bm/(S_bm - S_bv*c)`, they multiply the local
+log-mobility draw by `r` and subtract `c` times that draw from `delvto`.
+Flat `avt` and `amu` overrides set the pair-difference scales of `delvto`
+and `ln(mulu0)` directly, without cross-term inversion.
+
+## Source and drain capacitance at zero drain bias
+
+**2026-12-08.** Probes with the pinned ngspice-44.2 on unmodified BSIM4.8
+cards with `capmod=2` measured a relative difference near `1e-16` between
+`C_sg` and `C_dg` when driving the gate. Driving the source and drain
+separately gave a relative difference of about `0.13` between `C_gs` and `C_gd`.
+
+With the gate driven, the source and drain currents must give the same
+capacitance at gate voltages of 0.5, 0.7, 0.85 and 1.0 times the signed
+supply. At zero drain bias, the largest relative difference across those
+four points must satisfy
+`gate_sd_relative_error = max(|C_sg - C_dg| / max(|C_sg|, |C_dg|, 1e-22)) <= 1e-6`.
+Driving the source and drain separately and sensing the gate gives a different
+measurement. The BSIM4.8 charge equations for `capmod=2` in `b4ld.c` use the
+source as their reference. At 0.7 times the supply, each bin records the
+resulting `gate_row_sd_asymmetry = |C_gs - C_gd| / max(|C_gs|, |C_gd|, 1e-22)`
+in `model_form_limits.json`, with the fitted or default `clc` preserved.

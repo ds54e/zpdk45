@@ -37,17 +37,14 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 3.0, predictive only.** `make pdk` installs the same base 650-file
-kit as in 2.2, and `make check` runs 60 core checks. Separate tools in the
-source tree compare reduced and full SRAM timing simulations and compile
-tiled SRAM blocks. A metal-fill tool recomputes the resistance-capacitance
-network of a built-in 100 µm, three-wire test structure using two-dimensional
-slices. A bandgap simulation uses an unfitted stand-alone vertical PNP model
-and a behavioral amplifier. Other tools estimate yield sensitivity to
-mismatch and process variation, check noise models, and simulate supply
-droop from simultaneous switching.
-[Identify your installed release](docs/guide/versions.md#which-release-am-i-using) ·
-[Release notes](docs/release-notes.md#30) · [Check results](docs/status.md)
+**Release 4.0 preview, predictive only.** `make pdk` installs transistor
+models for six device families, technology records and three-terminal
+passives. The three additional timing libraries in `liberty/v40/` each hold the
+same 53 cells, with measured seven-by-seven tables for the 47 that have timing
+arcs. None of the 54 routed timing cases passes
+the full gate yet; see the release notes. For the base 650-file kit, select 3.0
+with `make kit-version VERSION=3.0` and rebuild with `make pdk`.
+[Release notes](docs/release-notes.md#40) · [Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

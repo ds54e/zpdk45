@@ -174,7 +174,7 @@ def relocate(source, work):
             raise ValueError(f'selected kit is missing {name}')
     for path in (SPEC, EXAMPLE/'bench.py', EXAMPLE/'design.json',
                  Path('checks/examples/ldo/measure.py')):
-        if (kit/path).read_bytes() != (ROOT/path).read_bytes():
+        if (kit/path).read_bytes() != (release.installed_text(path.as_posix(), selected_release).encode() if path.suffix == '.py' else (ROOT/path).read_bytes()):
             raise ValueError(f'installed LDO input differs from the checkout: {path}')
     spec = bench.load_spec(kit/SPEC)
     for condition in spec['cases']:

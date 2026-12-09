@@ -34,6 +34,8 @@ from itertools import product
 import json
 import re
 
+from checks.contract_core import SHA256 as _SHA256, ContractSchema, JSON_FORMATS, check_json_depth, path_collisions
+
 
 RELEASE = '1.6'
 OWNED_VIEW_DIR = 'libs.ref/zpdk45_io_v16'
@@ -69,12 +71,9 @@ LOAD_FF = {'ff': 1, 'pf': 1000}
 THRESHOLDS = tuple(f'{kind}_{edge}' for kind in ('input', 'output', 'lower', 'upper') for edge in ('rise', 'fall'))
 _NAME = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.$:+!-]{0,127}')
 _PATH = re.compile(r'[A-Za-z0-9_.+-]+(?:/[A-Za-z0-9_.+-]+)*')
-_SHA256 = re.compile(r'[0-9a-f]{64}')
 _VERSION = re.compile(r'[1-9][0-9]{0,2}\.(?:0|[1-9][0-9]{0,2})')
-_JSON_STRUCTURE = re.compile(r'["\\{}\[\]]')
 _MAX_JSON_BYTES = 32 * 1024 * 1024
 _MAX_DEPTH = 48
-_MAX_NUMBER_CHARS = 128
 _MAX_EXPONENT = 128
 
 
@@ -119,9 +118,8 @@ class _Failed(ValueError):
     pass
 
 
-def _require(condition, label, message):
-    if not condition:
-        raise _Invalid(f'{label}: {message}')
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
 def _check(condition, message):
@@ -129,32 +127,16 @@ def _check(condition, message):
         raise _Failed(message)
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise _Invalid('duplicate JSON key')
-        result[key] = value
-    return result
-
-
-def _json_int(value):
-    if len(value) > _MAX_NUMBER_CHARS:
-        raise _Invalid('oversized JSON integer')
-    return int(value)
+_JSON = JSON_FORMATS['liberty_release']
 
 
 def _json_decimal(value):
-    if len(value) > _MAX_NUMBER_CHARS:
+    if len(value) > _JSON.max_integer_chars:
         raise _Invalid('oversized JSON decimal')
     number = Decimal(value)
     if abs(number.as_tuple().exponent) > _MAX_EXPONENT:
         raise _Invalid('JSON decimal exponent out of range')
     return Fraction(number)
-
-
-def _json_constant(_value):
-    raise _Invalid('non-finite JSON number')
 
 
 def _decode(payload, label):
@@ -165,29 +147,10 @@ def _decode(payload, label):
     except UnicodeDecodeError:
         raise _Invalid(f'{label}: non-UTF-8 JSON') from None
     _require(bool(text.strip()), label, 'empty report or anchor')
-    # Scan only structural characters. An escape masks the following character
-    # in a string. The JSON decoder checks whether the escape itself is legal.
-    depth, escaped, quoted = 0, -1, False
-    for match in _JSON_STRUCTURE.finditer(text):
-        token = match[0]
-        if quoted:
-            if match.start() != escaped:
-                if token == '"':
-                    quoted = False
-                elif token == '\\':
-                    escaped = match.end()
-        elif token == '"':
-            quoted = True
-        elif token in '[{':
-            depth += 1
-            _require(depth <= _MAX_DEPTH, label, 'excessive JSON depth')
-        elif token in ']}':
-            depth -= 1
-            _require(depth >= 0, label, 'malformed JSON')
-    _require(not quoted, label, 'unterminated JSON string')
+    check_json_depth(text, _MAX_DEPTH, _Invalid, f'{label}: excessive JSON depth',
+                     underflow=f'{label}: malformed JSON', unclosed=f'{label}: unterminated JSON string')
     try:
-        return json.loads(text, object_pairs_hook=_unique_object, parse_int=_json_int,
-                          parse_float=_json_decimal, parse_constant=_json_constant)
+        return _JSON.decode(text, _Invalid, real=_json_decimal)
     except (json.JSONDecodeError, _Invalid) as exc:
         message = str(exc) if isinstance(exc, _Invalid) else 'malformed JSON'
         raise _Invalid(f'{label}: {message}') from None
@@ -213,9 +176,7 @@ def _expression(value, label):
     return _text(value, label, empty=True)
 
 
-def _name(value, label):
-    _require(type(value) is str and _NAME.fullmatch(value), label, 'invalid token (including whitespace)')
-    return value
+_name = _schema.scalar(str, 'invalid token (including whitespace)', _NAME.fullmatch)
 
 
 def _path(value, label):
@@ -224,29 +185,11 @@ def _path(value, label):
     return value
 
 
-def _digest(value, label):
-    _require(type(value) is str and _SHA256.fullmatch(value), label, 'invalid SHA-256 digest')
-    return value
-
-
-def _version(value, label):
-    _require(type(value) is str and _VERSION.fullmatch(value), label, 'invalid release version')
-    return value
-
-
-def _integer(value, label):
-    _require(type(value) is int and value.bit_length() <= 432, label, 'expected a bounded integer')
-    return value
-
-
-def _number(value, label):
-    _require(type(value) in (int, Fraction), label, 'expected a finite decimal number')
-    return value
-
-
-def _boolean(value, label):
-    _require(type(value) is bool, label, 'expected a boolean')
-    return value
+_digest = _schema.scalar(str, 'invalid SHA-256 digest', _SHA256.fullmatch)
+_version = _schema.scalar(str, 'invalid release version', _VERSION.fullmatch)
+_integer = _schema.scalar(int, 'expected a bounded integer', lambda value: value.bit_length() <= 432)
+_number = _schema.scalar((int, Fraction), 'expected a finite decimal number')
+_boolean = _schema.scalar(bool, 'expected a boolean')
 
 
 def _nullable(read):
@@ -255,9 +198,7 @@ def _nullable(read):
     return nullable
 
 
-def _sequence(value, label):
-    _require(type(value) is list, label, 'expected an array')
-    return value
+_sequence = _schema.scalar(list, 'expected an array')
 
 
 def _array(read):
@@ -309,11 +250,7 @@ def _manifest(value, label):
 
 
 def _check_path_tree(paths, label):
-    for path in paths:
-        parent = path.rpartition('/')[0]
-        while parent:
-            _require(parent not in paths, label, 'ancestor/descendant installed path collision')
-            parent = parent.rpartition('/')[0]
+    _require(next(path_collisions(paths), None) is None, label, 'ancestor/descendant installed path collision')
 
 
 def _namespace(tokens, label):
@@ -352,9 +289,7 @@ _gds = _record(**_gds_geometry)
 _cdl_instances = _map(_record(model=_name, nets=_array(_name)))
 
 
-def _logic_level(value, label):
-    _require(type(value) is str and value in ('0', '1', 'x', 'z'), label, 'invalid four-state logic level')
-    return value
+_logic_level = _schema.scalar(str, 'invalid four-state logic level', lambda value: value in ('0', '1', 'x', 'z'))
 
 
 _vector = _record(inputs=_map(_logic_level), outputs=_map(_logic_level))

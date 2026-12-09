@@ -65,6 +65,17 @@ def draw(path, inputs, contract, *, missing_label=None, omit_via=False, short_la
     layout.write(str(path))
 
 
+def pin_fault(pin, old, new, diagnostic):
+    """Build an isolated LEF edit on the selected contract pin."""
+    def test(case):
+        name = getattr(case, pin)
+        if pin == 'output':
+            name = case.contract.port_bits[name][0]
+        case.change_pin(name, lambda block: block.replace(old, new))
+        case.assertRaisesRegex(ValueError, diagnostic.format(pin=re.escape(name)), case.check_views)
+    return test
+
+
 class SramAbstract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -74,12 +85,8 @@ class SramAbstract(unittest.TestCase):
         cls.options = dict(outline_layer=OUTLINE_LAYER, contract=cls.contract)
         cls.units = int(1000 / cls.inputs.dbu_nm)
         cls.clock = cls.contract.data['sample']['pin']
-        cls.address = next(port['name'] for port in cls.contract.data['ports_in_order']
-                           if port['role'] == 'word_address')
-        cls.ground = next(port['name'] for port in cls.contract.data['ports_in_order']
-                          if port['role'] == 'primary_ground')
-        cls.output = next(port['name'] for port in cls.contract.data['ports_in_order']
-                          if port['role'] == 'read_data')
+        roles = {port['role']: port['name'] for port in cls.contract.data['ports_in_order']}
+        cls.address, cls.ground, cls.output = (roles[key] for key in ('word_address', 'primary_ground', 'read_data'))
         cls.work = ROOT/'build'
         cls.work.mkdir(exist_ok=True)
 
@@ -124,16 +131,14 @@ class SramAbstract(unittest.TestCase):
     def test_missing_gds_label(self):
         bit = self.contract.port_bits[self.address][0]
         draw(self.gds, self.inputs, self.contract, missing_label=bit)
-        with self.assertRaisesRegex(ValueError, f'GDS missing metal label for {re.escape(bit)}'):
-            self.check_views()
+        self.assertRaisesRegex(ValueError, f'GDS missing metal label for {re.escape(bit)}', self.check_views)
         with self.assertRaisesRegex(ValueError, f'GDS missing metal label for {re.escape(bit)}'):
             generate(self.gds, **self.options)
 
     def test_missing_lef_bit(self):
         bit = self.contract.port_bits[self.address][1]
         self.change_pin(bit, lambda _: '')
-        with self.assertRaisesRegex(ValueError, f'LEF pins differ.*{re.escape(bit)}'):
-            self.check_views()
+        self.assertRaisesRegex(ValueError, f'LEF pins differ.*{re.escape(bit)}', self.check_views)
 
     def test_swapped_cdl_bus_order(self):
         high, low = self.contract.port_bits[self.address]
@@ -152,82 +157,59 @@ class SramAbstract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, rf'Verilog .*port .*{self.address}.*\(0, 1\)'):
             check(self.gds, self.lef, self.cdl, **options)
 
-    def test_lef_pin_on_unconnected_metal(self):
-        # The replacement rectangle has metal underneath on the correct layer.
-        self.change_pin(self.clock, lambda pin: pin.replace('RECT 0.0175 0.22 0.0975 0.29',
-                                                            'RECT 0.0175 0.47 0.0975 0.54'))
-        with self.assertRaisesRegex(ValueError, f'LEF {self.clock}:.*off its metal2 conductor'):
-            self.check_views()
-
-    def test_rectangle_extending_past_conductor(self):
-        self.change_pin(self.clock, lambda pin: pin.replace('0.0975 0.29', '0.1125 0.29'))
-        with self.assertRaisesRegex(ValueError, f'LEF {self.clock}:.*off its metal2 conductor'):
-            self.check_views()
+    test_lef_pin_on_unconnected_metal = pin_fault(
+        'clock', 'RECT 0.0175 0.22 0.0975 0.29', 'RECT 0.0175 0.47 0.0975 0.54',
+        'LEF {pin}:.*off its metal2 conductor')
+    test_rectangle_extending_past_conductor = pin_fault(
+        'clock', '0.0975 0.29', '0.1125 0.29',
+        'LEF {pin}:.*off its metal2 conductor')
+    test_wrong_supply_use = pin_fault(
+        'ground', 'USE GROUND', 'USE POWER',
+        'LEF {pin}: USE POWER, expected GROUND')
+    test_wrong_direction = pin_fault(
+        'output', 'DIRECTION OUTPUT', 'DIRECTION INPUT',
+        'LEF {pin}: DIRECTION INPUT, expected OUTPUT')
+    test_fractional_database_coordinate = pin_fault(
+        'clock', 'RECT 0.0175', 'RECT 0.01751',
+        'LEF coordinate 0.01751 is off the database grid')
+    test_rectangle_outside_outline = pin_fault(
+        'clock', 'RECT 0.0175 0.22 0.0975 0.29', 'RECT 0.0175 0.22 3000000 0.29',
+        'LEF {pin}:.*outside the outline')
+    test_access_on_same_conductor_but_outside_marker = pin_fault(
+        'clock', '0.22 0.0975 0.29', '0.30 0.0975 0.37',
+        'metal2: port access differs from GDS pin markers')
+    test_access_on_cut_layer = pin_fault(
+        'clock', 'LAYER metal2', 'LAYER via1',
+        'LEF CLK: via1 is not an access metal')
 
     def test_missing_via_breaks_port_connection(self):
         draw(self.gds, self.inputs, self.contract, omit_via=True)
-        with self.assertRaisesRegex(ValueError, f'LEF {self.clock}:.*off its metal2 conductor'):
-            self.check_views()
+        self.assertRaisesRegex(ValueError, f'LEF {self.clock}:.*off its metal2 conductor', self.check_views)
         with self.assertRaisesRegex(ValueError, 'GDS metal2:.*off its labelled conductor'):
             generate(self.gds, **self.options)
-
-    def test_wrong_supply_use(self):
-        self.change_pin(self.ground, lambda pin: pin.replace('USE GROUND', 'USE POWER'))
-        with self.assertRaisesRegex(ValueError, f'LEF {self.ground}: USE POWER, expected GROUND'):
-            self.check_views()
-
-    def test_wrong_direction(self):
-        bit = self.contract.port_bits[self.output][0]
-        self.change_pin(bit, lambda pin: pin.replace('DIRECTION OUTPUT', 'DIRECTION INPUT'))
-        with self.assertRaisesRegex(ValueError, f'LEF {re.escape(bit)}: DIRECTION INPUT, expected OUTPUT'):
-            self.check_views()
-
-    def test_fractional_database_coordinate(self):
-        self.change_pin(self.clock, lambda pin: pin.replace('RECT 0.0175', 'RECT 0.01751'))
-        with self.assertRaisesRegex(ValueError, 'LEF coordinate 0.01751 is off the database grid'):
-            self.check_views()
-
-    def test_rectangle_outside_outline(self):
-        self.change_pin(self.clock, lambda pin: pin.replace('RECT 0.0175 0.22 0.0975 0.29',
-                                                            'RECT 0.0175 0.22 3000000 0.29'))
-        with self.assertRaisesRegex(ValueError, f'LEF {self.clock}:.*outside the outline'):
-            self.check_views()
 
     def test_omitted_obstruction(self):
         lef = self.lef.read_text()
         altered = re.sub(r'(?m)^    LAYER metal4(?: DESIGNRULEWIDTH [^ ]+)? ;\n(?:      RECT .*\n)+', '', lef)
         self.assertNotEqual(altered, lef)
         self.lef.write_text(altered)
-        with self.assertRaisesRegex(ValueError, 'LEF metal4: obstruction differs'):
-            self.check_views()
-
-    def test_access_on_same_conductor_but_outside_marker(self):
-        self.change_pin(self.clock, lambda pin: pin.replace('0.22 0.0975 0.29', '0.30 0.0975 0.37'))
-        with self.assertRaisesRegex(ValueError, 'metal2: port access differs from GDS pin markers'):
-            self.check_views()
+        self.assertRaisesRegex(ValueError, 'LEF metal4: obstruction differs', self.check_views)
 
     def test_duplicate_label_owner(self):
         draw(self.gds, self.inputs, self.contract, short_labels=True)
         with self.assertRaisesRegex(ValueError, r'GDS (CS: conductor also carries CLK|CLK: conductor also carries CS)'):
             generate(self.gds, **self.options)
 
-    def test_access_on_cut_layer(self):
-        self.change_pin(self.clock, lambda pin: pin.replace('LAYER metal2', 'LAYER via1'))
-        with self.assertRaisesRegex(ValueError, 'LEF CLK: via1 is not an access metal'):
-            self.check_views()
-
     def test_lef_outline_mismatches(self):
         source = self.lef.read_text()
         for field, edit in [('origin', 'ORIGIN 0 0'), ('size', 'SIZE 6 BY 1.25')]:
             with self.subTest(field=field):
                 self.lef.write_text(re.sub(rf'{field.upper()} [^;]+;', edit + ' ;', source))
-                with self.assertRaisesRegex(ValueError, f'LEF {field} differs from the GDS outline'):
-                    self.check_views()
+                self.assertRaisesRegex(ValueError, f'LEF {field} differs from the GDS outline', self.check_views)
 
     def test_wrong_cdl_master(self):
         self.cdl.write_text(self.cdl.read_text().replace(self.master, self.master.lower()))
-        with self.assertRaisesRegex(ValueError, f'CDL missing subcircuit {self.master}'):
-            self.check_views()
+        self.assertRaisesRegex(ValueError, f'CDL missing subcircuit {self.master}', self.check_views)
 
     def test_invalid_obstruction_rectangles(self):
         source = self.lef.read_text()
@@ -238,8 +220,7 @@ class SramAbstract(unittest.TestCase):
             with self.subTest(layer=layer):
                 self.lef.write_text(source.replace('  OBS\n', f'  OBS\n    LAYER {layer} ;\n'
                                                               f'      RECT {box} ;\n'))
-                with self.assertRaisesRegex(ValueError, f'LEF {layer}: {reason}'):
-                    self.check_views()
+                self.assertRaisesRegex(ValueError, f'LEF {layer}: {reason}', self.check_views)
 
     def test_access_clipping_preserves_drawn_rule_width(self):
         abstract = read_lef(self.lef, self.units)
@@ -300,8 +281,7 @@ class SramAbstract(unittest.TestCase):
     def test_untested_orientation(self):
         self.lef.write_text(re.sub(r'(  SIZE .*? ;\n)', r'\1  SYMMETRY X Y ;\n',
                                    self.lef.read_text()))
-        with self.assertRaisesRegex(ValueError, 'only supports the drawn orientation'):
-            self.check_views()
+        self.assertRaisesRegex(ValueError, 'only supports the drawn orientation', self.check_views)
 
 
 class SramRealAbstract(unittest.TestCase):

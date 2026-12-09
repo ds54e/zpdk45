@@ -224,12 +224,17 @@ def get_geometry(pdk, flow, work, top, tech, db, *, macro=None):
     return route, inventory, regions, contacts, masks, cuts
 
 
+def run_resistance_request(work, request):
+    native_command([manifest.executable('klayout'), '-b', '-r', str(HERE / 'native.py'),
+                    '-rd', f'request={request}'], work, OMP_THREAD_LIMIT='1', OMP_NUM_THREADS='1',
+                   OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+
+
 def solve_resistance(pdk, corner, work, regions, pins, vertices):
     request, result = work / 'resistance-request.json', work / 'resistance-result.json'
     request.write_text(json_text(wire.resistance_request(regions, pins, vertices,
                                                          pdk=pdk, corner=corner, result=result)))
-    native_command([manifest.executable('klayout'), '-b', '-r', str(HERE / 'native.py'),
-                    '-rd', f'request={request}'], work)
+    run_resistance_request(work, request)
     return json.loads(result.read_text())
 
 

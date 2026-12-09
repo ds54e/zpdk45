@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "global": {
+    "provenance": "project_value",
+    "vt_magnitude_v_per_sigma": 0.03,
+    "n_p_correlation": 0.5,
+    "corner_shifts_sigma": {
+      "tt": {"n": 0, "p": 0},
+      "ss": {"n": 1, "p": 1},
+      "ff": {"n": -1, "p": -1},
+      "sf": {"n": 1, "p": -1},
+      "fs": {"n": -1, "p": 1}
+    }
+  },
+  "local": {
+    "reference_temperature_k": 300,
+    "temperature_dependence": "unevaluated",
+    "mos": {
+      "nfet_core": {
+        "provenance": "sources/hart-2020-cryo-mismatch.json",
+        "by_drawn_length_nm": {
+          "50": {"A_VT_mv_um": 3.2, "A_beta_pct_um": 5.6},
+          "120": {"A_VT_mv_um": 4.5, "A_beta_pct_um": 7.4},
+          "400": {"A_VT_mv_um": 5.7, "A_beta_pct_um": 9.5}
+        }
+      },
+      "pfet_core": {
+        "provenance": "sources/hart-2020-cryo-mismatch.json",
+        "by_drawn_length_nm": {
+          "50": {"A_VT_mv_um": 3.2, "A_beta_pct_um": 5.3},
+          "120": {"A_VT_mv_um": 3.4, "A_beta_pct_um": 6.3},
+          "400": {"A_VT_mv_um": 3.9, "A_beta_pct_um": 6.0}
+        }
+      },
+      "nfet_hvt": {"A_VT_mv_um": 4.5, "A_beta_pct_um": 7.5, "provenance": "project_value"},
+      "pfet_hvt": {"A_VT_mv_um": 4.5, "A_beta_pct_um": 7.0, "provenance": "project_value"},
+      "nfet_thkox": {"A_VT_mv_um": 5.0, "A_beta_pct_um": 8.0, "provenance": "project_value"},
+      "pfet_thkox": {"A_VT_mv_um": 5.0, "A_beta_pct_um": 7.5, "provenance": "project_value"}
+    },
+    "passives": {
+      "res_poly": {"quantity": "resistance", "A_relative_pct_um": 2.0, "provenance": "project_value"},
+      "cap_mom": {"quantity": "capacitance", "A_relative_pct_um": 1.0, "provenance": "project_value"},
+      "var_nmos": {"quantity": "capacitance", "A_relative_pct_um": 2.5, "provenance": "project_value"},
+      "ind_spiral": {"quantity": "inductance", "A_relative_pct_um": 2.0, "provenance": "project_value"},
+      "dio_np": {"quantity": "saturation_current", "A_relative_pct_um": 5.0, "provenance": "project_value"},
+      "dio_pn": {"quantity": "saturation_current", "A_relative_pct_um": 5.0, "provenance": "project_value"}
+    }
+  },
+  "spatial": {
+    "provenance": "project_value",
+    "kernel": "squared_exponential",
+    "correlation_length_um": 100,
+    "vt_magnitude_sigma_mv": 2.0,
+    "wafer_gradient": {
+      "origin": "wafer_center",
+      "vt_magnitude_x_mv_per_mm": 0.05,
+      "vt_magnitude_y_mv_per_mm": -0.05
+    }
+  }
+}

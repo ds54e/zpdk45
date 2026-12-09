@@ -11,10 +11,15 @@ documented outcome for that code.
 
 | Command | 0 | 1 | 2 |
 | --- | --- | --- | --- |
+| `zpdk45_assume.py` | Assumption audit passed | Invalid audit input, evaluator failure or an undeclared dominant default | Invalid command arguments |
+| `zpdk45_cosim.py` | Simulation or comparison result written | — | Invalid input or simulation error |
 | `zpdk45_drc.py` | No violations, possibly with density warnings | Rule violations | Invalid input or tool or report error |
+| `zpdk45_f0_die.py` | Experiment receipt written or verified | — | Invalid input, simulation failure or invalid receipt |
 | `zpdk45_fill.py` | All selected density windows meet the limits | Output written with density windows still outside the limits | Input refused or resource or tool failure |
 | `zpdk45_flow.py` | All stages completed. Post-route slack can be negative | — | Invalid input or flow failure |
 | `zpdk45_lvs.py` | Layout matches the reference | Comparison found a mismatch | Invalid input or tool error |
+| `zpdk45_mc.py` | Monte Carlo samples written | — | Invalid input or simulation error |
+| `zpdk45_pdn_synth.py` | Supply network sized or verified | Invalid current budget, network report or output | Invalid command arguments |
 | `zpdk45_pex.py` | Extracted SPICE written | — | Input refused or tool or output error |
 | `zpdk45_top.py` | Assembly completed and any requested LVS passed | Requested LVS or supply pad counts did not match | Invalid input or assembly or LVS error |
 

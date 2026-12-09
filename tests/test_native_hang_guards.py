@@ -289,9 +289,25 @@ class NativeGuardTests(unittest.TestCase):
             with self.subTest(operation=operation):
                 self.assertGreaterEqual(limit, max(2, 3 * measured))
 
+    def companion_tools(self, commands, limits):
+        def other(command, operation, timeout, **options):
+            self.assertEqual(timeout, limits[operation])
+            return self.launch(commands[operation], operation, 4, **options)
+        return other
+
+    def fake_native(self, stub):
+        def launch(command, operation, timeout, **options):
+            return self.launch(stub, operation, timeout, **options)
+        return patch.object(check_tools, '_run_native', side_effect=launch)
+
+    def file_control(self, invoke, operation, limit, path, good, damaged, **options):
+        self.control(invoke, operation, limit, completed(files=[(path, good)]),
+                     completed(files=[(path, damaged)]), write_partial=(path,), **options)
+
     def control(self, invoke, operation, limit, good, bad, *, prior=(), write_partial=(),
                 other=None, failure=AssertionError, diagnostic=None,
                 hang=check_tools.NativeHang, success=None):
+        prior = (*write_partial, *prior)
         self.assertGreaterEqual(limit, 2)
         for mode, stub in [('hung', None), ('valid', good), ('damaged', bad)]:
             with self.subTest(operation=operation, mode=mode):
@@ -317,8 +333,7 @@ class NativeGuardTests(unittest.TestCase):
 
                 with patch.object(check_tools, '_run_native', side_effect=launch):
                     if mode == 'hung':
-                        with self.assertRaisesRegex(hang, operation + r'.*hung'):
-                            invoke()
+                        self.assertRaisesRegex(hang, operation + r'.*hung', invoke)
                         assert_detached_tree_reaped(self, self.marker)
                         for output in prior:
                             self.assertEqual(output.read_text(), 'prior output\n')
@@ -328,8 +343,7 @@ class NativeGuardTests(unittest.TestCase):
                         if diagnostic:
                             self.assertIn(diagnostic, str(error.exception))
                     elif success:
-                        with self.assertRaises(success):
-                            invoke()
+                        self.assertRaises(success, invoke)
                     else:
                         invoke()
                 self.assertTrue(seen, 'The production command never reached the launcher')
@@ -345,7 +359,7 @@ class NativeGuardTests(unittest.TestCase):
             write = [(report, LVS_REPORT)]
             self.control(invoke, label, fill.FILL_LVS_HANG_SECONDS,
                          completed('LVS: match', files=write), completed('LVS: mismatch', files=write),
-                         prior=(report,), write_partial=(report,))
+                         write_partial=(report,))
             for content, code, diagnostic in (
                 (None, 0, 'missing or unreadable LVS report'),
                 (LVS_REPORT[:-3], 0, 'missing or unreadable LVS report'),
@@ -357,11 +371,8 @@ class NativeGuardTests(unittest.TestCase):
                     report.write_bytes(original)
                     files = () if content is None else [(report, content)]
 
-                    def launch(command, operation, timeout, **options):
-                        stub = completed('LVS: match', stderr='tool diagnostic', code=code, files=files)
-                        return self.launch(stub, operation, timeout, **options)
-
-                    with (patch.object(check_tools, '_run_native', side_effect=launch),
+                    stub = completed('LVS: match', stderr='tool diagnostic', code=code, files=files)
+                    with (self.fake_native(stub),
                           self.assertRaisesRegex(AssertionError, diagnostic) as error):
                         invoke()
                     self.assertEqual(report.read_bytes(), original)
@@ -385,7 +396,7 @@ class NativeGuardTests(unittest.TestCase):
         self.control(invoke, 'contact mutated fill LVS', fill.FILL_LVS_HANG_SECONDS,
                      completed(stderr=refusal, code=2),
                      completed(stderr=refusal, code=2, files=[(report, LVS_REPORT)]),
-                     prior=(report,), write_partial=(report,))
+                     write_partial=(report,))
         self.assertEqual(report.read_text(), 'prior output\n')
 
     def test_fill_mutation_uses_both_launchers_and_checks_exact_refusal(self):
@@ -403,16 +414,14 @@ class NativeGuardTests(unittest.TestCase):
         }
         limits = {native: fill.FILL_MUTATION_HANG_SECONDS, cli: fill.FILL_LVS_HANG_SECONDS}
 
-        def other(command, operation, timeout, **options):
-            self.assertEqual(timeout, limits[operation])
-            return self.launch(good[operation], operation, 4, **options)
+        other = self.companion_tools(good, limits)
 
         for operation, name, log in ((native, 'edge-native.lvsdb', 'edge-lvs.log'),
                                      (cli, 'edge.lvsdb', 'edge-cli-lvs.log')):
             report = self.work/name
             self.control(invoke, operation, limits[operation], good[operation],
                          completed(stderr='Unrelated error', code=1, files=[(report, LVS_REPORT)]), other=other,
-                         prior=(report,), write_partial=(report,))
+                         write_partial=(report,))
             self.assertEqual((self.work/log).read_text(), '\nUnrelated error')
             self.assertEqual(report.read_bytes(), b'prior output\n')
             self.assertEqual(report.with_name(report.name + '.rejected').read_text(), LVS_REPORT)
@@ -424,7 +433,7 @@ class NativeGuardTests(unittest.TestCase):
                      cells.CELL_LAYOUT_HANG_SECONDS,
                      completed('LVS: match', files=[(report, 'result')]),
                      completed('LVS: unknown', files=[(report, 'result')]),
-                     prior=(report, self.work/'inv-lvs.log'), write_partial=(report,),
+                     write_partial=(report,), prior=(self.work/'inv-lvs.log',),
                      diagnostic='missing LVS result')
 
     def test_layout_exit_diagnostic_names_rejected_report(self):
@@ -477,11 +486,10 @@ class NativeGuardTests(unittest.TestCase):
         cell = SimpleNamespace(name='INV')
         library = (ROOT/'models/lib/zpdk45.lib').read_text().split('.lib tt\n')[1].split('.endl tt')[0]
         data = self.work/'ac.dat'
-        self.control(lambda: junction.sample(cell, 'M1 d g s b nfet_core', library, self.work, ('d',)),
-                     'INV junction probe', junction.JUNCTION_HANG_SECONDS,
-                     completed(files=[(data, 'header\n1000000 2e-8 1e-8 2e-8 1e-8\n')]),
-                     completed(files=[(data, 'header\n1000000 2e-8\n')]),
-                     prior=(data,), write_partial=(data,), diagnostic='Incomplete junction AC output')
+        self.file_control(lambda: junction.sample(cell, 'M1 d g s b nfet_core', library, self.work, ('d',)),
+                          'INV junction probe', junction.JUNCTION_HANG_SECONDS,
+                          data, 'header\n1000000 2e-8 1e-8 2e-8 1e-8\n', 'header\n1000000 2e-8\n',
+                          diagnostic='Incomplete junction AC output')
 
     def test_cell_yosys_truth(self):
         log = "TRUTH INV_X1\n \\A | \\Y\n 1'0 | 1'1\n 1'1 | 1'0\n"
@@ -496,27 +504,20 @@ class NativeGuardTests(unittest.TestCase):
                      'candidate candidate LVS', qualify.LAYOUT_HANG_SECONDS,
                      completed('LVS: match', files=[(report, 'result')]),
                      completed('LVS: unknown', files=[(report, 'result')]),
-                     prior=(report,), write_partial=(report,), diagnostic='missing LVS: match')
+                     write_partial=(report,), diagnostic='missing LVS: match')
         levels = self.work/'levels.dat'
-        self.control(lambda: qualify.simulate('INV_X8', self.work, self.work),
-                     'INV_X8 candidate logic', qualify.LOGIC_HANG_SECONDS,
-                     completed(files=[(levels, 'index v(y0) v(y1)\n0 1 0\n')]),
-                     completed(files=[(levels, 'index v(y0) v(y1)\n0 0 1\n')]),
-                     prior=(levels,), write_partial=(levels,), diagnostic='Incorrect output voltage')
+        self.file_control(lambda: qualify.simulate('INV_X8', self.work, self.work),
+                          'INV_X8 candidate logic', qualify.LOGIC_HANG_SECONDS,
+                          levels, 'index v(y0) v(y1)\n0 1 0\n', 'index v(y0) v(y1)\n0 0 1\n',
+                          diagnostic='Incorrect output voltage')
         data = self.work/'samples.dat'
-        self.control(lambda: measure.transient('INV_X8', '', ('A', 'Y', 'VDD', 'VSS'),
-                     {'A': (0, ())}, 2, 'tt', 1, ('v(y)',), self.work),
-                     'INV_X8 transient delay', measure.TRANSIENT_HANG_SECONDS,
-                     completed(files=[(data, 'time v(y)\n0 0\n2e-12 1\n')]),
-                     completed(files=[(data, 'time bad\n0 0\n2e-12 1\n')]),
-                     prior=(data,), write_partial=(data,))
+        self.file_control(lambda: measure.transient('INV_X8', '', ('A', 'Y', 'VDD', 'VSS'),
+                          {'A': (0, ())}, 2, 'tt', 1, ('v(y)',), self.work),
+                          'INV_X8 transient delay', measure.TRANSIENT_HANG_SECONDS,
+                          data, 'time v(y)\n0 0\n2e-12 1\n', 'time bad\n0 0\n2e-12 1\n')
 
     def test_candidate_layout_reports_exit_before_missing_report(self):
-        def launch(command, operation, timeout, **options):
-            stub = completed(stderr='layout tool diagnostic', code=1)
-            return self.launch(stub, operation, timeout, **options)
-
-        with (patch.object(check_tools, '_run_native', side_effect=launch),
+        with (self.fake_native(completed(stderr='layout tool diagnostic', code=1)),
               self.assertRaisesRegex(AssertionError, 'unexpected drc exit 1')):
             qualify.layout_report('drc', self.work/'candidate.gds', self.work)
         self.assertEqual((self.work/'candidate-drc.log').read_text(), 'layout tool diagnostic')
@@ -528,10 +529,7 @@ class NativeGuardTests(unittest.TestCase):
         wave.write_bytes(original)
 
         def transient(content):
-            def launch(command, operation, timeout, **options):
-                return self.launch(completed(files=[(wave, content)]), operation, timeout, **options)
-
-            with patch.object(check_tools, '_run_native', side_effect=launch):
+            with self.fake_native(completed(files=[(wave, content)])):
                 return measure.transient('INV_X8', '', ('A', 'Y', 'VDD', 'VSS'),
                                          {'A': (0, ())}, 2, 'tt', 1, ('v(y)',), self.work)
 
@@ -559,7 +557,7 @@ class NativeGuardTests(unittest.TestCase):
                                                         (self.work/'routed.def', '')]),
                      completed('CELL_ROUTE_OK\n', files=[(report, 'bad wire'), (self.work/'route.guide', ''),
                                                         (self.work/'routed.def', '')]),
-                     prior=(report, self.work/'openroad.log'), write_partial=(report,),
+                     write_partial=(report,), prior=(self.work/'openroad.log',),
                      diagnostic='Nonempty detailed-route report')
 
     def test_example_and_platform_drc(self):
@@ -573,11 +571,9 @@ class NativeGuardTests(unittest.TestCase):
         ):
             report = self.work/'layout.lyrdb'
             with patch.object(examples, 'write_gds', side_effect=lambda data, path: path.write_text('gds')):
-                self.control(invoke, operation, timeout, completed(files=[(report, good)]),
-                             completed(files=[(report, good.replace('<category>', '<wrong>', 1)
-                                                      .replace('</category>', '</wrong>', 1))]),
-                             prior=(report, self.work/'layout.log'), write_partial=(report,),
-                             failure=CLIError)
+                self.file_control(invoke, operation, timeout, report, good,
+                                  good.replace('<category>', '<wrong>', 1).replace('</category>', '</wrong>', 1),
+                                  prior=(self.work/'layout.log',), failure=CLIError)
 
     def test_example_lvs_uses_completed_verdict(self):
         report = self.work/'inv-lvs.lvsdb'
@@ -585,7 +581,7 @@ class NativeGuardTests(unittest.TestCase):
                      'inv-lvs example LVS', examples.EXAMPLE_LVS_HANG_SECONDS,
                      completed('LVS: match (connectivity and drawn device parameters)\n', files=[(report, 'result')]),
                      completed('LVS: mismatch (connectivity and drawn device parameters)\n', files=[(report, 'result')]),
-                     prior=(report,), write_partial=(report,), diagnostic='LVS outcome differs')
+                     write_partial=(report,), diagnostic='LVS outcome differs')
 
     def test_io_lvs_and_lef(self):
         report = self.work/'pad.lvsdb'
@@ -594,7 +590,7 @@ class NativeGuardTests(unittest.TestCase):
         self.control(lambda: pads.execute(self.work, case, None, None), 'pad IO LVS',
                      pads.IO_LAYOUT_HANG_SECONDS, completed(match, files=[(report, 'result')]),
                      completed(match.replace('match', 'unknown'), files=[(report, 'result')]),
-                     prior=(report, self.work/'pad-lvs.log'), write_partial=(report,),
+                     write_partial=(report,), prior=(self.work/'pad-lvs.log',),
                      diagnostic='missing LVS result')
         self.control(lambda: views.openroad_geometry(self.work/'pad.lef', self.work, self.work/'tech.lef'),
                      'pad-road', views.PAD_GEOMETRY_HANG_SECONDS, completed('IO_LEF_COMPLETE\nDBU 1000.0'),
@@ -608,10 +604,9 @@ class NativeGuardTests(unittest.TestCase):
                      diagnostic='Wrong clamp table vectors')
         bench = pad_spice.Spice(self.work, self.work, 'tt', '')
         data = self.work/'small.dat'
-        self.control(lambda: bench.run('small', '', 'op', ('v(a)',)), 'small',
-                     pad_spice.PAD_SPICE_HANG_SECONDS, completed(files=[(data, 'scale v(a)\n0 .5\n')]),
-                     completed(files=[(data, 'scale v(other)\n0 .5\n')]),
-                     prior=(data, self.work/'small.log'), write_partial=(data,))
+        self.file_control(lambda: bench.run('small', '', 'op', ('v(a)',)), 'small',
+                          pad_spice.PAD_SPICE_HANG_SECONDS, data, 'scale v(a)\n0 .5\n', 'scale v(other)\n0 .5\n',
+                          prior=(self.work/'small.log',))
 
     def test_io_verilog_compares_rising_samples(self):
         library = installed_pads.install(self.work/'installed')
@@ -637,14 +632,12 @@ class NativeGuardTests(unittest.TestCase):
             'readback-control': vcd(self.work/'readback-control.vcd', names, damaged),
         }
 
-        def other(command, operation, timeout, **options):
-            self.assertEqual(timeout, pad_verilog.PAD_YOSYS_HANG_SECONDS)
-            return self.launch(others[operation], operation, 4, **options)
+        other = self.companion_tools(others, dict.fromkeys(others, pad_verilog.PAD_YOSYS_HANG_SECONDS))
 
         self.control(lambda: pad_verilog.check_verilog(self.work, library), 'shared-pad',
                      pad_verilog.PAD_YOSYS_HANG_SECONDS, vcd(shared, names, normal),
                      vcd(shared, names, damaged), other=other,
-                     prior=(shared,), write_partial=(shared,), diagnostic='readback or drive mismatch')
+                     write_partial=(shared,), diagnostic='readback or drive mismatch')
 
     def test_io_probes_validate_versions(self):
         pins = {pin['name']: pin for pin in load_lock()}
@@ -654,9 +647,9 @@ class NativeGuardTests(unittest.TestCase):
             'yosys-version': 'Yosys '+pins['openroad']['components']['yosys']['version'],
         }
 
-        def other(command, operation, timeout, **options):
-            self.assertEqual(timeout, pads.IO_VERSION_HANG_SECONDS)
-            return self.launch(completed(expected[operation]), operation, 4, **options)
+        other = self.companion_tools(
+            {name: completed(banner) for name, banner in expected.items()},
+            dict.fromkeys(expected, pads.IO_VERSION_HANG_SECONDS))
 
         with (patch.object(pads, 'version', return_value=pins['klayout']['version']),
               patch.object(pads, 'fixtures', side_effect=AcceptedVersion)):
@@ -735,9 +728,7 @@ class NativeGuardTests(unittest.TestCase):
         gold = {version: completed('ngspice-44.2'), flow: completed()}
         limits = {version: compare.PATH_VERSION_HANG_SECONDS, flow: compare.PATH_FLOW_HANG_SECONDS}
 
-        def other(command, operation, timeout, **options):
-            self.assertEqual(timeout, limits[operation])
-            return self.launch(gold[operation], operation, 4, **options)
+        other = self.companion_tools(gold, limits)
 
         for operation, bad in ((version, completed('ngspice-0.0')),
                                (flow, completed('corrupted route', code=1))):
@@ -801,12 +792,8 @@ class NativeGuardTests(unittest.TestCase):
             unsat.assert_not_called()
             self.assertEqual(proof.read_text(), 'prior witness\n')
 
-            def no_model(command, operation, timeout, **options):
-                return self.launch(completed('SAT solving finished - no model found'),
-                                   operation, timeout, **options)
-
             unsat.return_value = {'side': 0}
-            with patch.object(check_tools, '_run_native', side_effect=no_model):
+            with self.fake_native(completed('SAT solving finished - no model found')):
                 vector = invoke()
             unsat.assert_called_once()
             self.assertIn('unsatisfiable', vector.proof['combinational_cone'])
@@ -821,9 +808,9 @@ class NativeGuardTests(unittest.TestCase):
         variants = {'xschem xschem-version': f'XSCHEM V{pins["xschem"]}',
                     'ngspice ngspice-version': f'ngspice-{pins["ngspice"]}'}
 
-        def other(command, operation, timeout, **options):
-            self.assertEqual(timeout, schematic.SCHEMATIC_HANG_SECONDS)
-            return self.launch(completed(variants[operation]), operation, 4, **options)
+        other = self.companion_tools(
+            {name: completed(banner) for name, banner in variants.items()},
+            dict.fromkeys(variants, schematic.SCHEMATIC_HANG_SECONDS))
 
         for operation, banner in variants.items():
             self.control(native.preflight, operation, schematic.SCHEMATIC_HANG_SECONDS,
@@ -860,15 +847,13 @@ class NativeGuardTests(unittest.TestCase):
                  'Netgen setup integer_tolerances': completed(models,
                          files=[(self.work/'integer_tolerances.report', cutoffs.replace('0%', '1%'))])}
 
-        def other(command, operation, timeout, **options):
-            self.assertEqual(timeout, netgen_cases.NETGEN_SETUP_HANG_SECONDS)
-            return self.launch(stubs[operation], operation, 4, **options)
+        other = self.companion_tools(stubs, dict.fromkeys(stubs, netgen_cases.NETGEN_SETUP_HANG_SECONDS))
 
         self.control(lambda: netgen_cases.setup_controls(self.work), 'Netgen setup generated',
                      netgen_cases.NETGEN_SETUP_HANG_SECONDS,
                      completed(models, files=[(report, cutoffs)]),
                      completed(models, files=[(report, cutoffs.replace('0%', '1%'))]),
-                     prior=(report,), write_partial=(report,), other=other,
+                     write_partial=(report,), other=other,
                      diagnostic='Netgen setup zero width cutoff: generated')
 
     def test_xschem_netlist_guard_still_checks_the_selectors(self):
@@ -885,11 +870,9 @@ class NativeGuardTests(unittest.TestCase):
             return self.launch(completed('XSCHEM V'+pin['version']), operation, 4, **options)
 
         with patch.object(xschem_cases, 'schematic_text', return_value=''):
-            self.control(lambda: xschem_cases.command_cases(self.work), 'Xschem xschem.log',
-                         xschem_cases.XSCHEM_HANG_SECONDS, completed(files=[(netlist, text)]),
-                         completed(files=[(netlist, text.replace('.lib two typ\n', ''))]),
-                         prior=(netlist, self.work/'xschem.log'), write_partial=(netlist,), other=other,
-                         diagnostic='Selectors must be inside')
+            self.file_control(lambda: xschem_cases.command_cases(self.work), 'Xschem xschem.log',
+                              xschem_cases.XSCHEM_HANG_SECONDS, netlist, text, text.replace('.lib two typ\n', ''),
+                              prior=(self.work/'xschem.log',), other=other, diagnostic='Selectors must be inside')
 
     def test_post_layout_duration_leaves_waveform_validation_in_place(self):
         def invoke():

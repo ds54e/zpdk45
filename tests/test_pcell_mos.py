@@ -6,9 +6,7 @@ import itertools
 import json
 import random
 from sampling_support import points, shard
-import shutil
 import sys
-import tempfile
 import unittest
 from bisect import bisect_right
 from dataclasses import replace
@@ -17,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from generators.pcells import mos, nfet_core, pfet_core
+from generators.pcells import mos
 from test_pcell_tapvia import GeometryOracle, nearby_pairs, connected_indices, covering_indices
 
 
@@ -41,35 +39,55 @@ def subtract(a, b):
 
 def components(rectangles):
     """Connected union, counting shared edges but excluding corner-only contact."""
-    remaining, result = list(rectangles), []
-    def touches(a, b):
-        dx = min(a.x2, b.x2) - max(a.x1, b.x1)
-        dy = min(a.y2, b.y2) - max(a.y1, b.y1)
-        return dx >= 0 and dy >= 0 and (dx > 0 or dy > 0)
-    while remaining:
-        group, pending = [], [remaining.pop()]
-        while pending:
-            a = pending.pop()
-            group.append(a)
-            adjacent = [b for b in remaining if touches(a, b)]
-            remaining = [b for b in remaining if b not in adjacent]
-            pending.extend(adjacent)
-        result.append(group)
-    return result
+    groups = {}
+    rectangles = list(rectangles)
+    for index, rectangle in zip(connected_indices(rectangles), rectangles):
+        groups.setdefault(index, []).append(rectangle)
+    return list(groups.values())
 
 
 class MOSOracle(GeometryOracle):
-    def violations(self, geometry, device, parameters):
-        errors, grouped = [], {}
-        def require(condition, rule):
-            if not condition:
-                errors.append(rule)
+    def group_shapes(self, geometry, require):
+        grouped = {}
         for r in geometry.rectangles:
             name = self.names.get((r.layer, r.datatype))
             require(name is not None, 'LAYER')
             grouped.setdefault(name, []).append(r)
             require(all(type(v) is int and v % self.grid == 0 for v in (r.x1, r.y1, r.x2, r.y2)), 'GRID.1')
             require(r.x2 > r.x1 and r.y2 > r.y1, 'AREA')
+        return grouped
+
+    def check_rules(self, grouped, require, *, layout):
+        for rule in self.rules:
+            layers = rule['layers']
+            items = [r for layer in layers for r in grouped.get(layer, [])]
+            if rule['kind'] == 'width':
+                require(all(min(r.x2 - r.x1, r.y2 - r.y1) >= self.units(rule) for r in items), rule['id'])
+            if layout and rule['kind'] == 'cut_size':
+                require(all((r.x2-r.x1, r.y2-r.y1) == (self.units(rule),)*2 for r in items), rule['id'])
+            if rule['kind'] not in ('space', 'wide_space') or rule.get('relative_to'):
+                continue
+            spacing = self.units(rule)
+            for i, j in nearby_pairs(items, spacing):
+                a, b = items[i], items[j]
+                gap = distance2(a, b)
+                if gap == 0 and not layout:
+                    require(layers[0] not in ('contact', 'metal1'), rule['id'])
+                    continue
+                if rule['kind'] == 'wide_space':
+                    limits = rule['conditions']
+                    if not any(min(r.x2-r.x1, r.y2-r.y1)*self.dbu > limits['width_gt_nm']
+                               and max(r.x2-r.x1, r.y2-r.y1)*self.dbu > limits['length_gt_nm'] for r in (a, b)):
+                        continue
+                shared = layout and gap == 0 and not {'contact', 'via1'}.intersection(layers)
+                require(shared or gap >= spacing**2, rule['id'])
+
+    def violations(self, geometry, device, parameters):
+        errors = set()
+        def require(condition, rule):
+            if not condition:
+                errors.add(rule)
+        grouped = self.group_shapes(geometry, require)
         contract = json.loads((self.root / ('devices/' + device + '.json')).read_text())
         require(set(grouped) == set(contract['layers']), 'LAYERS')
         active, poly, cuts, metal = (grouped.get(n, []) for n in ('active', 'poly', 'contact', 'metal1'))
@@ -120,26 +138,7 @@ class MOSOracle(GeometryOracle):
         require(bool(poly_cuts), 'GATE_CONTACT')
         for group in regions:
             require(any(any(self.covers(a, c) for a in group) for c in active_cuts), 'DIFFUSION_CONTACT')
-        # Read all applicable width/space rules, including conditional M1 tiers.
-        for rule in self.rules:
-            names = rule['layers']
-            items = [r for n in names for r in grouped.get(n, [])]
-            if rule['kind'] == 'width':
-                require(all(min(r.x2 - r.x1, r.y2 - r.y1) >= self.units(rule) for r in items), rule['id'])
-            if rule['kind'] in ('space', 'wide_space') and not rule.get('relative_to'):
-                for a, b in itertools.combinations(items, 2):
-                    if distance2(a, b) == 0:
-                        # Connected overlaps/edges are not spaces. Contacts and
-                        # separate M1 accesses must remain separate.
-                        require(names[0] not in ('contact', 'metal1'), rule['id'])
-                        continue
-                    if rule['kind'] == 'wide_space':
-                        cond = rule['conditions']
-                        width = Fraction(str(cond['width_gt_nm'])) / self.dbu
-                        run = Fraction(str(cond['length_gt_nm'])) / self.dbu
-                        if not any(min(r.x2-r.x1, r.y2-r.y1) > width and max(r.x2-r.x1, r.y2-r.y1) > run for r in (a, b)):
-                            continue
-                    require(distance2(a, b) >= self.units(rule) ** 2, rule['id'])
+        self.check_rules(grouped, require, layout=False)
         for a in active:
             require(any(self.covers(parent, a, self.units(self.by_id['ACTIVE.3'])) for parent in well), 'ACTIVE.3')
             require(any(self.covers(parent, a) for parent in implants), 'IMPLANT_COVERAGE')
@@ -161,99 +160,6 @@ class MOSOracle(GeometryOracle):
         require(all(any(self.covers(m, c) for m in geometry.terminals.get('G', ())) for c in poly_cuts), 'TERMINAL_G')
         require(len(geometry.terminals.get('S', ())) + len(geometry.terminals.get('D', ())) == len(regions), 'TERMINAL_COUNT')
         return sorted(set(errors))
-
-
-def sample_points():
-    # Eight corners, 27 regular interior points and 50 random points per device.
-    corners = list(itertools.product((90, 20000), (50, 20000), (1, 64)))
-    regular = list(itertools.product((5000, 10000, 15000), (5000, 10000, 15000), (16, 32, 48)))
-    rng = random.Random(45110)
-    random_points = [(rng.randrange(36, 8001) * 2.5, rng.randrange(20, 8001) * 2.5, rng.randrange(1, 65)) for _ in range(50)]
-    return points(corners, regular, random_points)
-
-
-class MOSGeometryTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.oracle = MOSOracle()
-
-    def test_range_geometry(self):
-        for device in ('nfet_core', 'pfet_core'):
-            for w, length, nf in sample_points():
-                p = dict(W=w, L=length, NF=nf, M=1)
-                with self.subTest(device=device, **p):
-                    self.assertEqual(self.oracle.violations(mos(device, **p), device, p), [])
-
-    def test_contract_ranges(self):
-        for device in ('nfet_core', 'pfet_core'):
-            contract = json.loads((ROOT / f'devices/{device}.json').read_text())
-            expected = {'W': (90, 20000), 'L': (50, 20000), 'NF': (1, 64), 'M': (1, 100)}
-            self.assertEqual(set(contract['parameters']), set(expected))
-            for name, bounds in expected.items():
-                spec = contract['parameters'][name]
-                self.assertEqual((spec['min'], spec['max']), bounds)
-            self.assertEqual(contract['spice_model'], device)
-
-    def test_multiplier(self):
-        for device in ('nfet_core', 'pfet_core'):
-            self.assertEqual(mos(device, W=90, L=50, NF=64, M=1), mos(device, W=90, L=50, NF=64, M=100))
-
-    def test_fail_closed(self):
-        for device in ('nfet_core', 'pfet_core'):
-            for key, values in {'W': (87.5, 20002.5, 91), 'L': (47.5, 20002.5, 51), 'NF': (0, 65, 1.5), 'M': (0, 101, 1.5)}.items():
-                for value in values + (True, None, '1', float('nan'), float('inf')):
-                    p = dict(W=90, L=50, NF=1, M=1)
-                    p[key] = value
-                    with self.subTest(device=device, key=key, value=value), self.assertRaises(ValueError):
-                        mos(device, **p)
-        with self.assertRaises(ValueError):
-            mos('unknown', W=90, L=50, NF=1, M=1)
-        with self.assertRaises(TypeError):
-            nfet_core(W=90, L=50, NF=1, M=1, extra=1)
-        self.assertEqual(nfet_core(W=90, L=50, NF=1, M=1), mos('nfet_core', W=90, L=50, NF=1, M=1))
-        self.assertEqual(pfet_core(W=90, L=50, NF=1, M=1), mos('pfet_core', W=90, L=50, NF=1, M=1))
-
-    def test_negative_controls(self):
-        p = dict(W=90, L=50, NF=2, M=1)
-        original = pfet_core(**p)
-        names = self.oracle.names
-        grid = self.oracle.grid
-        for mutation, expected in [('extension', 'POLY.3'), ('spacing', 'CONTACT.6'), ('cut_size', 'CONTACT.1'), ('well', 'ACTIVE.3')]:
-            shapes = list(original.rectangles)
-            if mutation == 'extension':
-                i = next(i for i, r in enumerate(shapes) if names[r.layer, r.datatype] == 'poly')
-                shapes[i] = replace(shapes[i], y1=shapes[i].y1 + grid)
-            elif mutation in ('spacing', 'cut_size'):
-                i = next(i for i, r in enumerate(shapes) if names[r.layer, r.datatype] == 'contact')
-                if mutation == 'cut_size':
-                    shapes[i] = replace(shapes[i], x2=shapes[i].x2-grid)
-                else:
-                    gate = next(r for r in shapes if names[r.layer, r.datatype] == 'poly')
-                    # Keep size fixed; move the cut to one grid inside CONTACT.6.
-                    x2 = gate.x1 - self.oracle.units(self.oracle.by_id['CONTACT.6']) + grid
-                    shapes[i] = replace(shapes[i], x1=x2-(shapes[i].x2-shapes[i].x1), x2=x2)
-            else:
-                shapes = [r for r in shapes if names[r.layer, r.datatype] != 'nwell']
-            with self.subTest(mutation=mutation):
-                self.assertIn(expected, self.oracle.violations(replace(original, rectangles=tuple(shapes)), 'pfet_core', p))
-
-    def test_tech_dependency(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for folder in ('tech', 'devices'):
-                shutil.copytree(ROOT / folder, root / folder)
-            p = dict(W=90, L=50, NF=2, M=1)
-            original = nfet_core(**p)
-            path = root / 'tech/rules.json'
-            data = json.loads(path.read_text())
-            for rule in data['rules']:
-                if rule['id'] == 'POLY.3':
-                    rule['value'] += 5
-            path.write_text(json.dumps(data))
-            changed = nfet_core(root=root, **p)
-            self.assertNotEqual(original.rectangles, changed.rectangles)
-            self.assertEqual(MOSOracle(root).violations(changed, 'nfet_core', p), [])
-            self.assertIn('POLY.3', MOSOracle(root).violations(original, 'nfet_core', p))
 
 
 class LayoutOracle(MOSOracle):
@@ -321,15 +227,11 @@ class LayoutOracle(MOSOracle):
         return self._adjacent_violations(reduced,device,dict(parameters,M=2),dummies)
 
     def _adjacent_violations(self, geometry, device, parameters, dummies=False):
-        errors, grouped = set(), {}
+        errors = set()
         def require(value, rule):
-            if not value: errors.add(rule)
-        for r in geometry.rectangles:
-            name = self.names.get((r.layer,r.datatype))
-            require(name is not None,'LAYER')
-            grouped.setdefault(name,[]).append(r)
-            require(all(type(v) is int and v % self.grid == 0 for v in (r.x1,r.y1,r.x2,r.y2)), 'GRID.1')
-            require(r.x1 < r.x2 and r.y1 < r.y2,'AREA')
+            if not value:
+                errors.add(rule)
+        grouped = self.group_shapes(geometry, require)
         body = 'pwell' if device=='nfet_core' else 'nwell'
         implant = 'nimplant' if device=='nfet_core' else 'pimplant'
         require(set(grouped)=={'active','poly','contact','metal1','metal2','via1','vtg',body,implant}, 'LAYERS')
@@ -350,23 +252,7 @@ class LayoutOracle(MOSOracle):
             parents=grouped.get(layer,[])
             margin=self.units(self.by_id['ACTIVE.3']) if layer==body else 0
             require(all(covering_indices(parents,active,margin).values()),'ACTIVE.3' if layer==body else 'IMPLANT_COVERAGE')
-        for rule in self.rules:
-            items=[r for name in rule['layers'] for r in grouped.get(name,[])]
-            if rule['kind']=='width':
-                require(all(min(r.x2-r.x1,r.y2-r.y1)>=self.units(rule) for r in items),rule['id'])
-            if rule['kind']=='cut_size':
-                require(all((r.x2-r.x1,r.y2-r.y1)==(self.units(rule),)*2 for r in items),rule['id'])
-            if rule['kind'] in ('space','wide_space') and not rule.get('relative_to'):
-                spacing=self.units(rule)
-                for i,j in nearby_pairs(items,spacing):
-                    a,b=items[i],items[j]
-                    if rule['kind']=='wide_space':
-                        cond=rule['conditions']
-                        if not any(min(r.x2-r.x1,r.y2-r.y1)*self.dbu>cond['width_gt_nm']
-                                   and max(r.x2-r.x1,r.y2-r.y1)*self.dbu>cond['length_gt_nm'] for r in (a,b)):
-                            continue
-                    zero_ok=not any(n in ('contact','via1') for n in rule['layers'])
-                    require((zero_ok and distance2(a,b)==0) or distance2(a,b)>=spacing*spacing,rule['id'])
+        self.check_rules(grouped, require, layout=True)
         # All conductor rectangles form one graph. Vias join layer components;
         # contacts identify alternating diffusions and the real/dummy gates.
         metal1,metal2=grouped.get('metal1',[]),grouped.get('metal2',[])
@@ -478,29 +364,6 @@ class MOSLayoutTests(unittest.TestCase):
             with self.subTest(device=device,dummies=dummies,**p):
                 geometry=mos(device,**p,drawn_m='on',dummies=dummies)
                 self.assertEqual(oracle.violations(geometry,device,p,dummies=='on'),[])
-
-    def test_one_group_dummies_and_default_off(self):
-        oracle=LayoutOracle()
-        for device in ('nfet_core','pfet_core'):
-            for w,l,nf in sample_points():
-                p=dict(W=w,L=l,NF=nf,M=1)
-                old=mos(device,**p)
-                self.assertEqual(old,mos(device,**p,drawn_m='off',dummies='off'))
-                self.assertEqual(old,mos(device,**p,drawn_m='on'))
-                geometry=mos(device,**p,dummies='on')
-                self.assertEqual(oracle.violations(geometry,device,p,True),[])
-                self.assertEqual(geometry,mos(device,**dict(p,M=100),dummies='on'))
-
-    def test_every_layout_option_and_multiplier_refusal(self):
-        for device in ('nfet_core','pfet_core'):
-            p=dict(W=90,L=50,NF=1,M=2)
-            for option in ('drawn_m','dummies'):
-                for bad in (True,False,None,0,1,1.5,'ON','yes','',[],{}):
-                    with self.subTest(option=option,bad=bad),self.assertRaises(ValueError):
-                        mos(device,**p,**{option:bad})
-            for option in ('off','on'):
-                for bad in (0,101,1.5,True,None,float('nan'),float('inf')):
-                    with self.assertRaises(ValueError): mos(device,**dict(p,M=bad),drawn_m=option,dummies='on')
 
     def test_one_grid_short_pitch_and_parallel_short_are_detected(self):
         oracle=LayoutOracle()

@@ -3,6 +3,8 @@
 """Environment checks and deliberate failures; no EDA tools or pip imports."""
 
 import copy
+from contextlib import redirect_stdout
+from functools import cache
 import hashlib
 import io
 import json
@@ -22,6 +24,7 @@ from tests.hvt_fit_fixture import (
     FixtureHang, REAP_SECONDS, assert_detached_tree_reaped, assert_guarded_command, assert_reaped,
     detached_sleeping_tree, guarded_run,
 )
+from tests.test_kit_release import SharedKitFixture
 
 # The bootstrap, install, image and version commands took up to 1.099 s.
 COMMAND_SECONDS = 4
@@ -323,20 +326,27 @@ runpy.run_path({hvt_fit_fixture.__file__!r}, run_name='__main__')
         self.assertEqual(result.stdout, 'fixture result\n')
 
 
-class ToolPrefixTest(WorkspaceTest):
+class ToolProject(SharedKitFixture, WorkspaceTest):
+    fixture_paths = ('env', 'Makefile')
+
     def setUp(self):
         super().setUp()
-        self.project = self.root / "project"
-        self.env = self.project / "env"
-        shutil.copytree(ENV, self.env, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copyfile(ROOT / "Makefile", self.project / "Makefile")
+        writable = ('env/Containerfile', 'env/librelane.lock.json', 'env/tools.lock.json')
+        self.project = self.overlay(self.source, self.root/'project', writable=writable,
+                                    local=True, executables=self.executables)
+        self.env = self.project/'env'
+        self.cache = self.root/'cache'
+        self.cache.mkdir()
+
+
+class ToolPrefixTest(ToolProject):
+    def setUp(self):
+        super().setUp()
         record_path = self.project / lock.LIBRELANE_SOURCE
         record_path.parent.mkdir()
         digital = "sources/openroad-orfs-26Q2.json"
         shutil.copyfile(ROOT / digital, self.project / digital)
         record = json.loads((ROOT / lock.LIBRELANE_SOURCE).read_text())
-        self.cache = self.root / "cache"
-        self.cache.mkdir()
         # Test the production file checks without requiring downloaded wheels.
         pins = {item["filename"]: item for item in self.data["inputs"] + self.wheel_data["inputs"]
                 if "filename" in item}
@@ -401,58 +411,69 @@ class ToolPrefixTest(WorkspaceTest):
 
 
 class VersionTests(ToolPrefixTest):
+    def run_version_check(self, prefix, **kwargs):
+        return self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix], **kwargs)
+
     def test_all_versions_and_stderr(self):
         # Use a distinctive project value to check that the report comes from the prefix Python.
         prefix = self.fake_prefix(tk_version=8.7)
-        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
+        result = self.run_version_check(prefix)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.count(" OK"), 12)
         self.assertIn("Tk: 8.7 OK", result.stdout)
 
-    def test_missing_tkinter_is_rejected(self):
-        prefix = self.fake_prefix(tk_version=None)
-        result = self.invoke(["make", "tools-check", "TOOLS_PREFIX=" + str(prefix)], cwd=self.project)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
-        self.assertIn("ModuleNotFoundError", result.stdout)
-
-    def test_tcl_initialization_failure_is_rejected(self):
-        prefix = self.fake_prefix(tcl_init_error=True)
-        result = self.invoke(["make", "tools-check", "TOOLS_PREFIX=" + str(prefix)], cwd=self.project)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
-        self.assertIn("Tcl initialization failed", result.stdout)
-
-    def test_wrong_tcl_result_is_rejected(self):
-        prefix = self.fake_prefix(tcl_result="4")
-        result = self.invoke(["make", "tools-check", "TOOLS_PREFIX=" + str(prefix)], cwd=self.project)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
-        self.assertIn("unexpected Tcl evaluation result", result.stdout)
+    def test_tk_rejects_missing_packages_or_failed_initialization(self):
+        cases = (
+            (dict(tk_version=None), "ModuleNotFoundError"),
+            (dict(tcl_init_error=True), "Tcl initialization failed"),
+            (dict(tcl_result="4"), "unexpected Tcl evaluation result"),
+        )
+        for options, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                prefix = self.fake_prefix(**options)
+                result = self.invoke(["make", "tools-check", f"TOOLS_PREFIX={prefix}"], cwd=self.project)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Tk: FAIL: LibreLane requires tkinter from python3.12-tkinter.", result.stdout)
+                self.assertIn(diagnostic, result.stdout)
 
     def test_missing_or_changed_librelane_wheel_is_rejected(self):
         prefix = self.fake_prefix()
         wheels = sorted((prefix / lock.LIBRELANE_WHEEL_DIR).iterdir())
         self.assertEqual(len(wheels), 29)
         command = [sys.executable, self.env / "check_tools.py", "--prefix", prefix]
-        result = self.invoke(command)
+        result = self.run_version_check(prefix)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("LibreLane wheels: SHA-256 verified", result.stdout)
+
+        # All 58 cases change only wheel entries. Reuse the real version
+        # probes for the unchanged executables while running the CLI again.
+        capture = check_tools.capture
+
+        @cache
+        def capture_version(argv, stdin=None):
+            return capture(argv, stdin)
+
+        self.enterContext(mock.patch.object(check_tools, "capture",
+                                          side_effect=lambda argv, stdin=None: capture_version(tuple(argv), stdin)))
+        self.enterContext(mock.patch.multiple(lock, DEFAULT_LOCK=self.env / "tools.lock.json",
+                                             LIBRELANE_LOCK=self.env / "librelane.lock.json"))
+        self.enterContext(mock.patch.object(sys, "argv", list(map(str, command[1:]))))
         for path in wheels:
             original = path.read_bytes()
             try:
-                with self.subTest(wheel=path.name, problem="missing"):
-                    path.unlink()
-                    result = self.invoke(command)
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn("LibreLane wheels: FAIL: [Errno 2]", result.stdout)
-                    self.assertIn(path.name, result.stdout)
-                with self.subTest(wheel=path.name, problem="changed"):
-                    path.write_bytes(b"changed wheel")
-                    result = self.invoke(command)
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn("LibreLane wheels: FAIL: SHA-256 mismatch: " + path.name,
-                                  result.stdout)
+                path.unlink()
+                for problem, diagnostic in (
+                    ("missing", "LibreLane wheels: FAIL: [Errno 2]"),
+                    ("changed", "LibreLane wheels: FAIL: SHA-256 mismatch: " + path.name),
+                ):
+                    with self.subTest(wheel=path.name, problem=problem):
+                        if problem == "changed":
+                            path.write_bytes(b"changed wheel")
+                        with redirect_stdout(io.StringIO()) as output:
+                            verdict = check_tools.main()
+                        self.assertEqual(verdict, 1, output.getvalue())
+                        self.assertIn(diagnostic, output.getvalue())
+                        self.assertIn(path.name, output.getvalue())
             finally:
                 path.write_bytes(original)
 
@@ -474,11 +495,11 @@ class VersionTests(ToolPrefixTest):
         documentation = prefix / "share" / "doc" / "xschem"
         documentation.mkdir(parents=True)
         (documentation / "example.cir").write_text("project test circuit\n")
-        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
+        result = self.run_version_check(prefix)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("xschem documentation/examples: FAIL", result.stdout)
         shutil.rmtree(documentation)
-        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
+        result = self.run_version_check(prefix)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_wrong_lock_version_for_every_checked_tool(self):
@@ -498,7 +519,7 @@ class VersionTests(ToolPrefixTest):
 
     def test_version_prefix_is_not_a_match(self):
         prefix = self.fake_prefix(outputs={"ngspice": "ngspice-44.20"})
-        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
+        result = self.run_version_check(prefix)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ngspice: 44.20", result.stdout)
 
@@ -509,13 +530,12 @@ class VersionTests(ToolPrefixTest):
         fallback.mkdir()
         executable(fallback / "ngspice", "print('ngspice-44.2')\n")
         environment = dict(os.environ, PATH=str(fallback) + os.pathsep + os.environ["PATH"])
-        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix], env=environment)
+        result = self.run_version_check(prefix, env=environment)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ngspice: FAIL", result.stdout)
 
     def test_error_exit_cannot_pass_with_a_version_banner(self):
-        result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix",
-                              self.fake_prefix(codes={"xschem": 1})])
+        result = self.run_version_check(self.fake_prefix(codes={"xschem": 1}))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("xschem: FAIL", result.stdout)
 
@@ -565,7 +585,7 @@ class VersionTests(ToolPrefixTest):
         for version, expected in ((pin["version"], True), ("0.0", False)):
             with self.subTest(version=version):
                 executable(binary, f"import time\ntime.sleep(0.12)\nprint('ngspice-{version}')\n")
-                result = self.invoke([sys.executable, self.env / "check_tools.py", "--prefix", prefix])
+                result = self.run_version_check(prefix)
                 self.assertEqual(result.returncode, 0 if expected else 1, result.stdout + result.stderr)
                 self.assertIn("ngspice: " + version, result.stdout)
 
@@ -613,23 +633,32 @@ class WheelInstallTests(ToolPrefixTest):
         self.assertEqual(marker.read_text(), "existing installation")
 
 
-class CacheTests(WorkspaceTest):
-    def setUp(self):
-        super().setUp()
-        self.project = self.root / "project"
-        self.env = self.project / "env"
-        shutil.copytree(ENV, self.env, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copyfile(ROOT / "Makefile", self.project / "Makefile")
-        self.cache = self.root / "cache"
-        self.cache.mkdir()
-        for item in self.data["inputs"] + self.wheel_data["inputs"]:
+class CacheTests(ToolProject):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.cache_locks = [json.loads(path.read_text()) for path in (lock.DEFAULT_LOCK, lock.LIBRELANE_LOCK)]
+        directory = cls.fixture_root / "archive-inputs"
+        directory.mkdir()
+        for item in cls.cache_locks[0]["inputs"] + cls.cache_locks[1]["inputs"]:
+            archive = directory / item.get("filename", "")
             if item["kind"] == "file":
                 payload = ("test-only input: " + item["name"]).encode()
-                (self.cache / item["filename"]).write_bytes(payload)
+                archive.write_bytes(payload)
                 item["sha256"] = hashlib.sha256(payload).hexdigest()
             elif item["kind"] == "image":
-                item["sha256"] = oci_archive(self.cache / item["filename"])
+                item["sha256"] = oci_archive(archive)
                 item["image"] = item["image"].split("@")[0] + "@sha256:" + item["sha256"]
+        cls.archives = cls.seal(directory, "tool-archives")
+
+    def setUp(self):
+        super().setUp()
+        self.data, self.wheel_data = copy.deepcopy(self.cache_locks)
+        # Cache controls unlink or overwrite inputs, so use private file copies.
+        for pin in self.data["inputs"] + self.wheel_data["inputs"]:
+            if pin["kind"] in {"file", "image"}:
+                name = pin["filename"]
+                shutil.copyfile(self.archives / name, self.cache / name)
         self.lock_path = self.root / "test.lock.json"
         write_json(self.lock_path, self.data)
         write_json(self.env / "librelane.lock.json", self.wheel_data)

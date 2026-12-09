@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 from shutil import copytree, ignore_patterns
 import signal
 from subprocess import Popen, TimeoutExpired, run as run_process
@@ -143,11 +144,24 @@ class ResultTests(unittest.TestCase):
                 self.assertEqual(share, expected)
                 self.assertLessEqual(share, max(1, budget // 2))
 
-    def test_elastic_checks_keep_initial_process_shares_at_each_budget_tier(self):
-        for name, limits in (('sram/timing', (3, 5, 8)), ('full-tests', (2, 4, 6)), ('liberty', (1, 2, 3))):
-            with self.subTest(name=name):
-                self.assertEqual(runner.CHECK_PROCESS_LIMITS[name], limits)
-                self.assertEqual(tuple(runner.check_share(name, budget) for budget in (8, 12, 16)), limits)
+    def test_slot_cap_flag_selects_initial_process_shares_at_each_tier(self):
+        for flag, full, liberty, layout in ((None, (4, 8, 12), (2, 4, 6), (2, 3, 4)),
+                                           ('1', (2, 4, 6), (1, 2, 3), (2, 2, 2))):
+            with patch.dict(os.environ), patch.object(sys, 'path', sys.path.copy()):
+                if flag is None:
+                    os.environ.pop('ZPDK45_LEGACY_SLOT_CAPS', None)
+                else:
+                    os.environ['ZPDK45_LEGACY_SLOT_CAPS'] = flag
+                policy = SimpleNamespace(**run_path(runner.__file__))
+            self.assertEqual(policy.ELASTIC_CHECKS, ('full-tests', 'sram/timing'), flag)
+            for name, limits in (('sram/timing', (3, 5, 8)), ('full-tests', full), ('liberty', liberty),
+                                 ('lvs', layout), ('pcells', layout)):
+                with self.subTest(flag=flag, name=name):
+                    fixed = flag == '1' and name in ('lvs', 'pcells')
+                    self.assertEqual(name in policy.TWO_PROCESS_CHECKS, fixed)
+                    self.assertEqual(policy.CHECK_PROCESS_LIMITS.get(name), None if fixed else limits)
+                    for budget, limit in zip((8, 12, 16), limits):
+                        self.assertEqual(policy.check_share(name, budget), min(budget // 2, limit))
         self.assertEqual(runner.check_share('sram/timing', 20), 8)
         for budget in range(1, 65):
             with self.subTest(budget=budget):
@@ -208,14 +222,15 @@ class ResultTests(unittest.TestCase):
             pool.return_value.__enter__.return_value.submit.side_effect = submit
             self.assertEqual(runner.run_checks(budget), list(names))
             pool.assert_called_once_with(max_workers=concurrent)
-        self.assertEqual(timeline[0], (18, 6, 9, 0))
-        self.assertIn((1, 6, 14, 0), timeline)
-        self.assertIn((0, 0, 14, 0), timeline)
+        reserve = shares[large]
+        self.assertEqual(timeline[0], (18, reserve, 9, 0))
+        self.assertIn((1, reserve, budget - reserve, 0), timeline)
+        self.assertIn((0, 0, budget - reserve, 0), timeline)
         self.assertEqual(timeline[-1], (0, 0, 20, 0))
         self.assertEqual(available, budget)
 
     def test_multi_elastic_water_filling_and_deadlock_freedom(self):
-        elastic = ('sram/timing', 'full-tests')
+        elastic = ('full-tests', 'sram/timing')
         large = ('large-a', 'large-b')
         for budget in (8, 12, 16, 20):
             with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory:
@@ -284,7 +299,7 @@ class ResultTests(unittest.TestCase):
                         self.assertEqual(allocations[name], expected[name])
                         self.assertEqual(json.loads(paths[name].read_text()),
                                          dict(granted=allocations[name], max=budget))
-                    if len(current) == 2:
+                    if len(current) == len(elastic):
                         joined.append(tuple(allocations[name] for name in current))
                     # Release the large checks first when they fit.
                     finished = next((name for name in running if name in large), current[0] if current else None)
@@ -304,10 +319,12 @@ class ResultTests(unittest.TestCase):
                     pool.return_value.__enter__.return_value.submit.side_effect = submit
                     self.assertEqual(runner.run_checks(budget), list(names))
                 self.assertIn(6, headrooms)
-                self.assertEqual(tuple(started[name] for name in elastic), (0, 0))
+                self.assertEqual(tuple(started[name] for name in elastic), (0,) * len(elastic))
                 self.assertEqual(joined[0], tuple(shares[name] for name in elastic))
-                self.assertEqual(joined[-1], (10, 10) if budget == 20 else joined[0])
-                self.assertEqual(grants[elastic[1]], budget)
+                large_fits = sum(joined[0]) + shares[large[0]] <= budget
+                self.assertEqual(joined[-1], (10, 10) if large_fits else joined[0])
+                last = elastic[-1]
+                self.assertEqual(grants[last], budget if shares[last] + shares[large[0]] <= budget else shares[last])
                 self.assertEqual(available, budget)
 
     def assert_published_section_allowances(self, table):

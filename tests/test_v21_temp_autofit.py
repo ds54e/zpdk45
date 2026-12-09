@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tools import v21_temp_autofit as autofit
-from tools import v21_temp_qualification_diag as diagnostics
+from tools import temp_autofit as autofit
+from tools import temp_publish
+from tools import temp_qualification_diag as diagnostics
 
 FIT = [-40, 27, 85, 125]
 HOLDOUT = [25, 40, 100]
@@ -431,6 +432,33 @@ class FitPublicationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'candidate failed requalification'):
                     self.fit(((0, 0.0, 0.0, 0), self.first))
                 self.assertFalse(self.out.exists())
+
+
+class PublicationFitterInputTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(scratch()))
+        self.path = self.root / temp_publish.CURRENT_FITTER
+        self.path.parent.mkdir()
+        self.import_line = b'\nfrom tools import temp_qualification_diag as diagnostics\n'
+
+    def test_receipt_hash_includes_every_byte_around_the_import(self):
+        original = b'\nfrom tools import v21_temp_qualification_diag as diagnostics\n'
+        for suffix in (b'# end\n', b'# end\r\n'):
+            with self.subTest(suffix=suffix):
+                current = b'# fitter\n' + self.import_line + suffix
+                self.path.write_bytes(current)
+                self.assertEqual(temp_publish.fitter_input(self.root), {
+                    temp_publish.CURRENT_FITTER: {'file_sha256': sha256(current).hexdigest()}})
+                historical = b'# fitter\n' + original + suffix
+                self.assertEqual(temp_publish.fitter_input(self.root, historical=True), {
+                    temp_publish.ORIGINAL_FITTER: {'file_sha256': sha256(historical).hexdigest()}})
+
+    def test_historical_receipt_requires_one_exact_import(self):
+        for data in (b'', self.import_line.rstrip(), self.import_line * 2):
+            with self.subTest(data=data):
+                self.path.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'exactly one diagnostics import'):
+                    temp_publish.fitter_input(self.root, historical=True)
 
 
 class LiveFitTests(unittest.TestCase):

@@ -10,10 +10,11 @@ contract does not invoke tools or authenticate a caller-supplied trust root.
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
-from hashlib import sha256
 import json
 import math
 import re
+
+from checks.contract_core import ContractSchema, JSON_FORMATS, check_json_depth, receipt_digest
 
 
 _BANKS = {'core': 1.0, 'io': 1.8}
@@ -28,7 +29,6 @@ _MAX_BYTES = 8 * 1024 * 1024
 _MAX_DEPTH = 32
 _MAX_PLACEMENTS = 128
 _MAX_INTEGER = 2**53 - 1
-_JSON_MARKS = re.compile(r'"(?:[^"\\]|\\.)*+(?:"|\\?\Z)|[\[\]{}]', re.S)
 _NAME = r'[A-Za-z][A-Za-z0-9_]*'
 _PIN = rf'{_NAME}\.{_NAME}'
 _DIGEST = r'[0-9a-f]{64}'
@@ -54,9 +54,8 @@ class _Failure(ValueError):
     pass
 
 
-def _need(condition, diagnostic):
-    if not condition:
-        raise _Invalid(diagnostic)
+_schema = ContractSchema(_Invalid)
+_need = _schema.require
 
 
 def _check(condition, diagnostic):
@@ -64,21 +63,7 @@ def _check(condition, diagnostic):
         raise _Failure(diagnostic)
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        _need(key not in result, 'duplicate JSON key')
-        result[key] = value
-    return result
-
-
-def _integer(token):
-    _need(len(token) <= 17, 'oversized integer')
-    return int(token)
-
-
-def _constant(_token):
-    raise _Invalid('non-finite number')
+_JSON = JSON_FORMATS['ring_handoff']
 
 
 def _decode(bundle):
@@ -86,15 +71,8 @@ def _decode(bundle):
         _need(len(bundle) <= _MAX_BYTES, 'oversized JSON input')
         if type(bundle) is bytes:
             bundle = bundle.decode('utf-8')
-        depth = 0
-        for match in _JSON_MARKS.finditer(bundle):
-            mark = match[0][0]
-            if mark in '[{':
-                depth += 1
-                _need(depth <= _MAX_DEPTH, 'deeply nested evidence')
-            elif mark in ']}':
-                depth -= 1
-        bundle = json.loads(bundle, object_pairs_hook=_unique_object, parse_int=_integer, parse_constant=_constant)
+        check_json_depth(bundle, _MAX_DEPTH, _Invalid, 'deeply nested evidence')
+        bundle = _JSON.decode(bundle, _Invalid)
 
     def visit(value, depth):
         _need(depth <= _MAX_DEPTH, 'deeply nested evidence')
@@ -131,9 +109,7 @@ def _decode(bundle):
     return bundle
 
 
-def _sha(value):
-    encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
-    return sha256(encoded.encode('utf-8')).hexdigest()
+_sha = receipt_digest
 
 
 def _record(value, required, where, optional=''):

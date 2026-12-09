@@ -21,10 +21,10 @@ from generators.digital.library import LIBERTY_PATH
 from generators.digital.rcx import routed
 from generators.klayout.manifest import executable
 from tests import test_clkbuf_handoff, test_sram_ctrl_spef_handoff
-from tools import clkbuf_handoff, v15_release_closure as closure
+from tools import clkbuf_handoff, release_closure as closure
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'tools/v15_release_closure.py'
+SCRIPT = ROOT / 'tools/release_closure.py'
 WRONG_SHA = '0' * 64
 
 

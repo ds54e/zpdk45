@@ -177,6 +177,12 @@ that did not ship in 3.0 remain deferred. \
 """
 
 [[blocks]]
+when = "release_40"
+text = '''
+| 4.0 | Six-family transistor models, three-terminal passives, diffusion-shared standard cells and tools for mixed-signal simulation and routed timing | [4.0 preview and timing limits](release-notes.md#40) |
+'''
+
+[[blocks]]
 when = "release_15"
 text = '''
 

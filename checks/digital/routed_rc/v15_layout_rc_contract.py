@@ -26,6 +26,8 @@ from pathlib import Path, PurePosixPath
 import json
 import re
 
+from checks.contract_core import SHA256 as _DIGEST, ContractSchema, JSON_FORMATS, check_json_depth
+
 
 CORNERS = ('low', 'typ', 'high')
 POLICY = 'libs.tech/pex/routed-rc-policy.json'
@@ -36,10 +38,8 @@ RELATIVE = Decimal('1e-9')
 STRAIGHT_RELATIVE = Decimal('0.01')
 _SIZE_LIMIT = 32 * 1024 * 1024
 _DEPTH_LIMIT = 64
-_JSON_TOKEN = re.compile(r'"(?:[^"\\]++|\\.)*+"|(?P<mark>["{}\[\]])', re.S)
 _NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
 _NAME = re.compile(r'[A-Za-z0-9_.$/\[\]:+<>-]{1,256}')
-_DIGEST = re.compile(r'[0-9a-f]{64}')
 _QUOTED = re.compile(r'"(?:[^"\\]++|\\.)*+"')
 
 
@@ -63,14 +63,11 @@ class _Invalid(ValueError):
     pass
 
 
-def _require(condition, message):
-    if not condition:
-        raise _Invalid(message)
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
-def _fields(value, keys, label):
-    _require(type(value) is dict and value.keys() == set(keys.split()), f'{label}: invalid fields')
-    return value
+_fields = _schema.fields('invalid fields', words=True)
 
 
 def _mapping(value, label, *, nonempty=True):
@@ -83,9 +80,7 @@ def _list(value, label, count=None):
     return value
 
 
-def _name(value, label):
-    _require(type(value) is str and _NAME.fullmatch(value), f'{label}: invalid name')
-    return value
+_name = _schema.scalar(str, 'invalid name', _NAME.fullmatch)
 
 
 def _integer(value, label, minimum=-(2**63), maximum=2**63-1):
@@ -119,29 +114,15 @@ def _text(data, label):
         raise _Invalid(f'{label}: invalid UTF-8') from exc
 
 
+_JSON = JSON_FORMATS['routed_layout_rc']
+
+
 def _json(data, label):
     source = _text(data, label)
-    depth = 0
-    for match in _JSON_TOKEN.finditer(source):
-        mark = match['mark']
-        if mark == '"':
-            raise _Invalid(f'{label}: malformed JSON string')
-        if mark in ('{', '['):
-            depth += 1
-            _require(depth <= _DEPTH_LIMIT, f'{label}: JSON nesting limit')
-        elif mark in ('}', ']'):
-            depth -= 1
-            _require(depth >= 0, f'{label}: malformed JSON')
-
-    def object_pairs(pairs):
-        obj = {}
-        for key, value in pairs:
-            _require(key not in obj, 'duplicate JSON key')
-            obj[key] = value
-        return obj
+    check_json_depth(source, _DEPTH_LIMIT, _Invalid, f'{label}: JSON nesting limit',
+                     underflow=f'{label}: malformed JSON', unclosed=f'{label}: malformed JSON string')
 
     def integer(token):
-        _require(len(token) <= 20, 'oversized JSON integer')
         return _integer(int(token), 'JSON')
 
     def decimal(token):
@@ -150,12 +131,8 @@ def _json(data, label):
                  result.adjusted() <= 128 and len(result.as_tuple().digits) <= 64, 'invalid JSON number')
         return result
 
-    def constant(_token):
-        raise _Invalid('non-finite JSON number')
-
     try:
-        value = json.loads(source, object_pairs_hook=object_pairs, parse_constant=constant,
-                           parse_int=integer, parse_float=decimal)
+        value = _JSON.decode(source, _Invalid, integer=integer, real=decimal)
         return _mapping(value, 'report')
     except ValueError as exc:
         detail = 'malformed JSON' if isinstance(exc, json.JSONDecodeError) else str(exc)
@@ -185,9 +162,7 @@ def _path_collisions(paths):
              'ancestor/descendant path collision')
 
 
-def _digest(value, label):
-    _require(type(value) is str and _DIGEST.fullmatch(value), f'{label}: invalid SHA-256')
-    return value
+_digest = _schema.scalar(str, 'invalid SHA-256', _DIGEST.fullmatch)
 
 
 def _capture(bundle):

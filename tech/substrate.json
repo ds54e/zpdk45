@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "provenance": "project_value",
+  "layers": [
+    {
+      "name": "surface",
+      "thickness_um": 2,
+      "sheet_r_ohm_per_square": 1200,
+      "vertical_r_area_ohm_um2": 4800,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    },
+    {
+      "name": "epitaxial",
+      "thickness_um": 8,
+      "sheet_r_ohm_per_square": 300,
+      "vertical_r_area_ohm_um2": 19200,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    },
+    {
+      "name": "bulk",
+      "thickness_um": 100,
+      "sheet_r_ohm_per_square": 10,
+      "vertical_r_area_ohm_um2": 100000,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    }
+  ],
+  "tap_coupling": {
+    "pwell": {
+      "layer": "surface",
+      "r_ohm": 30,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    },
+    "nwell": {
+      "layer": "surface",
+      "r_ohm": 150,
+      "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+    }
+  },
+  "dnwell": {
+    "coupling_amplitude_multiplier": 0.1,
+    "uncertainty": {"min_mult": 0.5, "max_mult": 2.0, "provenance": "project_value"}
+  }
+}

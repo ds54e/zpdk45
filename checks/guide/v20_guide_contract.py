@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from decimal import Decimal
 import hashlib
 from itertools import takewhile
-import json
 import math
 import posixpath
 import re
 import shlex
 from urllib.parse import unquote, urlsplit
+
+from checks.contract_core import SHA256, ContractSchema, JSON_FORMATS, receipt_digest
 
 
 __all__ = ("GuideVerdict", "digest", "verify")
@@ -64,7 +65,6 @@ MAX_SHELL_STATEMENT = 16 * 1024
 MAX_NODES = 200_000
 MAX_DEPTH = 48
 MAX_INT_BITS = 256
-SHA256 = re.compile(r"[0-9a-f]{64}")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,159}")
 PORT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]+\])?")
 LABEL = re.compile(r"[a-z][a-z0-9-]{0,79}")
@@ -163,28 +163,15 @@ class _Invalid(ValueError):
 def digest(value):
     """Hash UTF-8 text verbatim, or canonical compact JSON for a record."""
     if type(value) is not str:
-        value = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return receipt_digest(value)
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _require(ok, message):
-    if not ok:
-        raise _Invalid(message)
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
-def _json_object(pairs):
-    result = dict(pairs)
-    _require(len(result) == len(pairs), "duplicate JSON key")
-    return result
-
-
-def _json_int(text):
-    _require(len(text) <= 79, "oversized integer")
-    return int(text)
-
-
-def _reject_constant(_):
-    raise _Invalid("non-finite JSON number")
+_JSON = JSON_FORMATS['guide']
 
 
 def _decode(bundle):
@@ -192,8 +179,7 @@ def _decode(bundle):
         _require(len(bundle) <= MAX_BYTES, "oversized JSON evidence")
         raw = bundle.encode("utf-8") if type(bundle) is str else bundle
         _require(len(raw) <= MAX_BYTES, "oversized JSON evidence")
-        bundle = json.loads(raw.decode("utf-8"), object_pairs_hook=_json_object,
-                            parse_int=_json_int, parse_constant=_reject_constant)
+        bundle = _JSON.decode(raw.decode("utf-8"), _Invalid)
     # Bound traversal and accept only ordinary JSON values before schema code,
     # including for direct dictionary input with cycles or custom objects.
     pending = [(bundle, 0)]
@@ -224,9 +210,7 @@ def _decode(bundle):
     return bundle
 
 
-def _record(value, keys, name):
-    _require(type(value) is dict and value.keys() == set(keys.split()), f"{name}: invalid record")
-    return value
+_record = _schema.fields('invalid record', words=True)
 
 
 def _map(value, name, *, required=False):

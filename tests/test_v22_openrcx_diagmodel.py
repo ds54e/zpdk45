@@ -24,8 +24,8 @@ from unittest.mock import patch
 
 from checks.common import single_thread_env
 from tools import _receipt_io
-from tools import v22_openrcx_diagmodel as diag
-from tools import v22_openrcx_rules as base
+from tools import openrcx_diagmodel as diag
+from tools import openrcx_rules as base
 
 
 SPEF = '''\
@@ -266,7 +266,7 @@ class UnitTests(unittest.TestCase):
 
     def test_cli_seal_deterministic_across_hash_seeds(self):
         fixture = '''\
-from tools.v22_openrcx_diagmodel import _seal_receipt
+from tools.openrcx_diagmodel import _seal_receipt
 payload = {name: name.encode() for name in {'receipt-rules', 'manifest'}}
 print(_seal_receipt(payload, {'measurements': {key: len(key) for key in {'a', 'ab', 'abc'}}}).decode())
 '''

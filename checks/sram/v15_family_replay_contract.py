@@ -22,6 +22,8 @@ import json
 from pathlib import Path
 import re
 
+from checks.contract_core import SHA256 as _SHA, ContractSchema, JSON_FORMATS, check_json_depth, path_collisions
+
 
 @dataclass(frozen=True, slots=True)
 class SramFamilyReplayReport:
@@ -68,7 +70,6 @@ _MAX_JSON_BYTES = 1 << 20
 _MAX_JSON_DEPTH = 24
 _MAX_INTEGER = 10**18
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:[eE]([+-]?\d+))?", re.ASCII)
-_SHA = re.compile(r"[0-9a-f]{64}")
 _COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*", re.ASCII)
 _TOKEN = re.compile(r"(?:[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]+\])?|0)", re.ASCII)
 _TOOL_LOCK = Path(__file__).resolve().parents[2] / "env" / "tools.lock.json"
@@ -82,19 +83,15 @@ class _Invalid(ValueError):
     """Malformed or unauthenticated evidence."""
 
 
-def _require(condition, label, message):
-    if not condition:
-        raise _Invalid(f"{label}: {message}")
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
 def _digest(raw):
     return sha256(raw).hexdigest()
 
 
-def _integer_literal(text):
-    if len(text.lstrip("-")) > 18:
-        raise _Invalid("oversized JSON integer")
-    return int(text)
+_JSON = JSON_FORMATS['family_replay']
 
 
 def _fraction_literal(text):
@@ -104,48 +101,6 @@ def _fraction_literal(text):
     return Fraction(text)
 
 
-def _constant_literal(_text):
-    raise _Invalid("non-finite JSON number")
-
-
-def _unique_object(pairs):
-    if len(pairs) > 1024:
-        raise _Invalid("oversized JSON object")
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise _Invalid("duplicate JSON key")
-        result[key] = value
-    return result
-
-
-def _check_json_depth(text):
-    depth = 0
-    quoted = escaped = False
-    for char in text:
-        if escaped:
-            escaped = False
-        elif quoted:
-            if char == "\\":
-                escaped = True
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "{[":
-            depth += 1
-            if depth > _MAX_JSON_DEPTH:
-                raise _Invalid("JSON nesting limit exceeded")
-        elif char in "}]":
-            depth -= 1
-            if depth < 0:
-                raise _Invalid("unbalanced JSON")
-    if quoted:
-        raise _Invalid("unclosed JSON string")
-    if depth:
-        raise _Invalid("unbalanced JSON")
-
-
 def _json_bytes(raw, label):
     _require(type(raw) is bytes, label, "expected report bytes")
     _require(0 < len(raw) <= _MAX_JSON_BYTES, label, "empty or oversized JSON bytes")
@@ -153,9 +108,9 @@ def _json_bytes(raw, label):
         text = raw.decode("utf-8")
         if not text.strip():
             raise _Invalid("empty JSON document")
-        _check_json_depth(text)
-        return json.loads(text, object_pairs_hook=_unique_object, parse_int=_integer_literal,
-                          parse_float=_fraction_literal, parse_constant=_constant_literal)
+        check_json_depth(text, _MAX_JSON_DEPTH, _Invalid, "JSON nesting limit exceeded",
+                         underflow="unbalanced JSON", unclosed="unclosed JSON string", unbalanced="unbalanced JSON")
+        return _JSON.decode(text, _Invalid, real=_fraction_literal)
     except UnicodeDecodeError as exc:
         raise _Invalid(f"{label}: invalid UTF-8") from exc
     except json.JSONDecodeError as exc:
@@ -285,11 +240,8 @@ class _Installed:
         self.files[path] = value["sha256"]
 
     def check(self):
-        for path in self.claims:
-            parent = path
-            while "/" in parent:
-                parent = parent.rsplit("/", 1)[0]
-                _require(parent not in self.claims, "installed kit", f"ancestor/descendant path collision at {parent}")
+        for parent, _ in path_collisions(self.claims):
+            raise _Invalid(f"installed kit: ancestor/descendant path collision at {parent}")
         for path in self.claims:
             _require(path in self.files, "installed kit", f"unbound installed path {path}")
 

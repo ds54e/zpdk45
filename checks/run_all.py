@@ -215,16 +215,22 @@ SECTION_SECONDS = {
 # Initial limits below 12 slots, at 12–15 slots, and at 16 or more slots.
 # Smaller reservations let the longest checks overlap with layout and other work.
 CHECK_PROCESS_LIMITS = {
-    'sram/timing': (3, 5, 8), 'full-tests': (2, 4, 6), 'liberty': (1, 2, 3),
+    'sram/timing': (3, 5, 8),
     'pex/complete': (2, 6, 6), 'pex': (2, 6, 6), 'pex/field': (2, 6, 6),
     'models/thkox/installed': (2, 4, 4),
 }
-ELASTIC_CHECKS = ('sram/timing', 'full-tests')
+ELASTIC_CHECKS = ('full-tests', 'sram/timing')
 TWO_PROCESS_CHECKS = {
-    'pcells', 'lvs', 'models/libraries', 'models/grid', 'digital/counter',
+    'models/libraries', 'models/grid', 'digital/counter',
     'digital/divider', 'digital/fracn', 'digital/librelane', 'digital/platform',
     'digital/ramp', 'cells', 'drc', 'guide', 'io', 'pcells/passive',
 }
+if os.environ.get('ZPDK45_LEGACY_SLOT_CAPS') == '1':
+    CHECK_PROCESS_LIMITS.update({'full-tests': (2, 4, 6), 'liberty': (1, 2, 3)})
+    TWO_PROCESS_CHECKS.update(('lvs', 'pcells'))
+else:
+    CHECK_PROCESS_LIMITS.update({'full-tests': (4, 8, 12), 'liberty': (2, 4, 6),
+                                 'lvs': (2, 3, 4), 'pcells': (2, 3, 4)})
 ALL_CHECKS = CHECKS.copy()
 SCRIPTS = {name: ('tests/run_tests.py' if name=='full-tests' else
            'checks/models/libraries.py' if name=='models/libraries' else

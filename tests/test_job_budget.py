@@ -294,10 +294,12 @@ class JobBudgetTests(unittest.TestCase):
 
         light = [f'light-{index}' for index in range(64)]
         names = (timing, 'full-tests', 'liberty', 'pcells', 'pex/complete', *light)
-        for budget, expected in (
-                (1, (1, 1, 1, 1, 1)), (2, (1, 1, 1, 1, 1)), (4, (2, 2, 1, 2, 2)),
-                (8, (3, 2, 1, 2, 2)), (12, (5, 4, 2, 2, 6)),
-                (16, (8, 6, 3, 2, 6)), (20, (8, 6, 3, 2, 6)), (64, (8, 6, 3, 2, 6))):
+        for budget, legacy, relaxed in (
+                (1, (1, 1, 1, 1, 1), (1, 1, 1, 1, 1)), (2, (1, 1, 1, 1, 1), (1, 1, 1, 1, 1)),
+                (4, (2, 2, 1, 2, 2), (2, 2, 2, 2, 2)), (8, (3, 2, 1, 2, 2), (3, 4, 2, 2, 2)),
+                (12, (5, 4, 2, 2, 6), (5, 6, 4, 3, 6)), (16, (8, 6, 3, 2, 6), (8, 8, 6, 4, 6)),
+                (20, (8, 6, 3, 2, 6), (8, 10, 6, 4, 6)), (64, (8, 6, 3, 2, 6), (8, 12, 6, 4, 6))):
+            expected = legacy if os.environ.get('ZPDK45_LEGACY_SLOT_CAPS') == '1' else relaxed
             with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory:
                 executor = TrackingExecutor(max_workers=budget)
                 shares = dict(zip(names, (*expected, *([1] * len(light))), strict=True))
@@ -413,8 +415,10 @@ class JobBudgetTests(unittest.TestCase):
                      redirect_stdout(io.StringIO()):
                     self.assertEqual(run_all.run_one(name, share)['status'], 'pass')
 
+    def test_elastic_checks(self):
+        self.assertEqual(run_all.ELASTIC_CHECKS, ('full-tests', 'sram/timing'))
+
     def test_elastic_checks_allowlist_and_env_strip(self):
-        self.assertEqual(run_all.ELASTIC_CHECKS, ('sram/timing', 'full-tests'))
         with (tempfile.TemporaryDirectory() as directory,
               patch.dict(os.environ, {common.ELASTIC_SLOTS_ENV: 'inherited'}),
               patch.object(run_all, 'BUILD', Path(directory)), redirect_stdout(io.StringIO())):
@@ -430,7 +434,7 @@ class JobBudgetTests(unittest.TestCase):
             with patch.object(run_all, 'launch_check', side_effect=launch):
                 for name in ('drc', 'liberty', 'cells', 'sram/timing', 'full-tests'):
                     for supplied in (None, grant):
-                        expected = str(grant) if supplied and name in ('sram/timing', 'full-tests') else None
+                        expected = str(grant) if supplied and name in run_all.ELASTIC_CHECKS else None
                         self.assertEqual(run_all.run_one(name, 2, elastic_slots=supplied)['status'], 'pass')
             self.assertEqual(os.environ[common.ELASTIC_SLOTS_ENV], 'inherited')
 

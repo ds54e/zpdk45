@@ -31,7 +31,7 @@ require_python()
 from checks.io.liberty_v16_check import RELEASE_REPORT_FIELDS, REPORT_BINDING_FIELDS, sta_matches
 from checks.io import v16_liberty_release_contract as contract
 from generators.io import liberty_v16 as lib
-from tools import v16_banked_io_closure as closure
+from tools import banked_io_closure as closure
 from tools.shard_plan import (DIGEST, SHA, canonical, fields, finite_float, integer, matches, parse_json, sha256,
                               unique_object, without_holdout)
 

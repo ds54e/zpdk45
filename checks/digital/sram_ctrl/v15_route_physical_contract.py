@@ -30,6 +30,10 @@ import json
 from pathlib import Path
 import re
 
+from checks.contract_core import (
+    SHA256 as DIGEST, ContractSchema, JSON_FORMATS, check_json_depth, path_collisions,
+    receipt_digest,
+)
 from generators.digital.flow.choices import CLOCK_BUFFERS, WIRE_BUFFERS
 from generators.digital.platform.choices import TAP_MASTER
 
@@ -83,10 +87,8 @@ MAX_JSON_DEPTH = 64
 MAX_INT_BITS = 256
 MAX_DECIMAL_DIGITS = 100
 MAX_DECIMAL_EXPONENT = 1000
-JSON_SPECIAL = re.compile(r'["\\{}\[\]]')
 TOKEN = re.compile(r"[A-Za-z0-9_$./:+<>-]+(?:\[[0-9]+\])?")
 PATH = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*")
-DIGEST = re.compile(r"[0-9a-f]{64}")
 DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
 
 
@@ -103,9 +105,8 @@ class _Invalid(ValueError):
     pass
 
 
-def _require(condition, message):
-    if not condition:
-        raise _Invalid(message)
+_schema = ContractSchema(_Invalid)
+_require = _schema.require
 
 
 def _mapping(value, label):
@@ -148,9 +149,7 @@ def _count(value, label):
     return value
 
 
-def _bool(value, label):
-    _require(type(value) is bool, f"{label}: expected a boolean")
-    return value
+_bool = _schema.scalar(bool, 'expected a boolean')
 
 
 def _choice(value, choices, label):
@@ -194,40 +193,10 @@ def _tokens(value, label, *, unique=True, seed=()):
     return tuple(value)
 
 
-def _json_depth(text):
-    """Scan each structural character once, ignoring punctuation inside strings."""
-    depth, quoted, escaped_at = 0, False, -1
-    for match in JSON_SPECIAL.finditer(text):
-        char = match[0]
-        if match.start() == escaped_at:
-            continue
-        if quoted:
-            if char == "\\":
-                escaped_at = match.start() + 1
-            elif char == '"':
-                quoted = False
-        elif char == '"':
-            quoted = True
-        elif char in "[{":
-            depth += 1
-            _require(depth <= MAX_JSON_DEPTH, "JSON nesting limit exceeded")
-        elif char in "]}":
-            depth -= 1
-            _require(depth >= 0, "malformed JSON")
-    _require(not quoted, "unterminated JSON string")
-    _require(depth == 0, "malformed JSON")
-
-
-def _json_object(pairs):
-    result = {}
-    for key, value in pairs:
-        _require(key not in result, "duplicate JSON key")
-        result[key] = value
-    return result
+_JSON = JSON_FORMATS['route_physical']
 
 
 def _json_int(token):
-    _require(len(token) <= 79, "oversized JSON integer")
     return _int(int(token), "JSON number")
 
 
@@ -238,10 +207,6 @@ def _json_decimal(token):
     return value
 
 
-def _json_constant(_token):
-    raise _Invalid("non-finite JSON number")
-
-
 def _report(raw, stage, receipt, anchor):
     _require(type(raw) is bytes and len(raw) <= MAX_REPORT_BYTES, f"{stage}: invalid report bytes")
     _require(raw.strip(), f"{stage}: empty report")
@@ -250,9 +215,9 @@ def _report(raw, stage, receipt, anchor):
     _require(actual == anchor["report_sha256"][stage], f"{stage}: independent report anchor mismatch")
     try:
         text = raw.decode("utf-8")
-        _json_depth(text)
-        decoded = json.loads(text, object_pairs_hook=_json_object, parse_int=_json_int,
-                             parse_float=_json_decimal, parse_constant=_json_constant)
+        check_json_depth(text, MAX_JSON_DEPTH, _Invalid, "JSON nesting limit exceeded",
+                         underflow="malformed JSON", unclosed="unterminated JSON string", unbalanced="malformed JSON")
+        decoded = _JSON.decode(text, _Invalid, integer=_json_int, real=_json_decimal)
     except UnicodeDecodeError:
         raise _Invalid(f"{stage}: non-UTF-8 report") from None
     except json.JSONDecodeError:
@@ -264,8 +229,8 @@ def _report(raw, stage, receipt, anchor):
     _require(_text(doc["stage"], f"{stage} report stage") == stage, f"{stage}: report stage mismatch")
     _require(_text(doc["run_id"], f"{stage} report run ID") == anchor["run_id"], f"{stage}: foreign run ID")
     binding = {key: item for key, item in receipt.items() if key != "report_sha256"}
-    canonical = json.dumps(binding, sort_keys=True, separators=(",", ":")).encode("ascii")
-    _require(_digest(doc["receipt_context_sha256"], f"{stage} receipt context") == sha256(canonical).hexdigest(),
+    digest = receipt_digest(binding, ascii_only=True, allow_nan=True)
+    _require(_digest(doc["receipt_context_sha256"], f"{stage} receipt context") == digest,
              f"{stage}: report receipt context mismatch")
     return doc["observations"]
 
@@ -293,11 +258,7 @@ def _installed(value, all_paths):
 
 
 def _check_installations(installations, all_paths):
-    for path in all_paths:
-        parent, _, _ = path.rpartition("/")
-        while parent:
-            _require(parent not in all_paths, "installed path ancestor/descendant collision")
-            parent, _, _ = parent.rpartition("/")
+    _require(next(path_collisions(all_paths), None) is None, "installed path ancestor/descendant collision")
     installed, *receipts = installations
     _require(all(installed[role]["path"] == path for role, path in KIT_PATHS.items()),
              "installed kit: unexpected path for required role")

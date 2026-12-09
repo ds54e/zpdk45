@@ -65,7 +65,7 @@ typical thick-oxide transistor models and the typical, low and high
 wire RC corners. Build Liberty views from the source tree with
 [`generators/io/liberty_v16.py`](liberty_v16.py) and
 [`tools/io_v16_pex_plan.py`](../../tools/io_v16_pex_plan.py). Verify closure with
-[`tools/v16_banked_io_closure.py`](../../tools/v16_banked_io_closure.py), which
+[`tools/banked_io_closure.py`](../../tools/banked_io_closure.py), which
 uses synthetic analytic timing by default. Real extracted/STA timing needs
 `--liberty`, `--characterization`, `--extracted` and `--sta`.
 

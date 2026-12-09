@@ -13,6 +13,37 @@ sys.path.insert(0, str(ROOT))
 from generators.pex import extract, layout_rc, spice_writer
 
 
+def node_coordinates(db, nodes, ids, roots, polygons, layer_names, um):
+    """Place each root at its node centre; move colliding polygon ports apart."""
+    coordinates, anchors = {}, []
+    for node in nodes:
+        point = node.location().center()  # micrometres
+        xyz = [round(point.x / um), round(point.y / um), layer_names[node.layer()]]
+        root = roots[ids[node.object_id()]]
+        coordinates.setdefault(root, xyz)
+        anchors.append([root, xyz])
+    occupied = defaultdict(set)
+    for root, xyz in coordinates.items():
+        occupied[tuple(xyz)].add(root)
+    colliding = set().union(*(group for group in occupied.values() if len(group) > 1))
+    moves, claims = [], defaultdict(set)
+    for slot, node in enumerate(nodes):
+        root = anchors[slot][0]
+        if root in colliding and node.type() == db.RNode.PolygonPort:
+            centre = polygons[node.layer()][node.port_index()].bbox().center()  # DBU
+            target = (int(centre.x), int(centre.y), layer_names[node.layer()])
+            if target not in occupied:
+                moves.append((slot, root, target))
+                claims[target].add(root)
+    # A spot that two roots claim goes to neither, so the serializer still fails.
+    moved = set()
+    for slot, root, target in moves:
+        if root not in moved and len(claims[target]) == 1:
+            moved.add(root)
+            coordinates[root] = anchors[slot][1] = list(target)
+    return coordinates, anchors
+
+
 def resistance(db, geo, pins, vertices, tech):
     """Keep native anchor locations and contract verified pin equivalences."""
     extract.validate_regions(geo, tech)
@@ -63,14 +94,7 @@ def resistance(db, geo, pins, vertices, tech):
         if expected not in ports:
             raise extract.OpenCircuit(f'Native network omitted wire node {layer} ({x}, {y})')
     reduced, roots = spice_writer.merge_network(ids.values(), edges, {i: i for i in ids.values()})
-    coordinates = {}
-    anchors = []
-    for node in nodes:
-        index = ids[node.object_id()]
-        point = node.location().center()
-        xyz = [round(point.x / um), round(point.y / um), layer_names[node.layer()]]
-        coordinates.setdefault(roots[index], xyz)
-        anchors.append([roots[index], xyz])
+    coordinates, anchors = node_coordinates(db, nodes, ids, roots, polygons, layer_names, um)
     return dict(resistors=reduced, points=coordinates, anchors=anchors,
                 landings={pin: roots[index] for pin, index in aliases.items()})
 

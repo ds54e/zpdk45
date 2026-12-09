@@ -49,30 +49,39 @@ RELEASE_16_REFERENCE = re.compile(
 RELEASE_17_REFERENCE = re.compile(
     r'(?<![\w.])(?:v1\.7\.0|v?1\.7)(?![\w]|\.\d)'
     r'|release-notes\.md#17|(?<![\w./-])#17(?![\w-]|\.\w)'
-    r'|limits\.md#[\w-]*release-17|v17_converter_closure',
+    r'|limits\.md#[\w-]*release-17|converter_closure',
     re.I,
 )
 RELEASE_20_REFERENCE = re.compile(
     r'(?<![\w.])(?<!Apache-)(?:v2\.0\.0|v?2\.0)(?![\w]|\.\d)'
     r'|release-notes\.md#20|(?<![\w./-])#20(?![\w-]|\.\w)'
-    r'|limits\.md#[\w-]+-release-20\b|\bv20_single_die_closure\b',
+    r'|limits\.md#[\w-]+-release-20\b|\bsingle_die_closure\b',
     re.I,
 )
 RELEASE_21_REFERENCE = re.compile(
     r'(?<![\w.])v?2\.1(?:\.0)?(?![\w]|\.\d)'
     r'|release-notes\.md#21|(?<![\w./-])#21(?![\w-]|\.\w)'
-    r'|\bversion-21-typical-corner-temperature-models\b|\bv21_\w+',
+    r'|\bversion-21-typical-corner-temperature-models\b|\bv21_\w+'
+    r'|\b(?:interop_closure|pex_correlation_ladder|temp_autofit|temp_publish|temp_qualification_diag)\b',
     re.I,
 )
 RELEASE_22_REFERENCE = re.compile(
     r'(?<![\w.])v?2\.2(?:\.0)?(?![\w]|\.\d)'
     r'|release-notes\.md#22|(?<![\w./-])#22(?![\w-]|\.\w)'
-    r'|\bversion-22-standalone-openrcx-rules-limits\b|\bv22_\w+',
+    r'|\bversion-22-standalone-openrcx-rules-limits\b|\bv22_\w+'
+    r'|\b(?:analog_pex_ext|fast_characterization|integrated_closure|mirrored_block_closure|mirrored_flow_ir_em'
+    r'|multicell_fast_harness|openrcx_diagmodel|openrcx_rules|sram_tile_invariance|utility_cells)\b',
     re.I,
 )
 RELEASE_30_REFERENCE = re.compile(
     r'(?<![\w.])v?3\.0(?:\.0)?(?![\w]|\.\d)'
-    r'|release-notes\.md#30|(?<![\w./-])#30(?![\w-]|\.\w)|\bv30_\w+',
+    r'|release-notes\.md#30|(?<![\w./-])#30(?![\w-]|\.\w)|\bv30_\w+'
+    r'|\b(?:mc_yield_sensitivity|noise_transient_ir|pex_sparse_schur|pnp_bandgap'
+    r'|sram_reduction_equivalence|sram_tiled_compiler)\b',
+    re.I,
+)
+RELEASE_40_REFERENCE = re.compile(
+    r'(?<![\w.])v?4\.0(?![\w]|\.\d)|release-notes\.md#40|\bv40\b|\b(?:cap_mom_v40|res_poly_hr)\b',
     re.I,
 )
 # REUSE-IgnoreStart
@@ -780,6 +789,8 @@ def user_pages(root, selection):
         'release_22_only': selection.version == (2, 2),
         'release_15_to_22': (1, 5) <= selection.version < (3, 0),
         'release_30': selection.version >= (3, 0),
+        'release_30_only': selection.version == (3, 0),
+        'release_40': selection.version >= (4, 0),
     }
     pages = {}
     for name in USER_PAGES:
@@ -854,6 +865,12 @@ def user_pages(root, selection):
             if available['release_15_to_22'] and name == 'docs/roadmap.md':
                 references = text.replace('\n| 3.0 (planned) |', '\n| (planned) |', 1)
             if match := RELEASE_30_REFERENCE.search(references):
+                raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_40']:
+            references = text
+            if available['release_30_only'] and name == 'docs/roadmap.md':
+                references = text.replace('\n| 4.0 (planned) |', '\n| (planned) |', 1)
+            if match := RELEASE_40_REFERENCE.search(references):
                 raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages

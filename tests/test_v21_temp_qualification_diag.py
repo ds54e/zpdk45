@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.models import qualification_matrix as qualification
-from tools import v21_temp_qualification_diag as diagnostics
+from tools import temp_qualification_diag as diagnostics
 
 INSTALLED_THKOX = 'models/fit/thkox/ac13/zpdk45_thkox.lib'
 THKOX_SHA256 = 'c8f96e4de5f7c25731c4b2243a8a4b70bf1e41731e1619331dd77af5a66ffd20'

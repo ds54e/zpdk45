@@ -79,9 +79,16 @@ class ContractCoreTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.05)
 
     def test_json_scan_bounds_before_deserialization(self):
-        with patch.object(core.json, "loads", side_effect=AssertionError("decoder was called")):
-            for raw in (b"[" * 12_000 + b"]" * 12_000, b"-1" + b"0" * 4400, probe.HOSTILE_STRING):
-                with self.assertRaises(core.EvidenceError):
+        fixtures = (
+            ("deep nesting", b"[" * 12_000 + b"]" * 12_000),
+            ("oversized integer", b"-1" + b"0" * 4400),
+            ("unterminated escaped string", probe.HOSTILE_STRING),
+        )
+        with patch.object(core.ContractDecoder, "decode", side_effect=AssertionError("decoder was called")):
+            with self.assertRaisesRegex(AssertionError, "^decoder was called$"):
+                core.load_json_bounded(b"{}")
+            for name, raw in fixtures:
+                with self.subTest(case=name), self.assertRaises(core.EvidenceError):
                     core.load_json_bounded(raw)
 
     def test_json_accepts_exact_limits_and_ignores_tokens_in_strings(self):
