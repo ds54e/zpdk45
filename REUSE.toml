@@ -45,7 +45,7 @@ SPDX-License-Identifier = "Apache-2.0"
 # Generated libraries and their record are installed as shipped.
 [[annotations]]
 path = ["**/liberty/record.json", "**/liberty/zpdk45_*__*__*.lib", "models/lib/*", "models/lib/v40/*",
-        "liberty/v40/*.lib", "liberty/v40/*.json"]
+        "models/lib/v45_receipts/*.json", "liberty/v40/*.lib", "liberty/v40/*.json"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
 SPDX-License-Identifier = "Apache-2.0"

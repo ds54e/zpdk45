@@ -2315,3 +2315,58 @@ Each row covers 9 cases, and the ranges and maxima run over those cases.
 - `fracn` exceeds the truncation and transition limits in all 18 cases and the
   load limit in 6 of them. Its total negative slack is 0 ps in every case,
   and its smallest setup slack is +159.9 ps.
+
+## Release 4.5 circuit benches
+
+These are predictive pre-layout simulations in ngspice 44.2. The tables quote the sealed
+records in `models/lib/v45_receipts/`; building this page does not rerun them.
+The converter and SRAM benches use the base model libraries in `models/lib/`,
+not the 4.0 libraries in `models/lib/v40/`.
+
+### 10-bit SAR converter bench
+
+| Corner | Supply, temperature | ENOB (bit) | SFDR (dB) | Max INL / DNL (LSB) | Held-input kickback (mV) | DAC supply droop (mV) | ENOB with fault (bit) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| tt | 1 V, 27 °C | 9.98 | 73.9 | 0.16 / 0.25 | 0.53 | 17.4 | 0.91 |
+| ss | 0.9 V, 125 °C | 10.03 | 72.6 | 0.00 / 0.00 | 0.45 | 15.6 | 0.91 |
+| ff | 1.1 V, -40 °C | 10.01 | 73.5 | 0.00 / 0.00 | 0.62 | 19.1 | 0.91 |
+
+One conversion takes 56 ns. The input range is 0.44 times the supply, so one code is
+0.39 to 0.47 mV. The kickback exceeds one code at every corner.
+ENOB and SFDR come from one coherent record of 128 samples without noise or
+mismatch. Values near or above 10 bits reflect that setup and are
+not an achievable converter performance. The ramp takes four samples per code, so INL
+and DNL are resolved in steps of about 0.25 LSB; 0.00 does not mean an ideal converter.
+Switches, clocks, bit storage and conversion logic are idealized. The sampling
+transistor, comparator transistors and capacitor models are simulated. The fault
+control inverts the connection of the largest capacitor.
+
+### Banked SRAM core probe
+
+| Size (words × bits) | Row enable to far wordline (ps) | Row enable to read differential (ps) | Row enable to write crossing (ps) | Read noise margin (mV) | Standby leakage (µA) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 × 16 | 40.57 | 80.91 | 82.05 | 170.34 | 4.78 |
+| 128 × 64 | 43.32 | 84.32 | 86.24 | 170.34 | 38.27 |
+
+The probe covers the typical corner at 1.0 V and 27 °C. The read differential is 50 mV.
+Address decoding, bank selection, precharge and write drivers are idealized, and the
+core has no sense amplifier, layout, LEF or Liberty view. These delays are not a
+memory access time. Leakage counts the cells, their bitlines and the row drivers.
+Both sizes reject a tenfold wordline capacitance and a weakened write driver.
+
+### Substrate isolation coupon
+
+| Path | Minimum isolation, 10 MHz to 1 GHz (dB) | Peak switching disturbance (mV) |
+| --- | ---: | ---: |
+| p-substrate | 21.86 | 117.40 |
+| Guard ring with Kelvin return | 38.74 | 18.40 |
+| Deep n-well | 46.44 | 20.41 |
+
+The table is at 0 V substrate and 1 V well bias.
+Across 7 bias points, deep n-well isolation is 46.07 to 47.14 dB and its
+switching peak is 19.67 to 20.85 mV. The guard ring has the smaller switching peak,
+although the deep n-well has the higher AC isolation. Removing the deep n-well leaves
+0.82 dB of gain, below the 12 dB minimum. Shorting the Kelvin return gives
+-2.09 dB guard-ring gain. Both fault controls fail.
+The coupon is a lumped circuit of project values. It is not extracted from a layout
+and does not predict the isolation of a particular design.

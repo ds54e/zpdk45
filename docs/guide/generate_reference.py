@@ -84,6 +84,10 @@ RELEASE_40_REFERENCE = re.compile(
     r'(?<![\w.])v?4\.0(?![\w]|\.\d)|release-notes\.md#40|\bv40\b|\b(?:cap_mom_v40|res_poly_hr)\b',
     re.I,
 )
+RELEASE_45_REFERENCE = re.compile(
+    r'(?<![\w.])v?4\.5(?![\w%]|\.\d)|release-notes\.md#45|limits\.md#release-45|\bv45_\w+',
+    re.I,
+)
 # REUSE-IgnoreStart
 SPDX_HEADER = '<!--\nSPDX-FileCopyrightText: 2026 The ZPDK45 contributors\nSPDX-License-Identifier: Apache-2.0\n-->'
 # REUSE-IgnoreEnd
@@ -791,6 +795,8 @@ def user_pages(root, selection):
         'release_30': selection.version >= (3, 0),
         'release_30_only': selection.version == (3, 0),
         'release_40': selection.version >= (4, 0),
+        'release_40_only': selection.version == (4, 0),
+        'release_45': selection.version >= (4, 5),
     }
     pages = {}
     for name in USER_PAGES:
@@ -872,6 +878,8 @@ def user_pages(root, selection):
                 references = text.replace('\n| 4.0 (planned) |', '\n| (planned) |', 1)
             if match := RELEASE_40_REFERENCE.search(references):
                 raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_45'] and (match := RELEASE_45_REFERENCE.search(text)):
+            raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages
 

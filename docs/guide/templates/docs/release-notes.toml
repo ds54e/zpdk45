@@ -8,6 +8,61 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_45"
+text = '''
+## 4.5
+
+`make pdk` installs the files of the 4.0 kit, labelled 4.5, plus three sealed
+result records in `models/lib/v45_receipts/`, the benches that produced them and
+the files those benches import. Select the 4.0 kit with `make kit-version VERSION=4.0`, then run
+`make pdk`. All results are predictive pre-layout simulations in ngspice 44.2
+and are not part of `make check`.
+
+- **10-bit split-DAC SAR converter**
+  ([bench](../generators/mixed/v45_sar10b.py),
+  [record](../models/lib/v45_receipts/sar10b_summary.json)). At the tt, ss and
+  ff corners, ENOB is 9.98, 10.03 and 10.01 bits and SFDR is 73.9, 72.6 and
+  73.5 dB. Maximum INL/DNL is 0.16/0.25 LSB at tt, and below the roughly
+  0.25 LSB ramp step at ss and ff. Inverting the largest capacitor leaves
+  0.91 bits at each corner. Switches and conversion logic are idealized and
+  there is no noise or mismatch, so these are not achievable performance figures.
+- **Banked SRAM core**
+  ([generator](../generators/sram/v45_sram_kib.py),
+  [record](../models/lib/v45_receipts/sram_kib_summary.json)), at the typical
+  corner, 1.0 V and 27 °C. For 64 × 16 and 128 × 64, row enable to a 50 mV
+  read differential takes 80.91 and 84.32 ps, a write takes 82.05 and 86.24 ps,
+  read noise margin is 170.34 mV and standby leakage is 4.78 and 38.27 µA.
+  Slower wordlines and a weak write driver are rejected at both sizes. The core
+  has no sense amplifier, layout or timing library.
+- **Substrate isolation**
+  ([check](../checks/mixed/v45_dnwell_sub.py),
+  [record](../models/lib/v45_receipts/dnwell_sub_summary.json)). From 10 MHz to
+  1 GHz at the nominal bias, minimum isolation is 21.86 dB for the p-substrate
+  path, 38.74 dB with a guard ring and 46.44 dB with a deep n-well. The guard
+  ring still has the smaller peak disturbance during switching, 18.40 mV
+  against 20.41 mV. The coupon is a lumped circuit of project values, not an
+  extraction of a layout.
+
+Rerun a bench from the top of the source tree or of the installed kit, into a
+new path under `build/`. The benches need Python with NumPy and ngspice 44.2.
+In the installed kit, set `TOOLS_PREFIX` to the absolute path of the tool
+installation. The installed copies of `examples/analog/schematic.py`,
+`tools/clkbuf_handoff.py` and `tools/release_closure.py` hold only the
+functions the benches use. The substrate check has no command-line entry point,
+so call its `main` function.
+
+```sh
+mkdir -p -m 700 build
+python3 -B generators/mixed/v45_sar10b.py simulate --corner tt --out build/sar10b-tt.json
+python3 -B generators/sram/v45_sram_kib.py simulate --size 128x64 --out build/sram-kib
+python3 -B -c "from checks.mixed.v45_dnwell_sub import main; raise SystemExit(main(['simulate', '--out', 'build/dnwell.json']))"
+```
+
+See the [4.5 circuit bench limits](limits.md#release-45-circuit-benches).
+
+'''
+
+[[blocks]]
 when = "release_40"
 text = '''
 ## 4.0
@@ -16,8 +71,25 @@ text = '''
 `models/lib/v40/zpdk45_v40.lib` and `models/lib/v40/zpdk45_v40_corner.lib`,
 three-terminal passives, and the technology records `tech/pvt.json`,
 `tech/package.json`, `tech/substrate.json` and `tech/variation.json`.
-Select the 650-file base kit with `make kit-version VERSION=3.0`, then run
-`make pdk`. The core suite has 60 checks.
+'''
+
+[[blocks]]
+when = "release_40_only"
+text = '''
+The releases this checkout can build are listed in `selectable_versions` in
+`tech/kit.json`. Select one with `make kit-version VERSION=<version>`, then
+run `make pdk`. The core suite has 60 checks.
+'''
+
+[[blocks]]
+when = "release_45"
+text = '''
+The core suite has 60 checks.
+'''
+
+[[blocks]]
+when = "release_40"
+text = '''
 
 - The six transistor families use BSIM4.8 with `capmod=2` and `xpart=0.5`.
   Gate-driven source and drain capacitances agree at the tested biases.

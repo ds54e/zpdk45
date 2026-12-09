@@ -1,8 +1,8 @@
 {
-  "version": "4.0",
+  "version": "4.5",
   "selectable_versions": [
-    "3.0",
-    "4.0"
+    "4.0",
+    "4.5"
   ],
   "components": [
     {
@@ -481,6 +481,75 @@
         "tools/zpdk45_mc.py"
       ],
       "installed": []
+    },
+    {
+      "release": "4.5",
+      "label": "converter, SRAM core and substrate simulation benches",
+      "files": [
+        "checks/mixed/v45_dnwell_sub.py",
+        "generators/mixed/__init__.py",
+        "generators/mixed/v45_sar10b.py",
+        "generators/sram/v45_sram_kib.py"
+      ],
+      "installed": [
+        "checks/common.py",
+        "checks/mixed/execution.py",
+        "checks/mixed/v45_dnwell_sub.py",
+        "checks/sram/core/bench.py",
+        "checks/sram/functional/scoreboard.py",
+        "examples/analog/schematic.py",
+        "examples/sram/bit/bench.py",
+        "examples/sram/bit/measure.py",
+        "examples/sram/column/bench.py",
+        "examples/sram/column/circuit.py",
+        "examples/sram/tile/layout.py",
+        "generators/digital/liberty/__init__.py",
+        "generators/digital/liberty/config.py",
+        "generators/digital/rcx/generate.py",
+        "generators/digital/stdcells/__init__.py",
+        "generators/digital/stdcells/architecture.json",
+        "generators/digital/stdcells/architecture.py",
+        "generators/digital/stdcells/candidate_topology.py",
+        "generators/digital/stdcells/generate.py",
+        "generators/digital/stdcells/junction.py",
+        "generators/digital/stdcells/rail.py",
+        "generators/digital/stdcells/scan.py",
+        "generators/digital/techlef/generate.py",
+        "generators/mixed/__init__.py",
+        "generators/mixed/v45_sar10b.py",
+        "generators/sram/contract.py",
+        "generators/sram/core/array.py",
+        "generators/sram/core/schematic.py",
+        "generators/sram/family.py",
+        "generators/sram/timing/stimulus.py",
+        "generators/sram/v45_sram_kib.py",
+        "models/fit/__init__.py",
+        "models/fit/junction_geometry.py",
+        "models/lib/zpdk45.lib",
+        "models/lib/zpdk45_corner.lib",
+        "models/lib/zpdk45_mc.lib",
+        "models/lib/zpdk45_passive.lib",
+        "tools/_receipt_io.py",
+        "tools/clkbuf_handoff.py",
+        "tools/release_closure.py",
+        "tools/single_die_closure.py",
+        "tools/stage0_p1_m1_probes.py",
+        "tools/strict_io.py"
+      ],
+      "required": true
+    },
+    {
+      "release": "4.5",
+      "label": "simulation receipts",
+      "files": [
+        "models/lib/v45_receipts"
+      ],
+      "installed": [
+        "models/lib/v45_receipts/dnwell_sub_summary.json",
+        "models/lib/v45_receipts/sar10b_summary.json",
+        "models/lib/v45_receipts/sram_kib_summary.json"
+      ],
+      "required": true
     }
   ],
   "inherited": [

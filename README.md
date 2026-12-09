@@ -37,14 +37,16 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 4.0 preview, predictive only.** `make pdk` installs transistor
-models for six device families, technology records and three-terminal
-passives. The three additional timing libraries in `liberty/v40/` each hold the
-same 53 cells, with measured seven-by-seven tables for the 47 that have timing
-arcs. None of the 54 routed timing cases passes
-the full gate yet; see the release notes. For the base 650-file kit, select 3.0
-with `make kit-version VERSION=3.0` and rebuild with `make pdk`.
-[Release notes](docs/release-notes.md#40) · [Check results](docs/status.md)
+**Release 4.5 preview, predictive only.** This release adds simulation
+benches for a 10-bit SAR converter, a banked SRAM core and substrate
+isolation, and `make pdk` installs them with their sealed results. They are
+pre-layout simulations with idealized parts. The three timing libraries in
+`liberty/v40/` each hold the same 53 cells, with measured seven-by-seven tables
+for the 47 that have timing arcs. None of the 54 routed timing cases passes
+the full gate yet; see the release notes. For the 4.0 kit,
+run `make kit-version VERSION=4.0` and rebuild with `make pdk`.
+[Release notes](docs/release-notes.md#45) · [Limits](docs/limits.md#release-45-circuit-benches) ·
+[Check results](docs/status.md)
 
 The published digital library has
 53 standard cells and seven-by-seven timing tables. The kit installs six

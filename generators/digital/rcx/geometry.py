@@ -235,7 +235,7 @@ def route_regions(route, tech, db, *, macro_route=False):
                     for side in (definition['top'], definition['bottom'])
                 ):
                     raise ValueError(f'Invalid cut geometry on {name}: {via} at ({x}, {y})')
-                cuts[layer, *coords] += 1
+                cuts[(layer, *coords)] += 1
             records.extend(boxes)
         if max(cuts.values(), default=1) > 1:
             raise ValueError(f'Duplicate via cuts on {name}')

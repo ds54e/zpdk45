@@ -9,6 +9,7 @@ if __name__ == '__main__':
     require_python()
 
 import argparse
+import ast
 from dataclasses import replace
 import json
 import shutil
@@ -20,6 +21,38 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # Netgen identifies the compared layout and reference circuits by these numbers.
 NETGEN_CIRCUIT_NUMBERS = (1, 2)
+
+# The benches use a few definitions of source-tree tools whose other functions
+# need the whole check suite or checkout. Install only these definitions.
+REDUCED_MODULES = {
+    'examples/analog/schematic.py': ('CORNERS', 'selectors'),
+    'tools/clkbuf_handoff.py': ('RENAME_NOREPLACE', '_rename_noreplace'),
+    'tools/release_closure.py': ('DIRECTORY_FLAGS', 'FILE_FLAGS', '_lstat', 'safe_path', 'open_entry',
+                                 'open_directory', 'output_lock'),
+}
+
+
+def reduced_module(path, names):
+    """Return the named top-level definitions of a source file and its library imports."""
+    source = (ROOT/path).read_text()
+    lines = source.splitlines(keepends=True)
+    parts = [*lines[:2], '"""Definitions used by the installed benches."""\n']
+    missing = set(names)
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            module = node.module if isinstance(node, ast.ImportFrom) else node.names[0].name
+            if not (ROOT/module.split('.')[0]).is_dir():
+                parts.append(ast.unparse(node)+'\n')
+            continue
+        targets = node.targets if isinstance(node, ast.Assign) else [node]
+        found = missing.intersection(getattr(item, 'name', getattr(item, 'id', None)) for item in targets)
+        if found:
+            start = min(item.lineno for item in (node, *getattr(node, 'decorator_list', ())))
+            parts.append('\n\n'+''.join(lines[start-1:node.end_lineno]))
+            missing -= found
+    if missing:
+        raise ValueError(f'{path}: missing definitions {sorted(missing)}')
+    return ''.join(parts)
 
 
 def netgen_setup(tech=None, *, include_io=False):
@@ -237,7 +270,7 @@ register(pya, root)
     pex_install(out)
     selected = release.kit_version()
     install_post_sim_sources(out, selected=selected)
-    install_v40_assets(out, selected=selected)
+    install_release_assets(out, selected=selected)
     for name in ('LICENSE', 'NOTICE'):
         shutil.copyfile(ROOT/name, out/name)
     shutil.copytree(ROOT/'LICENSES', out/'LICENSES', dirs_exist_ok=True)
@@ -248,6 +281,7 @@ register(pya, root)
     if later:
         parents = {parent for group in later for name in group['installed']
                    for parent in (out/name).parents if parent.is_relative_to(out)}
+        parents |= {parent/'__pycache__' for parent in parents}
         for path in sorted(out.rglob('*'), reverse=True):
             relative = path.relative_to(out).as_posix()
             if path.is_file() and release.later_file(relative, later):
@@ -258,15 +292,20 @@ register(pya, root)
     return out
 
 
-def install_v40_assets(out, *, selected):
+def install_release_assets(out, *, selected):
+    """Copy the model, technology, timing, bench and receipt files added since 4.0."""
     if selected < (4, 0):
         return
     owners = release.checkout_ownership()
-    for source in ('models/lib/v40', 'tech/pvt.json', 'liberty/v40/assembly_manifest.json'):
+    for source in ('models/lib/v40', 'tech/pvt.json', 'liberty/v40/assembly_manifest.json',
+                   'generators/mixed/v45_sar10b.py', 'models/lib/v45_receipts'):
         for name in sorted(owners.required_installed(selected, source=source)):
             target = out/name
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT/name, target)
+            if name in REDUCED_MODULES:
+                target.write_text(reduced_module(name, REDUCED_MODULES[name]))
+            else:
+                shutil.copyfile(ROOT/name, target)
 
 
 def install_post_sim_sources(out, *, selected):

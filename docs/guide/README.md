@@ -5,13 +5,15 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for the [4.0 preview](../release-notes.md#40).
-Build it with `make pdk`. The kit adds six-family transistor models and
-three-terminal passives. The timing libraries under `liberty/v40/` hold
-the same 53 cells at three corners. Measured seven-by-seven tables cover the
-47 cells per corner that have timing arcs. None of the 54 routed
-timing cases passes the full gate yet. To build the 650-file base kit,
-run `make kit-version VERSION=3.0` followed by `make pdk`.
+This checkout is for the [4.5 preview](../release-notes.md#45).
+Build it with `make pdk`. Compared with 4.0, the kit adds three simulation
+benches and their sealed results in `models/lib/v45_receipts/`.
+Read their [limits](../limits.md#release-45-circuit-benches) before using a
+number. The timing libraries under `liberty/v40/` hold the same 53 cells at
+three corners. Measured seven-by-seven tables cover the 47 cells per corner
+that have timing arcs. None of the 54 routed timing cases passes the full
+gate yet. To build the 4.0 kit, run
+`make kit-version VERSION=4.0` followed by `make pdk`.
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout

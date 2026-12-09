@@ -41,6 +41,7 @@ from checks.common import ELASTIC_SLOTS_ENV, elastic_job_ceiling, elastic_slot_r
 from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
 from generators.klayout.release import includes, kit_version
 from tools.openrcx_rules import SWEEP_STORE_ENV
+from tools.strict_io import atomic_write_file, canonical_json, safe_path
 FULL_ONLY = {
     'test_stdcell_gds.StdcellGDS.test_ranges_and_fail_closed',
     'test_stdcell_gds.C6StdcellGDS.test_c6_geometry_over_template_envelope',
@@ -52,18 +53,18 @@ CLASS_FIXTURES = {
 }
 UNGROUPED_CLASSES = frozenset()
 
-# Start the longest measured groups first to shorten the end of the run.
+# Start the longest measured groups first. Naming the only method of a class schedules that class.
 LONG_RUNNING_GROUPS = (
-    'test_v22_openrcx_diagmodel.DiagSweepShardTests',
-    'test_v22_openrcx_diagmodel.LiveTests',
-    'test_release_selection.ReleaseCommandTests.'
-    'test_complete_command_checks_its_publication_and_preserves_runner_failure',
-    'test_release_selection.ReleaseCommandTests.test_pages_and_installed_caches_across_version_changes',
-    'test_release_selection.ReleaseCommandTests.'
-    'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
+    'test_v22_openrcx_diagmodel.DiagSweepShardTests', 'test_v22_openrcx_diagmodel.LiveTests',
+    'test_release_selection.ReleaseCommandTests', 'test_release_selection.ReleaseSramCacheCommandTests',
     'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
-    'test_release_selection.ReleaseCommandTests.test_saved_rows_follow_their_check_inputs',
-    'test_release_selection.ReleaseCommandTests.test_selectable_kits_build_round_trip_and_refuse_other_versions',
+    'test_release_selection.ReleaseSwitchSignalCommandTests',
+    'test_release_selection.ReleaseRoundTripCommandTests.'
+    'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
+    'test_lctime_functions.LctimeFunctionsTest', 'test_v40_passives_and_pdn_synth.Contracts',
+    'test_v40_m1_lib_builder.LibraryBuilder', 'test_v40_m1_physics_closure.PhysicsClosure',
+    'test_env.VersionTests', 'test_release_names.ReleaseNameTests', 'test_v40_m2_rtl_pnr_proof.ProofTests',
+    'test_env.CacheTests', 'test_v40_reseal_liberty_and_sta_gates.ReSealTests',
 )
 # Keep the legacy method-only names available to callers.
 LONG_RUNNING_TESTS = tuple(name for name in LONG_RUNNING_GROUPS if name.count('.') == 2)
@@ -151,7 +152,12 @@ def plan(mode, *, class_fixtures=None):
             if class_fixtures is not None:
                 class_fixtures.update(discover_class_fixtures(tests))
             ids = [test.id() for test in tests]
-        missing = (FULL_ONLY | SHARDED) - set(ids)
+        # Only another kit version, the public export or a failed import (which fails its own job) excuses an entry.
+        excused = {i.rpartition('.')[2] for i in ids if i.startswith('unittest.loader.')}
+        excused |= set() if EXTRA_TESTS.is_dir() else {'test_lctime_functions', 'test_release_names'}
+        named = {name for name in LONG_RUNNING_GROUPS if ROOT == Path(__file__).resolve().parents[1]
+                 and (module := name.partition('.')[0]) not in excused and includes(f'tests/{module}.py', selected)}
+        missing = (FULL_ONLY | SHARDED | (named - {i.rpartition('.')[0] for i in ids})) - set(ids)
         if missing:
             raise ValueError('Test partition refers to missing tests: '+str(sorted(missing)))
         return [(identity, index, 4 if identity in SHARDED else 1)
@@ -207,8 +213,10 @@ def execute(job, mode):
     with test_imports(mode, {identity.rsplit('.', 2)[0]}):
         tests = unittest.defaultTestLoader.loadTestsFromName(identity)
     result = unittest.TextTestRunner(stream=output).run(tests)
+    end = time.monotonic()  # A failed class or module setup runs no method, so there is no completion to record.
     return dict(test=identity, shard=index, status='pass' if result.wasSuccessful() else 'fail',
-                wall_seconds=round(time.monotonic()-start,3), output=output.getvalue())
+                wall_seconds=round(end-start,3), output=output.getvalue(),
+                **({'finished_at': end} if result.testsRun else {}))
 
 
 class ClassResult(unittest.TestResult):
@@ -257,7 +265,7 @@ class ClassResult(unittest.TestResult):
         super().stopTest(test)
         now = time.monotonic()
         failed, output = self.take_report()
-        self.methods[id(test)] = now - self.last_stop, failed, output
+        self.methods[id(test)] = now - self.last_stop, failed, output, now
         self.last_stop = now
 
 
@@ -301,14 +309,13 @@ def execute_group(jobs, mode):
                 failed = not (result.fixture_failed or setup_skipped)
                 output = 'ERROR: Test did not run\n' if failed else ''
             else:
-                seconds, failed, output = method
+                seconds, failed, output, _ = method
             status = 'fail' if failed or result.fixture_failed else 'pass'
             row = dict(test=job[0], shard=index, status=status,
                        output=f'{status.upper()}: {job[0]}\n{output}{result.fixture_output}')
-        if test_id == tail_test:
-            seconds += tail
-        row['wall_seconds'] = round(seconds, 3)
-        rows.append(row)
+        teardown = tail if test_id == tail_test else 0
+        row['wall_seconds'] = round(seconds + teardown, 3)
+        rows.append(row | ({'finished_at': method[3] + teardown} if method else {}))
     return rows
 
 
@@ -381,6 +388,21 @@ def initialize_worker():
     os.environ.pop(ELASTIC_SLOTS_ENV, None)
 
 
+def timing_summary(rows, stats, start):
+    """Serial seconds by class and the last jobs to finish. A group without method times counts once."""
+    finished, classes = stats['finished'], {}
+    for row in rows:
+        seconds = 0 if row_identity(row) in stats['repeated'] else row['wall_seconds']
+        classes.setdefault(row['test'].rpartition('.')[0], []).append((seconds, row['test']))
+    totals = [{'class': name, 'seconds': round(sum(s for s, _ in v), 3), 'tests': len({t for _, t in v}),
+               'max_test_seconds': max(v)[0]} for name, v in classes.items()]
+    last = sorted((finished[key], key, row['wall_seconds']) for row in rows if (key := row_identity(row)) in finished)
+    return dict(total_tests=len({row['test'] for row in rows}),
+                top_20_classes=sorted(totals, key=lambda item: (-item['seconds'], item['class']))[:20],
+                last_15_finished=[dict(test_id=key[0], seconds=took, finish_offset_s=round(at-start, 3))
+                                  for at, key, took in last[-15:]])
+
+
 def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=None, group_timeout=None,
                  class_fixtures=None, partial_out=None, poll_interval=1.0, stats=None):
     if poll_interval <= 0:
@@ -395,6 +417,7 @@ def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=No
     total_jobs = sum(map(len, queue))
     in_flight = {}
     rows = []
+    finished, repeated = (stats or {}).get('finished', {}), (stats or {}).get('repeated', set())
     failures = []
     error = ''
     worker_failed = False
@@ -404,9 +427,10 @@ def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=No
     def report_failure(message, completed_jobs):
         if partial_out is None:
             return
-        write_result(partial_out, dict(name=f'{mode}-tests', status='failing', completed_jobs=completed_jobs,
-                     total_jobs=total_jobs, failed_jobs=len(failures), wall_seconds=round(time.monotonic()-start, 3),
-                     error=message, failures=sorted(failures, key=row_identity)))
+        publish = (stats or {}).get('publish', write_result)
+        publish(partial_out, dict(name=f'{mode}-tests', status='failing', completed_jobs=completed_jobs,
+                total_jobs=total_jobs, failed_jobs=len(failures), wall_seconds=round(time.monotonic()-start, 3),
+                error=message, failures=sorted(failures, key=row_identity)))
         print(f'partial-failure: {len(failures)} failed ({completed_jobs}/{total_jobs} done); '
               f'see {partial_out.name}', flush=True)
 
@@ -428,8 +452,10 @@ def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=No
                 elapsed = round(time.monotonic()-started_at, 3)
                 group_rows = [dict(test=name, shard=index, status='fail', output=detail, wall_seconds=elapsed)
                               for name, index, _ in group]
+                repeated.update((name, index) for name, index, _ in group[1:])
             last_progress = time.monotonic()
             rows.extend(group_rows)
+            finished.update((row_identity(row), row.pop('finished_at')) for row in group_rows if 'finished_at' in row)
             for row in group_rows:
                 print(f"{row['status']}: {row['test']} [{row['shard']}] {row['wall_seconds']:.3f}s", flush=True)
                 if row['status'] != 'pass':
@@ -449,6 +475,7 @@ def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=No
         now = time.monotonic()
         for group, started_at in chain(in_flight.values(), ((group, None) for group in queue)):
             elapsed = 0 if started_at is None else round(now-started_at, 3)
+            repeated.update((name, index) for name, index, _ in group[1:])
             for name, index, _ in group:
                 job = f'{name} [{index}]'
                 detail = f'{message}: {job}' if started_at is not None else f'{message}: {job} not started'
@@ -537,7 +564,16 @@ def run():
     parser = argparse.ArgumentParser()
     parser.add_argument('--mode', choices=('fast','full'), required=True)
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--timing-json', default=os.environ.pop('ZPDK45_TEST_TIMING_JSON', None))  # Hide from tests.
     args = parser.parse_args()
+    timing = safe_path(args.timing_json, allow_missing=True) if args.timing_json else None  # Refuses links.
+    out = args.out or ROOT/f'build/tests-{args.mode}.json'
+    partial_path = out.with_name(out.name + '.partial')
+    # Use the startup paths: a parent replaced during the run must not move a record around the timing guard.
+    parent = Path(os.path.realpath(out.parent))
+    shared = timing == parent/out.name
+    if timing == parent/partial_path.name:
+        parser.error('the timing path is the reserved partial result file')
     processes = job_budget()
     ceiling = elastic_job_ceiling()
     current_budget = elastic_slot_reader(processes, ceiling)
@@ -551,11 +587,12 @@ def run():
     os.environ['ZPDK45_TEST_MODE'] = args.mode
     class_fixtures = set()
     jobs = plan(args.mode, class_fixtures=class_fixtures)
-    out = args.out or ROOT/f'build/tests-{args.mode}.json'
     out.parent.mkdir(parents=True, exist_ok=True)
-    partial_path = out.with_name(out.name + '.partial')
     partial_path.unlink(missing_ok=True)
-    stats = {}
+    stats = {'finished': {}, 'repeated': set()} if timing else {}
+    if shared:  # The live snapshot uses the shared record's checked writer and its startup destination.
+        partial_path = timing.with_name(partial_path.name)
+        stats['publish'] = lambda path, record: atomic_write_file(path, canonical_json(record))
     with tempfile.TemporaryDirectory(prefix='openrcx-sweep-', dir=scratch) as sweep_store:
         os.chmod(sweep_store, 0o700)
         previous = os.environ.get(SWEEP_STORE_ENV)
@@ -581,8 +618,13 @@ def run():
         result['counts']['peak_processes'] = stats['peak_processes']
     if error:
         result['error'] = error
-    write_result(out, result)
-    if not error:
+    if not shared:
+        write_result(out, result)
+    if timing:  # This writer refuses a link made during the run. A shared file keeps every test row.
+        timed = timing_summary(rows, stats, start) | dict(mode=args.mode, jobs=processes, wall_seconds=round(seconds,3))
+        safe_path(timing, allow_missing=True).parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_file(timing, canonical_json(result | timed if shared else timed))
+    if not error:  # After publication, so that a refused write keeps the failure snapshot.
         partial_path.unlink(missing_ok=True)
     print(f"{args.mode}: {'pass' if passed else 'fail'}; {seconds:.3f} seconds", flush=True)
     return 0 if passed else 1

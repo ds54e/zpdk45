@@ -9,10 +9,37 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import time
 import traceback
 
-ROOT = Path(__file__).resolve().parents[1]
+_HERE = Path(__file__).resolve().parents[1]
+# The installed copy in <checkout>/build/pdk reports the checkout as ROOT, so checks that load it
+# still find the source tree and keep their output out of the kit. Only a genuine ZPDK45 source tree
+# qualifies: a relocated kit inside an unrelated `build/pdk` keeps its own root.
+def _enclosing_checkout():
+    if _HERE.name != 'pdk' or _HERE.parent.name != 'build':
+        return None
+    top = _HERE.parents[1]
+    here = Path(__file__).resolve()
+    source = top/'checks/common.py'
+    if (all((top/name).is_file() for name in ('Makefile', 'tech/kit.json', 'generators/klayout/release.py'))
+            and source.is_file() and source.read_bytes() == here.read_bytes()):
+        return top
+    return None
+
+
+ROOT = _enclosing_checkout() or _HERE
+if ROOT != _HERE:
+    sys.dont_write_bytecode = True
+    # The kit ships only part of `models` and `models.fit`; let the rest resolve from the checkout.
+    for _pkg_name in ('models', 'models.fit'):
+        _rel = Path(*_pkg_name.split('.'))
+        if (_HERE/_rel/'__init__.py').is_file() and (ROOT/_rel).is_dir():
+            __import__(_pkg_name)
+            _pkg = sys.modules[_pkg_name]
+            if hasattr(_pkg, '__path__') and str(ROOT/_rel) not in _pkg.__path__:
+                _pkg.__path__.append(str(ROOT/_rel))
 BUILD = ROOT/'build/checks'
 ELASTIC_SLOTS_ENV = 'ZPDK45_ELASTIC_SLOTS'
 

@@ -88,7 +88,8 @@ class SavedReceiptTests(unittest.TestCase):
 
     def test_replay_pre_promotion_interop_with_controls(self):
         raw = ledger.verification_json(ledger.verify_ledger(ROOT)).encode()
-        old_path = raw.replace(b'"tools/release_closure.py"', b'"tools/v15_release_closure.py"')
+        # The kit lists this file too; only the later routed-power entry was renamed.
+        old_path = b'"tools/v15_release_closure.py"'.join(raw.rsplit(b'"tools/release_closure.py"', 1))
         old_hint = raw.replace(b'tools.release_closure seal.', b'tools.v15_release_closure seal.')
         historical = old_path.replace(b'tools.release_closure seal.', b'tools.v15_release_closure seal.')
         old_digest = interop.digest(historical)
@@ -280,7 +281,7 @@ class ArtifactLedgerTests(unittest.TestCase):
     def test_v21_source_changes_affect_expected_seals(self):
         status_only = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py',
                        'checks/models/qualification_matrix.json', 'checks/run_all.py',
-                       'tools/_receipt_io.py', 'tools/interop_closure.py',
+                       'tools/interop_closure.py',
                        'tools/fast_characterization.py', 'tools/sram_tile_invariance.py')
         for path in status_only:
             with self.subTest(path=path):
@@ -405,6 +406,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         copy_anchors = {
             'checks/pex/post_sim/check.py', 'examples/analog/ldo/bench.py',
             'generators/pex/layout_ports.py', 'generators/pex/layout_rc.py', 'generators/pex/thkox.py',
+            'generators/mixed/v45_sar10b.py',
         }
         components = parse_strict_json((ROOT/'tech/kit.json').read_bytes(), 'tech/kit.json')['components']
         paths = {path for group in components if group.get('required') and copy_anchors.intersection(group['files'])
@@ -416,7 +418,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
             paths.update(path.relative_to(ROOT).as_posix() for path in (ROOT/directory).iterdir()
                          if path.suffix in ('.json', '.py'))
         paths.update(path.relative_to(ROOT).as_posix() for path in (ROOT/'LICENSES').rglob('*') if path.is_file())
-        self.assertIn('tests/test_ldo_conditions.py', paths)
+        self.assertLessEqual({'tests/test_ldo_conditions.py', 'tools/release_closure.py', 'tools/strict_io.py'}, paths)
         for path in sorted(paths):
             with self.subTest(path=path):
                 self.assertTrue((ROOT/path).is_file())

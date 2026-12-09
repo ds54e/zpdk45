@@ -183,6 +183,12 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_45"
+text = '''
+| 4.5 | Installed simulation benches for a 10-bit split-DAC SAR converter, a banked SRAM core and substrate isolation, with their sealed results | [4.5 circuit bench limits](limits.md#release-45-circuit-benches) · [4.5 release notes](release-notes.md#45) |
+'''
+
+[[blocks]]
 when = "release_15"
 text = '''
 

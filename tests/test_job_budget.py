@@ -3,7 +3,7 @@
 """Shared process limits, refusal controls and scheduler accounting."""
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import io
 from itertools import chain, repeat
 import json
@@ -58,6 +58,22 @@ class StandInExecutor:
 
     def shutdown(self, *, wait, cancel_futures):
         self.shutdown_options = wait, cancel_futures
+
+
+@contextmanager
+def private_runner(root, mode, *argv, **replacements):
+    """Aim the runner's entry point at a private root, restore its temporary directory and capture its output."""
+    with (patch.object(tempfile, 'tempdir', tempfile.tempdir), patch.multiple(run_tests, ROOT=root, **replacements),
+          patch('sys.argv', ['run_tests.py', '--mode', mode, *argv]), redirect_stdout(io.StringIO()) as output):
+        yield output
+
+
+def run_stand_in(root, execute_group, *argv):
+    """Run one job through the entry point, without a process pool."""
+    with patch.dict(os.environ, ZPDK45_JOBS='1'), private_runner(
+            root, 'fast', *argv, plan=Mock(return_value=[('job', 0, 1)]), execute_group=execute_group,
+            ProcessPoolExecutor=StandInExecutor):
+        return run_tests.run()
 
 
 def sleeping_job(group, mode):
@@ -458,22 +474,16 @@ class JobBudgetTests(unittest.TestCase):
 
         for mode, budget in ([('fast', budget) for budget in BUDGETS] + [('full', 8), ('full', 12)]):
             with (self.subTest(mode=mode, budget=budget), tempfile.TemporaryDirectory() as directory,
-                  ExitStack() as stack):
+                  patch.dict(os.environ, ZPDK45_JOBS=str(budget)),
+                  patch.object(run_tests.time, 'monotonic', side_effect=chain([0], repeat(400)))):
                 root = Path(directory)
                 scratch = root/'build/tmp'
                 scratch.mkdir(parents=True)
                 scratch.chmod(0o775)
                 executor = StandInExecutor(max_workers=budget)
-                stack.enter_context(patch.dict(os.environ, ZPDK45_JOBS=str(budget)))
-                stack.enter_context(patch.object(run_tests, 'ROOT', root))
-                stack.enter_context(patch('sys.argv', ['run_tests.py', '--mode', mode]))
-                stack.enter_context(patch.object(run_tests, 'plan', return_value=jobs))
-                stack.enter_context(patch.object(run_tests, 'execute_group', side_effect=execute_group))
-                factory = stack.enter_context(patch.object(run_tests, 'ProcessPoolExecutor', return_value=executor))
-                collect = stack.enter_context(patch.object(run_tests, 'collect_jobs', wraps=run_tests.collect_jobs))
-                stack.enter_context(patch.object(run_tests.time, 'monotonic', side_effect=chain([0], repeat(400))))
-                stack.enter_context(patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir))
-                with redirect_stdout(io.StringIO()):
+                factory, collect = Mock(return_value=executor), Mock(wraps=run_tests.collect_jobs)
+                with private_runner(root, mode, plan=Mock(return_value=jobs), collect_jobs=collect,
+                                    execute_group=Mock(side_effect=execute_group), ProcessPoolExecutor=factory):
                     self.assertEqual(run_tests.run(), 0)
                 self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(os.environ['TMPDIR'], str(scratch))
@@ -512,14 +522,9 @@ class JobBudgetTests(unittest.TestCase):
             for elapsed in (299, 301):
                 with (self.subTest(status=status, elapsed=elapsed), tempfile.TemporaryDirectory() as directory,
                       patch.dict(os.environ, ZPDK45_JOBS='2'),
-                      patch.object(run_tests, 'ROOT', Path(directory)),
-                      patch('sys.argv', ['run_tests.py', '--mode', 'fast']),
-                      patch.object(run_tests, 'plan', return_value=[job]),
-                      patch.object(run_tests, 'execute_group', return_value=[row]),
-                      patch.object(run_tests, 'ProcessPoolExecutor', StandInExecutor),
-                      patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                      patch.object(run_tests, 'time') as clock,
-                      redirect_stdout(io.StringIO()) as output):
+                      private_runner(Path(directory), 'fast', ProcessPoolExecutor=StandInExecutor,
+                                     plan=Mock(return_value=[job]), execute_group=Mock(return_value=[row])) as output,
+                      patch.object(run_tests, 'time') as clock):
                     clock.monotonic.side_effect = chain([0], repeat(elapsed))
                     self.assertEqual(run_tests.run(), int(status == 'fail'))
                     record = json.loads((Path(directory)/'build/tests-fast.json').read_bytes())
@@ -534,14 +539,10 @@ class JobBudgetTests(unittest.TestCase):
             for job in ('last-job', 'shutdown-job'):
                 with (self.subTest(mode=mode, job=job), tempfile.TemporaryDirectory() as directory,
                       patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
-                      patch.object(run_tests, 'ROOT', Path(directory)),
-                      patch('sys.argv', ['run_tests.py', '--mode', mode]),
-                      patch.object(run_tests, 'plan', return_value=[('first-job', 0, 1), (job, 0, 1)]),
-                      patch.object(run_tests, 'execute_group', sleeping_job),
+                      private_runner(Path(directory), mode, execute_group=sleeping_job,
+                                     plan=Mock(return_value=[('first-job', 0, 1), (job, 0, 1)])) as output,
                       patch.dict(run_tests.LONGEST_GROUP_SECONDS, {mode: 0.5}),
-                      patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                      patch.object(run_tests, 'collect_jobs', wraps=run_tests.collect_jobs) as collect,
-                      redirect_stdout(io.StringIO()) as output):
+                      patch.object(run_tests, 'collect_jobs', wraps=run_tests.collect_jobs) as collect):
                     self.assertEqual(run_tests.run(), 1)
                     root = Path(directory)
                     collect.assert_called_once_with(mode, [('first-job', 0, 1), (job, 0, 1)], 2, 1.5,
@@ -854,13 +855,9 @@ class JobBudgetTests(unittest.TestCase):
                 return collect_jobs(*args, **kwargs)
 
             with (patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
-                  patch.object(run_tests, 'ROOT', root), patch.object(run_tests, 'plan', return_value=jobs),
-                  patch.object(run_tests, 'execute_group', runner_fixture_job),
-                  patch.object(run_tests, 'write_result', side_effect=observe),
-                  patch.object(run_tests, 'collect_jobs', side_effect=collect),
-                  patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                  patch('sys.argv', ['run_tests.py', '--mode', 'full', '--out', str(out)]),
-                  redirect_stdout(io.StringIO()) as output):
+                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
+                                 execute_group=runner_fixture_job, write_result=Mock(side_effect=observe),
+                                 collect_jobs=Mock(side_effect=collect)) as output):
                 self.assertEqual(run_tests.run(), 1)
                 self.assertIn('partial-failure: 1 failed (1/2 done); see result.json.partial', output.getvalue())
             self.assertEqual(publications, [partial, out])
@@ -882,13 +879,9 @@ class JobBudgetTests(unittest.TestCase):
                 return shutdown(*args, abort=abort)
 
             with (patch.dict(os.environ, ZPDK45_JOBS='1', FIXTURE_JOB_DIRECTORY=directory),
-                  patch.object(run_tests, 'ROOT', root), patch.object(run_tests, 'plan', return_value=jobs),
-                  patch.object(run_tests, 'execute_group', sleeping_job),
-                  patch.object(run_tests, 'default_group_timeout', return_value=0.75),
-                  patch.object(run_tests, 'shutdown_pool', side_effect=observe),
-                  patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                  patch('sys.argv', ['run_tests.py', '--mode', 'full', '--out', str(out)]),
-                  redirect_stdout(io.StringIO())):
+                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
+                                 execute_group=sleeping_job, default_group_timeout=Mock(return_value=0.75),
+                                 shutdown_pool=Mock(side_effect=observe))):
                 self.assertEqual(run_tests.run(), 1)
             snapshot = json.loads(partial.read_text())
             result = json.loads(out.read_text())
@@ -936,13 +929,9 @@ class JobBudgetTests(unittest.TestCase):
 
             with (patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
                   patch.object(sys, 'path', [directory, *sys.path]),
-                  patch.object(run_tests, 'ROOT', root), patch.object(run_tests, 'plan', return_value=jobs),
-                  patch.object(run_tests, 'execute_group', runner_fixture_job),
-                  patch.object(run_tests, 'ProcessPoolExecutor', side_effect=factory),
-                  patch.object(run_tests, 'default_group_timeout', return_value=guard),
-                  patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                  patch('sys.argv', ['run_tests.py', '--mode', 'full', '--out', str(out)]),
-                  redirect_stdout(io.StringIO())):
+                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
+                                 execute_group=runner_fixture_job, ProcessPoolExecutor=Mock(side_effect=factory),
+                                 default_group_timeout=Mock(return_value=guard))):
                 self.assertEqual(run_tests.run(), 1)
             snapshot = json.loads(partial.read_text())
             result = json.loads(out.read_text())
@@ -1057,13 +1046,8 @@ class JobBudgetTests(unittest.TestCase):
             out = root/'result.json'
             completed = dict(test='complete', shard=0, status='pass', wall_seconds=0)
             with (patch.dict(os.environ, ZPDK45_JOBS='2'),
-                  patch.object(run_tests, 'ROOT', root),
-                  patch.object(run_tests, 'plan', return_value=jobs),
-                  patch.object(run_tests, 'execute_group', return_value=[completed]),
-                  patch.object(run_tests, 'ProcessPoolExecutor', BrokenExecutor),
-                  patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                  patch('sys.argv', ['run_tests.py', '--mode', 'full', '--out', str(out)]),
-                  redirect_stdout(io.StringIO())):
+                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
+                                 execute_group=Mock(return_value=[completed]), ProcessPoolExecutor=BrokenExecutor)):
                 self.assertEqual(run_tests.run(), 1)
             result = json.loads(out.read_text())
             partial = json.loads(out.with_suffix('.json.partial').read_text())
@@ -1231,10 +1215,7 @@ class JobBudgetTests(unittest.TestCase):
 
             with (patch.dict(os.environ, ZPDK45_JOBS='1', FIXTURE_JOB_DIRECTORY=directory),
                   patch.object(sys, 'path', [directory, *sys.path]), patch.dict(sys.modules),
-                  patch.object(run_tests, 'ROOT', root), patch.object(run_tests, 'plan', side_effect=plan),
-                  patch.object(run_tests.tempfile, 'tempdir', run_tests.tempfile.tempdir),
-                  patch('sys.argv', ['run_tests.py', '--mode', 'full', '--out', str(out)]),
-                  redirect_stdout(io.StringIO())):
+                  private_runner(root, 'full', '--out', str(out), plan=Mock(side_effect=plan))):
                 for fail in (1, 0):
                     with self.subTest(fail=fail), patch.dict(os.environ, FIXTURE_FAIL_SECOND=str(fail)):
                         self.assertEqual(run_tests.run(), fail)
@@ -1285,6 +1266,60 @@ class JobBudgetTests(unittest.TestCase):
                     self.assertEqual(path.read_text(), '{\n  "a": 2,\n  "z": 1\n}\n')
                 partial.unlink()
                 self.assertEqual(list(root.iterdir()), [out])
+
+    def test_shared_record_stays_guarded_when_its_parent_becomes_a_link(self):
+        for status in ('pass', 'fail'):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                parent, elsewhere, path = root/'out', root/'elsewhere', str(root/'out/result.json')
+                parent.mkdir(mode=0o700)
+                elsewhere.mkdir()
+                (elsewhere/'result.json.partial').write_text('unrelated')
+                row = dict(test='job', shard=0, status=status, wall_seconds=0, output='')
+                swap = lambda *_: (parent.rename(root/'moved'), parent.symlink_to(elsewhere)) and [row]
+                with (patch.object(run_tests, 'write_result', wraps=run_tests.write_result) as ordinary,
+                      self.assertRaisesRegex(ValueError, 'Unsafe path')):
+                    run_stand_in(root, swap, '--out', path, '--timing-json', path)
+                ordinary.assert_not_called()
+                self.assertEqual([(item.name, item.read_text()) for item in elsewhere.iterdir()],
+                                 [('result.json.partial', 'unrelated')])
+
+    def test_timing_path_equal_to_the_partial_snapshot_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root/'link').symlink_to(root)
+            (partial := root/'result.json.partial').write_text('earlier failure')
+            name = str(partial)
+            for argv, variables in ((('--timing-json', name), {}), ((), {'ZPDK45_TEST_TIMING_JSON': name})):
+                job = Mock(return_value=[])
+                with self.subTest(argv=argv), patch.dict(os.environ, variables), redirect_stderr(io.StringIO()) as log:
+                    with self.assertRaisesRegex(SystemExit, '^2$'):
+                        run_stand_in(root, job, '--out', str(root/'link/result.json'), *argv)
+                    self.assertIn('reserved partial result file', log.getvalue())
+                    self.assertEqual((job.call_count, partial.read_text()), (0, 'earlier failure'))
+
+    def test_timing_lists_only_recorded_completions(self):
+        (crash := Future()).set_exception(BrokenProcessPool('deliberate crash'))
+        submit = StandInExecutor.submit  # A group of more than one method crashes; a single one runs.
+        crashing = lambda pool, run, group, mode: crash if len(group) > 1 else submit(pool, run, group, mode)
+        done = type('Done', (unittest.TestCase,), {'test_run': lambda self: None})
+        # A one-method job whose class setup fails, so the method never runs.
+        broken = type('Broken', (done,), {'setUpClass': Mock(side_effect=RuntimeError('deliberate setup failure'))})
+        singles = {'Done.test_c': done, 'Broken.test_d': broken}
+        jobs = [(name, 0, 1) for name in ('Crashed.test_a', 'Crashed.test_b', *singles)]
+        stats = {'finished': {}, 'repeated': set()}
+        with (patch.object(run_tests, 'ProcessPoolExecutor', StandInExecutor), patch.dict(os.environ),
+              patch.object(StandInExecutor, 'submit', crashing), redirect_stdout(io.StringIO()),
+              patch.object(unittest.defaultTestLoader, 'loadTestsFromName',
+                           lambda name: unittest.TestSuite([singles[name]('test_run')]))):
+            rows, _ = run_tests.collect_jobs('fast', jobs, 3, 10, class_fixtures={'Crashed'}, stats=stats)
+        failed = {row['test'] for row in rows if row['status'] == 'fail' and 'deliberate crash' in row['output']}
+        self.assertEqual((len(rows), failed), (4, {'Crashed.test_a', 'Crashed.test_b'}))
+        row, = (row for row in rows if row['test'] == 'Broken.test_d')
+        self.assertEqual((row['status'], row['wall_seconds'] >= 0), ('fail', True))
+        self.assertIn('deliberate setup failure', row['output'])
+        listed = run_tests.timing_summary(rows, stats, 0)['last_15_finished']
+        self.assertEqual([item['test_id'] for item in listed], ['Done.test_c'])
 
     def test_no_fixed_sizes_in_checks_or_test_runner(self):
         for path in [*(common.ROOT/'checks').rglob('*.py'), common.ROOT/'tests/run_tests.py']:

@@ -22,6 +22,7 @@ from generators.klayout import generate, lvs, pdk, release
 from generators.klayout.set_version import checkout_files, copy_checkout
 from generators.sram.install import verify_views
 from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
+from tools.strict_io import canonical_json
 from tools.fast_kit_fixture import (
     MANIFEST, create_readonly_fixture, make_tech_overlay, teardown_readonly_fixture,
 )
@@ -504,7 +505,10 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                 expected = {p.name for p in (source/modules).glob('*.py') if projection.includes(f'{modules}/{p.name}')}
                 self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
                 self.check_inventory_body_modes(installed, projection.version)
-                if version == '4.0':
+                receipts = list((source/'models/lib/v45_receipts').glob('*')) if projection.version >= (4, 5) else []
+                self.assertEqual({path.name: path.read_bytes() for path in (installed/'models/lib/v45_receipts').glob('*')},
+                                 {path.name: path.read_bytes() for path in receipts})
+                if projection.version >= (4, 0):
                     for name in ('models/lib/v40/zpdk45_v40.lib', 'models/lib/v40/zpdk45_v40_corner.lib',
                                  'liberty/v40/zpdk45_v40_tt_1p00V_27C.lib', 'tech/variation.json'):
                         self.assertEqual((installed/name).read_bytes(), (source/name).read_bytes())
@@ -522,6 +526,35 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                 if version == THIN_RELEASE:
                     self.check_thin_sram(source, installed)
                 self.check_required_sram_timing(source, installed, projection)
+
+    def test_receipts_are_sealed_complete_and_bound_to_the_shipped_benches(self):
+        from checks.mixed import v45_dnwell_sub as sub
+        from generators.mixed import v45_sar10b as sar
+        from generators.sram import v45_sram_kib as sram
+        def body(record, key='sha256', end=b'\n'):
+            rest = {name: value for name, value in record.items() if name != key}
+            self.assertEqual(record[key], sha256(canonical_json(rest)[:-1] + end).hexdigest())
+            self.assertFalse([name for name in rest if name.startswith('placeholder_for_')])
+            return rest
+        converter, memory, substrate = (body(release.read(release.ROOT/f'models/lib/v45_receipts/{name}_summary.json'))
+                                        for name in ('sar10b', 'sram_kib', 'dnwell_sub'))
+        self.assertEqual([sha256((release.ROOT/f'models/lib/v45_receipts/{name}_summary.json').read_bytes()).hexdigest()[:16]
+                          for name in ('sar10b', 'sram_kib', 'dnwell_sub')], ['5f0ebfdb393e3ab4', '9d0104e3d9e488c6', 'f81ab20535883bcf'])
+        self.assertEqual([sar.verify(report) or report['corner'] for report in converter['reports']], list(sar.CORNERS))
+        self.assertRaisesRegex(ValueError, 'SHA-256', sar.verify, dict(converter['reports'][0], enob_bits=10.5))
+        for record in memory['compile']:
+            self.assertEqual(record, sram.receipt('compile', record['size'], 'none', sram.inputs('compile', record['size'], 'none'), {}))
+        for record in memory['simulate']:
+            files = sram.inputs('simulate', body(record, 'receipt_sha256')['size'], 'none')
+            self.assertEqual(record['files'], {name: sram.digest(data) for name, data in files.items()})
+        self.assertEqual([body(record, end=b'')['rc'] for record in memory['fault_controls']], [1]*4)
+        self.assertEqual([body(report)['status'] for report in substrate['reports']], ['pass']*7 + ['fail']*2)
+        harness = sha256((release.ROOT/'checks/mixed/v45_dnwell_sub.py').read_bytes()).hexdigest()
+        for report in substrate['reports']:  # with the ngspice binary that measured the receipts
+            inputs = dict(deck=sub.deck(report['fault'], report['psub_v'], report['dnwell_v']), harness_sha256=harness,
+                          ngspice_sha256='8d76da808e470f25bd2f419f59c387da03c82a55469809524c2d5eb380b66dbd',
+                          omp_thread_limit=1)
+            self.assertEqual(report['input_digest'], sha256(canonical_json(inputs)).hexdigest())
 
     def check_ac_leaks(self, kit, selected):
         expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}
@@ -830,3 +863,145 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
                                   'The extractor gave 0.38630 squares')
         with self.assertRaisesRegex(AssertionError, r'0\.38630.*measured 0\.38629 squares'):
             check_figure(wrong_page)
+
+
+class InstalledKitImportTests(unittest.TestCase):
+    """The installed kit ships partial checks and models.fit trees that must not shadow the source."""
+
+    COMMON = """\
+import json
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import checks.common as common
+print(json.dumps({'file': str(Path(common.__file__).resolve()), 'root': str(common.ROOT),
+                  'build': str(common.BUILD)}))
+"""
+
+    FIT = """\
+import json
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+import checks.common
+import models.fit.thkox.inputs as inputs
+from generators.pcells import zpdk45_pcells as api
+print(json.dumps({'inputs': str(Path(inputs.__file__).resolve()), 'api': str(Path(api.__file__).resolve())}))
+"""
+
+    def run_script(self, script, *args):
+        result = subprocess.run([sys.executable, '-IB', '-c', script, *map(str, args)],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def put(self, base, name, text=''):
+        path = Path(base)/name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def put_source_markers(self, root, text):
+        for name in ('Makefile', 'tech/kit.json', 'generators/klayout/release.py'):
+            self.put(root, name)
+        self.put(root, 'checks/common.py', text)
+
+    def test_checks_common_in_the_build_kit_reports_the_checkout_as_root(self):
+        text = (release.ROOT/'checks/common.py').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()/'checkout'
+            self.put_source_markers(root, text)
+            kit = root/'build/pdk'
+            self.put(kit, 'checks/common.py', text)
+            seen = self.run_script(self.COMMON, kit)
+            self.assertEqual(seen, {'file': str(kit/'checks/common.py'), 'root': str(root),
+                                    'build': str(root/'build/checks')})
+            self.assertFalse((kit/'build').exists(), 'Loading the kit copy must not write inside the kit')
+            self.assertEqual(list(kit.rglob('__pycache__')), [])
+
+    def test_checks_common_in_a_relocated_kit_keeps_its_own_root(self):
+        text = (release.ROOT/'checks/common.py').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            kit = Path(folder).resolve()/'pdk'
+            self.put(kit, 'checks/common.py', text)
+            seen = self.run_script(self.COMMON, kit)
+            self.assertEqual(seen['root'], str(kit))
+            self.assertEqual(seen['build'], str(kit/'build/checks'))
+
+    def test_checks_common_in_a_kit_inside_an_unrelated_build_pdk_keeps_its_own_root(self):
+        text = (release.ROOT/'checks/common.py').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            consumer = Path(folder).resolve()/'consumer'
+            self.put(consumer, 'Makefile')
+            self.put(consumer, 'checks/common.py', 'dummy = 1\n')
+            kit = consumer/'build/pdk'
+            self.put(kit, 'checks/common.py', text)
+            seen = self.run_script(self.COMMON, kit)
+            self.assertEqual(seen, {'file': str(kit/'checks/common.py'), 'root': str(kit),
+                                    'build': str(kit/'build/checks')})
+            # Makefile and an identical common.py alone do not make the parent a ZPDK45 checkout.
+            self.put(consumer, 'checks/common.py', text)
+            self.assertEqual(self.run_script(self.COMMON, kit)['root'], str(kit))
+            self.assertFalse((consumer/'build/checks').exists())
+
+    def test_models_fit_in_the_kit_still_finds_the_source_modules(self):
+        common = (release.ROOT/'checks/common.py').read_text()
+        init = (release.ROOT/'models/fit/__init__.py').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()/'checkout'
+            self.put_source_markers(root, common)
+            self.put(root, 'models/fit/__init__.py', init)
+            self.put(root, 'models/fit/thkox/__init__.py')
+            self.put(root, 'models/fit/thkox/inputs.py')
+            kit = root/'build/pdk'
+            self.put(kit, 'checks/common.py', common)
+            self.put(kit, 'models/fit/__init__.py', init)
+            self.put(kit, 'generators/pcells/__init__.py')
+            self.put(kit, 'generators/pcells/zpdk45_pcells.py')
+            seen = self.run_script(self.FIT, kit)
+            self.assertEqual(Path(seen['inputs']), root/'models/fit/thkox/inputs.py')
+            self.assertEqual(Path(seen['api']), kit/'generators/pcells/zpdk45_pcells.py')
+            self.assertFalse((kit/'build').exists())
+            self.assertEqual(list(kit.rglob('__pycache__')), [])
+
+    ENTRY_POINTS = """\
+import json
+from pathlib import Path
+import sys
+import checks.common
+import checks.pcells.thkox
+import checks.pex.layout_ports.check
+import checks.pex.layout_ports.fixtures
+import generators.pcells.mos
+import generators.pex.layout_ports
+import models.fit.thkox
+names = {'common': 'checks.common', 'fixtures': 'checks.pex.layout_ports.fixtures',
+         'mos': 'generators.pcells.mos', 'ports': 'generators.pex.layout_ports', 'thkox': 'models.fit.thkox'}
+seen = {key: str(Path(sys.modules[name].__file__).resolve()) for key, name in names.items()}
+seen.update(root=str(checks.common.ROOT), build=str(checks.common.BUILD))
+print(json.dumps(seen))
+"""
+
+    def test_real_entry_points_resolve_the_kit_and_the_checkout_from_a_clean_interpreter(self):
+        root = release.ROOT.resolve()
+        kit = root/'build/pdk'
+        if not (kit/'checks/common.py').is_file() or \
+                (kit/'checks/common.py').read_bytes() != (root/'checks/common.py').read_bytes():
+            self.skipTest('build/pdk is absent or stale; run make pdk')
+        before = sorted(path.relative_to(kit) for path in kit.rglob('*'))
+        env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
+        env.update(PYTHONDONTWRITEBYTECODE='1', PYTHONPATH=os.pathsep.join([str(kit), str(root)]))
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, '-c', self.ENTRY_POINTS], cwd=folder, env=env,
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        seen = json.loads(result.stdout)
+        self.assertEqual(seen['root'], str(root))
+        self.assertEqual(seen['build'], str(root/'build/checks'))
+        self.assertEqual(Path(seen['common']), kit/'checks/common.py')
+        self.assertEqual(Path(seen['fixtures']), kit/'checks/pex/layout_ports/fixtures.py')
+        self.assertEqual(Path(seen['mos']), kit/'generators/pcells/mos.py')
+        self.assertEqual(Path(seen['ports']), kit/'generators/pex/layout_ports.py')
+        self.assertEqual(Path(seen['thkox']), root/'models/fit/thkox/__init__.py')
+        self.assertFalse((kit/'build').exists(), 'Importing the entry points must not write inside the kit')
+        self.assertEqual(sorted(path.relative_to(kit) for path in kit.rglob('*')), before)

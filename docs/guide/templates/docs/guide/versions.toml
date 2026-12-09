@@ -128,13 +128,29 @@ characterization and extraction tools.
 '''
 
 [[blocks]]
-when = "release_40"
+when = "release_45"
+text = '''
+
+If the version field reads `4.5`, the installed kit holds the files of the
+4.0 kit, labelled 4.5, plus the circuit benches with the files they import
+and `models/lib/v45_receipts/`. Use `make kit-version VERSION=4.0` or
+`make kit-version VERSION=4.5` and then `make pdk` to build that release.
+See the [4.5 release notes](../release-notes.md#45).
+
+If the version field reads `4.0`, the installed kit includes
+`models/lib/v40/`, `liberty/v40/` and `tech/variation.json`.
+See the [4.0 timing limits](../release-notes.md#40).
+'''
+
+[[blocks]]
+when = "release_40_only"
 text = '''
 
 If the version field reads `4.0`, the installed kit includes
 `models/lib/v40/`, `liberty/v40/` and `tech/variation.json`.
-Use `make kit-version VERSION=3.0` or `make kit-version VERSION=4.0`
-and then `make pdk` to build that release.
+The `selectable_versions` field in `tech/kit.json` lists the releases this
+checkout can build. Use `make kit-version VERSION=<version>` with one of them
+and then `make pdk`.
 See the [4.0 timing limits](../release-notes.md#40).
 '''
 

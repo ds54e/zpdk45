@@ -689,7 +689,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
         self.assertIn(f'winding.gds.gz: inductor (GDS layer {number})', faults)
 
 
-class ReleaseCommandTests(InstalledKitFixture, ReleasePagesFixture, unittest.TestCase):
+class _ReleaseCommandBase(InstalledKitFixture, ReleasePagesFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -751,6 +751,26 @@ with (patch.object(runner, 'run_checks', return_value=rows),
             self.install_local_results(checkout, result.returncode)
         return (checkout/'docs/status.md').read_bytes()
 
+    def make_release(self, checkout, *args):
+        result = make_command(checkout, *args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def select_release(self, root, version):
+        return self.make_release(root, 'kit-version', f'VERSION={version}')
+
+    def selection_state(self, root):
+        paths = [root/'tech/kit.json', root/'docs/limits.md', root/'docs/status.md', root/STATUS_INPUTS,
+                 *(root/'docs/guide/reference').glob('*.md')]
+        archive = root/'build/release-status'
+        if archive.exists():
+            paths.extend(path for path in archive.iterdir() if path.is_file())
+        kit = root/'build/pdk'
+        return ({path: path.read_bytes() for path in paths},
+                installed_digest(kit) if kit.exists() else None, archive.exists())
+
+
+class ReleaseCommandTests(_ReleaseCommandBase, unittest.TestCase):
     def test_committed_companion_names_the_exact_page(self):
         record = tomllib.loads((release.ROOT/STATUS_INPUTS).read_text())
         self.assertEqual(record['status_sha256'], sha256((release.ROOT/'docs/status.md').read_bytes()).hexdigest())
@@ -1035,39 +1055,6 @@ with (patch.object(Path, 'replace', interrupt),
                         set_version.result_inputs(original, runner)
                 self.assertEqual(snapshot(), published)
 
-    def test_switch_failure_restores_originals_and_removes_new_archive_files(self):
-        from generators.klayout import set_version
-
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.object(set_version, 'ROOT', root))
-        marker = root/'tech/kit.json'
-        marker.parent.mkdir()
-        marker.write_text(json.dumps(dict(release.read(release.ROOT/'tech/kit.json'), version=NEWER)))
-        marker.chmod(0o440)
-        status = root/'docs/status.md'
-        status.parent.mkdir()
-        status.write_bytes(b'current report')
-        archive = root/'build/release-status'/f'{NEWER}.md'
-        archive.parent.mkdir(parents=True)
-        archive.write_bytes(b'older report')
-        archive.chmod(0o444)
-        companion = archive.with_suffix('.toml')
-        files = (marker, status, archive)
-        before = {path: (path.read_bytes(), path.stat().st_mode) for path in files}
-
-        def interrupt_switch():
-            self.assertEqual(archive.read_bytes(), status.read_bytes())
-            self.assertEqual(companion.read_bytes(), b'')
-            self.assertEqual(json.loads(marker.read_bytes())['version'], OLDER)
-            raise OSError('switch interrupted')
-
-        with (patch.object(set_version, 'generated_pages', interrupt_switch),
-              self.assertRaisesRegex(OSError, 'switch interrupted')):
-            set_version._set_version(OLDER)
-        for path in files:
-            self.assertEqual((path.read_bytes(), path.stat().st_mode), before[path])
-        self.assertFalse(companion.exists())
-
     def test_companions_require_canonical_complete_contents(self):
         from checks.run_all import CHECKS
         from generators.klayout.set_version import matching_inputs, publication_text, read_companion
@@ -1279,6 +1266,297 @@ with (patch.object(Path, 'replace', interrupt),
                         self.assertIn(f'| {title} | not run |', rows)
                     self.assertIn('geometry, corners and temperature | pass |', rows)
 
+    def test_option_shaped_version_cannot_publish_status(self):
+        root = self.checkout()
+        status = root/'docs/status.md'
+        original = status.read_bytes()
+        self.seed_install(root)
+        measured = self.measure(root, {'models/grid': 2}, publish=False)
+        self.assertNotEqual(original, measured)
+        status.write_bytes(original)
+        before = self.selection_state(root)
+        result = subprocess.run(['make', 'kit-version', 'VERSION=--publish-status', f'PYTHON={sys.executable}'],
+                                cwd=root, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(SELECT_MESSAGE, result.stderr)
+        self.assertEqual(self.selection_state(root), before)
+
+    def test_non_string_requests_are_refused_before_creating_the_lock(self):
+        from generators.klayout import set_version
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(release.ROOT/'tech', root/'tech')
+        marker = root/'tech/kit.json'
+        original = marker.read_bytes()
+        with patch.object(set_version, 'ROOT', root), patch.object(
+                set_version, 'release_update', wraps=set_version.release_update) as update:
+            for tag in (None, 1):
+                with self.subTest(tag=tag):
+                    with self.assertRaisesRegex(ValueError, 'Expected a kit version string'):
+                        set_version._set_version(tag)
+                    update.assert_not_called()
+                    self.assertFalse((root/'build').exists())
+                    self.assertEqual(marker.read_bytes(), original)
+
+    def test_republication_of_identical_report_refreshes_archived_bindings(self):
+        root = self.checkout(writable=('checks/drc/fixtures.py',))
+        self.select_release(root, NEWER)
+        self.seed_install(root)
+        passes = {'drc': 1, 'models/grid': 2}
+        measured = self.measure(root, passes, publish=True)
+        self.select_release(root, OLDER)
+        self.select_release(root, NEWER)
+        status = root/'docs/status.md'
+        self.assertEqual(status.read_bytes(), measured)
+        archive = root/'build/release-status'/f'{NEWER}.toml'
+        first = tomllib.loads(archive.read_text())['input_digests']
+
+        fixture = root/'checks/drc/fixtures.py'
+        fixture.write_bytes(fixture.read_bytes() + b'\n# Revised DRC fixture.\n')
+        self.assertEqual(self.measure(root, passes, publish=True), measured)
+        published = root/STATUS_INPUTS
+        second = tomllib.loads(published.read_text())['input_digests']
+        self.assertNotEqual(first['drc'], second['drc'])
+        self.assertEqual(first['models/grid'], second['models/grid'])
+        self.select_release(root, OLDER)
+        self.select_release(root, NEWER)
+        self.assertEqual(status.read_bytes(), measured)
+        self.assertEqual(archive.read_bytes(), published.read_bytes())
+
+    def test_complete_command_checks_its_publication_and_preserves_runner_failure(self):
+        from checks.models.noise.verify_source import CACHED_ARCHIVE
+        from checks.run_all import CHECKS
+        from generators.klayout import set_version
+
+        root = self.checkout(writable=('checks/run_all.py', 'checks/drc', 'generators/klayout/pdk.py'))
+        generator = root/'generators/klayout/pdk.py'
+        self.substitute_kit_build(root)
+        cache = Path(os.environ.get('TOOLS_CACHE', release.ROOT/'build/cache')).resolve()
+        self.assertTrue((cache/CACHED_ARCHIVE).is_file())
+        self.enterContext(patch.dict(os.environ, {
+            'TOOLS_CACHE': str(cache),
+            'ZPDK45_RELEASE_TIMINGS': str(release.ROOT/'build/fixture-timings.log'),
+        }))
+
+        # Stand in for the slow measurements in this checkout only. Keep the
+        # real runner, its exit, the publisher and the final switch in make check.
+        runner = root/'checks/run_all.py'
+        program = runner.read_text()
+        entry = program.rindex('\nif __name__')
+        measurements = """
+from tests.test_release_selection import RELEASE_SECONDS, release_fixture_command
+from unittest.mock import patch
+
+def run_checks(budget):
+    rows = [dict(name=name, status='pass', counts={}, wall_seconds=1) for name in CHECKS]
+    if os.environ['PUBLICATION_TEST_CASE'] == 'change input':
+        with (ROOT/'checks/drc/fixtures.py').open('a') as stream:
+            stream.write('# Changed after measurement.\\n')
+    elif os.environ['PUBLICATION_TEST_CASE'] == 'failed row':
+        next(row for row in rows if row['name'] == 'drc').update(status='fail')
+    elif os.environ['PUBLICATION_TEST_CASE'] == 'missing row':
+        with patch(__name__ + '.section_timeout', return_value=1):
+            index = next(index for index, row in enumerate(rows) if row['name'] == 'drc')
+            rows[index] = run_one('drc', check_share('drc', budget))
+        rows.pop()
+    elif os.environ['PUBLICATION_TEST_CASE'] == 'interrupt rebuild':
+        rows[0]['wall_seconds'] = 17
+    elif os.environ['PUBLICATION_TEST_CASE'] == 'unwritable results':
+        rows[0]['wall_seconds'] = 7
+        (BUILD/'results.json').mkdir()
+    return rows
+
+if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'no results':
+    sys.exit(1)
+if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'interrupt runner':
+    import signal
+    os.kill(os.getpid(), signal.SIGINT)
+if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'failed row':
+    # Leave this invocation's failed measurements staged while a second
+    # complete command attempts to use the same checkout.
+    exit_code_for_run = run()
+    paths = (ROOT/'docs/status.md', ROOT/'docs/status.inputs.toml', BUILD/'status.md', BUILD/'results.json')
+    before = [path.read_bytes() for path in paths]
+    overlap = release_fixture_command(['make', 'check', f'PYTHON={sys.executable}'],
+                                      'release overlapping publication', RELEASE_SECONDS['overlap'], cwd=ROOT,
+                                      env={**os.environ, 'PUBLICATION_TEST_CASE': 'no results'})
+    unchanged = [path.read_bytes() for path in paths] == before
+    (BUILD/'overlap.json').write_text(json.dumps([overlap.returncode, overlap.stderr, unchanged]))
+    sys.exit(exit_code_for_run)
+"""
+        runner.write_text(program[:entry] + measurements + program[entry:])
+        (root/'checks/drc/check.py').write_text("""
+from pathlib import Path
+import subprocess, sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests.hvt_fit_fixture import detached_sleeping_tree
+
+out = Path(sys.argv[-1])
+out.write_text('{"name": "drc", "status": "pass", "counts": {}, "wall_seconds": 0, "tool_versions": {}}')
+print('partial output before the DRC hang', flush=True)
+subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
+""")
+
+        def check(control, tools_cache=cache):
+            return release_fixture_command(
+                ['make', 'check', f'PYTHON={sys.executable}', f'TOOLS_CACHE={tools_cache}'],
+                f'release check {control}', RELEASE_SECONDS['rollback'], cwd=root,
+                env={**os.environ, 'PUBLICATION_TEST_CASE': control})
+
+        failed = check('failed row')
+        self.assertNotEqual(failed.returncode, 0)
+        overlap_exit, overlap_error, unchanged = json.loads((root/'build/checks/overlap.json').read_bytes())
+        self.assertNotEqual(overlap_exit, 0)
+        self.assertIn('A complete check is already running in this checkout', overlap_error)
+        self.assertTrue(unchanged, 'Overlapping check changed staged results or published files')
+        self.assertIn('Verified the published page and companion', failed.stdout, failed.stderr)
+        results = root/'build/checks/results.json'
+        rows = json.loads(results.read_bytes())['results']
+        self.assertEqual({row['name'] for row in rows}, CHECKS.keys())
+        self.assertEqual([row['name'] for row in rows if row['status'] != 'pass'], ['drc'])
+        status = root/'docs/status.md'
+        self.assertIn(f'| {CHECKS["drc"]} | fail |'.encode(), status.read_bytes())
+        intact = check('pass')
+        self.assertEqual(intact.returncode, 0, intact.stdout + intact.stderr)
+        self.assertIn(f'| {CHECKS["full-tests"]} | pass |'.encode(), status.read_bytes())
+
+        companion = root/STATUS_INPUTS
+        pair = status.read_bytes(), companion.read_bytes()
+        previous_results = results.read_bytes()
+        empty_cache = root/'build/empty-cache'
+        missing = check('missing row', empty_cache)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(f'Missing pinned archive {CACHED_ARCHIVE}', missing.stderr)
+        self.assertEqual(results.read_bytes(), previous_results)
+        self.assertEqual((status.read_bytes(), companion.read_bytes()), pair)
+
+        for control, message in (('missing row', 'Expected one result and one input digest'),
+                                 ('unwritable results', 'Is a directory')):
+            with self.subTest(control=control):
+                refused = check(control)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(message, refused.stderr)
+                self.assertNotEqual(results.with_name('status.md').read_bytes(), pair[0])
+                self.assertEqual((status.read_bytes(), companion.read_bytes()), pair)
+                if control == 'missing row':
+                    self.assertIn('drc hung', results.with_name('drc.log').read_text())
+                    assert_detached_tree_reaped(self, results.with_name('drc.tree'))
+                    hung = [row for row in json.loads(results.read_text())['results']
+                            if row['name'] == 'drc']
+                    self.assertEqual([row['status'] for row in hung], ['could not run'])
+        self.assertTrue(results.is_dir())
+        results.rmdir()
+
+        # Every verification builds a fresh copy of these published sources.
+        for path in (root/'checks/drc/fixtures.py', root/STATUS_INPUTS):
+            with self.subTest(damaged=path.name):
+                original = path.read_bytes()
+                if path.name == 'fixtures.py':
+                    path.write_bytes(original + b'\n# Changed after publication.\n')
+                else:
+                    binding = tomllib.loads(original.decode())['input_digests']['drc'].encode()
+                    path.write_bytes(original.replace(binding, b'0' * 64, 1))
+                try:
+                    changed = subprocess.run([sys.executable, '-m', 'generators.klayout.set_version',
+                                              '--verify-status'], cwd=root, capture_output=True, text=True)
+                    self.assertNotEqual(changed.returncode, 0)
+                    self.assertIn('Restored docs/status.md differs', changed.stderr)
+                finally:
+                    path.write_bytes(original)
+
+        # Damage the clean checkout just after its final switch so the page
+        # comparison passes and each of the companion checks sees its own fault.
+        starting_version = release.read(root/'tech/kit.json')['version']
+        run = subprocess.run
+        for target, message in ((STATUS_INPUTS, 'Status companion changed during the version switch'),
+                                ('checks/drc/fixtures.py',
+                                 'Status companion does not match the restored page and rebuilt inputs')):
+            def switch(args, **kwargs):
+                result = run(args, **kwargs)
+                if args[-1] == starting_version:
+                    with (kwargs['cwd']/target).open('ab') as stream:
+                        stream.write(b'\n# Changed after the switch.\n')
+                return result
+
+            with (self.subTest(target=target), patch.object(set_version, 'ROOT', root),
+                  patch.object(subprocess, 'run', switch), self.assertRaisesRegex(ValueError, message)):
+                set_version.verify_status(*pair)
+
+        # Changing inputs during measurement invalidates the run even when every row passes.
+        stale = check('change input')
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn('inputs or tools changed during the run', stale.stderr)
+        mutated = json.loads(results.read_bytes())
+        self.assertTrue(all(row['status'] == 'pass' for row in mutated['results']))
+        self.assertEqual(mutated['exit_code'], 1)
+        self.assertIs(mutated['cold'], False)
+        self.assertIs(mutated['inputs_changed_during_run'], True)
+        self.assertNotIn('reuse_input_digests', mutated)
+        archive = root/'build/release-status'/f'{starting_version}.md'
+        files = (status, companion, archive, archive.with_suffix('.toml'))
+        self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
+
+        command = [sys.executable, '-m', 'generators.klayout.set_version', '--check-and-publish']
+
+        def interrupt(control, sig):
+            return release_fixture_command(
+                command, f'release {control} {sig.name}', RELEASE_SECONDS['rollback'],
+                cwd=root, start_new_session=True,
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+                env={**os.environ, 'PUBLICATION_TEST_CASE': control,
+                     'PUBLICATION_TEST_ROOT': str(root), 'PUBLICATION_TEST_SIGNAL': sig.name})
+
+        stopped = interrupt('interrupt runner', signal.SIGINT)
+        self.assertEqual(stopped.returncode, 128 + signal.SIGINT, stopped.stderr)
+        self.assertIn('Check runner stopped by SIGINT', stopped.stderr)
+        self.assertNotIn('No such file', stopped.stderr)
+        self.assertFalse(results.with_name('status.md').exists())
+        self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
+
+        # Interrupt the publisher's process group from inside the fresh kit
+        # build, after observing the new publication in both checkouts.
+        with generator.open('a') as stream:
+            stream.write("""
+import os
+if __name__ == '__main__' and ROOT != Path(os.environ['PUBLICATION_TEST_ROOT']):
+    import signal
+    origin = Path(os.environ['PUBLICATION_TEST_ROOT'])
+    assert (ROOT/'docs/status.md').read_bytes() == (origin/'build/checks/status.md').read_bytes()
+    assert (origin/'docs/status.md').read_bytes() == (ROOT/'docs/status.md').read_bytes()
+    print('Interrupting the clean kit build', flush=True)
+    os.killpg(os.getpgrp(), signal.Signals[os.environ['PUBLICATION_TEST_SIGNAL']])
+""")
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=sig.name):
+                stopped = interrupt('interrupt rebuild', sig)
+                self.assertIn('Interrupting the clean kit build', stopped.stdout, stopped.stderr)
+                self.assertIn(stopped.returncode, (-sig, 128 + sig), stopped.stderr)
+                self.assertNotEqual(results.with_name('status.md').read_bytes(), pair[0])
+                self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
+
+    def test_older_report_with_one_shared_binding_restores_measured_rows(self):
+        from generators.klayout.set_version import publication_text
+
+        root = self.checkout()
+        self.select_release(root, OLDER)
+        self.seed_install(root)
+        measured = self.measure(root, {'drc': 1, 'models/grid': 2}, publish=True)
+        self.select_release(root, NEWER)
+        self.seed_install(root)
+        self.measure(root, {'models/grid': 2}, publish=True)
+        tracked = tomllib.loads((root/STATUS_INPUTS).read_text())
+        archive = root/'build/release-status'/f'{OLDER}.toml'
+        older = tomllib.loads(archive.read_text())
+        self.assertNotEqual(older['status_sha256'], tracked['status_sha256'])
+        # Bindings include the report hash. Inject an overlap on a pending
+        # row, leaving both of the older report's measured rows intact.
+        older['input_digests']['models'] = tracked['input_digests']['models']
+        archive.write_text(publication_text(older['status_sha256'], older['input_digests']))
+        self.select_release(root, OLDER)
+        self.assertEqual((root/'docs/status.md').read_bytes(), measured)
+
+
+class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
     def test_sram_timing_rows_require_the_installed_view_and_both_accepted_receipts(self):
         from checks.run_all import CHECKS, render
         from generators.klayout.set_version import select_rows
@@ -1534,55 +1812,186 @@ with patch.object(runner, 'run_checks', return_value=rows):
         select(OLDER)
         self.assertNotIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
 
-    def make_release(self, checkout, *args):
-        result = make_command(checkout, *args)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return result.stdout
+    def test_pages_and_installed_caches_across_version_changes(self):
+        with tempfile.TemporaryDirectory(dir=self.fixture_root) as folder:
+            source = self.checkout(Path(folder), writable=('checks/drc/fixtures.py',))
+            (source/'review').mkdir()
+            (source/'review/note').write_text('local review\n')
+            from checks.models.noise.verify_source import CACHED_ARCHIVE
+            supplied_cache = Path(os.environ.get('TOOLS_CACHE', release.ROOT/'build/cache')).resolve()
+            self.enterContext(patch.dict(os.environ, {'TOOLS_CACHE': str(source/'build/empty-cache')}))
+            self.assertFalse((source/'build').exists())
 
-    def select_release(self, root, version):
-        return self.make_release(root, 'kit-version', f'VERSION={version}')
+            def make(*args, checkout=source):
+                result = subprocess.run(['make', *args, f'PYTHON={sys.executable}'], cwd=checkout,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return result.stdout
 
-    def selection_state(self, root):
-        paths = [root/'tech/kit.json', root/'docs/limits.md', root/'docs/status.md', root/STATUS_INPUTS,
-                 *(root/'docs/guide/reference').glob('*.md')]
-        archive = root/'build/release-status'
-        if archive.exists():
-            paths.extend(path for path in archive.iterdir() if path.is_file())
-        kit = root/'build/pdk'
-        return ({path: path.read_bytes() for path in paths},
-                installed_digest(kit) if kit.exists() else None, archive.exists())
+            def check_cached_round_trip(older, destination, expected_status):
+                cached = copy_checkout(source, Path(folder)/destination)
+                self.assertFalse((cached/'build').exists())
+                marker = cached/'tech/kit.json'
+                with patch.dict(os.environ, {'TOOLS_CACHE': str(supplied_cache)}):
+                    self.seed_install(cached)
+                    for version in (older, NEWER):
+                        make('kit-version', f'VERSION={version}', checkout=cached)
+                        self.assertEqual(release.read(marker)['version'], version)
+                    self.assertEqual((cached/'docs/status.md').read_bytes(), expected_status)
 
-    def test_option_shaped_version_cannot_publish_status(self):
-        root = self.checkout()
-        status = root/'docs/status.md'
-        original = status.read_bytes()
-        self.seed_install(root)
-        measured = self.measure(root, {'models/grid': 2}, publish=False)
-        self.assertNotEqual(original, measured)
-        status.write_bytes(original)
-        before = self.selection_state(root)
-        result = subprocess.run(['make', 'kit-version', 'VERSION=--publish-status', f'PYTHON={sys.executable}'],
-                                cwd=root, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn(SELECT_MESSAGE, result.stderr)
-        self.assertEqual(self.selection_state(root), before)
+            status = source/'docs/status.md'
+            make('kit-version', f'VERSION={NEWER}')
+            shutil.rmtree(source/'build')
+            # Start with the previous publication and a changed measured source.
+            fixture = source/'checks/drc/fixtures.py'
+            with fixture.open('a') as stream:
+                stream.write('\n# Revised DRC fixture.\n')
+            self.seed_install(source, writable=('.',))
+            for name in ('devices/thkox', 'generators/inductor', 'examples/inductor'):
+                self.assertTrue((source/'build/pdk'/name).is_dir(), name)
+            self.measure(source, publish=True)
+            pages = [source/'docs/limits.md', status, *(source/'docs/guide/reference').glob('*.md')]
+            self.assertTrue((supplied_cache/CACHED_ARCHIVE).is_file(),
+                            f'Missing pinned archive {CACHED_ARCHIVE}. Supply it in TOOLS_CACHE.')
+            check_cached_round_trip(OLDER, 'cached-selectable', status.read_bytes())
 
-    def test_non_string_requests_are_refused_before_creating_the_lock(self):
+            # Switch across the historical ownership boundary to exercise
+            # retirement and restoration after the released kit gains oxide.
+            source_marker = source/'tech/kit.json'
+            source_marker.write_text(json.dumps(dict(
+                release.read(source_marker), selectable_versions=[THIN_RELEASE, NEWER])))
+            make('kit-version', f'VERSION={NEWER}')
+            self.measure(source, publish=True)
+            originals = {p: p.read_bytes() for p in pages}
+            check_cached_round_trip(THIN_RELEASE, 'cached-thin', originals[status])
+            kit = source/'build/pdk'
+            pristine = shutil.copytree(kit, source/'build/pristine')
+            make('kit-version', f'VERSION={THIN_RELEASE}')
+            from generators.sram.install import verify_views
+            marker = kit/'tech/kit.json'
+            marker.write_text(json.dumps({'version': THIN_RELEASE}))
+            with self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version'):
+                verify_views(kit)
+
+            modules = kit/'generators/pcells'
+            caches = {}
+            for name in ('mos', 'inductor', 'hvt_rules', 'zpdk45_pcells'):
+                module = modules/(name+'.py')
+                tagged = py_compile.compile(str(module), doraise=True)
+                adjacent = py_compile.compile(str(module), cfile=str(module.with_suffix('.pyc')), doraise=True)
+                caches[name] = (Path(tagged), Path(adjacent))
+            shared = {path: path.read_bytes() for path in caches['mos']}
+            complete = status.read_text()
+            row = next(line for line in complete.splitlines(keepends=True) if ' | not run | ' in line)
+            for replacement in ('', row + row):
+                with self.subTest(status_row='duplicate' if replacement else 'missing'):
+                    status.write_text(complete.replace(row, replacement, 1))
+                    make('kit-version', f'VERSION={THIN_RELEASE}')
+                    self.assertEqual(status.read_text().splitlines(), complete.splitlines())
+            self.assertNotIn('LC tank', (source/'docs/status.md').read_text())
+            self.assertNotIn('## ind_spiral', (source/'docs/guide/reference/devices.md').read_text())
+            self.assertIn('cannot be used with it.', (source/'docs/limits.md').read_text())
+            make('pdk')
+            measured = self.measure(source, {'drc': 0.1}, publish=False).decode()
+            for name, paths in caches.items():
+                for path in paths:
+                    self.assertEqual(path.exists(), name == 'mos', path)
+            for path, original in shared.items():
+                self.assertEqual(path.read_bytes(), original)
+            for path in ('devices/thkox', 'generators/inductor', 'examples/inductor'):
+                self.assertFalse((kit/path).exists(), path)
+            # Exercise the guide's actual import preamble without a native tool.
+            from checks.guide import pages as guide
+            text = (source/'docs/guide'/guide.OWN_LAYOUT).read_text()
+            draw = dict(guide.blocks(text, guide.OWN_LAYOUT))['own-layout-draw']
+            preamble = draw.split("<<'PYTHON'\n", 1)[1].split('zpdk45_pcells.register(db, kit)', 1)[0]
+            probe = ("import sys, types\n"
+                     "sys.modules['klayout'] = types.SimpleNamespace(db=None)\n" + preamble
+                     + "assert Path(zpdk45_pcells.__file__).resolve().is_relative_to(kit.resolve())\n"
+                     + "assert 'nfet_hvt' in zpdk45_pcells.contracts(kit)\n")
+            result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=source,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            shutil.rmtree(kit)
+            pristine.rename(kit)
+            make('kit-version', f'VERSION={NEWER}')
+            for page in pages:
+                self.assertEqual(page.read_bytes(), originals[page], page.name)
+            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.assertEqual(status.read_text(), measured)
+            archived, = [p for p in (source/'build/release-status').glob('*.md')
+                         if p.read_bytes() == originals[status]]
+            stale = source/'checks'/f'status-{NEWER}-{archived.name}'
+            stale.write_bytes(originals[status] + b'\nStale measurement.\n')
+            # A stale archive has the same input key and row titles as the local report.
+            archived.write_bytes(stale.read_bytes())
+            output = make('kit-version', f'VERSION={NEWER}')
+            self.assertIn('not run', output)
+            self.assertNotIn(b' | pass | ', status.read_bytes())
+            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.assertEqual(status.read_text(), measured)
+            missing = next(line for line in measured.splitlines(keepends=True) if ' | not run | ' in line)
+            status.write_text(measured.replace(missing, '', 1) + '\n- Total wall time: 1.0 seconds.\n')
+            make('kit-version', f'VERSION={NEWER}')
+            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.assertEqual(status.read_text(), complete)
+            shutil.rmtree(source/'build')
+            output = make('kit-version', f'VERSION={NEWER}')
+            self.assertIn('not run', output)
+            self.assertIn('make check', output)
+            render_pending = (
+                'from checks.run_all import CHECKS, render\n'
+                'rows = [dict(name=name, status="not run", counts={}) for name in CHECKS]\n'
+                'print(render(rows, None, None), end="")')
+            pending = subprocess.check_output([sys.executable, '-B', '-c', render_pending], cwd=source)
+            self.assertEqual(status.read_bytes(), pending)
+            for page in pages:
+                if page != status:
+                    self.assertEqual(page.read_bytes(), originals[page], page.name)
+
+            # The target release's complete local table can already be present on a fresh checkout.
+            self.seed_install(source)
+            local = self.measure(source, {'drc': 1.2}, publish=True).decode()
+            make('kit-version', f'VERSION={THIN_RELEASE}')
+            shutil.rmtree(source/'build')
+            status.write_text(local)
+            make('kit-version', f'VERSION={NEWER}')
+            self.assertEqual(status.read_text(), local)
+
+
+class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
+    def test_switch_failure_restores_originals_and_removes_new_archive_files(self):
         from generators.klayout import set_version
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        shutil.copytree(release.ROOT/'tech', root/'tech')
+        self.enterContext(patch.object(set_version, 'ROOT', root))
         marker = root/'tech/kit.json'
-        original = marker.read_bytes()
-        with patch.object(set_version, 'ROOT', root), patch.object(
-                set_version, 'release_update', wraps=set_version.release_update) as update:
-            for tag in (None, 1):
-                with self.subTest(tag=tag):
-                    with self.assertRaisesRegex(ValueError, 'Expected a kit version string'):
-                        set_version._set_version(tag)
-                    update.assert_not_called()
-                    self.assertFalse((root/'build').exists())
-                    self.assertEqual(marker.read_bytes(), original)
+        marker.parent.mkdir()
+        marker.write_text(json.dumps(dict(release.read(release.ROOT/'tech/kit.json'), version=NEWER)))
+        marker.chmod(0o440)
+        status = root/'docs/status.md'
+        status.parent.mkdir()
+        status.write_bytes(b'current report')
+        archive = root/'build/release-status'/f'{NEWER}.md'
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b'older report')
+        archive.chmod(0o444)
+        companion = archive.with_suffix('.toml')
+        files = (marker, status, archive)
+        before = {path: (path.read_bytes(), path.stat().st_mode) for path in files}
+
+        def interrupt_switch():
+            self.assertEqual(archive.read_bytes(), status.read_bytes())
+            self.assertEqual(companion.read_bytes(), b'')
+            self.assertEqual(json.loads(marker.read_bytes())['version'], OLDER)
+            raise OSError('switch interrupted')
+
+        with (patch.object(set_version, 'generated_pages', interrupt_switch),
+              self.assertRaisesRegex(OSError, 'switch interrupted')):
+            set_version._set_version(OLDER)
+        for path in files:
+            self.assertEqual((path.read_bytes(), path.stat().st_mode), before[path])
+        self.assertFalse(companion.exists())
 
     def test_selectable_kits_build_round_trip_and_refuse_other_versions(self):
         root = self.checkout()
@@ -1591,9 +2000,9 @@ with patch.object(runner, 'run_checks', return_value=rows):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['3.0', '4.0'])
-        self.assertIn('2.0', REFUSED_VERSIONS)
-        refused_versions = (*REFUSED_VERSIONS, '2.2', '2.1', '1.7', '1.2')
+        self.assertEqual(pair, ['4.0', '4.5'])
+        self.assertIn('3.0', REFUSED_VERSIONS)
+        refused_versions = (*REFUSED_VERSIONS, '2.0', '2.2', '2.1', '1.7', '1.2')
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)
         for tag in pair:
@@ -1622,6 +2031,12 @@ with patch.object(runner, 'run_checks', return_value=rows):
                 self.seed_install(root, writable=('.',))
             else:
                 self.make_release(root, 'pdk')
+            for name in ('checks/mixed/v45_dnwell_sub.py', 'generators/mixed/__init__.py',
+                         'generators/mixed/v45_sar10b.py', 'generators/sram/v45_sram_kib.py'):
+                self.assertEqual((kit/name).is_file(), tag == DEVELOPMENT, name)
+            advertised = {value for page in (root/'README.md', *root.glob('docs/**/*.md'))
+                          for value in re.findall(r'kit-version\s+VERSION=([^\s`]+)', page.read_text())}
+            self.assertEqual(advertised, set(pair) if tag == DEVELOPMENT else {'<version>'})
             selected_config = json.loads(marker.read_bytes())
             self.assertEqual(selected_config['selectable_versions'], pair)
             self.assertEqual(selected_config['version'], tag)
@@ -1649,10 +2064,12 @@ with patch.object(runner, 'run_checks', return_value=rows):
             path.write_text(path.name)
 
         select_and_build(OLDER)
-        self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 650)
-        self.assertEqual(installed_digest(kit), '36f0705dc17159ad79305abfe56edb81efdbca7f7c6c5d0fb2a8627201261f0d')
-        for name in ('models/lib/v40', 'liberty/v40', *(n for g in release.later_components(older) for n in g['installed'])):
-            self.assertFalse((kit/name).exists(), name)
+        self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 670)
+        # The whole kit, timing files included, as shipped in 4.0.
+        self.assertEqual(installed_digest(kit), 'ac02b9849d0e57529b51de80b8dbfb790817f4e9db93f340c9fea0e7751d288c')
+        for group in release.later_components(older):
+            for name in group['installed']:
+                self.assertFalse((kit/name).exists(), name)
         self.assertNotIn('non_mos_devices', release.read(kit/'tech/kit.json'))
         for path in obsolete:
             self.assertFalse(path.exists(), path)
@@ -1668,6 +2085,24 @@ with patch.object(runner, 'run_checks', return_value=rows):
         select_and_build(NEWER)
         self.assertEqual(installed_digest(kit), original_kit)
         self.assertEqual((root/'docs/status.md').read_bytes(), measured)
+        self.run_relocated_benches(kit)
+
+    def run_relocated_benches(self, kit):
+        """Enter each bench from a copy of the kit alone, without circuit simulation."""
+        with tempfile.TemporaryDirectory() as folder:
+            work, moved = Path(folder), Path(folder)/'kit'
+            shutil.copytree(kit, moved)
+            converter, memory = (release.read(moved/f'models/lib/v45_receipts/{name}_summary.json')
+                                 for name in ('sar10b', 'sram_kib'))
+            (work/'sar.json').write_text(json.dumps(converter['reports'][1]))  # ss reads the corner library
+            substrate = ("import sys; sys.path.insert(0, '.'); from checks.mixed.v45_dnwell_sub import main; "
+                         "main(['verify', '--help'])")
+            for command in (['generators/mixed/v45_sar10b.py', 'verify', '--input', str(work/'sar.json')],
+                            ['generators/sram/v45_sram_kib.py', 'compile', '--size', '64x16', '--out', str(work/'sram')],
+                            ['-c', substrate]):
+                result = subprocess.run([sys.executable, '-I', '-B', *command], cwd=moved, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(release.read(work/'sram/receipt.json'), memory['compile'])
 
     def test_interrupted_cleanup_rolls_back_then_migrates_obsolete_selection(self):
         root = self.checkout()
@@ -1878,31 +2313,6 @@ with open(sys.argv[1], 'ab') as replacement:
             self.assertEqual((child.stderr, replacement.read_bytes()),
                              (b'SIGTERM received after the switch completed\n', original))
 
-    def test_republication_of_identical_report_refreshes_archived_bindings(self):
-        root = self.checkout(writable=('checks/drc/fixtures.py',))
-        self.select_release(root, NEWER)
-        self.seed_install(root)
-        passes = {'drc': 1, 'models/grid': 2}
-        measured = self.measure(root, passes, publish=True)
-        self.select_release(root, OLDER)
-        self.select_release(root, NEWER)
-        status = root/'docs/status.md'
-        self.assertEqual(status.read_bytes(), measured)
-        archive = root/'build/release-status'/f'{NEWER}.toml'
-        first = tomllib.loads(archive.read_text())['input_digests']
-
-        fixture = root/'checks/drc/fixtures.py'
-        fixture.write_bytes(fixture.read_bytes() + b'\n# Revised DRC fixture.\n')
-        self.assertEqual(self.measure(root, passes, publish=True), measured)
-        published = root/STATUS_INPUTS
-        second = tomllib.loads(published.read_text())['input_digests']
-        self.assertNotEqual(first['drc'], second['drc'])
-        self.assertEqual(first['models/grid'], second['models/grid'])
-        self.select_release(root, OLDER)
-        self.select_release(root, NEWER)
-        self.assertEqual(status.read_bytes(), measured)
-        self.assertEqual(archive.read_bytes(), published.read_bytes())
-
     def test_interrupted_complete_run_keeps_lock_until_detached_worker_exits(self):
         self.check_detached_worker(signal.SIGINT)
 
@@ -2074,384 +2484,8 @@ wait_release_marker(out.with_suffix('.finish'), RELEASE_SECONDS['finish'])
             else:
                 self.assertIsNone(caught.exception.__cause__)
 
-    def test_complete_command_checks_its_publication_and_preserves_runner_failure(self):
-        from checks.models.noise.verify_source import CACHED_ARCHIVE
-        from checks.run_all import CHECKS
-        from generators.klayout import set_version
 
-        root = self.checkout(writable=('checks/run_all.py', 'checks/drc', 'generators/klayout/pdk.py'))
-        generator = root/'generators/klayout/pdk.py'
-        self.substitute_kit_build(root)
-        cache = Path(os.environ.get('TOOLS_CACHE', release.ROOT/'build/cache')).resolve()
-        self.assertTrue((cache/CACHED_ARCHIVE).is_file())
-        self.enterContext(patch.dict(os.environ, {
-            'TOOLS_CACHE': str(cache),
-            'ZPDK45_RELEASE_TIMINGS': str(release.ROOT/'build/fixture-timings.log'),
-        }))
-
-        # Stand in for the slow measurements in this checkout only. Keep the
-        # real runner, its exit, the publisher and the final switch in make check.
-        runner = root/'checks/run_all.py'
-        program = runner.read_text()
-        entry = program.rindex('\nif __name__')
-        measurements = """
-from tests.test_release_selection import RELEASE_SECONDS, release_fixture_command
-from unittest.mock import patch
-
-def run_checks(budget):
-    rows = [dict(name=name, status='pass', counts={}, wall_seconds=1) for name in CHECKS]
-    if os.environ['PUBLICATION_TEST_CASE'] == 'change input':
-        with (ROOT/'checks/drc/fixtures.py').open('a') as stream:
-            stream.write('# Changed after measurement.\\n')
-    elif os.environ['PUBLICATION_TEST_CASE'] == 'failed row':
-        next(row for row in rows if row['name'] == 'drc').update(status='fail')
-    elif os.environ['PUBLICATION_TEST_CASE'] == 'missing row':
-        with patch(__name__ + '.section_timeout', return_value=1):
-            index = next(index for index, row in enumerate(rows) if row['name'] == 'drc')
-            rows[index] = run_one('drc', check_share('drc', budget))
-        rows.pop()
-    elif os.environ['PUBLICATION_TEST_CASE'] == 'interrupt rebuild':
-        rows[0]['wall_seconds'] = 17
-    elif os.environ['PUBLICATION_TEST_CASE'] == 'unwritable results':
-        rows[0]['wall_seconds'] = 7
-        (BUILD/'results.json').mkdir()
-    return rows
-
-if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'no results':
-    sys.exit(1)
-if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'interrupt runner':
-    import signal
-    os.kill(os.getpid(), signal.SIGINT)
-if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'failed row':
-    # Leave this invocation's failed measurements staged while a second
-    # complete command attempts to use the same checkout.
-    exit_code_for_run = run()
-    paths = (ROOT/'docs/status.md', ROOT/'docs/status.inputs.toml', BUILD/'status.md', BUILD/'results.json')
-    before = [path.read_bytes() for path in paths]
-    overlap = release_fixture_command(['make', 'check', f'PYTHON={sys.executable}'],
-                                      'release overlapping publication', RELEASE_SECONDS['overlap'], cwd=ROOT,
-                                      env={**os.environ, 'PUBLICATION_TEST_CASE': 'no results'})
-    unchanged = [path.read_bytes() for path in paths] == before
-    (BUILD/'overlap.json').write_text(json.dumps([overlap.returncode, overlap.stderr, unchanged]))
-    sys.exit(exit_code_for_run)
-"""
-        runner.write_text(program[:entry] + measurements + program[entry:])
-        (root/'checks/drc/check.py').write_text("""
-from pathlib import Path
-import subprocess, sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from tests.hvt_fit_fixture import detached_sleeping_tree
-
-out = Path(sys.argv[-1])
-out.write_text('{"name": "drc", "status": "pass", "counts": {}, "wall_seconds": 0, "tool_versions": {}}')
-print('partial output before the DRC hang', flush=True)
-subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
-""")
-
-        def check(control, tools_cache=cache):
-            return release_fixture_command(
-                ['make', 'check', f'PYTHON={sys.executable}', f'TOOLS_CACHE={tools_cache}'],
-                f'release check {control}', RELEASE_SECONDS['rollback'], cwd=root,
-                env={**os.environ, 'PUBLICATION_TEST_CASE': control})
-
-        failed = check('failed row')
-        self.assertNotEqual(failed.returncode, 0)
-        overlap_exit, overlap_error, unchanged = json.loads((root/'build/checks/overlap.json').read_bytes())
-        self.assertNotEqual(overlap_exit, 0)
-        self.assertIn('A complete check is already running in this checkout', overlap_error)
-        self.assertTrue(unchanged, 'Overlapping check changed staged results or published files')
-        self.assertIn('Verified the published page and companion', failed.stdout, failed.stderr)
-        results = root/'build/checks/results.json'
-        rows = json.loads(results.read_bytes())['results']
-        self.assertEqual({row['name'] for row in rows}, CHECKS.keys())
-        self.assertEqual([row['name'] for row in rows if row['status'] != 'pass'], ['drc'])
-        status = root/'docs/status.md'
-        self.assertIn(f'| {CHECKS["drc"]} | fail |'.encode(), status.read_bytes())
-        intact = check('pass')
-        self.assertEqual(intact.returncode, 0, intact.stdout + intact.stderr)
-        self.assertIn(f'| {CHECKS["full-tests"]} | pass |'.encode(), status.read_bytes())
-
-        companion = root/STATUS_INPUTS
-        pair = status.read_bytes(), companion.read_bytes()
-        previous_results = results.read_bytes()
-        empty_cache = root/'build/empty-cache'
-        missing = check('missing row', empty_cache)
-        self.assertNotEqual(missing.returncode, 0)
-        self.assertIn(f'Missing pinned archive {CACHED_ARCHIVE}', missing.stderr)
-        self.assertEqual(results.read_bytes(), previous_results)
-        self.assertEqual((status.read_bytes(), companion.read_bytes()), pair)
-
-        for control, message in (('missing row', 'Expected one result and one input digest'),
-                                 ('unwritable results', 'Is a directory')):
-            with self.subTest(control=control):
-                refused = check(control)
-                self.assertNotEqual(refused.returncode, 0)
-                self.assertIn(message, refused.stderr)
-                self.assertNotEqual(results.with_name('status.md').read_bytes(), pair[0])
-                self.assertEqual((status.read_bytes(), companion.read_bytes()), pair)
-                if control == 'missing row':
-                    self.assertIn('drc hung', results.with_name('drc.log').read_text())
-                    assert_detached_tree_reaped(self, results.with_name('drc.tree'))
-                    hung = [row for row in json.loads(results.read_text())['results']
-                            if row['name'] == 'drc']
-                    self.assertEqual([row['status'] for row in hung], ['could not run'])
-        self.assertTrue(results.is_dir())
-        results.rmdir()
-
-        # Every verification builds a fresh copy of these published sources.
-        for path in (root/'checks/drc/fixtures.py', root/STATUS_INPUTS):
-            with self.subTest(damaged=path.name):
-                original = path.read_bytes()
-                if path.name == 'fixtures.py':
-                    path.write_bytes(original + b'\n# Changed after publication.\n')
-                else:
-                    binding = tomllib.loads(original.decode())['input_digests']['drc'].encode()
-                    path.write_bytes(original.replace(binding, b'0' * 64, 1))
-                try:
-                    changed = subprocess.run([sys.executable, '-m', 'generators.klayout.set_version',
-                                              '--verify-status'], cwd=root, capture_output=True, text=True)
-                    self.assertNotEqual(changed.returncode, 0)
-                    self.assertIn('Restored docs/status.md differs', changed.stderr)
-                finally:
-                    path.write_bytes(original)
-
-        # Damage the clean checkout just after its final switch so the page
-        # comparison passes and each of the companion checks sees its own fault.
-        starting_version = release.read(root/'tech/kit.json')['version']
-        run = subprocess.run
-        for target, message in ((STATUS_INPUTS, 'Status companion changed during the version switch'),
-                                ('checks/drc/fixtures.py',
-                                 'Status companion does not match the restored page and rebuilt inputs')):
-            def switch(args, **kwargs):
-                result = run(args, **kwargs)
-                if args[-1] == starting_version:
-                    with (kwargs['cwd']/target).open('ab') as stream:
-                        stream.write(b'\n# Changed after the switch.\n')
-                return result
-
-            with (self.subTest(target=target), patch.object(set_version, 'ROOT', root),
-                  patch.object(subprocess, 'run', switch), self.assertRaisesRegex(ValueError, message)):
-                set_version.verify_status(*pair)
-
-        # Changing inputs during measurement invalidates the run even when every row passes.
-        stale = check('change input')
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn('inputs or tools changed during the run', stale.stderr)
-        mutated = json.loads(results.read_bytes())
-        self.assertTrue(all(row['status'] == 'pass' for row in mutated['results']))
-        self.assertEqual(mutated['exit_code'], 1)
-        self.assertIs(mutated['cold'], False)
-        self.assertIs(mutated['inputs_changed_during_run'], True)
-        self.assertNotIn('reuse_input_digests', mutated)
-        archive = root/'build/release-status'/f'{starting_version}.md'
-        files = (status, companion, archive, archive.with_suffix('.toml'))
-        self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
-
-        command = [sys.executable, '-m', 'generators.klayout.set_version', '--check-and-publish']
-
-        def interrupt(control, sig):
-            return release_fixture_command(
-                command, f'release {control} {sig.name}', RELEASE_SECONDS['rollback'],
-                cwd=root, start_new_session=True,
-                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
-                env={**os.environ, 'PUBLICATION_TEST_CASE': control,
-                     'PUBLICATION_TEST_ROOT': str(root), 'PUBLICATION_TEST_SIGNAL': sig.name})
-
-        stopped = interrupt('interrupt runner', signal.SIGINT)
-        self.assertEqual(stopped.returncode, 128 + signal.SIGINT, stopped.stderr)
-        self.assertIn('Check runner stopped by SIGINT', stopped.stderr)
-        self.assertNotIn('No such file', stopped.stderr)
-        self.assertFalse(results.with_name('status.md').exists())
-        self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
-
-        # Interrupt the publisher's process group from inside the fresh kit
-        # build, after observing the new publication in both checkouts.
-        with generator.open('a') as stream:
-            stream.write("""
-import os
-if __name__ == '__main__' and ROOT != Path(os.environ['PUBLICATION_TEST_ROOT']):
-    import signal
-    origin = Path(os.environ['PUBLICATION_TEST_ROOT'])
-    assert (ROOT/'docs/status.md').read_bytes() == (origin/'build/checks/status.md').read_bytes()
-    assert (origin/'docs/status.md').read_bytes() == (ROOT/'docs/status.md').read_bytes()
-    print('Interrupting the clean kit build', flush=True)
-    os.killpg(os.getpgrp(), signal.Signals[os.environ['PUBLICATION_TEST_SIGNAL']])
-""")
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            with self.subTest(signal=sig.name):
-                stopped = interrupt('interrupt rebuild', sig)
-                self.assertIn('Interrupting the clean kit build', stopped.stdout, stopped.stderr)
-                self.assertIn(stopped.returncode, (-sig, 128 + sig), stopped.stderr)
-                self.assertNotEqual(results.with_name('status.md').read_bytes(), pair[0])
-                self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
-
-    def test_older_report_with_one_shared_binding_restores_measured_rows(self):
-        from generators.klayout.set_version import publication_text
-
-        root = self.checkout()
-        self.select_release(root, OLDER)
-        self.seed_install(root)
-        measured = self.measure(root, {'drc': 1, 'models/grid': 2}, publish=True)
-        self.select_release(root, NEWER)
-        self.seed_install(root)
-        self.measure(root, {'models/grid': 2}, publish=True)
-        tracked = tomllib.loads((root/STATUS_INPUTS).read_text())
-        archive = root/'build/release-status'/f'{OLDER}.toml'
-        older = tomllib.loads(archive.read_text())
-        self.assertNotEqual(older['status_sha256'], tracked['status_sha256'])
-        # Bindings include the report hash. Inject an overlap on a pending
-        # row, leaving both of the older report's measured rows intact.
-        older['input_digests']['models'] = tracked['input_digests']['models']
-        archive.write_text(publication_text(older['status_sha256'], older['input_digests']))
-        self.select_release(root, OLDER)
-        self.assertEqual((root/'docs/status.md').read_bytes(), measured)
-
-    def test_pages_and_installed_caches_across_version_changes(self):
-        with tempfile.TemporaryDirectory(dir=self.fixture_root) as folder:
-            source = self.checkout(Path(folder), writable=('checks/drc/fixtures.py',))
-            (source/'review').mkdir()
-            (source/'review/note').write_text('local review\n')
-            from checks.models.noise.verify_source import CACHED_ARCHIVE
-            supplied_cache = Path(os.environ.get('TOOLS_CACHE', release.ROOT/'build/cache')).resolve()
-            self.enterContext(patch.dict(os.environ, {'TOOLS_CACHE': str(source/'build/empty-cache')}))
-            self.assertFalse((source/'build').exists())
-
-            def make(*args, checkout=source):
-                result = subprocess.run(['make', *args, f'PYTHON={sys.executable}'], cwd=checkout,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                return result.stdout
-
-            def check_cached_round_trip(older, destination, expected_status):
-                cached = copy_checkout(source, Path(folder)/destination)
-                self.assertFalse((cached/'build').exists())
-                marker = cached/'tech/kit.json'
-                with patch.dict(os.environ, {'TOOLS_CACHE': str(supplied_cache)}):
-                    self.seed_install(cached)
-                    for version in (older, NEWER):
-                        make('kit-version', f'VERSION={version}', checkout=cached)
-                        self.assertEqual(release.read(marker)['version'], version)
-                    self.assertEqual((cached/'docs/status.md').read_bytes(), expected_status)
-
-            status = source/'docs/status.md'
-            make('kit-version', f'VERSION={NEWER}')
-            shutil.rmtree(source/'build')
-            # Start with the previous publication and a changed measured source.
-            fixture = source/'checks/drc/fixtures.py'
-            with fixture.open('a') as stream:
-                stream.write('\n# Revised DRC fixture.\n')
-            self.seed_install(source, writable=('.',))
-            for name in ('devices/thkox', 'generators/inductor', 'examples/inductor'):
-                self.assertTrue((source/'build/pdk'/name).is_dir(), name)
-            self.measure(source, publish=True)
-            pages = [source/'docs/limits.md', status, *(source/'docs/guide/reference').glob('*.md')]
-            self.assertTrue((supplied_cache/CACHED_ARCHIVE).is_file(),
-                            f'Missing pinned archive {CACHED_ARCHIVE}. Supply it in TOOLS_CACHE.')
-            check_cached_round_trip(OLDER, 'cached-selectable', status.read_bytes())
-
-            # Switch across the historical ownership boundary to exercise
-            # retirement and restoration after the released kit gains oxide.
-            source_marker = source/'tech/kit.json'
-            source_marker.write_text(json.dumps(dict(
-                release.read(source_marker), selectable_versions=[THIN_RELEASE, NEWER])))
-            make('kit-version', f'VERSION={NEWER}')
-            self.measure(source, publish=True)
-            originals = {p: p.read_bytes() for p in pages}
-            check_cached_round_trip(THIN_RELEASE, 'cached-thin', originals[status])
-            kit = source/'build/pdk'
-            pristine = shutil.copytree(kit, source/'build/pristine')
-            make('kit-version', f'VERSION={THIN_RELEASE}')
-            from generators.sram.install import verify_views
-            marker = kit/'tech/kit.json'
-            marker.write_text(json.dumps({'version': THIN_RELEASE}))
-            with self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version'):
-                verify_views(kit)
-
-            modules = kit/'generators/pcells'
-            caches = {}
-            for name in ('mos', 'inductor', 'hvt_rules', 'zpdk45_pcells'):
-                module = modules/(name+'.py')
-                tagged = py_compile.compile(str(module), doraise=True)
-                adjacent = py_compile.compile(str(module), cfile=str(module.with_suffix('.pyc')), doraise=True)
-                caches[name] = (Path(tagged), Path(adjacent))
-            shared = {path: path.read_bytes() for path in caches['mos']}
-            complete = status.read_text()
-            row = next(line for line in complete.splitlines(keepends=True) if ' | not run | ' in line)
-            for replacement in ('', row + row):
-                with self.subTest(status_row='duplicate' if replacement else 'missing'):
-                    status.write_text(complete.replace(row, replacement, 1))
-                    make('kit-version', f'VERSION={THIN_RELEASE}')
-                    self.assertEqual(status.read_text().splitlines(), complete.splitlines())
-            self.assertNotIn('LC tank', (source/'docs/status.md').read_text())
-            self.assertNotIn('## ind_spiral', (source/'docs/guide/reference/devices.md').read_text())
-            self.assertIn('cannot be used with it.', (source/'docs/limits.md').read_text())
-            make('pdk')
-            measured = self.measure(source, {'drc': 0.1}, publish=False).decode()
-            for name, paths in caches.items():
-                for path in paths:
-                    self.assertEqual(path.exists(), name == 'mos', path)
-            for path, original in shared.items():
-                self.assertEqual(path.read_bytes(), original)
-            for path in ('devices/thkox', 'generators/inductor', 'examples/inductor'):
-                self.assertFalse((kit/path).exists(), path)
-            # Exercise the guide's actual import preamble without a native tool.
-            from checks.guide import pages as guide
-            text = (source/'docs/guide'/guide.OWN_LAYOUT).read_text()
-            draw = dict(guide.blocks(text, guide.OWN_LAYOUT))['own-layout-draw']
-            preamble = draw.split("<<'PYTHON'\n", 1)[1].split('zpdk45_pcells.register(db, kit)', 1)[0]
-            probe = ("import sys, types\n"
-                     "sys.modules['klayout'] = types.SimpleNamespace(db=None)\n" + preamble
-                     + "assert Path(zpdk45_pcells.__file__).resolve().is_relative_to(kit.resolve())\n"
-                     + "assert 'nfet_hvt' in zpdk45_pcells.contracts(kit)\n")
-            result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=source,
-                                    text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            shutil.rmtree(kit)
-            pristine.rename(kit)
-            make('kit-version', f'VERSION={NEWER}')
-            for page in pages:
-                self.assertEqual(page.read_bytes(), originals[page], page.name)
-            make('kit-version', f'VERSION={THIN_RELEASE}')
-            self.assertEqual(status.read_text(), measured)
-            archived, = [p for p in (source/'build/release-status').glob('*.md')
-                         if p.read_bytes() == originals[status]]
-            stale = source/'checks'/f'status-{NEWER}-{archived.name}'
-            stale.write_bytes(originals[status] + b'\nStale measurement.\n')
-            # A stale archive has the same input key and row titles as the local report.
-            archived.write_bytes(stale.read_bytes())
-            output = make('kit-version', f'VERSION={NEWER}')
-            self.assertIn('not run', output)
-            self.assertNotIn(b' | pass | ', status.read_bytes())
-            make('kit-version', f'VERSION={THIN_RELEASE}')
-            self.assertEqual(status.read_text(), measured)
-            missing = next(line for line in measured.splitlines(keepends=True) if ' | not run | ' in line)
-            status.write_text(measured.replace(missing, '', 1) + '\n- Total wall time: 1.0 seconds.\n')
-            make('kit-version', f'VERSION={NEWER}')
-            make('kit-version', f'VERSION={THIN_RELEASE}')
-            self.assertEqual(status.read_text(), complete)
-            shutil.rmtree(source/'build')
-            output = make('kit-version', f'VERSION={NEWER}')
-            self.assertIn('not run', output)
-            self.assertIn('make check', output)
-            render_pending = (
-                'from checks.run_all import CHECKS, render\n'
-                'rows = [dict(name=name, status="not run", counts={}) for name in CHECKS]\n'
-                'print(render(rows, None, None), end="")')
-            pending = subprocess.check_output([sys.executable, '-B', '-c', render_pending], cwd=source)
-            self.assertEqual(status.read_bytes(), pending)
-            for page in pages:
-                if page != status:
-                    self.assertEqual(page.read_bytes(), originals[page], page.name)
-
-            # The target release's complete local table can already be present on a fresh checkout.
-            self.seed_install(source)
-            local = self.measure(source, {'drc': 1.2}, publish=True).decode()
-            make('kit-version', f'VERSION={THIN_RELEASE}')
-            shutil.rmtree(source/'build')
-            status.write_text(local)
-            make('kit-version', f'VERSION={NEWER}')
-            self.assertEqual(status.read_text(), local)
-
+class ReleaseRoundTripCommandTests(_ReleaseCommandBase, unittest.TestCase):
     def test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip(self):
         from checks.run_all import CHECKS, render
         from generators.klayout.set_version import bind_inputs, select_rows

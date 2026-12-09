@@ -1847,6 +1847,89 @@ def sram_timing_lines(root, collection=None):
     return lines + sram_measured_lines(record, contract)
 
 
+def v45_lines(root):
+    """Quote the simulation receipts installed with release 4.5."""
+    folder = root / 'models/lib/v45_receipts'
+    sar, sram, substrate = (json.loads((folder / f'{name}_summary.json').read_text())
+                            for name in ('sar10b', 'sram_kib', 'dnwell_sub'))
+    lines = [
+        '## Release 4.5 circuit benches', '',
+        'These are predictive pre-layout simulations in ngspice 44.2. The tables quote the sealed',
+        'records in `models/lib/v45_receipts/`; building this page does not rerun them.',
+        'The converter and SRAM benches use the base model libraries in `models/lib/`,',
+        'not the 4.0 libraries in `models/lib/v40/`.', '',
+        '### 10-bit SAR converter bench', '',
+        '| Corner | Supply, temperature | ENOB (bit) | SFDR (dB) | Max INL / DNL (LSB) '
+        '| Held-input kickback (mV) | DAC supply droop (mV) | ENOB with fault (bit) |',
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+    ]
+    for row in sar['reports']:
+        lines.append(
+            f"| {row['corner']} | {row['vdd_v']:g} V, {row['temp_c']:g} °C | {row['enob_bits']:.2f} "
+            f"| {row['sfdr_db']:.1f} | {row['inl_max_lsb']:.2f} / {row['dnl_max_lsb']:.2f} "
+            f"| {row['kickback_mv']:.2f} | {row['vref_droop_mv']:.1f} | {row['fault_enob_bits']:.2f} |")
+    steps = [440 * row['vdd_v'] / 1024 for row in sar['reports']]
+    lines += [
+        '',
+        'One conversion takes 56 ns. The input range is 0.44 times the supply, so one code is',
+        f'{min(steps):.2f} to {max(steps):.2f} mV.'
+        + (' The kickback exceeds one code at every corner.'
+           if all(row['kickback_mv'] > step for row, step in zip(sar['reports'], steps)) else ''),
+        'ENOB and SFDR come from one coherent record of 128 samples without noise or',
+        'mismatch. Values near or above 10 bits reflect that setup and are',
+        'not an achievable converter performance. The ramp takes four samples per code, so INL',
+        'and DNL are resolved in steps of about 0.25 LSB; 0.00 does not mean an ideal converter.',
+        'Switches, clocks, bit storage and conversion logic are idealized. The sampling',
+        'transistor, comparator transistors and capacitor models are simulated. The fault',
+        'control inverts the connection of the largest capacitor.', '',
+        '### Banked SRAM core probe', '',
+        '| Size (words × bits) | Row enable to far wordline (ps) | Row enable to read differential (ps) '
+        '| Row enable to write crossing (ps) | Read noise margin (mV) | Standby leakage (µA) |',
+        '| --- | ---: | ---: | ---: | ---: | ---: |',
+    ]
+    for row in sram['simulate']:
+        value = row['metrics']
+        lines.append(
+            f"| {row['size'].replace('x', ' × ')} | {value['t_wl_ps']:.2f} | {value['t_aa_ps']:.2f} "
+            f"| {value['t_write_ps']:.2f} | {value['rsnm_mv']:.2f} | {value['i_leak_ua']:.2f} |")
+    lines += [
+        '',
+        'The probe covers the typical corner at 1.0 V and 27 °C. The read differential is 50 mV.',
+        'Address decoding, bank selection, precharge and write drivers are idealized, and the',
+        'core has no sense amplifier, layout, LEF or Liberty view. These delays are not a',
+        'memory access time. Leakage counts the cells, their bitlines and the row drivers.',
+        'Both sizes reject a tenfold wordline capacitance and a weakened write driver.', '',
+        '### Substrate isolation coupon', '',
+    ]
+    reports = substrate['reports']
+    good = [row for row in reports if row['fault'] == 'none']
+    nominal = good[0]
+    faults = {row['fault']: row for row in reports if row['fault'] != 'none'}
+    lines += ['| Path | Minimum isolation, 10 MHz to 1 GHz (dB) | Peak switching disturbance (mV) |',
+              '| --- | ---: | ---: |']
+    for key, label in (('psub', 'p-substrate'), ('guard', 'Guard ring with Kelvin return'),
+                       ('dnwell', 'Deep n-well')):
+        lines.append(f"| {label} | {nominal[f'isolation_{key}_db']:.2f} | {nominal['path_peak_mv'][key]:.2f} |")
+
+    def span(key):
+        values = [row[key] for row in good]
+        return f'{min(values):.2f} to {max(values):.2f}'
+
+    lines += [
+        '',
+        f"The table is at {nominal['psub_v']:g} V substrate and {nominal['dnwell_v']:g} V well bias.",
+        f'Across {len(good)} bias points, deep n-well isolation is {span("isolation_dnwell_db")} dB and its',
+        f'switching peak is {span("victim_peak_mv")} mV. The guard ring has the smaller switching peak,',
+        'although the deep n-well has the higher AC isolation. Removing the deep n-well leaves',
+        f"{faults['dnwell_removed']['dnwell_gain_db']:.2f} dB of gain, below the 12 dB minimum. "
+        'Shorting the Kelvin return gives',
+        f"{faults['kelvin_return_shorted']['guard_gain_db']:.2f} dB guard-ring gain. Both fault controls fail.",
+        'The coupon is a lumped circuit of project values. It is not extracted from a layout',
+        'and does not predict the isolation of a particular design.', '',
+    ]
+    return lines
+
+
 def v21_temp_lines(root):
     receipt = json.loads((root / 'models/fit/v21_temp/publication-receipt.json').read_text())
     devices = receipt['devices']
@@ -2457,6 +2540,8 @@ def render(root=ROOT, *, sram_timing=None):
             '  load limit in 6 of them. Its total negative slack is 0 ps in every case,',
             '  and its smallest setup slack is +159.9 ps.', '',
         ]
+    if selection.version >= (4, 5):
+        lines += v45_lines(root)
     return '\n'.join(lines)
 
 
