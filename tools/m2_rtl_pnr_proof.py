@@ -36,11 +36,11 @@ from generators.digital import library
 from generators.digital.liberty.config import CORNERS
 from generators.digital.rcx import geometry, routed, spef, wire
 from generators.pex import corners, extract
-from tools import stage0_spef_p3_probe as field_rc
+from tools import field_rc
 from generators.digital.flow import choices, physical, scripts
 from generators.digital.flow.validate import scalar_bits
 from generators.digital.platform import routing
-from generators.digital.stdcells import euler_v2 as euler, gds, lef, generate as stdcells
+from generators.digital.stdcells import euler_publish, euler_v2 as euler, gds, lef, generate as stdcells
 from generators.digital.techlef.generate import generate as techlef
 from generators.klayout import pdk as klayout_pdk
 from generators.klayout.manifest import executable
@@ -97,7 +97,7 @@ def install_lvs_inputs(kit):
 
 
 def build_views(kit, cells_dir, pads):
-    manifest = euler.synthesize(cells_dir, pads)
+    manifest = euler_publish.synthesize(cells_dir, pads)
     library = kit / 'libs.ref/zpdk45_std'
     platform = kit / 'libs.tech/openroad'
     technology_lef = kit / 'libs.tech/lef/zpdk45.tech.lef'

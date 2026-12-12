@@ -5,12 +5,51 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 release notes
 
+## 5.0
+
+A preview with predictive results. Complete check results are recorded in
+[status.md](status.md), including three checks with known failures listed.
+See the [limits](limits.md#release-50-compact-standard-cells).
+
+- **Standard cells.** `make pdk` installs 56 cells with shared diffusion: the
+  53 names of 4.5, and `CLKBUF_X4`, `FA_X1` and `SDFFR_X1`.
+- **Timing libraries.** One file per corner under `liberty/v50/`, with
+  seven-by-seven tables over 2 to 120 ps and 0.5 to 128 fF. Each timing value
+  starts from a settled state without earlier input history, so early (hold)
+  timing gives no lower bound. In a fast-corner spot check, `XOR2_X1` was
+  3.0 ps (6%) faster than its table value. The 4.5 minimum libraries cover
+  history-aware early timing for their cells.
+- **Timing model.** The 53 base cell tables come from the 4.0 tables in
+  `liberty/v40/`, converted to ns, pF and pJ. The 4.0 tables used the
+  [models from `models/lib/v40/`](limits.md#release-40-transistor-library-fit)
+  in place of the default `libs.tech/ngspice/` models, and none of the 54
+  [routed 4.0 timing cases](limits.md#release-40-routed-timing) passed the full gate.
+- **Units.** The 5.0 files are in ns, pF and pJ, matching the installed 4.5
+  files and unitless constraint files. The archived 4.0 files in `liberty/v40/`
+  are in ps and fF.
+- **Power tables.** The input pins `D`, `SI`, `SE` and `RN` of `SDFFR_X1`, `A`
+  of `CLKBUF_X4`, and `A`, `B` and `CI` of `FA_X1` have no `internal_power`
+  table of their own. Clock-pin power of `SDFFR_X1` and the output switching
+  energy of the three cells are characterized.
+- **Routed timing comparison** on 20 paths of three designs
+  ([table and limits](limits.md#release-50-evidence-cards),
+  records in `models/lib/v50_receipts/`). `fracn` passes with 8 judged paths,
+  simulated minus late arrival from -5.67 to +15.49 ps. `ramp_ctrl` passes with
+  8 judged paths, from -17.94 to +0.92 ps. `sram_ctrl` is inconclusive: 1 of
+  4 paths is judged and 3 cross the memory macro. Passing means within 10% of
+  the static arrivals. The records do not name the timing libraries used, so
+  they do not qualify the 5.0 files. SHA-256 of the combined card:
+  `c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2`.
+
+`make kit-version VERSION=4.5` followed by `make pdk` builds the 4.5 kit.
+This checkout accepts `VERSION=4.5` and `VERSION=5.0`. To build
+`VERSION=4.0`, use a 4.0 checkout.
+
 ## 4.5
 
 `make pdk` installs the files of the 4.0 kit, labelled 4.5, plus three sealed
 result records in `models/lib/v45_receipts/`, the benches that produced them and
-the files those benches import. Select the 4.0 kit with `make kit-version VERSION=4.0`, then run
-`make pdk`. All results are predictive pre-layout simulations in ngspice 44.2
+the files those benches import. All results are predictive pre-layout simulations in ngspice 44.2
 and are not part of `make check`.
 
 - **10-bit split-DAC SAR converter**

@@ -37,8 +37,12 @@ def table(results):
     return lines
 
 
-def published_table(root=ROOT):
-    return table(tomllib.loads((Path(root)/RECORD).read_text()))
+def record_path(root=ROOT, *, release_50=False):
+    return Path(root)/(RECORD.with_name('corners-v50.toml') if release_50 else RECORD)
+
+
+def published_table(root=ROOT, *, release_50=False):
+    return table(tomllib.loads(record_path(root, release_50=release_50).read_text()))
 
 
 def record_errors(results, path=ROOT/RECORD):

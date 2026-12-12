@@ -1,10 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Check relative links and public vocabulary in the guide."""
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from docs.guide.links import FENCE, relative_links
 from tests.text_privacy import DNS_LABEL, HOST_CONTEXT, INTERNAL_HOST, IPV4_ADDRESS, ipv6_addresses
@@ -211,3 +215,62 @@ class UserGuideTests(unittest.TestCase):
                 self.assertEqual(public_vocabulary(f'Use {address}.'), expected)
                 self.assertEqual(public_vocabulary(f'https://[{address}]:443/'), expected)
         self.assertIn('IPv6 addresses: ::ffff:192.0.2.15', public_vocabulary('Use ::ffff:192.0.2.15.'))
+
+    def test_own_design_placement_signs_of_both_floorplans(self):
+        from checks.guide.check import verify_own_placement
+        saved = patch('checks.guide.check.saved_placement_legal', return_value=True).start()
+        self.addCleanup(patch.stopall)
+        page = (Path(__file__).resolve().parents[1]/'docs/guide/own-digital-design.md').read_text()
+        pins = '[INFO PPL-0008] Successfully assigned pins to sections.\n'
+        summary = 'Total Placement Failures:    {}\n'
+        fixed = {'placement.tcl': 'place_pins\ncheck_placement -verbose\nwrite_db placed.odb\n',
+                 'placement.log': pins, 'placed.odb': 'database', 'clock-tree.log': '', 'hold-check.log': ''}
+        scaled = {**fixed, 'scaled-floorplan.tsv': 'size', 'placement.log': pins + summary.format(0)}
+        failed = pins + '[ERROR DPL-0033] detailed placement checks failed.\n'
+        faults = [(fixed, {name: value}) for name, value in (
+            ('placement.tcl', '# check_placement -verbose\n'), ('placement.log', ''),
+            ('placement.log', failed), ('placement.log', pins + 'Check placement failed\n'),
+            ('placement.log', pins + 'DPL-0036\n'), ('placement.log', pins + summary.format(2)),
+            ('placed.odb', ''), ('placed.odb', None),
+            ('clock-tree.log', summary.format(1)), ('hold-check.log', summary.format(1)))]
+        faults += [(scaled, {'placement.log': value}) for value in (
+            pins, summary.format(3), summary.format(0) + summary.format(1))]
+
+        def verify(files, text=page):
+            with tempfile.TemporaryDirectory() as directory:
+                for name, value in files.items():
+                    if value is not None:
+                        (Path(directory)/name).write_text(value)
+                verify_own_placement(Path(directory), text)
+
+        for files in (fixed, scaled):
+            verify(files)
+            for sign in ('`Total Placement Failures: 0`', '`check_placement -verbose`'):
+                with self.assertRaisesRegex(AssertionError, 'placement failures'):
+                    verify(files, page.replace(sign, ''))
+        for files, change in faults:
+            with self.subTest(change=change), self.assertRaisesRegex(AssertionError, 'placement failures'):
+                verify({**files, **change})
+        saved.return_value = False
+        for files in (fixed, scaled):
+            with self.assertRaisesRegex(AssertionError, 'placement failures'):
+                verify(files)
+
+    @unittest.skipIf(shutil.which('openroad') is None, 'openroad is not on PATH')
+    def test_saved_placement_with_an_overlap_is_refused(self):
+        from checks.guide.check import saved_placement_legal
+        lef = ('VERSION 5.8 ;\nUNITS\n DATABASE MICRONS 1000 ;\nEND UNITS\nSITE s\n CLASS CORE ;\n SIZE 1 BY 1 ;\nEND s\n'
+               'MACRO c\n CLASS CORE ;\n SIZE 1 BY 1 ;\n SITE s ;\nEND c\nEND LIBRARY\n')
+        design = ('VERSION 5.8 ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\nDIEAREA ( 0 0 ) ( 4000 1000 ) ;\n'
+                  'ROW r s 0 0 N DO 4 BY 1 STEP 1000 0 ;\nCOMPONENTS 2 ;\n- a c + PLACED ( 0 0 ) N ;\n'
+                  '- b c + PLACED ( {} 0 ) N ;\nEND COMPONENTS\nEND DESIGN\n')
+        tools = Path(shutil.which('openroad')).parents[1]
+        for position, legal in ((1000, True), (0, False)):
+            with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, TOOLS_PREFIX=str(tools)):
+                out = Path(directory)
+                (out/'c.lef').write_text(lef)
+                (out/'top.def').write_text(design.format(position))
+                (out/'make.tcl').write_text('read_lef c.lef\nread_def top.def\nwrite_db placed.odb\n')
+                subprocess.run(['openroad', '-no_splash', '-exit', 'make.tcl'], cwd=out, check=True,
+                               capture_output=True, timeout=120)
+                self.assertIs(saved_placement_legal(out), legal, (out/'saved-placement.log').read_text())

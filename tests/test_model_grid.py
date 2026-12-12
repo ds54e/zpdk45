@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.models.grid import capacitance, check, decks, readers, facts
+from checks.models.grid import capacitance as cap
 from tests.hvt_fit_fixture import child_pids
 
 
@@ -48,8 +49,7 @@ def analytic(p=None):
             vd = (.05 if label == 'vg_005' else 1) if label.startswith('vg') else x
             vg = x if label.startswith('vg') else int(label[3:])/100
             current = p['w']/p['l']/10*1e-8*math.exp(10*(vg+(p['temp']-27)*.001))*(1-math.exp(-vd/.1))
-            rows.append([sign*x, sign*vd, sign*vg, sign*current, -sign*current, 0,
-                         sign*current, -sign*current, 0])
+            rows.append([sign*x, sign*vd, sign*vg, sign*current, -sign*current, 0, sign*current, -sign*current, 0])
         tables[label] = rows
     return tables
 
@@ -59,14 +59,28 @@ def write_table(path, rows):
         ' '.join(format(v, '.17g') for v in row) for row in rows)+'\n')
 
 
+def scratch():
+    # Build outputs, including temporary reader fixtures, stay in build/.
+    root = check.ROOT/'build/grid-tests'
+    root.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=root)
+
+
+def exchange_row(current):
+    return [0, .002, .25, current, 0, 0, current, 0, 0]
+
+
+def passing_rows(planned):
+    return [dict(point=p, checks={c: dict(verdict='PASS') for c in ('convergence', *check.CRITERIA)}) for p in planned]
+
+
 class GridDeckTests(unittest.TestCase):
     def test_grid_and_guarded_decks(self):
         points = decks.grid()
         self.assertEqual(len(points), 1200)
         self.assertEqual(len({decks.point_id(p) for p in points}), 1200)
         for key, axis in (('w', {.09, .2, 1, 5, 20}),
-                          ('l', {.05, .07, .1, .2, .4, 1, 5, 20}),
-                          ('corner', {'tt', 'ff', 'ss', 'fs', 'sf'}),
+                          ('l', {.05, .07, .1, .2, .4, 1, 5, 20}), ('corner', {'tt', 'ff', 'ss', 'fs', 'sf'}),
                           ('temp', {-40, 27, 125}), ('polarity', {'n', 'p'})):
             self.assertEqual({p[key] for p in points}, axis)
         for p in points:
@@ -80,8 +94,7 @@ class GridDeckTests(unittest.TestCase):
             self.assertIn('zpdk45_mc.lib' if p['corner'] == 'tt' else 'zpdk45_corner.lib', deck)
             for label in decks.ANALYSES:
                 self.assertIn('wrdata '+label+'.dat', deck)
-        with self.assertRaises(ValueError):
-            decks.deck(point(), 'bad"path')
+        self.assertRaises(ValueError, decks.deck, point(), 'bad"path')
 
     def test_contract_edges_are_read(self):
         real = decks.contract
@@ -105,10 +118,8 @@ class GridDeckTests(unittest.TestCase):
         changed = decks.control_card(original)
         self.assertEqual(changed.replace(decks.CONTROL_ELEMENT, '', 1), original)
         self.assertEqual(changed.count(decks.CONTROL_ELEMENT), 1)
-        with self.assertRaises(ValueError):
-            decks.control_card(changed)
-        with self.assertRaises(ValueError):
-            decks.control_card('no wrapper')
+        self.assertRaises(ValueError, decks.control_card, changed)
+        self.assertRaises(ValueError, decks.control_card, 'no wrapper')
 
 
 class GridReaderTests(unittest.TestCase):
@@ -120,8 +131,7 @@ class GridReaderTests(unittest.TestCase):
         for i in range(1, 500):
             self.assertAlmostEqual(d[i], 2*x[i])
         for x, y in (([0, 0], [1, 2]), ([0, 1], [1]), ([0], [1])):
-            with self.assertRaises(ValueError):
-                readers.derivative(x, y)
+            self.assertRaises(ValueError, readers.derivative, x, y)
 
     def test_monotonic_and_gds_boundaries(self):
         self.assertEqual(readers.monotonic([1, 1, 2])['verdict'], 'PASS')
@@ -164,8 +174,7 @@ class GridReaderTests(unittest.TestCase):
         cross = readers.crossing([0, .5, 1], [0, 1e-7, 2e-7], [0, 2e-9, 4e-9], 1e-7)
         self.assertEqual(cross['vth'], .5)
         self.assertTrue(cross['gate_flag'])
-        with self.assertRaises(ValueError):
-            readers.crossing([0, 1], [0, 1e-8], [0, 0], 1e-7)
+        self.assertRaises(ValueError, readers.crossing, [0, 1], [0, 1e-8], [0, 0], 1e-7)
 
     def test_assessor_both_polarities_and_planted_failures(self):
         for polarity in ('n', 'p'):
@@ -184,8 +193,7 @@ class GridReaderTests(unittest.TestCase):
         tables['vd_050'][250][3] *= .01
         self.assertEqual(readers.assess(point(), tables)['checks']['gds']['verdict'], 'FAIL')
         rows[0]['extractions'].pop('vth_lin')
-        with self.assertRaises(check.CouldNotRun):
-            check.check_evaluable(rows)
+        self.assertRaises(check.CouldNotRun, check.check_evaluable, rows)
 
     def test_convergence_and_bias_fail_closed(self):
         for log in ('Error: bad command', 'Warning: singular matrix', 'doAnalyses: failed',
@@ -203,10 +211,8 @@ class GridReaderTests(unittest.TestCase):
         self.assertEqual(readers.assess(point(polarity='p'), analytic())['checks']['convergence']['verdict'], 'FAIL')
 
     def test_signed_dc_sweep_scale(self):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
         criteria = ('monotonic', 'gds', 'gm_over_id', 'gm_continuity', 'symmetry')
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
+        with scratch() as tmp:
             for polarity, label, indices in (('p', 'vg_005', range(501)), ('n', 'vd_050', (100,))):
                 with self.subTest(polarity=polarity, analysis=label):
                     p = point(polarity=polarity)
@@ -218,7 +224,6 @@ class GridReaderTests(unittest.TestCase):
                     checks = readers.assess(p, tables)['checks']
                     for criterion in ('convergence', *criteria):
                         self.assertEqual(checks[criterion]['verdict'], 'PASS')
-
                     rows = tables[label]
                     for i in indices:
                         rows[i][0] *= -1
@@ -247,29 +252,31 @@ class GridReaderTests(unittest.TestCase):
         self.assertEqual(changed['extractions']['vth_lin'], baseline['extractions']['vth_lin'])
 
     def test_parser_rejects_corrupt_tables(self):
-        # Build outputs, including temporary reader fixtures, stay in build/.
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
+        with scratch() as tmp:
             path = Path(tmp)/'table.dat'
             rows = analytic()['vg_005']
             write_table(path, rows)
             self.assertEqual(readers.read_table(path), rows)
             for corrupt in (rows[:-1], rows+[rows[-1]], [r[:-1] for r in rows]):
                 write_table(path, corrupt)
-                with self.assertRaises(ValueError):
-                    readers.read_table(path)
+                self.assertRaises(ValueError, readers.read_table, path)
             for column, value in ((0, .009), (3, float('nan')), (3, float('inf'))):
                 bad = copy.deepcopy(rows)
                 bad[4][column] = value
                 write_table(path, bad)
-                with self.assertRaises(ValueError):
-                    readers.read_table(path)
+                self.assertRaises(ValueError, readers.read_table, path)
             path.write_text('wrong header\n')
-            with self.assertRaises(ValueError):
-                readers.read_table(path)
+            self.assertRaises(ValueError, readers.read_table, path)
             write_table(path, analytic()['op'])
             self.assertEqual(len(readers.read_table(path, op=True)), 1)
+
+
+def assert_could_not_run(test, out, *options):
+    output = io.StringIO()
+    with redirect_stdout(output):
+        test.assertEqual(check.main(['--out', str(out), *options]), 2)
+    test.assertEqual(json.loads(output.getvalue())['execution'], 'could not run')
+    return json.loads(out.read_text())
 
 
 class GridOutcomeTests(unittest.TestCase):
@@ -285,9 +292,7 @@ class GridOutcomeTests(unittest.TestCase):
 
     def fixture(self):
         planned = decks.grid()
-        rows = [dict(point=p, checks={c: dict(verdict='PASS') for c in ('convergence', *check.CRITERIA)})
-                for p in planned]
-        return planned, rows, {c: [] for c in check.CRITERIA}
+        return planned, passing_rows(planned), {c: [] for c in check.CRITERIA}
 
     def test_exact_classes_both_directions_and_count(self):
         planned, rows, expected = self.fixture()
@@ -305,23 +310,19 @@ class GridOutcomeTests(unittest.TestCase):
         expected['gds'] = [identity]
         self.assertFalse(check.compare(rows, planned, expected)['passed'])
         expected['convergence'] = [identity]
-        with self.assertRaises(ValueError):
-            check.validate_expected(expected, planned)
+        self.assertRaises(ValueError, check.validate_expected, expected, planned)
 
     def test_bad_expectations_and_unevaluated_are_not_accepted(self):
         planned, rows, expected = self.fixture()
         for values in (['unknown'], [decks.point_id(planned[0])]*2, 'invalid', [3]):
-            with self.assertRaises(ValueError):
-                check.validate_expected(dict(expected, gds=values), planned)
+            self.assertRaises(ValueError, check.validate_expected, dict(expected, gds=values), planned)
         rows[0]['checks']['temperature']['verdict'] = 'NOT_TESTED'
         self.assertFalse(check.compare(rows, planned, expected)['passed'])
         committed = json.loads(check.EXPECTED.read_text())
         self.assertEqual(check.validate_expected(committed, planned), committed)
 
     def test_timeout_reaps_child_and_never_counts_as_model_failure(self):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
+        with scratch() as tmp:
             simulator = check.Simulator(sys.executable, timeout=.03)
             try:
                 # An executable local script ignores ngspice arguments.
@@ -330,8 +331,7 @@ class GridOutcomeTests(unittest.TestCase):
                 program.chmod(0o755)
                 simulator.executable = program
                 prior_children = child_identities()
-                with self.assertRaises(check.CouldNotRun):
-                    simulator.execute(Path(tmp)/'case', 'ignored')
+                self.assertRaises(check.CouldNotRun, simulator.execute, Path(tmp)/'case', 'ignored')
                 self.assertEqual(simulator.active, set())
                 self.assert_no_new_children(prior_children)
             finally:
@@ -350,52 +350,35 @@ class GridOutcomeTests(unittest.TestCase):
         prior_children = child_identities()
         with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
             os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
-            with self.assertRaises(AssertionError):
-                self.assert_no_new_children(prior_children)
+            self.assertRaises(AssertionError, self.assert_no_new_children, prior_children)
         self.assert_no_new_children(prior_children)
 
     def test_child_reaping_check_catches_a_reused_pid(self):
         pid = 1234
         times = iter((500, 501))
-
         def stat_line(path):
             self.assertEqual(path, Path(f'/proc/{pid}/stat'))
             fields = ('Z', str(os.getpid()), *('0',) * 17, str(next(times)))
             return (f'{pid} (simulator (stub)) ' + ' '.join(fields)).encode()
-
         with patch(f'{__name__}.child_pids', return_value={pid}), patch.object(Path, 'read_bytes', stat_line):
             prior_children = child_identities()
             self.assertEqual(prior_children, {(pid, 500)})
-            with self.assertRaisesRegex(AssertionError, r'\(1234, 501\)'):
-                self.assert_no_new_children(prior_children)
+            self.assertRaisesRegex(AssertionError, r'\(1234, 501\)', self.assert_no_new_children, prior_children)
 
     def test_missing_tool_exits_two_with_small_json(self):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as tmp, patch.dict('os.environ', {}, clear=True):
+        with scratch() as tmp, patch.dict('os.environ', {}, clear=True):
             out = Path(tmp)/'result.json'
             # Keep the infrastructure-control receipt away from native findings.
-            output = io.StringIO()
-            with patch.object(check, 'BUILD', Path(tmp)/'run'), redirect_stdout(output):
-                self.assertEqual(check.main(['--out', str(out)]), 2)
-            value = json.loads(out.read_text())
-            self.assertEqual(json.loads(output.getvalue())['execution'], 'could not run')
+            with patch.object(check, 'BUILD', Path(tmp)/'run'):
+                value = assert_could_not_run(self, out)
             self.assertEqual(value['execution'], 'could not run')
             self.assertEqual(value['counts']['completed_points'], 0)
 
     def test_planned_count_comes_from_the_plan(self):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as tmp, \
-                patch.dict('os.environ', {}, clear=True), \
-                patch.object(decks, 'grid', return_value=[point()]), \
-                patch.object(check, 'BUILD', Path(tmp)/'run'):
-            out = Path(tmp)/'result.json'
-            output = io.StringIO()
-            with redirect_stdout(output):
-                self.assertEqual(check.main(['--out', str(out)]), 2)
-            self.assertEqual(json.loads(output.getvalue())['execution'], 'could not run')
-            self.assertEqual(json.loads(out.read_text())['counts']['planned_points'], 1)
+        with scratch() as tmp, patch.dict('os.environ', {}, clear=True), \
+                patch.object(decks, 'grid', return_value=[point()]), patch.object(check, 'BUILD', Path(tmp)/'run'):
+            counts = assert_could_not_run(self, Path(tmp)/'result.json')['counts']
+            self.assertEqual(counts['planned_points'], 1)
 
     def test_batch_retains_completed_results_on_infrastructure_failure(self):
         planned = [point(w=w) for w in (.09, .2, 1, 5, 20)]
@@ -423,38 +406,29 @@ class ExchangeRevisionTests(unittest.TestCase):
         self.assertNotIn('\nop\n', payload)
         self.assertIn('alter Vg = 0.25\ndc Vd 0 1 0.002', payload)
         for labels in ((), ('bad',)):
-            with self.assertRaises(ValueError):
-                decks.deck(point(), analyses=labels)
+            self.assertRaises(ValueError, decks.deck, point(), analyses=labels)
 
     def test_resistor_control_changes_only_one_channel_connection(self):
         original = (check.ROOT/'models/lib/zpdk45_corner.lib').read_text()
         for resistance in (100000, 1000):
             changed = decks.exchange_control_card(original, resistance)
             self.assertEqual(changed.count('Rgrid_exchange'), 1)
-            restored = changed.replace(
-                f'Rgrid_exchange d grid_internal_d {resistance:g}\nM1 grid_internal_d g s b ',
-                'M1 d g s b ', 1)
+            restored = changed.replace(f'Rgrid_exchange d grid_internal_d {resistance:g}\nM1 grid_internal_d g s b ',
+                                       'M1 d g s b ', 1)
             self.assertEqual(restored, original)
-            with self.assertRaises(ValueError):
-                decks.exchange_control_card(changed, resistance)
-        with self.assertRaises(ValueError):
-            decks.exchange_control_card(original, 0)
+            self.assertRaises(ValueError, decks.exchange_control_card, changed, resistance)
+        self.assertRaises(ValueError, decks.exchange_control_card, original, 0)
 
     def test_both_resistor_controls_require_a_converged_tightened_miss(self):
         planned = [decks.control_point(), point(w=.09, l=20, corner='ff')]
-        results = [dict(point=p, checks={c: dict(verdict='PASS')
-                   for c in ('convergence', *check.CRITERIA)}) for p in planned]
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
+        results = passing_rows(planned)
         class GuardSimulator:
             def execute(self, directory, payload):
                 directory.mkdir(parents=True, exist_ok=True)
-                (directory/'ngspice.log').write_text(
-                    'zpdk45_refuse_wf_below_min\ncould not find a valid modelname\n')
+                (directory/'ngspice.log').write_text('zpdk45_refuse_wf_below_min\ncould not find a valid modelname\n')
                 return dict(exit_status=1)
         for convergence, tightened, detected in (('PASS', 'FAIL', True),
-                                                 ('PASS', 'PASS', False),
-                                                 ('FAIL', 'FAIL', False)):
+                                                 ('PASS', 'PASS', False), ('FAIL', 'FAIL', False)):
             def run(simulator, p, directory, library):
                 row = copy.deepcopy(next(r for r in results if r['point'] == p))
                 if directory.name == 'discontinuity':
@@ -467,7 +441,7 @@ class ExchangeRevisionTests(unittest.TestCase):
                     row['exchange_retry'] = dict(convergence=dict(verdict=convergence),
                                                  tightened=dict(verdict=tightened))
                 return row
-            with tempfile.TemporaryDirectory(dir=root) as tmp, patch.object(check, 'run_point', side_effect=run):
+            with scratch() as tmp, patch.object(check, 'run_point', side_effect=run):
                 controls = check.negative_controls(GuardSimulator(), planned, results,
                                                   Path(tmp), check.ROOT/'models/lib')
             self.assertEqual(controls['exchange_asymmetry'], detected)
@@ -475,8 +449,7 @@ class ExchangeRevisionTests(unittest.TestCase):
             self.assertTrue(all(controls[c] for c in check.CONTROLS if not c.startswith('exchange_')))
 
     def test_accuracy_difference_boundaries_and_reference(self):
-        def row(current):
-            return [0, .002, .25, current, 0, 0, current, 0, 0]
+        row = exchange_row
         for default, tightened, exceeds in ((2e-15, 1e-15, False), (2.01e-15, 1e-15, True),
                                             (1.000001, 1, False), (1.000002, 1, True)):
             result = readers.accuracy_difference([row(default)], [row(tightened)])
@@ -484,15 +457,11 @@ class ExchangeRevisionTests(unittest.TestCase):
             self.assertAlmostEqual(result['max_relative']['relative_error'], abs(default-tightened)/tightened)
         self.assertIsNone(readers.accuracy_difference([row(1)], [row(0)])['max_relative']['relative_error'])
         self.assertTrue(readers.accuracy_difference([row(1)], [row(-1)])['exceeds_allowance'])
-        with self.assertRaises(ValueError):
-            readers.accuracy_difference([row(1)], [])
+        self.assertRaises(ValueError, readers.accuracy_difference, [row(1)], [])
         other = row(1); other[1] = .004
-        with self.assertRaises(ValueError):
-            readers.accuracy_difference([row(1)], [other])
+        self.assertRaises(ValueError, readers.accuracy_difference, [row(1)], [other])
 
     def run_fixture(self, default, tightened, omit=False):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
         class FakeSimulator:
             def __init__(self):
                 self.calls = []
@@ -506,18 +475,15 @@ class ExchangeRevisionTests(unittest.TestCase):
                         write_table(directory/(label+'.dat'), rows)
                 return dict(exit_status=0)
         simulator = FakeSimulator()
-        with tempfile.TemporaryDirectory(dir=root) as work:
+        with scratch() as work:
             result = check.run_point(simulator, point(), Path(work), Path('unused'))
         return result, simulator.calls
 
     def test_accuracy_maxima_keep_independent_points(self):
         def comparison(default, tightened):
-            def row(current):
-                return [0, .002, .25, current, 0, 0, current, 0, 0]
-            return readers.accuracy_difference([row(default)], [row(tightened)])
+            return readers.accuracy_difference([exchange_row(default)], [exchange_row(tightened)])
         rows = [dict(point=point(w=width), exchange_retry=dict(accuracy={'vd_025': value}))
-                for width, value in ((.09, comparison(2e-12, 1e-12)),
-                                     (1, comparison(1.001, 1)))]
+                for width, value in ((.09, comparison(2e-12, 1e-12)), (1, comparison(1.001, 1)))]
         summary = check.accuracy_summary(rows)
         self.assertEqual(summary['compared_points'], 2)
         self.assertEqual(summary['max_absolute']['point']['w'], 1)
@@ -577,7 +543,6 @@ class ExchangeRevisionTests(unittest.TestCase):
 
 class CapacitanceReportTests(unittest.TestCase):
     def test_geometry_biases_orientations_and_excitation(self):
-        from checks.models.grid import capacitance as cap
         points = cap.points()
         self.assertEqual(len(points), 10)
         for polarity in ('n', 'p'):
@@ -592,15 +557,11 @@ class CapacitanceReportTests(unittest.TestCase):
                     sign = 1 if p['polarity'] == 'n' else -1
                     self.assertIn('Vgn gn 0 DC {} AC 0'.format(sign*gate), payload)
                     self.assertIn('V{0}n {0}n 0 DC 0 AC 1'.format(excitation), payload)
-        with self.assertRaises(ValueError):
-            cap.deck(point(), 0, 'x', 'lib')
+        self.assertRaises(ValueError, cap.deck, point(), 0, 'x', 'lib')
 
     def test_ac_reader_sign_units_ratios_and_invalid_samples(self):
-        from checks.models.grid import capacitance as cap
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
         header = 'frequency '+' '.join('imag(i(v{}{}))'.format(t, tag) for tag in ('n', 's') for t in cap.TERMINALS)
-        with tempfile.TemporaryDirectory(dir=root) as work:
+        with scratch() as work:
             path = Path(work)/'ac.dat'
             values = [cap.FREQUENCY] + [v*2*math.pi*cap.FREQUENCY*1e-15 for v in (2, 3, 4, -9, 4, 3, 2, -9)]
             path.write_text(header+'\n'+' '.join(map(str, values))+'\n')
@@ -621,20 +582,16 @@ class CapacitanceReportTests(unittest.TestCase):
             self.assertNotIn('cdb_f', cap.summarize(samples, 1)['normal'])
             invalid = copy.deepcopy(samples)
             invalid['s']['normal']['s'] = 0
-            with self.assertRaises(ValueError):
-                cap.summarize(invalid, 1)
+            self.assertRaises(ValueError, cap.summarize, invalid, 1)
             for text in ('bad\n', header+'\n1 2\n', header+'\n'+' '.join(['nan']*9)+'\n',
                          header+'\n'+' '.join(map(str, [1]+values[1:]))+'\n'):
                 path.write_text(text)
-                with self.assertRaises(ValueError):
-                    cap.read(path)
+                self.assertRaises(ValueError, cap.read, path)
 
 
 class RecordedFactsTests(unittest.TestCase):
     def test_report_rounds_values_but_keeps_extremum_locations(self):
-        def row(current):
-            return [0, .002, .25, current, 0, 0, current, 0, 0]
-        differences = readers.accuracy_difference([row(2.23456789e-12)], [row(1e-12)])
+        differences = readers.accuracy_difference([exchange_row(2.23456789e-12)], [exchange_row(1e-12)])
         accuracy = check.accuracy_summary([dict(point=point(), exchange_retry=dict(
             accuracy={'vd_025': differences}))])
         sample = dict(point=point(), gate_magnitude_v=0, drain_normalized_v=0,
@@ -653,8 +610,7 @@ class RecordedFactsTests(unittest.TestCase):
         self.assertEqual(maximum['default_current'], 2.23457e-12)
         self.assertEqual(maximum['tightened_current'], 1e-12)
         self.assertEqual(report['capacitance']['frequency_hz'], capacitance.FREQUENCY)
-        self.assertEqual(report['capacitance']['observations'][0]['capacitances']['normal']['cgd_f'],
-                         1.23457e-15)
+        self.assertEqual(report['capacitance']['observations'][0]['capacitances']['normal']['cgd_f'], 1.23457e-15)
         for frequency in (17, None, math.nextafter(capacitance.FREQUENCY, math.inf)):
             with self.subTest(frequency=frequency):
                 bad = dict(second, frequency_hz=frequency)
@@ -664,11 +620,9 @@ class RecordedFactsTests(unittest.TestCase):
                     facts.report(accuracy, 1, [sample, bad], planned_points=7)
 
     def test_rounding_boundary_and_nonfinite_values(self):
-        self.assertEqual(facts.rounded([1.234564e-13, 1.2345651e-13]),
-                         [1.23456e-13, 1.23457e-13])
+        self.assertEqual(facts.rounded([1.234564e-13, 1.2345651e-13]), [1.23456e-13, 1.23457e-13])
         for value in (float('nan'), float('inf')):
-            with self.assertRaises(ValueError):
-                facts.rounded(dict(value=value))
+            self.assertRaises(ValueError, facts.rounded, dict(value=value))
 
     def test_exact_counts_locations_and_both_directions_of_drift(self):
         baseline = dict(points=104, location='n-w1-l1-tt-t27', value=1.23456e-13)
@@ -680,9 +634,7 @@ class RecordedFactsTests(unittest.TestCase):
             self.assertTrue(facts.differences(changed, baseline))
 
     def test_record_requires_explicit_request_and_success(self):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as work:
+        with scratch() as work:
             path = Path(work)/'measured.json'
             baseline = dict(count=104, value=1.23456e-13)
             result = facts.reconcile(baseline, record=True, eligible=True, path=path)
@@ -690,8 +642,7 @@ class RecordedFactsTests(unittest.TestCase):
             original = path.read_bytes()
             self.assertFalse(facts.reconcile(dict(baseline, count=103), path=path)['matched'])
             self.assertEqual(path.read_bytes(), original)
-            with self.assertRaises(ValueError):
-                facts.reconcile(dict(baseline, count=103), record=True, path=path)
+            self.assertRaises(ValueError, facts.reconcile, dict(baseline, count=103), record=True, path=path)
             self.assertEqual(path.read_bytes(), original)
             self.assertTrue(facts.reconcile(baseline, path=path)['matched'])
 
@@ -710,16 +661,14 @@ class RecordedFactsTests(unittest.TestCase):
             self.assertEqual(ranges[polarity]['body_drain_source_zero'], [1, 1])
         bad = copy.deepcopy(record)
         bad['capacitance']['observations'].pop()
-        with self.assertRaises(ValueError):
-            facts.capacitance_ranges(bad)
+        self.assertRaises(ValueError, facts.capacitance_ranges, bad)
         bad = copy.deepcopy(record)
         bad['capacitance']['observations'][0]['capacitances']['normal']['cgd_f'] *= 2
         self.assertTrue(facts.differences(bad, record))
 
     def test_capacitance_summaries_require_declared_frequency(self):
         record = json.loads(facts.PATH.read_text())
-        for frequency in (17, None, str(capacitance.FREQUENCY),
-                          math.nextafter(capacitance.FREQUENCY, math.inf)):
+        for frequency in (17, None, str(capacitance.FREQUENCY), math.nextafter(capacitance.FREQUENCY, math.inf)):
             bad = copy.deepcopy(record)
             if frequency is None:
                 del bad['capacitance']['frequency_hz']
@@ -727,8 +676,7 @@ class RecordedFactsTests(unittest.TestCase):
                 bad['capacitance']['frequency_hz'] = frequency
             for summarize in (facts.capacitance_ranges, facts.near_zero_facts):
                 with self.subTest(summary=summarize.__name__, frequency=frequency):
-                    with self.assertRaisesRegex(ValueError, 'frequency_hz'):
-                        summarize(bad)
+                    self.assertRaisesRegex(ValueError, 'frequency_hz', summarize, bad)
 
     def test_limits_read_recorded_numbers_and_explain_orientation(self):
         from models.fit.limits import grid_lines
@@ -746,9 +694,7 @@ class RecordedFactsTests(unittest.TestCase):
         on = next(r for r in record['capacitance']['observations']
                   if r['gate_magnitude_v'] == 1 and r['drain_normalized_v'] == 0)
         on['capacitances']['normal']['terminal_larger_smaller_ratio'] = 9.876
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as work:
+        with scratch() as work:
             target = Path(work)/'checks/models/grid/measured.json'
             target.parent.mkdir(parents=True)
             target.write_text(json.dumps(record))
@@ -785,7 +731,6 @@ class RecordedFactsTests(unittest.TestCase):
         self.assertNotIn('do not yet', text)
 
     def test_terminal_totals_body_shares_and_sign_exchange_are_recorded(self):
-        from checks.models.grid import capacitance as cap
         record = json.loads(facts.PATH.read_text())
         rows = facts.capacitance_rows(record)
         for p in cap.points():
@@ -810,24 +755,15 @@ class RecordedFactsTests(unittest.TestCase):
             self.assertEqual(set(row['crossings_v']), {'gate', 'terminal'})
         bad = copy.deepcopy(record)
         bad['capacitance']['observations'] = [r for r in rows if r['drain_normalized_v'] != 1e-12]
-        with self.assertRaises(ValueError):
-            facts.near_zero_facts(bad)
+        self.assertRaises(ValueError, facts.near_zero_facts, bad)
 
     def test_grid_cli_caps_jobs_and_refuses_invalid_budget_before_work(self):
-        root = check.ROOT/'build/grid-tests'
-        root.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=root) as work, \
-                patch.dict('os.environ', {'ZPDK45_JOBS': '2'}, clear=True), \
+        with scratch() as work, patch.dict('os.environ', {'ZPDK45_JOBS': '2'}, clear=True), \
                 patch.object(check, 'BUILD', Path(work)/'run'):
             for options, wanted in (([], 2), (['--jobs', '6'], 2), (['--jobs', '1'], 1)):
-                out = Path(work)/'out.json'
-                output = io.StringIO()
-                with redirect_stdout(output):
-                    self.assertEqual(check.main(['--out', str(out), *options]), 2)
-                self.assertEqual(json.loads(output.getvalue())['execution'], 'could not run')
-                self.assertEqual(json.loads(out.read_text())['jobs'], wanted)
+                result = assert_could_not_run(self, Path(work)/'out.json', *options)
+                self.assertEqual(result['jobs'], wanted)
             for value in ('0', 'abc', '65'):
                 with patch.dict('os.environ', ZPDK45_JOBS=value), patch.object(check, 'run_grid') as run:
-                    with self.assertRaises(ValueError):
-                        check.main([])
+                    self.assertRaises(ValueError, check.main, [])
                     run.assert_not_called()

@@ -59,13 +59,14 @@ def antenna_areas(cell, pins, inputs):
 
     active = list(map(box, drawing('active')))
     poly, metal, cuts = map(drawing, ('poly', 'metal1', 'contact'))
+    metal2, vias = map(drawing, ('metal2', 'via1'))          # Euler v2 signal pins land on metal2
     implant = list(map(box, drawing('nimplant')))
     # Channel poly separates the source and drain parts of active.
     diffusion = difference(
         [part for rect in active for mask in implant if (part := intersection(rect, mask))],
         [*map(box, drawing('nwell')), *map(box, poly)])
-    boxes = [list(map(box, metal)), list(map(box, poly)), diffusion]
-    offsets = (0, len(metal), len(metal)+len(poly))
+    boxes = [list(map(box, metal)), list(map(box, poly)), diffusion, list(map(box, metal2))]
+    offsets = (0, len(metal), len(metal)+len(poly), len(metal)+len(poly)+len(diffusion))
     parents = list(range(sum(map(len, boxes))))
 
     def component(index):
@@ -77,19 +78,25 @@ def antenna_areas(cell, pins, inputs):
     def join(first, second):
         parents[component(second)] = component(first)
 
-    # Contacts bridge the drawing layers. A pin is labelled on metal1.
+    # Contacts and via1 bridge the drawing layers. A pin lands on metal1 or metal2.
     for offset, shapes in zip(offsets, boxes):
         for j, (x1, y1, x2, y2) in enumerate(shapes):
             for k, (a, b, c, d) in enumerate(shapes[:j]):
                 if max(x1, a) <= min(x2, c) and max(y1, b) <= min(y2, d):
                     join(offset+j, offset+k)
     for cut in map(box, cuts):
-        attached = [offset+j for offset, shapes in zip(offsets, boxes)
+        attached = [offset+j for offset, shapes in zip(offsets[:3], boxes)
                     for j, shape in enumerate(shapes) if intersection(cut, shape)]
+        for node in attached[1:]:
+            join(attached[0], node)
+    for cut in map(box, vias):
+        attached = [offsets[level]+j for level in (0, 3)
+                    for j, shape in enumerate(boxes[level]) if intersection(cut, shape)]
         for node in attached[1:]:
             join(attached[0], node)
 
     metal_roots = {r: component(j) for j, r in enumerate(metal)}
+    metal_roots.update((r, component(offsets[3]+j)) for j, r in enumerate(metal2))
     result = {}
     for name, rectangles in pins.items():
         if name in ('VDD', 'VSS'):

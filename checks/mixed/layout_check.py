@@ -13,10 +13,10 @@ from checks.mixed.layout_controls import (WRONG_SUPPLY_PAD_COUNTS, damage_layout
 from checks.mixed.layout_report import require_published_layout
 from checks.mixed.pad_resistance import pad_resistances
 from checks.mixed.wire_loads import driven_nets, route_estimates, wire_paths
-from checks.top.check import measured
+from checks.top.check import measured, read_layout
 from checks.top.pin_tests import check_pad_ports
 from examples.analog import comparator_package
-from examples.mixed.converter.layout import SLOTS, description
+from examples.mixed.converter.layout import SLOTS, controller_access, description
 from examples.mixed.converter.supply_budget import (
     RAILS, measurement_hashes, measurement_netlists, read_record, verify_current_record,
 )
@@ -31,22 +31,17 @@ def check_slots(design, record, pitch):
     """Identify each named pad by its physical box, rotation and master."""
     width, height = record['die_dbu']
     placements = {p['instance']: p for p in record['placements']}
-    checked = []
-    for side, slots in SLOTS.items():
-        for slot, pin in enumerate(slots):
-            if pin is None:
-                continue
-            offset = (slot+1)*pitch
-            lower_left = {'west': (0, offset), 'north': (offset, height-pitch),
-                          'south': (width-offset-pitch, 0), 'east': (width-pitch, height-offset-pitch)}
-            x, y = lower_left[side]
-            pad = design['pins'][pin]
-            actual = placements[pad['instance']]
-            rotation = ROTATIONS[('north', 'west', 'south', 'east').index(side)]
-            assert (actual['cell'], actual['orientation'], actual['bounds']) == (
-                pad['cell'], rotation, [x, y, x+pitch, y+pitch]), f'{pin} is outside {side} slot {slot}'
-            checked.append(pin)
-    return checked
+    occupied = [(side, slot, pin) for side, slots in SLOTS.items() for slot, pin in enumerate(slots) if pin is not None]
+    for side, slot, pin in occupied:
+        offset = (slot+1)*pitch
+        x, y = {'west': (0, offset), 'north': (offset, height-pitch),
+                'south': (width-offset-pitch, 0), 'east': (width-pitch, height-offset-pitch)}[side]
+        pad = design['pins'][pin]
+        actual = placements[pad['instance']]
+        rotation = ROTATIONS[('north', 'west', 'south', 'east').index(side)]
+        assert (actual['cell'], actual['orientation'], actual['bounds']) == (
+            pad['cell'], rotation, [x, y, x+pitch, y+pitch]), f'{pin} is outside {side} slot {slot}'
+    return [pin for _, _, pin in occupied]
 
 
 def lvs_result(work, label, args, report, cell, expected=0, *, verdict=None):
@@ -111,11 +106,9 @@ def require_layout(result, pins):
 
 def add_layout(work, pdk, simulation):
     import klayout.db as db
-
     design = converter.connections()
-    spec = description(design)
-    source = work/'die.json'
-    write_json(source, spec)
+    ports = controller_access(work, pdk)
+    spec = description(design, controller_ports=ports)
     comparator_package.build(work, pdk)
 
     reference = work/'schematic.cdl'
@@ -123,14 +116,20 @@ def add_layout(work, pdk, simulation):
                   work/'flow/routed.cdl', pdk/'libs.ref'/LIBRARY/'cdl'/f'{LIBRARY}.cdl']
     reference.write_text('\n'.join(path.read_text() for path in components))
     assembler = ROOT/'tools/zpdk45_top.py'
-    chip = work/'die'
     cell = spec['name']
-    _, assembly_usage, devices = lvs_result(work, 'reference',
-        [assembler, source, '--out', chip, '--reference', reference], chip/'top.lvsdb', cell)
+
+    def assemble(chip_name, label, wiring, expected=0, *, verdict=None):
+        source, chip = work/(chip_name+'.json'), work/chip_name
+        write_json(source, wiring)
+        return lvs_result(work, label, [assembler, source, '--out', chip, '--reference', reference],
+                          chip/'top.lvsdb', cell, expected, verdict=verdict)
+
+    chip = work/'die'
+    _, assembly_usage, devices = assemble('die', 'reference', spec)
     record = json.loads((chip/'placement.json').read_text())
-    layout = db.Layout()
+
     gds = chip/'top.gds'
-    layout.read(str(gds))
+    layout = read_layout(gds)
     top = layout.top_cell()
     assert top.name == cell and top.bbox() == db.Box(0, 0, *spec['die_dbu'])
     frame = Frame()
@@ -166,7 +165,8 @@ def add_layout(work, pdk, simulation):
                           db_path, cell, expected)
 
     _, usage['generated_lvs'], _ = compare('generated', gds, chip/'top.cdl')
-    currents = read_record()
+    currents = (read_record() if ports is None else
+                read_record(converter.CONNECTIONS.with_name('currents-v50.toml')))
     inputs = measurement_hashes(measurement_netlists(work, pdk))
     verify_current_record(currents, inputs, simulation['tool_versions']['ngspice'])
     pads = pad_resistances(spec, record, frame.inputs)
@@ -181,35 +181,24 @@ def add_layout(work, pdk, simulation):
 
     nets = design['blocks']['comparator']['nets']
     nets['VIN'], nets['VRAMP'] = nets['VRAMP'], nets['VIN']
-    for fault, changed in [('exchanged-inputs', description(design)),
-                           ('exchanged-pad-routes', exchanged_pad_routes(spec))]:
-        source = work/(fault+'.json')
-        write_json(source, changed)
+    for fault, changed, verdict in (
+            ('exchanged-inputs', description(design, controller_ports=ports), 'mismatch'),
+            ('exchanged-pad-routes', exchanged_pad_routes(spec), 'mismatch'),
+            ('wrong-supply-pad', replaced_ground_pad(spec), 'match')):
         faulty = work/fault
-        mismatch, _, _ = lvs_result(work, fault+'-reference',
-            [assembler, source, '--out', faulty, '--reference', reference], faulty/'top.lvsdb', cell, 1)
-        evidence[fault] = fault_evidence(fault, mismatch)
-        _, evidence[fault]['generated_lvs'], _ = compare(fault+'-generated', faulty/'top.gds', faulty/'top.cdl')
+        layout_path, netlist = faulty/'top.gds', faulty/'top.cdl'
+        label = fault if verdict == 'match' else fault+'-reference'
+        report, fault_usage, _ = assemble(fault, label, changed, 1, verdict=verdict)
         faulty_record = json.loads((faulty/'placement.json').read_text())
-        assert faulty_record['placements'] == record['placements']
-        faulty_layout = db.Layout()
-        faulty_layout.read(str(faulty/'top.gds'))
-        check_pad_ports(faulty_layout.top_cell(), faulty/'top.cdl', faulty_record, spec)
-
-    fault = 'wrong-supply-pad'
-    changed = replaced_ground_pad(spec)
-    source = work/(fault+'.json')
-    write_json(source, changed)
-    faulty = work/fault
-    _, count_usage, _ = lvs_result(work, fault,
-        [assembler, source, '--out', faulty, '--reference', reference], faulty/'top.lvsdb',
-        cell, 1, verdict='match')
-    faulty_record = json.loads((faulty/'placement.json').read_text())
-    faulty_layout = db.Layout()
-    faulty_layout.read(str(faulty/'top.gds'))
-    check_pad_ports(faulty_layout.top_cell(), faulty/'top.cdl', faulty_record, changed)
-    count_usage['pad_counts'] = supply_pad_count_evidence(record, faulty_record, (work/(fault+'.log')).read_text())
-    evidence[fault] = count_usage
+        if verdict == 'match':
+            fault_usage['pad_counts'] = supply_pad_count_evidence(record, faulty_record, (work/(label+'.log')).read_text())
+            evidence[fault] = fault_usage
+        else:
+            assert faulty_record['placements'] == record['placements']
+            evidence[fault] = fault_evidence(fault, report)
+            _, evidence[fault]['generated_lvs'], _ = compare(fault+'-generated', layout_path, netlist)
+        faulty_layout = read_layout(layout_path)
+        check_pad_ports(faulty_layout.top_cell(), netlist, faulty_record, changed if verdict == 'match' else spec)
 
     counts = dict(die_width_um=top.bbox().width()*layout.dbu, die_height_um=top.bbox().height()*layout.dbu,
                   die_instances=sum(actual.values()), layout_devices=sum(devices.values()),
@@ -225,5 +214,5 @@ def add_layout(work, pdk, simulation):
     write_json(work/'measurements.json', simulation['measurements'])
     require_published_layout(simulation['measurements']['layout'],
                              converter.CONNECTIONS.with_name('README.md').read_text(),
-                             (ROOT/'docs/limits.md').read_text())
+                             (ROOT/'docs/limits.md').read_text(), release_50=ports is not None)
     return simulation

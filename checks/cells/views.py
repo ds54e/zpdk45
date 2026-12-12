@@ -20,7 +20,7 @@ def read_gds(path, expected):
     assert cell.child_cells() == 0
     i = Inputs()
     assert Fraction(str(layout.dbu))*1000 == i.dbu_nm
-    m = i.layers['metal1']
+    pin_purposes = {(i.layers[n]['gds_layer'], i.layers[n]['purposes']['pin']) for n in ('metal1', 'metal2')}
     rects, pins, labels = [], [], []
     for index in layout.layer_indexes():
         layer = layout.get_info(index)
@@ -32,7 +32,7 @@ def read_gds(path, expected):
                 assert shape.is_box(), 'Unexpected nonrectangular cell geometry'
                 b = shape.box
                 r = Rectangle(layer.layer, layer.datatype, b.left, b.bottom, b.right, b.top)
-                target = pins if (r.layer,r.datatype)==(m['gds_layer'],m['purposes']['pin']) else rects
+                target = pins if (r.layer,r.datatype) in pin_purposes else rects
                 target.append(r)
     bbox = cell.bbox()
     assert bbox.left == bbox.bottom == 0

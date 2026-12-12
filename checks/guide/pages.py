@@ -70,14 +70,14 @@ def digital_timing_substitutions(text):
     example, = examples
     # The first paragraph after the closing fence contains only the substitutions.
     paragraph = re.compile(r'\s*(\S.*?)(?=\n[ \t]*\n|\Z)', re.S).match(text, example.end())
-    unreadable = f'{DIGITAL_FLOW}: cannot read the slow and fast Liberty pair substitutions'
+    unreadable = f'{DIGITAL_FLOW}: cannot read the slow and fast Liberty substitutions'
     if not paragraph:
         raise AssertionError(unreadable)
 
     token = r'[^`\s]+'
     corner = rf'`(?P<corner>{token})`'
     conditions = rf'`(?P<conditions>{token})`'
-    pair = rf'`(?P<pair>{token})` pair\.'
+    pair = rf'`(?P<pair>{token})` timing\.'
     sentences = {
         'slow': (f'For the slow corner, change `corner` to {corner} and `conditions` to '
                  f'{conditions} to select the {pair}'),

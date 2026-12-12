@@ -76,11 +76,8 @@ class ClosureIOTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def test_strict_utf8_json_and_schema(self):
-        invalid = (
-            b'{"a":1,"a":2}', b'{"nested":{"a":1,"a":2}}', b'{"x":NaN}', b'{"x":Infinity}',
-            b'{"x":-Infinity}', b'{"x":1e999}', b'{"x":"\xff"}', b'\xef\xbb\xbf{}',
-            b'\xff\xfe{\x00}\x00',
-        )
+        invalid = (b'{"a":1,"a":2}', b'{"nested":{"a":1,"a":2}}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}',
+                   b'{"x":1e999}', b'{"x":"\xff"}', b'\xef\xbb\xbf{}', b'\xff\xfe{\x00}\x00')
         for raw in invalid:
             with self.subTest(raw=raw), self.assertRaises((ValueError, closure.EvidenceError)):
                 closure.strict_json(raw)
@@ -105,7 +102,6 @@ class ClosureIOTests(unittest.TestCase):
                 closure.safe_path(self.root/path)
         self.assertEqual(closure.safe_path(real/'../new', missing=True), self.root/'new')
         self.assertEqual(closure.safe_path('/' + str(real)), real)
-
         (real/'dangling').symlink_to(real/'absent')
         with closure.directory_path(real) as fd:
             with self.assertRaises(closure.EvidenceError):
@@ -180,8 +176,7 @@ class ClosureIOTests(unittest.TestCase):
         sources = {'nested/artifact': closure.Capture.from_bytes(b'contents')}
         result = {'status': 1}
         self.addCleanup(os.umask, os.umask(0o002))
-        with (patch.object(pwd, 'getpwuid', return_value=caller),
-              patch.object(grp, 'getgrgid', return_value=group),
+        with (patch.object(pwd, 'getpwuid', return_value=caller), patch.object(grp, 'getgrgid', return_value=group),
               patch.object(pwd, 'getpwall', return_value=[caller]),
               patch.object(closure, 'verify_fd', return_value=result)):
             for mode in (0o775, 0o770):
@@ -225,18 +220,15 @@ class ClosureIOTests(unittest.TestCase):
         for mode in (0o775, 0o770):
             self.root.chmod(mode)
             for name, user, parent_group, users in cases:
-                with (self.subTest(mode=oct(mode), case=name),
-                      patch.object(pwd, 'getpwuid', side_effect=[user]),
+                with (self.subTest(mode=oct(mode), case=name), patch.object(pwd, 'getpwuid', side_effect=[user]),
                       patch.object(grp, 'getgrgid', side_effect=[parent_group]),
-                      patch.object(pwd, 'getpwall', return_value=users),
-                      closure.directory_path(self.root) as fd,
+                      patch.object(pwd, 'getpwall', return_value=users), closure.directory_path(self.root) as fd,
                       self.assertRaisesRegex(closure.EvidenceError, 'private group')):
                     closure.private_parent(fd)
 
     def test_private_parent_rejects_named_acl_writers_even_with_a_private_group(self):
         # Linux ACL v2 with a write/search mask and a named user or group with write/search access.
-        owner, owning_group, mask = ((tag, perm, 0xffffffff)
-                                      for tag, perm in ((0x01, 7), (0x04, 5), (0x10, 7)))
+        owner, owning_group, mask = ((tag, perm, 0xffffffff) for tag, perm in ((0x01, 7), (0x04, 5), (0x10, 7)))
         cases = ((owner, (0x02, 3, os.geteuid()), owning_group, mask),
                  (owner, (0x02, 3, os.geteuid() + 1), owning_group, mask),
                  (owner, owning_group, (0x08, 3, self.root.stat().st_gid + 1), mask))
@@ -321,11 +313,9 @@ class ClosureIOTests(unittest.TestCase):
         work = self.root/'point'
         raw = work/'transient.dat'
         network = bench.Network('', 'dut', {}, {})
-        devices = (
-            ('xdut.core', 'nfet_core_x', ('vcore', '0', '0', '0')),
-            ('xdut.small', 'nfet_thkox_x', ('vwithin', '0', '0', '0')),
-            ('xdut.large', 'nfet_thkox_x', ('vover', '0', '0', '0')),
-        )
+        devices = (('xdut.core', 'nfet_core_x', ('vcore', '0', '0', '0')),
+                   ('xdut.small', 'nfet_thkox_x', ('vwithin', '0', '0', '0')),
+                   ('xdut.large', 'nfet_thkox_x', ('vover', '0', '0', '0')))
         topology = ('Xdut dut', devices)
         conditions = bench.Conditions()
         count = int(bench.END_PS / bench.STEP_PS) + 1
@@ -359,8 +349,7 @@ class ClosureIOTests(unittest.TestCase):
             return [pins], observed
 
         evidence = closure.Evidence()
-        with (patch.object(bench, 'native', side_effect=native),
-              patch.object(bench, 'ROOT', self.root),
+        with (patch.object(bench, 'native', side_effect=native), patch.object(bench, 'ROOT', self.root),
               patch.object(bench, 'executable', return_value='yosys'),
               patch.object(bench, 'load_trace', side_effect=capture_then_change_path),
               patch.object(closure.conversion, 'run_point', wraps=closure.conversion.run_point) as native_point,
@@ -388,14 +377,12 @@ class ClosureIOTests(unittest.TestCase):
         work = self.root/'point'
         work.mkdir()
         raw = work/'transient.dat'
-        cases = (
-            ('clean pass', dict(status=0, capture_aperture_edges=[]), None, False),
-            ('pass without aperture field', dict(status=0), None, False),
-            ('ambiguity', dict(status=0, capture_aperture_edges=[5]), None, True),
-            ('reported failure', dict(status=1), None, True),
-            ('native error status', dict(status=2, error='Native failure'), closure.EvidenceError, True),
-            ('native exception', TimeoutError('Native timeout'), TimeoutError, True),
-        )
+        cases = (('clean pass', dict(status=0, capture_aperture_edges=[]), None, False),
+                 ('pass without aperture field', dict(status=0), None, False),
+                 ('ambiguity', dict(status=0, capture_aperture_edges=[5]), None, True),
+                 ('reported failure', dict(status=1), None, True),
+                 ('native error status', dict(status=2, error='Native failure'), closure.EvidenceError, True),
+                 ('native exception', TimeoutError('Native timeout'), TimeoutError, True))
         for label, outcome, error, retained in cases:
             with self.subTest(case=label):
                 def run_point(*args):
@@ -446,13 +433,11 @@ class ClosureIOTests(unittest.TestCase):
                       comparison_tolerance_V=closure.TOLERANCE, sha256={}, controls={},
                       stage1={}, stage2={}, stage3={}, stage4={}, stage5={})
         target = self.root/closure.RESULT
-        cases = (
-            ({}, 'integer'), ({'schema_version': 1, 'status': False}, 'integer'),
-            ({'schema_version': 1, closure.STAGE_FLAGS[0]: 1}, 'result types'),
-            ({'schema_version': 1, 'comparison_tolerance_V': 2e-4}, 'Tampered terminal comparison tolerance'),
-            ({'schema_version': 1, 'extra': 0}, 'Expected fields'),
-            ({'schema_version': 1}, 'artifact digest mismatch'),
-        )
+        cases = (({}, 'integer'), ({'schema_version': 1, 'status': False}, 'integer'),
+                 ({'schema_version': 1, closure.STAGE_FLAGS[0]: 1}, 'result types'),
+                 ({'schema_version': 1, 'comparison_tolerance_V': 2e-4}, 'Tampered terminal comparison tolerance'),
+                 ({'schema_version': 1, 'extra': 0}, 'Expected fields'),
+                 ({'schema_version': 1}, 'artifact digest mismatch'))
         (self.root/'unlisted').write_bytes(b'extra')
         for change, diagnostic in cases:
             with self.subTest(change=change):
@@ -473,11 +458,8 @@ stdout.buffer.write(c.canonical({
     'comparison_tolerance_V': c.TOLERANCE,
 }))
 '''
-        outputs = [
-            subprocess.check_output([sys.executable, '-B', '-c', code], cwd=closure.ROOT,
-                                    env={**os.environ, 'PYTHONHASHSEED': seed})
-            for seed in ('1', '42')
-        ]
+        outputs = [subprocess.check_output([sys.executable, '-B', '-c', code], cwd=closure.ROOT,
+                                           env={**os.environ, 'PYTHONHASHSEED': seed}) for seed in ('1', '42')]
         self.assertEqual(*outputs)
 
 
@@ -487,8 +469,7 @@ class ClosureContractTests(unittest.TestCase):
         conditions = closure.bench.Conditions()
         for voltage in (1.800014, 1.800100, 1.800110, 1.800200, 1.85, 2.15):
             with self.subTest(voltage=voltage):
-                trace = closure.bench.Trace([(0, 0, voltage, 0, 0), (10, 0, voltage, 0, 0)],
-                                            ['D', 'G', 'S', 'B'])
+                trace = closure.bench.Trace([(0, 0, voltage, 0, 0), (10, 0, voltage, 0, 0)], ['D', 'G', 'S', 'B'])
                 devices = (('xdut.pad', 'nfet_thkox_x', ('D', 'G', 'S', 'B')),)
                 peaks = closure.measured_peaks(trace, devices, conditions)
                 disclosed = closure.terminal_disclosure(peaks, conditions)
@@ -521,10 +502,9 @@ class ClosureContractTests(unittest.TestCase):
                 closure.envelope(replace(conditions, timeout=invalid), thick)
 
     def test_controller_cross_owner_caps_retain_each_discovered_pair(self):
-        _, caps = closure.pex.elements([
-            ['C1', 'Vin', 'CTRL_A', '1f'], ['C2', 'ctrl_a', 'cmp', '0.25f'],
-            ['C3', 'ctrl_a', 'ctrl_b', '2f'], ['C4', 'ctrl_b', '0', '3f'], ['C5', 'vin', 'ibias', '4f'],
-        ])
+        _, caps = closure.pex.elements([['C1', 'Vin', 'CTRL_A', '1f'], ['C2', 'ctrl_a', 'cmp', '0.25f'],
+                                        ['C3', 'ctrl_a', 'ctrl_b', '2f'], ['C4', 'ctrl_b', '0', '3f'],
+                                        ['C5', 'vin', 'ibias', '4f']])
         self.assertEqual(closure.controller_cross_owner_caps(caps), {'ctrl_a vin': 1e-15, 'cmp ctrl_a': 2.5e-16})
         self.assertEqual(closure.controller_cross_owner_caps(caps[2:]), {})
 
@@ -659,14 +639,9 @@ class ClosureContractTests(unittest.TestCase):
     }
   }
 }''' + tail)
-        cases = (
-            (original, 'absent_in_liberty', 0, True),
-            (with_pulse, 'checked', 0, True),
-            (with_pulse, 'checked', 1, False),
-            (with_pulse, 'absent_in_liberty', 0, None),
-            (original, 'checked', 0, None),
-            (original, 'skipped', 0, None),
-        )
+        cases = ((original, 'absent_in_liberty', 0, True), (with_pulse, 'checked', 0, True),
+                 (with_pulse, 'checked', 1, False), (with_pulse, 'absent_in_liberty', 0, None),
+                 (original, 'checked', 0, None), (original, 'skipped', 0, None))
         row = report['corners'][corner]
         for file, status, violations, verdict in cases:
             with self.subTest(pulse=file is with_pulse, status=status, violations=violations):
@@ -710,11 +685,9 @@ class ClosureContractTests(unittest.TestCase):
 
     def test_conversion_verification_rederives_the_band_and_checks_every_device(self):
         bench = closure.bench
-        spice = closure.Capture.from_bytes((
-            f'.subckt dut {" ".join(bench.PORTS)}\n'
-            'xthin vddc vin vssc vssc nfet_core_x\n'
-            'xthick vddio pad_clk vssio vssio nfet_thkox_x\n.ends dut\n'
-        ).encode())
+        spice = closure.Capture.from_bytes((f'.subckt dut {" ".join(bench.PORTS)}\n'
+                                            'xthin vddc vin vssc vssc nfet_core_x\n'
+                                            'xthick vddio pad_clk vssio vssio nfet_thkox_x\n.ends dut\n').encode())
         manifest = dict(top='dut', rc_corner='typ', temperature_C=25, spice_sha256=spice.digest,
                         ports={key: key for key in bench.PORTS}, probes={key: key for key in bench.INTERNAL_PROBES})
         files = {'pex/typ/die_pex.spice': spice,
@@ -762,7 +735,6 @@ class ClosureOfflineTests(unittest.TestCase):
         context = patch.object(closure.pex, 'reconcile_top', side_effect=closure.pex.definitions)
         self.addCleanup(context.stop)
         context.start()
-
         self.point = point = conversion_point()
         self.conditions = asdict(closure.bench.Conditions())
         libs = {f'zpdk45_std__{corner}_fixture__{view}.lib' for corner in closure.LIBERTY_CORNERS
@@ -803,13 +775,11 @@ class ClosureOfflineTests(unittest.TestCase):
     def assemble_comparator(self):
         comparator = closure.comparator
         corners = comparator.RC_CORNERS
-        extraction = {
-            corner: dict(wire_R_sum_ohm=1, wire_C_sum_F=index * 1e-15, resistors=1, capacitors=1, core_mos=10,
-                         net_capacitance_F=dict(AMP=1e-16, LOAD=1e-16, RESTORE=1e-16),
-                         layout_sha256=self.files[closure.COMP_GDS].digest,
-                         spice_sha256=self.files[f'comparator/{corner}.spice'].digest)
-            for index, corner in enumerate(corners, 1)
-        }
+        extraction = {corner: dict(wire_R_sum_ohm=1, wire_C_sum_F=index * 1e-15, resistors=1, capacitors=1, core_mos=10,
+                                   net_capacitance_F=dict(AMP=1e-16, LOAD=1e-16, RESTORE=1e-16),
+                                   layout_sha256=self.files[closure.COMP_GDS].digest,
+                                   spice_sha256=self.files[f'comparator/{corner}.spice'].digest)
+                      for index, corner in enumerate(corners, 1)}
         rows = []
         for index, point in enumerate(comparator.campaign(True, (closure.comparator_check.benches.SUPPLY_V,))):
             eq, fall_eq = 10 + index, 100 - index
@@ -817,10 +787,9 @@ class ClosureOfflineTests(unittest.TestCase):
                              vol_v=0, voh_v=1, t_eq_fall_ps=fall_eq, t_trip_fall_ps=fall_eq+1, fall_delay_ps=1,
                              fall_offset_mV=0, vin_kickback_mV=0, vramp_kickback_mV=0)
             metrics = schematic | dict(t_trip_ps=eq+2, delay_ps=2, offset_mV=25.0)
-            rows.append(dict(index=index, point=point.record(), schematic=schematic, pex={
-                corner: dict(metrics=metrics.copy(), delta=comparator.compare(schematic, metrics))
-                for corner in corners
-            }))
+            rows.append(dict(index=index, point=point.record(), schematic=schematic,
+                             pex={corner: dict(metrics=metrics.copy(), delta=comparator.compare(schematic, metrics))
+                                  for corner in corners}))
         self.record('stage2.json', dict(extraction=extraction, rows=rows, offset_limit_mV=25.0, points=27,
                                         max_offset_mV=25.0, failures=[], ngspice='44.2'))
 
@@ -833,12 +802,10 @@ class ClosureOfflineTests(unittest.TestCase):
         cells = {'top': (top, ports), 'controller': (controller, ('p',)),
                  **{owner: (owner, ('p',)) for owner in ('comparator', *pex.ACTIVE)}}
         self.write(closure.CDL, '\n'.join(pex.block(name, pins, []) for name, pins in cells.values()).encode())
-        bodies = {
-            'top': [['xthin', 'VDDC', 'VIN', 'VSSC', 'VSSC', 'nfet_core_x'],
-                    ['xthick', 'VDDIO', 'clk', 'VSSIO', 'VSSIO', 'nfet_thkox_x'],
-                    ['rwire', 'VDDC', 'internal', '1'], ['cwire', 'internal', '0', '2e-15']],
-            'comparator': [['ccomp', 'p', '0', '1e-15']],
-        }
+        bodies = {'top': [['xthin', 'VDDC', 'VIN', 'VSSC', 'VSSC', 'nfet_core_x'],
+                          ['xthick', 'VDDIO', 'clk', 'VSSIO', 'VSSIO', 'nfet_thkox_x'],
+                          ['rwire', 'VDDC', 'internal', '1'], ['cwire', 'internal', '0', '2e-15']],
+                  'comparator': [['ccomp', 'p', '0', '1e-15']]}
         sources = {'top': (closure.GDS, closure.CDL), 'comparator': (closure.COMP_GDS, closure.COMP_CDL),
                    'controller': tuple(f'leaves/flow/{name}' for name in ('merged.gds', 'routed.cdl', 'routed.def'))}
         partitions = {}
@@ -887,8 +854,7 @@ class ClosureOfflineTests(unittest.TestCase):
         self.assertIn(diagnostic, output.getvalue())
 
     def test_saved_voltage_tokens_on_both_sides_of_the_comparison_band(self):
-        for index, boundary, overdrive in ((0, '1.1001', '1.10010000000000001'),
-                                          (1, '1.8001', '1.80010000000000001')):
+        for index, boundary, overdrive in ((0, '1.1001', '1.10010000000000001'), (1, '1.8001', '1.80010000000000001')):
             peak = self.point['peaks'][index]
             rated = peak['voltage_V']
             for token, status in ((boundary, 0), (overdrive, 1)):
@@ -903,14 +869,11 @@ class ClosureOfflineTests(unittest.TestCase):
 
     def test_saved_supply_and_temperature_tokens_are_exact(self):
         self.assert_verdict(0)  # 1.0 V, 1.8 V and 25 °C at the allowed boundaries.
-        for name, invalid, diagnostic in (
-            ('v_io', '1.80000000000000001', 'supply envelope'),
-            ('v_core', '1.00000000000000001', 'supply envelope'),
-            ('v_io', '0', 'supply envelope'),
-            ('v_core', '0', 'supply envelope'),
-            ('temp', '25.00000000000000001', 'temperature must be 25'),
-            ('temp', '24.99999999999999999', 'temperature must be 25'),
-        ):
+        for name, invalid, diagnostic in (('v_io', '1.80000000000000001', 'supply envelope'),
+                                          ('v_core', '1.00000000000000001', 'supply envelope'),
+                                          ('v_io', '0', 'supply envelope'), ('v_core', '0', 'supply envelope'),
+                                          ('temp', '25.00000000000000001', 'temperature must be 25'),
+                                          ('temp', '24.99999999999999999', 'temperature must be 25')):
             with self.subTest(name=name, token=invalid):
                 nominal = self.conditions[name]
                 self.conditions[name] = Decimal(invalid)
@@ -1082,18 +1045,14 @@ class ClosureOfflineTests(unittest.TestCase):
     def test_replay_rejects_malformed_simulation_tokens_and_blocks(self):
         path = closure.replay_paths('typ', 0)['rtl']
         original = self.files[path].data
-        for suffix, diagnostic in (
-            (b'$finish $end', 'Unexpected VCD directive'),
-            (b'$end', 'Unexpected VCD $end'),
-            (b'$comment missing terminator', 'Unterminated VCD $comment'),
-            (b'$dumpvars 0clk', 'Unterminated VCD $dumpvars'),
-            (b'$dumpvars $dumpall $end $end', 'Unexpected VCD directive'),
-            (b'$dumpvars #191 $end', 'Invalid VCD time marker'),
-            (b'#-1', 'Invalid VCD time marker'),
-            (b'0clk 2clk', 'Malformed VCD value change'),
-            (b'b102 step', 'Malformed VCD value change'),
-            (b'b1 #191', 'Undeclared VCD identifier'),
-        ):
+        for suffix, diagnostic in ((b'$finish $end', 'Unexpected VCD directive'), (b'$end', 'Unexpected VCD $end'),
+                                   (b'$comment missing terminator', 'Unterminated VCD $comment'),
+                                   (b'$dumpvars 0clk', 'Unterminated VCD $dumpvars'),
+                                   (b'$dumpvars $dumpall $end $end', 'Unexpected VCD directive'),
+                                   (b'$dumpvars #191 $end', 'Invalid VCD time marker'),
+                                   (b'#-1', 'Invalid VCD time marker'), (b'0clk 2clk', 'Malformed VCD value change'),
+                                   (b'b102 step', 'Malformed VCD value change'),
+                                   (b'b1 #191', 'Undeclared VCD identifier')):
             with self.subTest(suffix=suffix):
                 self.write(path, original + suffix + b'\n')
                 self.refresh_digests()
@@ -1133,8 +1092,7 @@ class ClosureOfflineTests(unittest.TestCase):
             return trace
 
         evidence = closure.Evidence()
-        with (patch.object(closure.bench, 'ROOT', work),
-              patch.object(closure.bench, 'simulate', side_effect=simulate),
+        with (patch.object(closure.bench, 'ROOT', work), patch.object(closure.bench, 'simulate', side_effect=simulate),
               patch.object(closure.bench, 'executable', return_value='yosys'),
               patch.object(closure.bench, 'native', side_effect=yosys),
               patch.object(closure.conversion, 'decode', side_effect=decode)):
@@ -1146,9 +1104,8 @@ class ClosureOfflineTests(unittest.TestCase):
                  diagnostic='Core replay differs at cycle 2: observed (1, 0, 0), expected (0, 0, 0)'),
         ])
         self.assertEqual(measured['replay']['verified_cycles'], 0)
-        self.assertEqual(set(evidence.files), {
-            name for candidate in (0, None) for name in closure.replay_paths('typ', 0, candidate).values()
-        })
+        self.assertEqual(set(evidence.files), {name for candidate in (0, None)
+                                               for name in closure.replay_paths('typ', 0, candidate).values()})
         for name, file in evidence.files.items():
             self.write(name, file.data)
         self.stage5['corners']['typ']['points'] = [measured]
@@ -1167,7 +1124,6 @@ class ClosureOfflineTests(unittest.TestCase):
             data = (published/name).read_bytes()
             self.assertNotIn(b'transient.dat', data)
             self.assertNotIn(b'diagnostic-point', data)
-
         measured['replay']['observed'] = original['observed']
         self.record('stage5.json', self.stage5)
         self.refresh_digests()

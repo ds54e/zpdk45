@@ -106,7 +106,9 @@ after each buffered clock edge. The start edge is edge 0. Completion means
 The comparator delay runs from the first rising ramp crossing of the input
 voltage to the first rising comparator output crossing of 0.5 V. A negative
 delay means the comparator crossed first. A dash marks a missing observation.
-The corner measurements are descriptive.
+The corner measurements are descriptive. This table uses the 4.5 library.
+The [5.0 corner record](corners-v50.toml) gives the readings for the
+5.0 library.
 
 <!-- corner table -->
 | Input (V) | Slow code | Slow done edge | Slow delay (ps) | Slow completed | Fast code | Fast done edge | Fast delay (ps) | Fast completed |
@@ -125,7 +127,7 @@ The corner measurements are descriptive.
 
 The run directory contains `corner-measurements.json` and
 `corner-measurements.md`. The mixed check requires all 20 corner conversions
-to complete and match `corners.toml`, with delay compared to one decimal
+to complete and match the record for the installed kit, with delay compared to one decimal
 place in picoseconds. An incomplete conversion stays in the report with its
 input, any readings available and the reason it failed to complete.
 [Published corner record](corners.toml) · [Refresh the measurements](#refresh-the-measurement-records)
@@ -178,11 +180,16 @@ python "$checkout/tools/zpdk45_flow.py" --pdk "$PDK_ROOT/$PDK" \
 
 PYTHONPATH="$checkout" python -m examples.analog.comparator_package --kit "$PDK_ROOT/$PDK" --out .
 PYTHONPATH="$checkout" python - <<'PY'
+import os
+from pathlib import Path
+
 from checks.common import write_json
 from checks.mixed.converter import connections
-from examples.mixed.converter.layout import description
+from examples.mixed.converter.layout import controller_access, description
 
-write_json('die.json', description(connections()))
+kit = Path(os.environ['PDK_ROOT']) / os.environ['PDK']
+ports = controller_access(Path.cwd(), kit)
+write_json('die.json', description(connections(), controller_ports=ports))
 PY
 
 cat "$checkout/examples/mixed/converter/schematic.cdl" comparator.cdl flow/routed.cdl \
@@ -204,9 +211,15 @@ should report a match. DRC should report zero violations and list density
 warnings separately in its summary and `die/drc.lyrdb`.
 
 The full mixed check also compares each named pad's position and orientation
-with the pin plan and reads back the instances from GDS. Whole-die DRC found
-zero violations and 433 density warnings. Both LVS comparisons matched 672 MOSFETs
-and 24 clamp diodes. The comparisons checked connectivity and drawn device
+with the pin plan and reads back the instances from GDS.
+
+With the 5.0 controller, the 480 × 300 µm die has 24 top-level instances, including 14 pads.
+Whole-die DRC found zero violations and 433 density warnings. Both LVS
+comparisons matched 722 MOSFETs and 24 clamp diodes.
+
+With the 4.5 controller, whole-die DRC found zero violations and 433 density
+warnings. Both LVS comparisons matched 672 MOSFETs and 24 clamp diodes.
+The comparisons checked connectivity and drawn device
 parameters against the hand-written top schematic and the assembler's CDL. The controller's
 ten added signal and clock buffers account for the 40 extra MOSFETs
 beyond the 632 in the simulation.
@@ -246,7 +259,9 @@ on the two pad-ring rails measure the magnitude of the time average and
 the largest instantaneous magnitude over 0–60.5 ns. The table rounds the
 largest reading of each kind up to a whole µA. Each rail has a separate
 top wire from the supply pad's core contact to each block.
-[Current measurements and path resistances](currents.toml)
+The table below uses the [4.5 current measurements and path resistances](currents.toml).
+The [5.0 current record](currents-v50.toml) uses routed pins on the south and
+west edges of the controller and the corresponding wire loads.
 
 <!-- supply table -->
 | Block and rail | Average / peak bound (µA) | Wire + via (Ω) | Top average / peak (mV) | Plate to block average / peak (mV) |
@@ -308,16 +323,19 @@ above cover only the block currents. The pad-cell drops have no budget.
 
 To repeat the current measurement, use the directory containing `die.json`,
 `die/placement.json`, `comparator.cdl` and `flow/routed.cdl` from a mixed
-check as `$run`.
+check as `$run`. With the 5.0 kit, set the output to
+`examples/mixed/converter/currents-v50.toml`. These commands refresh the 4.5
+record and the table above.
 
 ```sh
 python -m examples.mixed.converter.measure_currents "$run" --out examples/mixed/converter/currents.toml
 python -m examples.mixed.converter.supply_budget
 ```
 
-To refresh `corners.toml` and the corner table above, use the JSON written
-by the mixed check's `--out` option. The command also accepts a result that
-reported a difference from the published record.
+To refresh the corner record, select the kit used for the run and use the
+JSON written by the mixed check's `--out` option. The command accepts a
+result that reported a difference from the published record. For 4.5, it
+also refreshes the corner table above.
 
 ```sh
 python -m examples.mixed.converter.refresh_corners build/mixed.json
@@ -381,3 +399,36 @@ converter timed out at code 15 because the ramp started about 10.6 ns
 after the start edge. At 0.93 V and 0.95 V the core reached code 15 and
 `pad_done` failed the same logic-level check at 65.5 ns.
 [Converter limits](../../../docs/limits.md)
+
+## Substrate isolation floorplan
+
+The comparator and the controller sit in one pwell tub inside a deep n-well
+(GDS `34/0`, layer `dnwell_iso`) and an unbroken nwell ring. Their body taps carry the
+core ground `VSSC`, as in `dual_domain_die.py`. The IO ring taps (`VSSIO`) stay
+on the common substrate. A layout check traces each body tap through contacts
+and metal to its net label. It merges the p-type regions from the geometry (the
+pwell, the deep n-well interior that nwell leaves open, and the substrate just
+outside each deep n-well edge) and fails when two ground names share one
+region; two p-type regions inside one deep n-well (split by an nwell bar) are
+separate regions. The layer and the rules `PRJ.DNW34.1` to `PRJ.DNW34.3` are
+read from `tech/dnwell_erc.json`. Separate rules report a ring gap, a pwell over the ring, a pwell across
+the deep n-well edge and a narrow deep n-well. A notch that leaves the ring
+closed is a ring finding only. A cut through the whole ring is a ring finding
+and a `VSSC`/`VSSIO` short. As controls the check also cuts the ring of the first
+tub, clear of every other tub and its ring halo even where nwell rings are joined,
+and removes the deep n-well. Each control must show exactly its expected findings, with
+repeats and ring gap boxes kept, and one tub fewer must stay isolated; an extra finding fails it. Boxes are in
+nanometres for any database unit, including the kit's 0.5 nm.
+The script writes this floorplan and a second copy without the deep n-well,
+which must fail with the `VSSC`/`VSSIO` short. The positions are project values
+for a floorplan, not the routed die.
+
+```sh
+mkdir build/substrate-isolation
+python examples/mixed/converter/substrate_isolation.py --out build/substrate-isolation
+python examples/mixed/converter/substrate_isolation.py --out build/substrate-isolation \
+  --gds my_layout.gds   # writes receipt.json for any saved layout
+```
+
+The deep n-well layer and its rules are in `tech/dnwell_erc.json`, a release 5.0
+overlay. They are not part of the installed 4.5 kit.

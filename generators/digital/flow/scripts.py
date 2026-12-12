@@ -37,12 +37,13 @@ def synthesis(top, sources, liberty, blackboxes=()):
 
 def read_liberty(libraries):
     if isinstance(libraries, tuple):
-        if len(libraries) == 2:
+        # One file serving early and late is read once; OpenSTA warns on a second read.
+        if len(libraries) == 2 and libraries[0] != libraries[1]:
             early, late = libraries
             for path in libraries:
                 guard_file(path)
             return f'read_liberty -min {quote(early)}\nread_liberty -max {quote(late)}\n'
-        libraries, = libraries
+        libraries, = set(libraries)
     guard_file(libraries)
     return f'read_liberty {quote(libraries)}\n'
 

@@ -310,8 +310,9 @@ write_def no-taps.def
     missing_units = '\n'.join(line for line in (platform/'rc.tcl').read_text().splitlines()
                               if not line.startswith('set_cmd_units '))+'\n'
     (out/'rc-no-units.tcl').write_text(missing_units)
+    # State the command units the fault starts from; a library's own units differ between releases.
     result = native(out, 'rc-unit-control', f'read_db routed.odb\nread_liberty {{{typical}}}\n'
-                    'source rc-no-units.tcl\n'+rc.READ_BACK)
+                    'set_cmd_units -resistance kohm -capacitance pF\nsource rc-no-units.tcl\n'+rc.READ_BACK)
     assert clean(result), 'RC unit control command failed'
     resistances = [f'{layer}.{kind}' for layer, kind in expected_rc if kind == 'R']
     assert rc.compare(result.stdout, expected_rc) == resistances, 'Missing RC unit control escaped'

@@ -17,9 +17,8 @@ import unittest
 from unittest.mock import patch
 
 from generators.sram.contract import resolve_member
-from generators.sram.timing.reduce_path import (
-    OffState, cell_template, digest, load_bundle, reduce_path, retained_cells, slice_digests, verify_slice_isomorphism,
-)
+from generators.sram.timing.reduce_path import (OffState, cell_template, digest, load_bundle, reduce_path,
+                                                retained_cells, slice_digests, verify_slice_isomorphism)
 from tools import sram_reduction_equivalence as harness
 
 
@@ -72,9 +71,8 @@ def bind(raw, aliases, contract):
 def stamps(bundle, states=(0, 1), *, corner='tt', temperature=27, model_sha256='0'*64):
     keys = sorted({digest(cell_template(bundle, site).encode('ascii')) for site in bundle.cells})
     currents = ((4e-9, -1e-12), (-1e-12, 4e-9))
-    return {(key, q): OffState(corner, 1., temperature, q, key, model_sha256,
-                              (2e-16, 3e-16), currents[q], 1e-8, (1e-16, 2e-16))
-            for key in keys for q in states}
+    return {(key, q): OffState(corner, 1., temperature, q, key, model_sha256, (2e-16, 3e-16), currents[q], 1e-8,
+                               (1e-16, 2e-16)) for key in keys for q in states}
 
 
 def stamped_cells(circuit):
@@ -115,8 +113,7 @@ def comparison(probe=None, *, failed=False, bad_timing=False):
         metrics = dict(delay_ps=100., slew_ps=20., retention_v=1., write_margin_v=.3, active_energy_fj=1.,
                        standby_energy_fj=1., write_energy_fj=.4, read_energy_fj=.6)
         read = {str(i): dict(mode='read', cell=True, read=1, bit=1) for i in range(8)}
-    flat = dict(passed=not failed, metrics=metrics, readbacks=read,
-                circuit_sha256='1'*64, deck_sha256='2'*64)
+    flat = dict(passed=not failed, metrics=metrics, readbacks=read, circuit_sha256='1'*64, deck_sha256='2'*64)
     reduced = deepcopy(flat)
     if failed:
         flat['readbacks']['5']['cell'] = False
@@ -218,8 +215,7 @@ class ReductionTests(unittest.TestCase):
         identifiers = ('Coff_bl_2_0_0 ', 'Ioff_bl_2_0_0 ', 'Coff_wl_2_0_0 ')
 
         def stamp(raw, label):
-            return float(next(line.split()[-1] for line in raw.decode('ascii').splitlines()
-                              if line.startswith(label)))
+            return float(next(line.split()[-1] for line in raw.decode('ascii').splitlines() if line.startswith(label)))
 
         self.assertEqual(stamp(half, identifiers[0]), stamp(ordinary, identifiers[0]) / 2)
         self.assertEqual(stamp(half, identifiers[2]), stamp(ordinary, identifiers[2]) / 2)
@@ -232,12 +228,9 @@ class ReductionTests(unittest.TestCase):
 
 class ReceiptTests(unittest.TestCase):
     def test_frozen_band_boundaries_and_planted_shifts(self):
-        bands = {
-            'delay_ps': (50., 1.), 'slew_ps': (100., 2.),
-            'setup_ps': (50., 1.), 'hold_ps': (-256., 1.), 'min_period_ps': (1024., 1.),
-            'min_pulse_width_high_ps': (512., 1.), 'min_pulse_width_low_ps': (512., 1.),
-            'write_margin_v': (.3, .01), 'retention_v': (.8, .01),
-        }
+        bands = {'delay_ps': (50., 1.), 'slew_ps': (100., 2.), 'setup_ps': (50., 1.), 'hold_ps': (-256., 1.),
+                 'min_period_ps': (1024., 1.), 'min_pulse_width_high_ps': (512., 1.),
+                 'min_pulse_width_low_ps': (512., 1.), 'write_margin_v': (.3, .01), 'retention_v': (.8, .01)}
         bands.update({metric: (100., 5.) for metric, family in harness.METRICS.items() if family == 'energy'})
         self.assertEqual(set(bands), set(harness.METRICS))
         for metric, (reference, limit) in bands.items():
@@ -250,8 +243,7 @@ class ReceiptTests(unittest.TestCase):
                     self.assertFalse(harness.residual(metric, 'spot', reference, beyond)['passed'])
         self.assertEqual(harness.allowance('delay_ps', -200.), 2.)
         self.assertEqual(harness.allowance('slew_ps', 20.), 1.)
-        for metric, shift in (('delay_ps', 1.5), ('setup_ps', 1.5),
-                              ('write_margin_v', .012), ('retention_v', .012)):
+        for metric, shift in (('delay_ps', 1.5), ('setup_ps', 1.5), ('write_margin_v', .012), ('retention_v', .012)):
             with self.subTest(planted=metric):
                 reference = bands[metric][0]
                 trial = dict(case_id='control', trials=[dict(flat=True, reduced=True, offset_ps=None)],
@@ -393,9 +385,8 @@ class ReceiptTests(unittest.TestCase):
 
         estimates = {name: harness.bisect_constraint(lambda at: measure(name, at), -64., 64.)
                      for name in ('flat', 'reduced')}
-        record = dict(probe=asdict(probe), coupling_card=None, estimates=estimates,
-                      active_row_retained=True, retained_cell_count=6,
-                      trials=[results[at] for at in sorted(results)])
+        record = dict(probe=asdict(probe), coupling_card=None, estimates=estimates, active_row_retained=True,
+                      retained_cell_count=6, trials=[results[at] for at in sorted(results)])
         result = harness.aggregate([record])
         self.assertEqual(result['status'], 0)
         self.assertEqual(result['false_pass_count'], 0)
@@ -428,10 +419,9 @@ class ReceiptTests(unittest.TestCase):
             (root/'collected/collection.json').write_bytes(raw)
             case_path = harness.sweep.case_path(shard, case)
             case_path.write_bytes(harness.canonical(sample))
-            (root/'pipeline-result.json').write_bytes(harness.canonical(dict(
-                status='pass', master=contract.data['master'], freeze_sha256=digest(data),
-                collection_sha256=digest(raw),
-            )))
+            (root/'pipeline-result.json').write_bytes(harness.canonical(
+                dict(status='pass', master=contract.data['master'], freeze_sha256=digest(data),
+                     collection_sha256=digest(raw))))
             before = {file: file.read_bytes() for file in root.rglob('*.json')}
             with harness.directory(root) as fd:
                 metadata, records = harness.sealed_cases('8x2', fd, contract, expected)
@@ -514,7 +504,6 @@ class SpotMatrixTests(unittest.TestCase):
             self.assertEqual(control['status'], 1)
             self.assertEqual(len(control['band_failures']), 2)
             self.assertFalse(list(out.rglob('*.dat')))
-
             for key, value, message in (('band_policy', 'provisional', 'qualification status'),
                                         ('ran_controls', True, 'spot matrix selection')):
                 with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
@@ -557,8 +546,7 @@ class SpotMatrixTests(unittest.TestCase):
 
         with (TemporaryDirectory() as root,
               patch.object(harness, 'load_samples', return_value=([], dict.fromkeys(signals.values(), []))),
-              patch.object(harness, 'Waveform') as wave,
-              patch.object(harness, 'integrate', return_value=-.001),
+              patch.object(harness, 'Waveform') as wave, patch.object(harness, 'integrate', return_value=-.001),
               patch.object(harness, 'cell_pass', side_effect=cell_pass)):
             wave.return_value.bounds.side_effect = bounds
             result = harness.access_measure(bundle, probe, None, live, bundle.circuit, RecordingSimulator(),
@@ -708,12 +696,9 @@ class A2TerminalRetryTests(unittest.TestCase):
 
     def test_incomplete_or_unexpected_abort_is_not_retried(self):
         end = self.plan.end_ps
-        invalid = (
-            dict(abort_ps=end/2),
-            {'abort_ps': end, 'waveform.dat': end/2},
-            {'abort_ps': end, 'supply.dat': end/2},
-            dict(abort_ps=end, extra_error='Error: unexpected simulator failure\n'),
-        )
+        invalid = (dict(abort_ps=end/2), {'abort_ps': end, 'waveform.dat': end/2},
+                   {'abort_ps': end, 'supply.dat': end/2},
+                   dict(abort_ps=end, extra_error='Error: unexpected simulator failure\n'))
         for index, outcome in enumerate(invalid):
             with self.subTest(outcome=outcome):
                 self.simulate(outcome)
@@ -770,10 +755,8 @@ class A2ReplayTests(unittest.TestCase):
 
         with TemporaryDirectory() as root, patch.object(harness.sweep, 'measure', side_effect=measure) as mock:
             record = harness.a2_comparison(RecordingSimulator(), Path(root)/'setup', bundle, case, saved, table, 0)
-        self.assertEqual(record['trials'], [
-            dict(offset_ps=saved['fail_ps'], flat=False, reduced=False),
-            dict(offset_ps=saved['pass_ps'], flat=True, reduced=True),
-        ])
+        self.assertEqual(record['trials'], [dict(offset_ps=saved['fail_ps'], flat=False, reduced=False),
+                                            dict(offset_ps=saved['pass_ps'], flat=True, reduced=True)])
         self.assertEqual(record['flat'], {'setup_ps': saved['estimate_ps']})
         self.assertEqual(record['reduced'], record['flat'])
         offsets = [call.args[2].constraint.offset_ps for call in mock.call_args_list]
@@ -814,7 +797,6 @@ class A2ReplayTests(unittest.TestCase):
         self.assertEqual(row['reduced'], {'setup_ps': 10.5})
         self.assertEqual(row['constraint']['bracket_mode'], 'warm_fallback')
         self.assertFalse(row['constraint']['audit_mismatch'])
-
         result = harness.a2_summary({'8x2': dict(comparisons=[row], audit_fraction=.05)})
         self.assertNotEqual(result['status'], 0)
         self.assertEqual(result['failures'], [f'8x2/{case_id}'])
@@ -823,16 +805,14 @@ class A2ReplayTests(unittest.TestCase):
 
     def test_warm_fallback_estimate_band_and_missing_bracket(self):
         # Isolate the summary's estimate and missing-bracket gates from deep-fail probes.
-        for estimate, false_pass, band_failure in (
-            (8.052, 1, True), (8.99, 1, True), (11.01, 0, True), (11.948, 0, True), (None, 0, False),
-        ):
+        for estimate, false_pass, band_failure in ((8.052, 1, True), (8.99, 1, True), (11.01, 0, True),
+                                                   (11.948, 0, True), (None, 0, False)):
             with self.subTest(estimate=estimate):
-                row = dict(case_id='clock', flat={'min_period_ps': 10.},
-                           reduced={'min_period_ps': estimate} if estimate is not None else {},
-                           trials=[dict(offset_ps=9.5, flat=False, reduced=True),
-                                   dict(offset_ps=10.5, flat=True, reduced=True)],
-                           constraint=dict(bracket_mode='warm_fallback', audit_mismatch=False,
-                                           spices_saved=0, search_trials=[]))
+                row = dict(case_id='clock', flat={'min_period_ps': 10.}, reduced={'min_period_ps': estimate}
+                           if estimate is not None else {}, trials=[dict(offset_ps=9.5, flat=False, reduced=True),
+                                                                    dict(offset_ps=10.5, flat=True, reduced=True)],
+                           constraint=dict(bracket_mode='warm_fallback', audit_mismatch=False, spices_saved=0,
+                                           search_trials=[]))
                 result = harness.a2_summary({'8x2': dict(comparisons=[row], audit_fraction=.05)})
                 self.assertEqual(result['status'], 1)
                 self.assertEqual(result['false_pass_count'], false_pass)
@@ -897,12 +877,9 @@ class A2ReplayTests(unittest.TestCase):
                 saved = harness.bisect_constraint(lambda at: at >= flat_threshold, low, high)
                 fail, passed = saved['fail_ps'], saved['pass_ps']
                 metric = harness.constraint_metric(case)
-                for threshold, fraction, mode in (
-                    (flat_threshold, 0, 'reused_1ps'),
-                    (flat_threshold, 1, 'audited_full'),
-                    (fail, 0, 'warm_fallback'),
-                    (nextafter(passed, inf), 0, 'warm_fallback'),
-                ):
+                for threshold, fraction, mode in ((flat_threshold, 0, 'reused_1ps'),
+                                                  (flat_threshold, 1, 'audited_full'), (fail, 0, 'warm_fallback'),
+                                                  (nextafter(passed, inf), 0, 'warm_fallback')):
                     with self.subTest(member=member, case=case.label, threshold=threshold, fraction=fraction):
                         offsets = []
 
@@ -913,14 +890,12 @@ class A2ReplayTests(unittest.TestCase):
                         full = harness.bisect_constraint(simulate, low, high)
                         cached_offsets = list(dict.fromkeys([fail, passed, *offsets]))
                         offsets.clear()
-
                         row = harness.constraint_comparison(case_id, case, saved, simulate, fraction)
                         comparisons.append(row)
                         self.assertEqual(row['reduced'], {metric: full['estimate_ps']})
-                        self.assertEqual(row['trials'], [
-                            dict(offset_ps=fail, flat=False, reduced=fail >= threshold),
-                            dict(offset_ps=passed, flat=True, reduced=passed >= threshold),
-                        ])
+                        self.assertEqual(row['trials'], [dict(offset_ps=fail, flat=False, reduced=fail >= threshold),
+                                                         dict(offset_ps=passed, flat=True,
+                                                              reduced=passed >= threshold)])
                         details = row['constraint']
                         self.assertEqual(details['bracket_mode'], mode)
                         self.assertFalse(details['audit_mismatch'])
@@ -937,11 +912,10 @@ class A2ReplayTests(unittest.TestCase):
         self.assertEqual(counts, dict(setup=2880, hold=2880, clock=2016))
 
     def test_agreeing_safety_probes_on_non_leaf_use_frozen_search(self):
-        for case, fail, passed, threshold in (
-            (harness.sweep.Case('setup', 'tt'), -2., 2., 0.),
-            (harness.sweep.Case('hold', 'tt'), 9.5, 10.5, 10.),
-            (harness.sweep.Case('clock', 'tt', pin='minimum_period', mode='write/write'), 300, 301, 300.5),
-        ):
+        for case, fail, passed, threshold in ((harness.sweep.Case('setup', 'tt'), -2., 2., 0.),
+                                              (harness.sweep.Case('hold', 'tt'), 9.5, 10.5, 10.),
+                                              (harness.sweep.Case('clock', 'tt', pin='minimum_period',
+                                                                  mode='write/write'), 300, 301, 300.5)):
             with self.subTest(case=case.label):
                 case_id = harness.sweep.case_path(Path(), case).stem
                 offsets = []
@@ -990,16 +964,13 @@ class A2ReplayTests(unittest.TestCase):
                             cases=2, shard_sha256={shard: '3'*64 for shard in shard_inventory})
             evidence = {'timing': {pin: dict(delay_ps=100., transition_ps=20.)
                                    for pin in bundle.contract.port_bits['DOUT']}}
-            archived[member] = metadata, {
-                filenames[0]: dict(evidence=evidence),
-                filenames[1]: dict(primary_case=asdict(cases[0]), offset_ps=None,
-                                   passed=member == '8x2', evidence=evidence),
-            }
+            archived[member] = metadata, {filenames[0]: dict(evidence=evidence),
+                                          filenames[1]: dict(primary_case=asdict(cases[0]), offset_ps=None,
+                                                             passed=member == '8x2', evidence=evidence)}
             tables[member, 'tt', 27] = stamps(bundle)
 
         def measure(path, contract, plan):
-            return True, {'timing': {pin: dict(delay_ps=100., transition_ps=20.)
-                                     for pin in contract.port_bits['DOUT']}}
+            return True, {'timing': {pin: dict(delay_ps=100., transition_ps=20.) for pin in contract.port_bits['DOUT']}}
 
         def independent(path, contract, plan):
             self.assertEqual((path/'spice.log').read_bytes(), (path/'ngspice.log').read_bytes())
@@ -1025,8 +996,7 @@ class A2ReplayTests(unittest.TestCase):
         self.assertEqual(result['false_passes'], [f'8x4/{case_id}'])
         self.assertEqual(result['band_failures'], [])
         self.assertEqual(result['failures'], [])
-        summary = harness.summarize(dict(comparisons={'calibration': [comparison()]}, a2=report,
-                                         slice_control=None))
+        summary = harness.summarize(dict(comparisons={'calibration': [comparison()]}, a2=report, slice_control=None))
         self.assertEqual(summary['status'], 1)
         self.assertEqual(summary['false_pass_count'], 1)
 

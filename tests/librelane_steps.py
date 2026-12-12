@@ -17,6 +17,18 @@ from unittest.mock import MagicMock, Mock, patch
 from checks.common import ROOT
 from generators.digital.flow import choices
 from generators.digital.flow.run import Runner
+from generators.digital.librelane.generate import CORNER_NAMES
+
+
+def misbound_liberty(config):
+    """Return a LIB table whose typical early/late binding is wrong."""
+    libs = dict(config['LIB'])
+    typical = config['DEFAULT_CORNER']
+    early, late = libs[typical]
+    # Reversing one file used for both changes nothing: put the slow library on the late side instead.
+    libs[typical] = [late, early] if early != late else [early, libs[CORNER_NAMES['ss']][1]]
+    assert libs[typical] != list(config['LIB'][typical]), 'The Liberty control changed nothing'
+    return libs
 
 
 def check_refusals(config):
@@ -41,9 +53,7 @@ def check_refusals(config):
         with case.assertRaisesRegex(StepError, 'synthesis exclusion list'):
             Synthesis(config=config.copy(SYNTH_EXCLUDED_CELL_FILE=LanePath(bad)), state_in=state).run(state)
 
-        libs = dict(config['LIB'])
-        typical = config['DEFAULT_CORNER']
-        libs[typical] = list(reversed(libs[typical]))
+        libs = misbound_liberty(config)
         for step in (Synthesis, Timing):
             with case.assertRaisesRegex(StepError, 'early/late Liberty binding'):
                 step(config=config.copy(LIB=libs), state_in=state).run(state)

@@ -367,9 +367,8 @@ def _traced_calls(stdout, tag):
 def _probe_release_loader(work, label, loader, corner, contract, probe, *, tool, constraints=None, limits=None):
     start, stop = _load_trace(corner, tool)
     loading = start + f'source {quote(loader)}\nzpdk45::load_sram {corner}\n' + stop
-    differences, count, stdout = _probe_timing(work, label, loading, contract, probe, tool=tool,
-                                               constraints=constraints, limits=limits, cwd=ROOT.parent)
-    return differences, count, stdout
+    return _probe_timing(work, label, loading, contract, probe, tool=tool,
+                         constraints=constraints, limits=limits, cwd=ROOT.parent)
 
 
 def _check_load_calls(label, expected, actual):
@@ -405,11 +404,15 @@ def _loader_faults(loader, macro_pair):
 
 
 def _liberty_calls(standard, macro):
-    return {corner: Counter(
-        (corner, f'-{view}', str(path), '0')
-        for pair in (standard.timing(corner), macro[corner])
-        for view, path in zip(_VIEWS, pair, strict=True)
-    ) for corner in CORNERS}
+    calls = {}
+    for corner in CORNERS:
+        pair = standard.timing(corner)
+        views = (macro[corner],) if len(pair) == 1 else (pair, macro[corner])
+        calls[corner] = Counter((corner, f'-{view}', str(path), '0')
+                                for paths in views for view, path in zip(_VIEWS, paths, strict=True))
+        if len(pair) == 1:
+            calls[corner][corner, str(pair[0]), '0'] += 1
+    return calls
 
 
 def _lef_calls(kit, corner, contract):
@@ -420,45 +423,35 @@ def _lef_calls(kit, corner, contract):
 
 
 def _check_installed_probes(work, kit, standard, macro, contract, probe, constraints, limits, *, opensta_only=False):
-    if opensta_only:
-        total = 0
-        for corner, pair in macro.items():
-            std_pair = standard.timing(corner)
-            if len(std_pair) != 2:
-                raise ValueError(f'{corner}: expected standard-cell min and max views')
-            label = f'release-sta-{corner}'
-            loading = read_liberty(std_pair) + read_liberty(pair)
-            differences, count, _ = _probe_timing(work, label, loading, contract, probe, tool='sta',
-                                                 constraints=constraints[corner], limits=limits[corner])
-            if differences:
-                raise ValueError(f'{label}: ' + ', '.join(differences.values()))
-            total += count
-        return total
-
     loader = kit / 'libs.tech/openroad/zpdk45_sram.tcl'
-    expected_calls = _liberty_calls(standard, macro)
+    expected_calls = None if opensta_only else _liberty_calls(standard, macro)
 
     def query(pair):
         tool, corner = pair
         label = f'release-{tool}-{corner}'
-        differences, count, stdout = _probe_release_loader(
-            work, label, loader, corner, contract, probe, tool=tool,
-            constraints=constraints[corner], limits=limits[corner])
+        options = dict(tool=tool, constraints=constraints[corner], limits=limits[corner])
+        if opensta_only:
+            loading = read_liberty(standard.timing(corner)) + read_liberty(macro[corner])
+            differences, count, _ = _probe_timing(work, label, loading, contract, probe, **options)
+            if differences:
+                raise ValueError(f'{label}: ' + ', '.join(differences.values()))
+            return count
+        differences, count, stdout = _probe_release_loader(work, label, loader, corner, contract, probe, **options)
         _check_load_calls(label, expected_calls[corner], Counter(_traced_calls(stdout, _LOAD_TRACE)))
-        lefs = _traced_calls(stdout, _LEF_TRACE)
         if tool == 'openroad':
+            lefs = _traced_calls(stdout, _LEF_TRACE)
             assert lefs == _lef_calls(kit, corner, contract), (
                 f'{label}: ordered LEF loads differ: {_relative_calls(lefs)}')
         assert not differences, f'{label}: ' + ', '.join(differences.values())
         return count
 
+    if opensta_only:
+        return sum(query(('sta', corner)) for corner in macro)
     with ThreadPoolExecutor(max_workers=job_budget()) as pool:
         return sum(pool.map(query, _TOOL_CORNERS))
 
 
 def _check_loader_controls(work, loader, expected_calls, macro, contract, probe):
-    refusals = {}
-
     def reject_loads(fault, script, corner):
         label = f'release-{fault}'
         control = loader.with_name(f'{label}.tcl')
@@ -472,8 +465,8 @@ def _check_loader_controls(work, loader, expected_calls, macro, contract, probe)
         else:
             raise AssertionError(f'{label}: expected refusal for incorrect Liberty loads')
 
-    for fault, script in _loader_faults(loader, macro['tt']).items():
-        refusals[fault] = reject_loads(fault, script, 'tt')
+    refusals = {fault: reject_loads(fault, script, 'tt')
+                for fault, script in _loader_faults(loader, macro['tt']).items()}
 
     early, _ = macro['ff']
     script = loader.read_text(encoding='ascii')
@@ -582,7 +575,7 @@ def _check_release_loader(work, fixtures, source, measurements, contract, probe)
 
 def _compare_measurements(pairs, measurements, contract):
     for corner, pair in pairs.items():
-        for view, path, record in zip(('min', 'max'), pair, measurements[corner], strict=True):
+        for view, path, record in zip(_VIEWS, pair, measurements[corner], strict=True):
             parsed = read_library(path.read_text(encoding='ascii'), corner, view, contract=contract)
             assert parsed == record, f'{path.name}: persisted measurements differ'
 
@@ -848,9 +841,7 @@ def run(work):
     (work / 'probe.v').write_text(probe.source, encoding='ascii')
     total = 0
     for corner, pair in macro.items():
-        std_pair = standard.timing(corner)
-        assert len(std_pair) == 2, f'{corner}: expected standard-cell min and max views'
-        differences, count = _run_sta(work, corner, std_pair, pair, contract, probe)
+        differences, count = _run_sta(work, corner, standard.timing(corner), pair, contract, probe)
         assert not differences, f'{corner}: ' + ', '.join(differences.values())
         total += count
     controls = _check_controls(work, standard.timing('tt'), macro['tt'], contract, probe)
@@ -942,6 +933,7 @@ def _reduce_release_bounds(bounds, contract):
 
 def qualify_member_timing(work, kit, master, release_dir):
     """Probe an SRAM member's six measured-format views with the installed standard cells."""
+    kit = Path(kit)
     contract = resolve_member(master)
     if contract.data['version'] == 1:
         raise ValueError(f'{master}: member timing qualification requires a version 2 contract')
@@ -979,7 +971,7 @@ def qualify_member_timing(work, kit, master, release_dir):
         check_pair_bounds(*parsed)
         parsed_pairs[corner] = tuple(parsed)
 
-    standard = read(Path(kit).absolute() / LIBERTY_PATH)
+    standard = read(kit.absolute() / LIBERTY_PATH)
     probe = probe_netlist(contract)
     work = Path(work).absolute()
     work.mkdir(parents=True, exist_ok=True)

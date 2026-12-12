@@ -56,7 +56,8 @@ UNGROUPED_CLASSES = frozenset()
 # Start the longest measured groups first. Naming the only method of a class schedules that class.
 LONG_RUNNING_GROUPS = (
     'test_v22_openrcx_diagmodel.DiagSweepShardTests', 'test_v22_openrcx_diagmodel.LiveTests',
-    'test_release_selection.ReleaseCommandTests', 'test_release_selection.ReleaseSramCacheCommandTests',
+    'test_release_selection.ReleaseCommandCacheTests', 'test_release_selection.ReleaseCommandTests',
+    'test_release_selection.ReleaseCommandDigestTests', 'test_release_selection.ReleaseSramCacheCommandTests',
     'test_kit_release.KitReleaseTests.test_clean_make_pdk_at_both_versions_and_installed_sram_at_1_1',
     'test_release_selection.ReleaseSwitchSignalCommandTests',
     'test_release_selection.ReleaseRoundTripCommandTests.'

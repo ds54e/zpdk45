@@ -3,7 +3,13 @@
 """Physical pin plan and absolute route waypoints, in layout database units."""
 from collections import defaultdict
 
+from generators.digital.library import EULER_FIRST
+from generators.klayout.release import kit_version
+from generators.top.assemble import routed_ports
+
 DIE = (960000, 600000)
+CONTROLLER = dict(cell='ramp_ctrl', gds='flow/merged.gds', netlist='flow/routed.cdl',
+                  origin=(134000, 336000), orientation='R0')
 SLOTS = {
     'west': ('vin', 'vramp', 'vdd'),
     'north': ('vss', 'clk', 'data0', 'data1', 'data2', 'data3'),
@@ -50,7 +56,29 @@ def waypoints(pin, start, end, block):
     return (3, 1), [(ax, by)]
 
 
-def description(design):
+def compact_waypoints(pin, start, end, metal, lane):
+    """Route to the compact controller's south and west edges."""
+    ax, ay = start
+    bx, by = end
+    if pin == 'CMP':
+        return (4, 2), [(126000, ay), (126000, 320000), (bx, 320000)]
+    if metal == 'metal3':
+        x = 128500 + 500 * lane
+        y = 315000 - 1000 * lane if ay < by else 420000
+        return (3, 1), [(ax, y), (x, y), (x, by)]
+    if metal != 'metal2':
+        raise ValueError(f'Unexpected controller pin layer for {pin}: {metal}')
+    y = 330000 - 1000 * lane
+    return (3, 1), [(ax, y), (bx, y)]
+
+
+def controller_access(work, pdk):
+    if kit_version(pdk/'tech') >= EULER_FIRST:
+        return routed_ports(work, CONTROLLER)
+    return None
+
+
+def description(design, *, controller_ports=None):
     """Bind physical contacts by the logical nets in connections.toml."""
     planned = [pin for slots in SLOTS.values() for pin in slots if pin is not None]
     if sorted(planned) != sorted(design['pins']):
@@ -82,7 +110,7 @@ def description(design):
     blocks = []
     for block, (origin, gds, netlist) in {
         'comparator': ([132000, 253000], 'comparator.gds', 'comparator.cdl'),
-        'controller': ([134000, 336000], 'flow/merged.gds', 'flow/routed.cdl'),
+        'controller': (list(CONTROLLER['origin']), CONTROLLER['gds'], CONTROLLER['netlist']),
     }.items():
         spec = design['blocks'][block]
         blocks.append(dict(instance=block, cell=spec['cell'], gds=gds, netlist=netlist,
@@ -90,6 +118,14 @@ def description(design):
         for port, net in spec['nets'].items():
             if block == 'comparator':
                 access = (132005, COMPARATOR_Y[port])
+            elif controller_ports is not None:
+                if port in ('VDD', 'VSS'):
+                    preferred_x = 147760 if port == 'VDD' else 189200
+                    _, x, y = min(controller_ports[port],
+                                  key=lambda anchor: (abs(anchor[1] - preferred_x), anchor))
+                else:
+                    (_, x, y), = controller_ports[port]
+                access = (x, y)
             elif port in ('VDD', 'VSS'):
                 access = (147760 if port == 'VDD' else 189200, 394800)
             else:
@@ -118,8 +154,11 @@ def description(design):
             net.update(width_multiple=4, via_cuts=4)
         if not targets:
             raise ValueError(f'No destination for {name} at {source}')
-        for _, target, end in targets:
+        for port, target, end in targets:
             layers, bends = waypoints(pin, start, end, target.split('.')[0])
+            if controller_ports is not None and target.startswith('controller.') and not supply:
+                (metal, _, _), = controller_ports[port]
+                layers, bends = compact_waypoints(pin, start, end, metal, tuple(CONTROLLER_Y).index(port))
             net['layers'] = [f'metal{i}' for i in layers]
             net['pins'].append(target)
             points = [list(p) for p in (start, *bends, end)]

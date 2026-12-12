@@ -22,8 +22,7 @@ def filled_edges(loop):
         stops = sorted({p for p in loop if on_edge(p, a, b)})
         for lo, hi in zip(stops, stops[1:]):
             counts[lo, hi] += 1 if a < b else -1
-    return tuple((lo, hi) if n > 0 else (hi, lo)
-                 for (lo, hi), n in counts.items() for _ in range(abs(n)))
+    return tuple((lo, hi) if n > 0 else (hi, lo) for (lo, hi), n in counts.items() for _ in range(abs(n)))
 
 
 def edges(loop):
@@ -39,8 +38,7 @@ def orient(a, b, p):
 
 
 def on_edge(p, a, b):
-    return (orient(a, b, p) == 0 and
-            all(min(x, y) <= z <= max(x, y) for x, y, z in zip(a, b, p)))
+    return (orient(a, b, p) == 0 and all(min(x, y) <= z <= max(x, y) for x, y, z in zip(a, b, p)))
 
 
 def location(p, loop):
@@ -141,7 +139,6 @@ def short_gap(a, b, limit):
         norm = dx*dx + dy*dy
         t = min(1, max(0, Fraction((p[0]-u[0])*dx + (p[1]-u[1])*dy, norm)))
         return (p[0]-u[0]-t*dx)**2 + (p[1]-u[1]-t*dy)**2 < limit**2
-
     return any(point_near_edge(p, u, v) for one, other in ((a, b), (b, a))
                for p, _ in edges(one) for u, v in edges(other))
 
@@ -217,11 +214,9 @@ def drawing_verdicts():
 
 def review_cases():
     from checks.lvs.devices.slanted_fixtures import LOST_OVERLAP
-
     nominal_gate = dbu_points(rectangle(0, 0, 180, 1000))
     shapes, marker = nominal()
-    intruder = dbu_points([(180+x, 1000+y) for x, y in
-                           [(-50, 5), (45, -5), (145, 95), (50, 105)]])
+    intruder = dbu_points([(180+x, 1000+y) for x, y in [(-50, 5), (45, -5), (145, 95), (50, 105)]])
     assert positive_overlap(nominal_gate, intruder)
     yield 'clip-gate', shapes + [('vtg', intruder)], {'PRJ.VT.1'}
     notch = dbu_points([(430, 1005), (525, 995), (580, 995), (580, 1100), (430, 1100)])
@@ -237,20 +232,16 @@ def review_cases():
         boundary = bevel(*dbu_points([(650, 1015), (745, 1005)]))
         assert not contained(marker, boundary)
         yield 'bevel-'+well, [(l, boundary if l == well else p) for l, p in shapes], {'PRJ.THKOX.5'}
-
     shapes, marker = nominal(extended=True)
     island = dbu_points([(775, 935), (625, 1085), (775, 1235), (925, 1085)])
     assert contact(marker, island) and not positive_overlap(marker, island)
     yield 'touch-tap', shapes + [('active', island), ('pimplant', dbu_points(rectangle(600, 900, 975, 1300)))], {'PRJ.THKOX.4'}
-
     shapes, marker = nominal()
-    pair = [(layer, [(385+x, 2045+y) for x, y in loop])
-            for layer, loop in zip(('vth', 'vtg'), LOST_OVERLAP)]
+    pair = [(layer, [(385+x, 2045+y) for x, y in loop]) for layer, loop in zip(('vth', 'vtg'), LOST_OVERLAP)]
     assert short_gap(marker, pair[1][1], 40)
     yield 'peer-pair', shapes+pair, {'PRJ.THKOX.2', 'PRJ.VTH.1', 'PRJ.VTH.2'}
     for shift in (0, 2.5):
-        tip = dbu_points([(x+shift, y+shift) for x, y in
-                          [(202.5, 1022.5), (277.5, 1102.5), (352.5, 1162.5)]])
+        tip = dbu_points([(x+shift, y+shift) for x, y in [(202.5, 1022.5), (277.5, 1102.5), (352.5, 1162.5)]])
         close = short_gap(marker, tip, 40)
         assert close == (shift == 0)
         yield 'tip-'+('near' if close else 'far'), shapes+[('vtg', tip)], {'PRJ.THKOX.2'} if close else set()
@@ -262,7 +253,6 @@ def raw_gate_cases():
     # changes the rightmost gate vertex by just 1/401 of a grid step.
     def rotated(x, y, width, height):
         return [(5*(x+20*u+v), 5*(y-u+20*v)) for u, v in rectangle(0, 0, width, height)]
-
     poly = rotated(0, -40, 3, 27)
     marker = dbu_points(rectangle(-10, -25, 215, 1025))
     peer = dbu_points(rectangle(205, 940, 315, 1040))
@@ -298,7 +288,6 @@ def raw_gate_cases():
         yield f'raw-enclosure-{index}', modified, base | ({'PRJ.THKOX.3'} if margin < 20 else set())
         rules = {'PRJ.VT.1'} if positive_overlap(gate, peer) else {'PRJ.THKOX.2'}
         yield f'raw-exclusion-{index}', modified+[('vtg', peer)], base | rules
-
     # One connected gate and one fully covered source/drain island can each
     # be assembled from two drawings meeting along a slanted internal seam.
     shapes, _ = nominal()
@@ -319,23 +308,19 @@ def well_and_contour_cases():
         # only the extended marker; no individual drawing contains it.
         lo, hi = (b[0], 600), (0, c[1])
         gate = dbu_points(rectangle(0, 0, 180, 1000))
-        for label, halves in [('gate', ([a, b, c], [c, d, a])),
-                              ('overhang', ([a, b, lo, hi, d], [lo, c, hi]))]:
+        for label, halves in [('gate', ([a, b, c], [c, d, a])), ('overhang', ([a, b, lo, hi, d], [lo, c, hi]))]:
             assert sum(abs(area2(h)) for h in halves) == abs(area2(outer))
             assert not positive_overlap(*halves)
             assert not any(contained(marker, h) for h in halves)
             assert any(contained(gate, h) for h in halves) == (label == 'overhang')
             yield f'well-seam-{label}-{well}', other+[(well, p) for p in halves], set()
-        cut = dbu_points([(1100, 800), (630, 800), (580, 750), (550, 820),
-                          (630, 800), (1100, 800)])
+        cut = dbu_points([(1100, 800), (630, 800), (580, 750), (550, 820), (630, 800), (1100, 800)])
         hole = [a, b, *cut, c, d]
         assert all(side >= 0 for side in boundary_locations(marker, hole))
         assert not contained(marker, hole)
         yield 'well-hole-'+well, other+[(well, hole)], {'PRJ.THKOX.5', 'WELL.3'}
-
     shapes, marker = nominal()
-    spur = dbu_points([(300, 400), (500, 400), (500, 600), (300, 600),
-                       (300, 500), (100, 500), (300, 500)])
+    spur = dbu_points([(300, 400), (500, 400), (500, 600), (300, 600), (300, 500), (100, 500), (300, 500)])
     gate = dbu_points(rectangle(0, 0, 180, 1000))
     assert not positive_overlap(gate, spur) and not short_gap(marker, spur, 40)
     yield 'retraced-peer', shapes+[('vtg', spur)], set()
@@ -348,8 +333,7 @@ def well_and_contour_cases():
 
 def implant_cases():
     rng = Random(31906)
-    for i, (dx, dy) in enumerate(rng.sample([(5*x, 5*y) for x in range(14, 23)
-                                              for y in range(12, 21)], 72)):
+    for i, (dx, dy) in enumerate(rng.sample([(5*x, 5*y) for x in range(14, 23) for y in range(12, 21)], 72)):
         well = 'nwell' if i % 2 else 'pwell'
         channel, wrong = ('pimplant', 'nimplant') if well == 'nwell' else ('nimplant', 'pimplant')
         for step in (-1, 0, 1):
@@ -373,8 +357,7 @@ def implant_cases():
             a, b, c, d = base
             coverage = [a, b, (b[0], v[1]), v, u, (u[0], d[1]), d]
             rules = set() if contained(active, coverage) else {'PRJ.VT.1', 'PRJ.IMPLANT.1'}
-            yield f'coverage-{i:02d}-{step+1}', [(l, coverage if l == channel else p)
-                                                  for l, p in shapes], rules
+            yield f'coverage-{i:02d}-{step+1}', [(l, coverage if l == channel else p) for l, p in shapes], rules
 
 
 def seeded_cases():
@@ -428,7 +411,6 @@ def seeded_cases():
                 shapes.append(('vtg', peer))
                 rules = {'PRJ.VT.1'} if positive_overlap(gate, peer) else {'PRJ.THKOX.2'}
             yield 'overlap-'+label, shapes, rules
-
             shapes, marker = nominal(well, extended=True)
             sx, sy = dx+85, dy+85
             u, v = (1400+sx, 2020-sy), (1400-sx, 2020+sy+5*step)
@@ -437,22 +419,18 @@ def seeded_cases():
             island = [u, v, (v[0]+ex, v[1]+ey), (u[0]+ex, u[1]+ey)]
             shapes += [('active', island), (body, dbu_points(rectangle(600, 900, 1000, 1320)))]
             yield 'contact-'+label, shapes, {'PRJ.THKOX.4'} if contact(marker, island) else set()
-
             shapes, marker = nominal(well, extended=True)
             if sample % 2 == 0:
-                boundary = bevel((1400-other_dx, 2020+other_dy),
-                                 (1400+other_dx+5*step, 2020-other_dy))
+                boundary = bevel((1400-other_dx, 2020+other_dy), (1400+other_dx+5*step, 2020-other_dy))
                 boundary[2] = (2200, 1900-lateral)
             else:
                 # All four marker corners are in the well. A concave notch
                 # can nevertheless cross the middle of the top marker edge.
                 boundary = dbu_points(rectangle(-800, -1000, 1100, 2100))
                 boundary[3:3] = [(1540+other_dx, 4200), (1380, 2020+5*step),
-                                 (1100, 2020+5*step), (1080, 2300+other_dy+extension),
-                                 (1080, 4200)]
+                                 (1100, 2020+5*step), (1080, 2300+other_dy+extension), (1080, 4200)]
             rules = set() if contained(marker, boundary) else {'PRJ.THKOX.5'}
             yield 'containment-'+label, [(l, boundary if l == well else p) for l, p in shapes], rules
-
             shapes, marker = nominal(well)
             if sample % 3 == 1:
                 # The closest point is a sharp tip. Vary diagonal approaches
@@ -464,8 +442,7 @@ def seeded_cases():
                     tx, ty = 380+5*(rx+1), 2020+5*(ry+1)
                 else:
                     tx, ty = 380-lateral, 2060
-                tip = [(tx, ty), (tx+5*(reach*rx-1), ty+5*(reach*ry+1)),
-                       (tx+5*(2*reach*rx+1), ty+5*(2*reach*ry-2))]
+                tip = [(tx, ty), (tx+5*(reach*rx-1), ty+5*(reach*ry+1)), (tx+5*(2*reach*rx+1), ty+5*(2*reach*ry-2))]
             else:
                 # In manufacturing-grid units the supporting line has equation
                 # b*x + a*y = c, relative to the upper-right oxide corner.
@@ -475,8 +452,7 @@ def seeded_cases():
                 x = next(i for i in range(a) if (c-b*i) % a == 0)
                 y = (c-b*x)//a
                 arm = 2 + abs(y)//b
-                tip = [(380+5*px, 2020+5*py) for px, py in
-                       [(x+a*arm, y-b*arm), (x-a*arm, y+b*arm), (x+20, y+20)]]
+                tip = [(380+5*px, 2020+5*py) for px, py in [(x+a*arm, y-b*arm), (x-a*arm, y+b*arm), (x+20, y+20)]]
                 tip[-1] = (tip[-1][0]+extension, tip[-1][1]+lateral)
             rules = {'PRJ.THKOX.2'} if short_gap(marker, tip, 40) else set()
             yield 'distance-'+label, shapes+[('vtg', tip)], rules
@@ -486,15 +462,13 @@ class ExactReferenceTests(unittest.TestCase):
     def test_boundary_topology(self):
         square = rectangle(0, 0, 40, 40)
         for peer, overlap, touches, inside, near in (
-                (square[::-1], True, True, True, True),
-                (rectangle(10, 10, 20, 20), True, True, True, True),
-                ([(20, 60), (60, 20), (80, 70)], False, True, False, True),
-                ([(20, 60), (60, 19), (80, 70)], True, True, False, True),
-                (rectangle(80, 0, 90, 10), False, False, False, False),
-                (rectangle(79, 0, 90, 10), False, False, False, True)):
+            (square[::-1], True, True, True, True), (rectangle(10, 10, 20, 20), True, True, True, True),
+            ([(20, 60), (60, 20), (80, 70)], False, True, False, True),
+            ([(20, 60), (60, 19), (80, 70)], True, True, False, True),
+            (rectangle(80, 0, 90, 10), False, False, False, False),
+            (rectangle(79, 0, 90, 10), False, False, False, True)):
             self.assertEqual((positive_overlap(peer, square), contact(peer, square),
-                              contained(peer, square), short_gap(peer, square, 40)),
-                             (overlap, touches, inside, near))
+                              contained(peer, square), short_gap(peer, square, 40)), (overlap, touches, inside, near))
         notch = [(0, 0), (50, 0), (50, 50), (21, 50), (20, 39), (19, 50), (0, 50)]
         self.assertTrue(all(location(p, notch) >= 0 for p in square))
         self.assertFalse(contained(square, notch))
@@ -562,8 +536,7 @@ class ExactReferenceTests(unittest.TestCase):
                 self.assertNotEqual(area2(polygon), 0, name)
             self.assertTrue(all(x % 5 == y % 5 == 0 for _, loop in shapes for x, y in loop))
         self.assertEqual(set(outcomes), {'overlap', 'contact', 'containment', 'distance'})
-        targets = dict(overlap='PRJ.VT.1', contact='PRJ.THKOX.4',
-                       containment='PRJ.THKOX.5', distance='PRJ.THKOX.2')
+        targets = dict(overlap='PRJ.VT.1', contact='PRJ.THKOX.4', containment='PRJ.THKOX.5', distance='PRJ.THKOX.2')
         for predicate, masks in outcomes.items():
             self.assertGreaterEqual(len(masks), 200, predicate)
             self.assertEqual({targets[predicate] in ids for ids in masks.values()}, {False, True})

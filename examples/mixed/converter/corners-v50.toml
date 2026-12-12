@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+
+# Pre-layout simulations with ngspice 44.2. Delays are in picoseconds.
+
+[ss]
+temperature_c = 125
+supply_v = 1.0
+conversions = [
+    { input_v = 0.55, code = 3, done_edge = 4, delay_ps = 1609.4141153451274, completed = true },
+    { input_v = 0.625, code = 5, done_edge = 6, delay_ps = 1295.8352989682062, completed = true },
+    { input_v = 0.7, code = 8, done_edge = 9, delay_ps = 1036.6388827597038, completed = true },
+    { input_v = 0.775, code = 10, done_edge = 11, delay_ps = 798.5608426932231, completed = true },
+    { input_v = 0.85, code = 12, done_edge = 13, delay_ps = 511.32760169683024, completed = true },
+    { input_v = 0.8577, code = 12, done_edge = 13, delay_ps = 473.14331156539265, completed = true },
+    { input_v = 0.875, code = 13, done_edge = 14, delay_ps = 365.76887186684326, completed = true },
+    { input_v = 0.91, code = 14, done_edge = 15, delay_ps = 174.76289621654723, completed = true },
+    { input_v = 0.93, code = 15, done_edge = 15, delay_ps = 20.103473622097226, completed = true },
+    { input_v = 0.95, code = 15, done_edge = 15, delay_ps = -100.87928991840454, completed = true },
+]
+
+[ff]
+temperature_c = -40
+supply_v = 1.0
+conversions = [
+    { input_v = 0.55, code = 3, done_edge = 4, delay_ps = 1498.7875159411742, completed = true },
+    { input_v = 0.625, code = 5, done_edge = 6, delay_ps = 1176.9471746655763, completed = true },
+    { input_v = 0.7, code = 8, done_edge = 9, delay_ps = 985.6603625029275, completed = true },
+    { input_v = 0.775, code = 10, done_edge = 11, delay_ps = 843.3455764214741, completed = true },
+    { input_v = 0.85, code = 12, done_edge = 13, delay_ps = 693.4132084182784, completed = true },
+    { input_v = 0.8577, code = 12, done_edge = 13, delay_ps = 676.0649905062528, completed = true },
+    { input_v = 0.875, code = 13, done_edge = 14, delay_ps = 628.1756563131785, completed = true },
+    { input_v = 0.91, code = 14, done_edge = 15, delay_ps = 575.3029792717789, completed = true },
+    { input_v = 0.93, code = 15, done_edge = 15, delay_ps = 565.3595880248322, completed = true },
+    { input_v = 0.95, code = 15, done_edge = 15, delay_ps = 656.9012032222308, completed = true },
+]

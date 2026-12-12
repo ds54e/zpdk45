@@ -14,25 +14,29 @@ from generators.klayout.manifest import executable
 PIN_ACCESS_HANG_SECONDS = 30
 
 
-def route(name, work, *, library=None):
+def route(name, work, *, library=None, signals=None):
     work.mkdir(parents=True, exist_ok=True)
-    ports = topology(name)[0]
-    pins, output = ports[:-3], ports[-3]
+    pins, outputs = signals or (topology(name)[0][:-3], topology(name)[0][-3:-2])
+    output = outputs[0]
     signals = {p: 'drive_'+p for p in pins}
     signals[output] = 'receive'
+    signals.update({p: 'receive_'+p for p in outputs[1:]})
+    sinks = [f'INV_X1 receiver_{p} (.A(receive_{p}), .Y(Z_{p}));' for p in outputs[1:]]
+    more = ''.join(f', output Z_{p}' for p in outputs[1:])
     wires = ', '.join(signals.values())
     drivers = [f'INV_X1 i_{p} (.A({p}), .Y({signals[p]}));' for p in pins]
     connections = ', '.join(f'.{p}({n})' for p, n in signals.items())
     inputs = f'input {", ".join(pins)}, ' if pins else ''
-    design = [f'module access({inputs}output Z);',
+    design = [f'module access({inputs}output Z{more});',
               f'wire {wires};', *drivers, f'{name} dut ({connections});',
-              'INV_X1 receiver (.A(receive), .Y(Z));', 'endmodule']
+              'INV_X1 receiver (.A(receive), .Y(Z));', *sinks, 'endmodule']
     (work/'access.v').write_text('\n'.join(design)+'\n')
     if library is None:
         library = ROOT/'build/pdk/libs.ref/zpdk45_std'
     platform = ROOT/'build/pdk/libs.tech/openroad'
     hor, ver = pin_layers()
-    order = ' '.join(['tap_left', *('i_'+p for p in pins), 'dut', 'receiver', 'tap_right'])
+    order = ' '.join(['tap_left', *('i_'+p for p in pins), 'dut', 'receiver',
+                      *('receiver_'+p for p in outputs[1:]), 'tap_right'])
     nets = ' '.join(f'{p} {n}' for p, n in signals.items())
     script = f'''
 set_thread_count 1

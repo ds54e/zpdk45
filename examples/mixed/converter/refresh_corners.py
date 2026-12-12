@@ -10,20 +10,41 @@ require_python()
 
 from checks.common import ROOT
 from checks.mixed import converter
-from checks.mixed.corners import CORNERS, RECORD, table
+from checks.mixed.corners import CORNERS, record_path, table
+from generators.digital.library import EULER_FIRST
 from generators.digital.liberty.config import corner_conditions
+from generators.klayout.release import kit_version, read, version
 
 
 def refresh(mixed_result, root=ROOT):
-    result = json.loads(mixed_result.read_text())
+    result = read(mixed_result)
     if result.get('name') != 'mixed' or 'corners' not in result.get('measurements', {}):
         raise ValueError('Expected a mixed check result with corner measurements')
-    results = result['measurements']['corners']
-    version = result['tool_versions']['ngspice']
+    selected = kit_version(root/'tech')
+    if selected not in ((4, 5), EULER_FIRST):
+        raise ValueError(f'Unsupported destination kit release {selected}')
+    release_50 = selected == EULER_FIRST
+    record = record_path(root, release_50=release_50)
+    measurements = result['measurements']
+    tagged = False
+    for metadata in (result, measurements):
+        for field in ('kit_version', 'release', 'record'):
+            if field not in metadata:
+                continue
+            value = metadata[field]
+            if field == 'record' and isinstance(value, str) and Path(value).name == record.name:
+                continue
+            if version(value) != selected:
+                raise ValueError(f'Mixed result {field} {value!r} does not match {record.name}')
+            tagged = True
+    if not tagged:
+        raise ValueError('Mixed result is missing a kit release version')
+    results = measurements['corners']
+    ngspice_version = result['tool_versions']['ngspice']
     edge_count = (converter.END_PS - converter.START_PS) // converter.PERIOD_PS
     completed_limits = (('code', converter.TIMEOUT_CODE), ('done_edge', edge_count - 1))
     lines = Path(__file__).read_text().splitlines()[:2]
-    lines.extend(('', f'# Pre-layout simulations with ngspice {version}. Delays are in picoseconds.', ''))
+    lines.extend(('', f'# Pre-layout simulations with ngspice {ngspice_version}. Delays are in picoseconds.', ''))
     for corner in CORNERS:
         sweep = results[corner]
         _, temperature, _ = corner_conditions(corner)
@@ -53,7 +74,9 @@ def refresh(mixed_result, root=ROOT):
             lines.append('    { ' + ', '.join(fields) + ' },')
         lines.extend((']', ''))
 
-    record = root/RECORD
+    if release_50:
+        record.write_text('\n'.join(lines))
+        return
     readme = record.with_name('README.md')
     head, start, body = readme.read_text().partition('<!-- corner table -->\n')
     _, end, tail = body.partition('<!-- end corner table -->')

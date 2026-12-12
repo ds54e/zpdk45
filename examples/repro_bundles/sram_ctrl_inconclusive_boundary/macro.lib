@@ -1,0 +1,28 @@
+library (sram_macro_excerpt) {
+  time_unit : "1ps";
+  capacitive_load_unit (1, ff);
+  cell (SRAM_MACRO) {
+    pin (CLK) { direction : input; clock : true; capacitance : 4.0; }
+    pin (DOUT) {
+      direction : output;
+      timing () {
+        related_pin : "CLK";
+        timing_type : rising_edge;
+        when : "row_near";
+        cell_rise (load_template) {
+          index_1 ("0, 10, 20, 40");
+          values ("440, 452, 464, 488");
+        }
+      }
+      timing () {
+        related_pin : "CLK";
+        timing_type : rising_edge;
+        when : "row_far";
+        cell_rise (load_template) {
+          index_1 ("0, 10, 20, 40");
+          values ("540, 552, 564, 588");
+        }
+      }
+    }
+  }
+}

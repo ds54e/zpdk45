@@ -189,6 +189,12 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_50"
+text = '''
+| 5.0 | Compact standard cells with one timing library per corner, and a routed timing comparison on 20 paths | [5.0 limits](limits.md#release-50-compact-standard-cells) · [5.0 release notes](release-notes.md#50) |
+'''
+
+[[blocks]]
 when = "release_15"
 text = '''
 

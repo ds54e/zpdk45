@@ -80,14 +80,24 @@ def check_lvs_fault(kind, report, pads=()):
                 and matched_output.cluster_id != labeled_output.cluster_id), (
             'Expected ota_OUT label on a different conductor from the matched OTA output')
     elif kind == 'exchanged-inputs':
-        gates = []
-        for pair in xref.each_device_pair(physical):
-            device = pair.second()
-            if (pair.status() == xref.Mismatch and device is not None
-                    and device.device_class().name == 'nfet_core'):
-                gates.append(device.net_for_terminal('G').name)
-        assert sorted(gates) == ['drive', 'sense'], (
-            f'Expected both OTA input devices to mismatch, got gate nets {gates}')
+        # Compare actual connections even when LVS pairs the two devices by gate name.
+        def inputs(circuit):
+            branches, loads = [], set()
+            for device in circuit.each_device():
+                kind = device.device_class().name
+                if kind in ('nfet_core', 'pfet_core'):
+                    gate, drain, source = (device.net_for_terminal(pin).expanded_name() for pin in ('G', 'D', 'S'))
+                    if kind == 'nfet_core' and gate in ('drive', 'sense'):
+                        branches.append((gate, {drain, source}))
+                    elif kind == 'pfet_core' and 'VDD' in (drain, source):
+                        loads.add((gate, drain if source == 'VDD' else source))
+            return [(diode_gate, output_gate) for diode_gate, diode in branches for output_gate, output in branches
+                    if 'ota_OUT' in output - diode and (diode & output) - {'VDD', 'VSS'}
+                    and any((net, net) in loads and (net, 'ota_OUT') in loads for net in diode - output)]
+
+        assert inputs(reference) == [('drive', 'sense')]
+        actual = inputs(physical)
+        assert actual == [('sense', 'drive')], f'Expected exchanged OTA input branches, got {actual}'
     elif kind == 'exchanged-pad-routes':
         paired_ports = {(pair.first().name(), pair.second().name())
                         for pair in xref.each_pin_pair(physical)
@@ -192,63 +202,49 @@ def layout_fault(source, target, kind, record):
     top.write(str(target), options)
 
 
-def move_label(source, target):
-    """Put an unconnected OTA port label on a private conductor before assembly."""
+def move_label(source, target, pin='OUT', *, shift=0):
+    """Shift a counter label or move the OTA output label to its tail conductor."""
     import klayout.db as db
     layout = db.Layout()
     layout.read(str(source))
     row = Frame().inputs.layers['metal2']
     layer = layout.layer(row['gds_layer'], row['purposes']['label'])
     labels = {s.text.string: s for s in layout.top_cell().shapes(layer).each() if s.is_text()}
-    text = labels['OUT'].text
-    text.trans = labels['TAIL'].text.trans
-    labels['OUT'].text = text
+    text = labels[pin].text
+    text.trans = db.Trans(shift, 0) * text.trans if shift else labels['TAIL'].text.trans
+    labels[pin].text = text
     layout.write(str(target))
 
 
 def invalid_descriptions(description):
-    bad = deepcopy(description)
     # The OTA extends below its origin. Put that geometry inside the counter.
-    x, y = bad['blocks'][0]['origin']
-    bad['blocks'][1]['origin'] = [x, y + 20000]
-    yield 'overlap', bad, 'Overlapping blocks ota and counter'
-    bad = deepcopy(description)
-    bad['blocks'][0]['origin'] = [0, 0]
-    yield 'ring-overlap', bad, 'Block counter overlaps'
-    bad = deepcopy(description)
-    bad['pads'].append(dict(bad['pads'][0], instance='extra'))
-    yield 'slot', bad, 'Duplicate pad slot west 0: power, extra'
-    bad = deepcopy(description)
-    bad['nets'][0]['pins'][0] = 'counter.absent'
-    yield 'pin', bad, 'drive: unknown pin counter.absent'
-    bad = deepcopy(description)
-    bad['nets'][0]['paths'][0]['points'][-1][0] += int(Frame().inputs.grid)
-    yield 'endpoint', bad, 'drive: segment does not reach ota.INP'
-    bad = deepcopy(description)
-    bad['nets'][2]['layers'][1] = 'metal3'
-    yield 'crossing', bad, 'Two nets sense and drive on one point'
-    bad = deepcopy(description)
-    del bad['open_pins']['ota.IBIAS']
-    yield 'unconnected', bad, 'Unconnected pin ota.IBIAS'
-    bad = deepcopy(description)
-    del bad['pads'][1]['port']
-    yield 'missing-port', bad, 'analog.ANA: missing external port name'
-    bad = deepcopy(description)
-    bad['pads'][3]['port'] = 'SENSE'
-    yield 'duplicate-port', bad, 'Duplicate pad port SENSE on analog.ANA and input.PAD'
-    bad = deepcopy(description)
-    bad['pads'][3]['port'] = 'ota_IBIAS'
-    yield 'open-port-collision', bad, 'Net name collision at ota.IBIAS: ota_IBIAS'
-    bad = deepcopy(description)
-    bad['pads'][3]['port'] = 'drive'
-    yield 'routed-port-collision', bad, 'drive: net name is reserved for pad port input.PAD'
-    bad = deepcopy(description)
-    top = bad['name']
-    bad['pads'][3]['port'] = top.lower()
-    yield 'top-port-collision', bad, f'Port {top.lower()} conflicts with top cell name {top}'
-    bad = deepcopy(description)
-    bad['nets'][2]['name'] = 'wrong'
-    yield 'wrong-pad-net', bad, 'wrong: route to analog.ANA must use pad port sense'
+    x, y = description['blocks'][0]['origin']
+    endpoint = description['nets'][0]['paths'][0]['points'][-1][0]
+    pads = description['pads']
+    top = description['name']
+    for fault, path, value, diagnostic in (
+            ('overlap', ('blocks', 1, 'origin'), [x, y+20000], 'Overlapping blocks ota and counter'),
+            ('ring-overlap', ('blocks', 0, 'origin'), [0, 0], 'Block counter overlaps'),
+            ('slot', ('pads',), [*pads, dict(pads[0], instance='extra')], 'Duplicate pad slot west 0: power, extra'),
+            ('pin', ('nets', 0, 'pins', 0), 'counter.absent', 'drive: unknown pin counter.absent'),
+            ('endpoint', ('nets', 0, 'paths', 0, 'points', -1, 0), endpoint+int(Frame().inputs.grid),
+             'drive: segment does not reach ota.INP'),
+            ('crossing', ('nets', 2, 'layers', 1), 'metal3', 'Two nets sense and drive on one point'),
+            ('unconnected', ('open_pins', 'ota.IBIAS'), None, 'Unconnected pin ota.IBIAS'),
+            ('missing-port', ('pads', 1, 'port'), None, 'analog.ANA: missing external port name'),
+            ('duplicate-port', ('pads', 3, 'port'), 'SENSE', 'Duplicate pad port SENSE on analog.ANA and input.PAD'),
+            ('open-port-collision', ('pads', 3, 'port'), 'ota_IBIAS', 'Net name collision at ota.IBIAS: ota_IBIAS'),
+            ('routed-port-collision', ('pads', 3, 'port'), 'drive', 'drive: net name is reserved for pad port input.PAD'),
+            ('top-port-collision', ('pads', 3, 'port'), top.lower(), f'Port {top.lower()} conflicts with top cell name {top}'),
+            ('wrong-pad-net', ('nets', 2, 'name'), 'wrong', 'wrong: route to analog.ANA must use pad port sense')):
+        bad = target = deepcopy(description)
+        for key in path[:-1]:
+            target = target[key]
+        if value is None:
+            del target[path[-1]]
+        else:
+            target[path[-1]] = deepcopy(value)
+        yield fault, bad, diagnostic
 
 
 def exchanged_ota_routes(description, names=('drive', 'sense')):

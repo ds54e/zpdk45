@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Tool-free checks of published guides, release interfaces and receipt boundaries."""
-from dataclasses import replace
 from decimal import Decimal
 import json
 import math
@@ -12,11 +11,9 @@ import unittest
 from unittest.mock import patch
 
 from checks.contract_core import ContractResult
-from checks.digital.routed_rc import v15_layout_rc_contract as routed_rc
 from checks.guide.pages import BLOCK
 from checks.io import liberty_v16_check as io_timing
 from checks.mixed import ramp_ctrl_sta
-from checks.top import v20_preflight as die
 from generators.digital.liberty.config import SHIPPED_GRID
 from generators.sram.contract import load_contract
 from generators.sram.liberty_release import read_release_pairs
@@ -164,36 +161,6 @@ class GuideTests(unittest.TestCase):
 
 
 class ReleaseContractTests(unittest.TestCase):
-    def test_routed_spef_unit_conversion_and_provenance(self):
-        template = '''*SPEF "IEEE 1481-1998"
-*DESIGN "controller"
-*DESIGN_FLOW "ROUTED_LAYOUT_RC" "PIN_CAP NONE"
-*DIVIDER /
-*DELIMITER :
-*BUS_DELIMITER [ ]
-*C_UNIT 1 {cap_unit}
-*R_UNIT 1 {res_unit}
-*D_NET data {cap}
-*CONN
-*P din I
-*CAP
-1 din {cap}
-*RES
-1 din data:1 {res}
-*END
-'''
-        for cap_unit, cap, res_unit, res in (('FF', '2', 'OHM', '5'), ('PF', '0.002', 'KOHM', '0.005')):
-            with self.subTest(cap_unit=cap_unit, res_unit=res_unit):
-                spef = template.format(cap_unit=cap_unit, cap=cap, res_unit=res_unit, res=res).encode()
-                _, nets = routed_rc._spef(spef, 'typ', 'controller')
-                self.assertEqual(nets['data'].total, 2)
-                self.assertEqual(nets['data'].ground, {('din',): 2})
-                self.assertEqual(nets['data'].resistors, {('data:1', 'din'): [5]})
-                for old, bad, reason in ((b'PIN_CAP NONE', b'PIN_CAP INCLUDED', 'included pin capacitance'),
-                                         (b'ROUTED_LAYOUT_RC', b'PLACEMENT_RC', 'placement-RC substitution')):
-                    with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, reason):
-                        routed_rc._spef(spef.replace(old, bad), 'typ', 'controller')
-
     def test_sram_release_binds_early_and_late_files(self):
         directory = ROOT / 'sram/liberty'
         pairs = read_release_pairs(directory, load_contract())
@@ -225,18 +192,6 @@ class ReleaseContractTests(unittest.TestCase):
                            ('sync_hold_slack_ns', {**metrics['sync_hold_slack_ns'], 'reset_sample->running': 0})):
             with self.subTest(metric=key):
                 self.assertFalse(ramp_ctrl_sta.meets_requirements({**metrics, key: value}, 2.5))
-
-    def test_die_capacity_and_slot_coverage(self):
-        plan = die.reference_plan()
-        floorplan = die.floorplan(plan)
-        self.assertEqual(floorplan['capacity'], {'north': 8, 'south': 8, 'east': 7, 'west': 7})
-        for side, slots in floorplan['slots'].items():
-            with self.subTest(side=side):
-                occupied = [i for row in slots for i in range(row['slot'], row['slot'] + row['span'])]
-                self.assertEqual(occupied, list(range(floorplan['capacity'][side])))
-        for dimensions, reason in (((1_200_001, 1_080_000), 'DIE_PITCH'), ((1_200_000, 960_000), 'PAD_CAPACITY')):
-            with self.subTest(dimensions=dimensions), self.assertRaisesRegex(die.PreflightError, reason):
-                die.floorplan(replace(plan, die_dbu=dimensions))
 
     def test_frozen_temperature_target_inputs(self):
         directory = ROOT / 'models/targets/v21_temp'

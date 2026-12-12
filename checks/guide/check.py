@@ -31,14 +31,17 @@ from checks.examples import waveforms
 from checks.examples.hvt_inverter import measure as hvt_measure
 from checks.guide import pages
 from checks.run_all import enable_child_reaping, process_children, stop_adopted_children, stop_process_trees
+from env.check_tools import guarded_command
 from examples.analog.hvt_inverter import bench as hvt_bench
 from examples.analog.schematic import CORNERS as ANALOG_CORNERS, selectors
+from generators.digital.flow.kit_select import EULER_FIRST
 from generators.digital.flow.validate import timing, timing_met
 from generators.digital.library import LIBERTY_PATH, read as read_libraries
 from generators.digital.liberty.config import CORNERS
 from generators.io.cells import SPECS as IO_CELLS
 from generators.io.frame import RAIL_METAL
-from generators.klayout import netlist_ref
+from generators.klayout import netlist_ref, release
+from generators.klayout.manifest import executable
 from generators.pcells.tapvia import Inputs
 from generators.symbols.generate import MIXED_LIBRARIES
 from tools.zpdk45_lvs import read_netgen_report
@@ -244,6 +247,43 @@ def counter_limit_control(source, text, work, kind):
     raise AssertionError(f'Counter timing report passed without {kind} rows')
 
 
+def saved_placement_legal(out):
+    """Check the saved database itself: the stage script may never have run its own check."""
+    def completed(result):
+        if 'SAVED_PLACEMENT_LEGAL' not in result.stdout.splitlines():
+            raise RuntimeError('The saved placement check did not finish')
+
+    (out/'saved-placement.tcl').write_text('read_db placed.odb\ncheck_placement -verbose\nputs SAVED_PLACEMENT_LEGAL\n')
+    try:
+        guarded_command([executable('openroad'), '-no_splash', '-exit', 'saved-placement.tcl'],
+                        out/'saved-placement.log', timeout=300, validate=completed, cwd=out)
+    except RuntimeError:
+        return False
+    return True
+
+
+def verify_own_placement(out, text):
+    """Require legal placement from the sign that the selected floorplan gives."""
+    count = r'^Total Placement Failures:\s+(\d+)$'
+    placement = (out/'placement.log').read_text()
+    documented = all(sign in text for sign in ('`Total Placement Failures: 0`', '`check_placement -verbose`'))
+    if (out/'scaled-floorplan.tsv').exists():
+        failures = re.findall(count, placement, re.M)
+        legal = bool(failures) and all(value == '0' for value in failures)
+    else:
+        # Tapped row packing prints no summary: the stage's own legality check decides.
+        database = out/'placed.odb'
+        legal = (re.search(r'^check_placement -verbose$', (out/'placement.tcl').read_text(), re.M)
+                 and re.search(r'^\[INFO PPL-0008\] Successfully assigned pins', placement, re.M)
+                 and not re.search(r'Total Placement Failures:\s+0*[1-9]|DPL-0036|Check placement failed|\[ERROR|^Error:',
+                                   placement, re.M)
+                 and database.is_file() and database.stat().st_size
+                 and all(value == '0' for log in ('clock-tree.log', 'hold-check.log')
+                         for value in re.findall(count, (out/log).read_text(), re.M)))
+    if not documented or not legal or not saved_placement_legal(out):
+        raise AssertionError('Shift register: expected zero placement failures')
+
+
 def verify_own_design(root, text, logs, *, kit=None):
     out = root/'build/shift-register/route'
     for name in ('synth.v', 'merged.gds', 'routed.v', 'routed.def', 'routed.cdl', 'nominal.spef'):
@@ -256,11 +296,7 @@ def verify_own_design(root, text, logs, *, kit=None):
         if row['exit_status'] != 0 or 'error' in row:
             raise AssertionError(f'Shift register: {stage} did not complete')
         placed[stage] = 'complete'
-    placement = (out/'placement.log').read_text()
-    failures = re.findall(r'^Total Placement Failures:\s+(\d+)$', placement, re.M)
-    if ('`Total Placement Failures: 0`' not in text
-            or not failures or any(count != '0' for count in failures)):
-        raise AssertionError('Shift register: expected zero placement failures')
+    verify_own_placement(out, text)
     artifact(out, text, 'antennas.rpt', allow_empty=True)
     routing = artifact(out, text, 'detailed-route.log').read_text()
     for marker in ('ROUTE_DRVS', 'ROUTED_ANTENNA_VIOLATIONS'):
@@ -276,13 +312,15 @@ def verify_own_design(root, text, logs, *, kit=None):
         if (values['max_slew_ps'] is None or values['max_capacitance_ff'] is None
                 or not timing_met(values)):
             raise AssertionError(f'{report.name}: missing or failing shift register timing results {values}')
-        early, late = libraries.timing(corner)
+        files = libraries.timing(corner)
         script = report.with_suffix('.tcl').read_text().splitlines()
         if 'read_spef {nominal.spef}' not in script:
             raise AssertionError(f'{report.name}: nominal SPEF not loaded')
-        for mode, path in (('min', early), ('max', late)):
-            if f'`{path.name}`' not in text or f'read_liberty -{mode} {{{path}}}' not in script:
-                raise AssertionError(f'{report.name}: wrong or undocumented {mode} library')
+        # One file for early and late timing is read once, without a mode.
+        modes = ('',) if len(files) == 1 else ('-min ', '-max ')
+        for mode, path in zip(modes, files, strict=True):
+            if f'`{path.name}`' not in text or f'read_liberty {mode}{{{path}}}' not in script:
+                raise AssertionError(f'{report.name}: wrong or undocumented {corner} library')
         reports[corner] = values
 
     artifact(out, text, 'drc.lyrdb')
@@ -1174,8 +1212,9 @@ def digital_timing_variants(script, text, libdir):
     for kind, expected_corner in (('slow', 'ss'), ('fast', 'ff')):
         corner, conditions, stated_pair = substitutions[kind].groups()
         pair = f'{corner}_{conditions}'
-        if any(libraries.files.get((corner, mode)) != f'zpdk45_std__{pair}__{mode}.lib'
-               for mode in ('min', 'max')):
+        names = ({'default': f'zpdk45_v50_{pair}.lib'} if libraries.record['views'] == ['default']
+                 else {mode: f'zpdk45_std__{pair}__{mode}.lib' for mode in ('min', 'max')})
+        if any(libraries.files.get((corner, mode)) != name for mode, name in names.items()):
             raise AssertionError(f'{pages.DIGITAL_FLOW}: Liberty pair {pair} is not installed')
         if stated_pair != pair:
             raise AssertionError(f'{pages.DIGITAL_FLOW}: stated Liberty pair {stated_pair} differs from {pair}')
@@ -1202,14 +1241,13 @@ def timing_replays(commands, wrapper, digital_flow, libdir):
 
 def verify_counter_timing(log, kit, *, corner=None):
     libraries = read_libraries(kit/LIBERTY_PATH)
-    if libraries.record['views'] != ['min', 'max']:
-        raise AssertionError('Expected installed minimum and maximum Liberty views')
+    single = libraries.record['views'] == ['default']
     corners = CORNERS if corner is None else (corner,)
     names = sorted(path.stem for key in corners for path in libraries.timing(key))
     library_records = {f'Liberty library {name}' for name in names}
     read_prefix = 'Guide read_liberty\t'
-    expected = Counter(('-corner', key, f'-{mode}', str(libraries.path(key, mode)))
-                       for key in corners for mode in ('min', 'max'))
+    expected = Counter(('-corner', key, *(() if single else (f'-{mode}',)), str(libraries.path(key, mode)))
+                       for key in corners for mode in (('max',) if single else ('min', 'max')))
     _, *tool_logs = re.split(r'^Guide timing tool (\S+)$', log, flags=re.M)
     if tool_logs[::2] != ['sta', 'openroad']:
         raise AssertionError('Expected one timing run each in OpenSTA and OpenROAD')
@@ -1217,14 +1255,14 @@ def verify_counter_timing(log, kit, *, corner=None):
         lines = output.splitlines()
         loaded = re.findall(r'^Liberty library (\S+)$', output, re.M)
         if sorted(loaded) != names:
-            target = 'all six Liberty views' if corner is None else f'the two {corner} Liberty views'
+            target = 'every Liberty file' if corner is None else f'the {corner} Liberty files'
             raise AssertionError(f'{tool} must load {target}')
         reads = Counter(tuple(line.split('\t')[1:]) for line in lines
                         if line.startswith(read_prefix))
         if reads != expected:
-            same_paths_and_corners = (
-                Counter(args[:2] + args[3:] for args in reads.elements())
-                == Counter(args[:2] + args[3:] for args in expected.elements()))
+            files = [Counter(tuple(word for word in args if word not in ('-min', '-max'))
+                             for args in found.elements()) for found in (reads, expected)]
+            same_paths_and_corners = files[0] == files[1]
             reason = ('wrong Liberty min/max role' if same_paths_and_corners
                       else 'wrong Liberty corner, min/max mode or file')
             raise AssertionError(
@@ -1300,10 +1338,16 @@ def digital_timing_role_control(script, directory, prefix, deadline, kit):
     label = pages.DIGITAL_TIMING
     source = directory/'source'
     source.mkdir(parents=True)
-    if any(script.count(f'read_liberty -corner $corner -{role} ') != 1 for role in ('min', 'max')):
-        raise AssertionError(f'{label}: expected one early read and one late read to swap')
-    changed = re.sub(r'(read_liberty -corner \$corner -)(min|max) ',
-                     lambda match: match[1] + {'min': 'max', 'max': 'min'}[match[2]] + ' ', script)
+    single = 'read_liberty -corner $corner $single'
+    if script.count(single) != 1 or any(
+            script.count(f'read_liberty -corner $corner -{role} ') != 1 for role in ('min', 'max')):
+        raise AssertionError(f'{label}: expected one single read, one early read and one late read')
+    if read_libraries(kit/LIBERTY_PATH).record['views'] == ['default']:
+        # The one file must serve both roles: restrict it to early timing.
+        changed = script.replace(single, 'read_liberty -corner $corner -min $single')
+    else:
+        changed = re.sub(r'(read_liberty -corner \$corner -)(min|max) ',
+                         lambda match: match[1] + {'min': 'max', 'max': 'min'}[match[2]] + ' ', script)
     replay = trace_counter_timing(changed, directory/'trace-liberty.tcl')
     logs = directory/'logs'
     shell_blocks([(label, replay)], source, logs, prefix, deadline, phase='relocated', kit=kit)
@@ -1417,7 +1461,8 @@ def run_pages(work, phases):
         store = os.environ.get('ZPDK45_CHECK_SECTION_STORE', directory/'sections')
         digital_flow = published[pages.DIGITAL_FLOW]
         # The install block copies this inventory into the kit before the timing runs.
-        replay = timing_replays(commands, directory/'trace-liberty.tcl', digital_flow, source/'liberty')
+        inventory = source/('liberty/v50' if release.kit_version() >= EULER_FIRST else 'liberty')
+        replay = timing_replays(commands, directory/'trace-liberty.tcl', digital_flow, inventory)
         shell_blocks(replay, source, log_dir, prefix, deadline, section_store=store)
         logs = {label: (log_dir/(label+'.log')).read_text() for label, _ in replay}
 

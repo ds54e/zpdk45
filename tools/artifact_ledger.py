@@ -53,7 +53,8 @@ TIMING_CHECK_IMPORTS = (
     'generators/digital/library.py', 'generators/digital/rcx/generate.py', 'generators/digital/techlef/generate.py',
 )
 TIMING_LAYOUT_IMPORTS = (
-    'generators/digital/flow/choices.py', 'generators/digital/flow/scripts.py',
+    'generators/digital/flow/choices.py', 'generators/digital/flow/kit_select.py',
+    'generators/digital/flow/scripts.py',
     'generators/digital/platform/choices.py', 'generators/digital/platform/routing.py',
     'generators/klayout/generate.py', 'generators/klayout/lvs.py', 'generators/klayout/manifest.py',
     'generators/klayout/netlist_ref.py', 'generators/klayout/release.py', 'generators/klayout/thin/**',
@@ -122,7 +123,8 @@ ARTIFACTS = (
         ('tech/**', 'devices/**', 'models/lib/**', STDCELLS, *KIT_IMPORTS,
          'generators/sram/*.py', 'generators/sram/*.json',
          'generators/sram/core/*.py', 'generators/sram/timing/*.py',
-         TIMING_RECEIPT, 'liberty/*.lib', 'liberty/v40/*.lib', 'liberty/v40/*.json', SRAM_RECEIPT, 'sram/liberty/*.lib',
+         TIMING_RECEIPT, 'liberty/*.lib', 'liberty/v40/*.lib', 'liberty/v40/*.json', 'liberty/v50/*.lib',
+         'liberty/v50/*.json', SRAM_RECEIPT, 'sram/liberty/*.lib',
          'checks/examples/ldo/conditions/check.py', 'checks/examples/ldo/measure.py',
          'checks/examples/ldo/spec.json', 'checks/pex/io/**', 'checks/pex/layout_ports/**',
          'checks/pex/layout_rc/**', 'checks/pex/post_sim/**', 'tests/test_io_pex.py', 'tests/test_layout_ports.py',
@@ -130,6 +132,8 @@ ARTIFACTS = (
          'generators/mixed/__init__.py', 'generators/mixed/v45_sar10b.py', 'tools/_receipt_io.py',
          'tools/clkbuf_handoff.py', 'tools/release_closure.py', 'tools/single_die_closure.py',
          'tools/stage0_p1_m1_probes.py', 'tools/strict_io.py',
+         'checks/evidence_schema.py', 'checks/kit/cold_start_ux.py', 'docs/limits.md', 'generators/digital/library.py',
+         'models/capabilities.json', 'tools/code_budget_gate.py', 'tools/zpdk45_cli.py',
          'LICENSE', 'LICENSES/**', 'NOTICE', TOOLS_LOCK),
         ('stdcell_timing', 'sram_core_and_a2'),
         'Run make pdk for the selected kit version.',

@@ -75,7 +75,6 @@ def diagmodel_report(tech, *, rules, additive_ground=False):
     """Build deterministic samples for every coupon without starting the tools."""
     def result(ground, mutual):
         return 1.0, base.Capacitance(ground * 1e-15, mutual * 1e-15)
-
     reports = {}
     rules_files = diagmodel_rules_files(rules)
     for corner in base.SELECTORS:
@@ -96,7 +95,6 @@ def diagmodel_report(tech, *, rules, additive_ground=False):
                     off[key], on[key], triple[key] = result(7, 0), result(ground, 5), result(ground, 15)
         def reference(tech, factors, coupon, index):
             return native[coupon.name][f'n{index}'] if coupon.name in native else result(5, 0)
-
         for coupon in diagnostics:
             for index in range(len(coupon.routes)):
                 key = f'{coupon.name}_n{index}'
@@ -114,6 +112,9 @@ def diagmodel_report(tech, *, rules, additive_ground=False):
 
 
 class UnitTests(unittest.TestCase):
+    def payload(self):
+        return {**diagmodel_rules_files(self.on), diag.MANIFEST: diag._json_bytes(self.manifest)}
+
     @classmethod
     def setUpClass(cls):
         cls.raw = base._inputs()
@@ -174,18 +175,14 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(data['a'][1].mutual, data['b'][1].mutual)
         for changed in (SPEF.replace('b_z a_z 0.002', 'b_z a_z 0.003').replace('*2 0.005', '*2 0.006'),
                         SPEF.replace('a_z b_z', 'a_z other_z'), SPEF.replace('*1 0.003', '*1 0.300')):
-            with self.assertRaises(ValueError):
-                diag._read_live_spef(changed, {'a': {'b'}, 'b': {'a'}})
+            self.assertRaises(ValueError, diag._read_live_spef, changed, {'a': {'b'}, 'b': {'a'}})
 
     def test_reduced_ground_passes_total_gate(self):
         def quantities(ground, mutual):
             return diag._quantities((1, base.Capacitance(ground * 1e-15, mutual * 1e-15)))
-
         refs = dict(fvm=quantities(5, 5), native=quantities(15, 5))
-
         def measured(ground, mutual):
             return diag._comparison((1, base.Capacitance(ground * 1e-15, mutual * 1e-15)), refs)
-
         for ground, expected, outcome in ((7, 1, 'negative_binary_additive_cgnd'), (5, 0, 'qualified')):
             with self.subTest(ground=ground):
                 net = dict(off=measured(7, 0), on=measured(ground, 5), **refs)
@@ -195,7 +192,6 @@ class UnitTests(unittest.TestCase):
                 verdict = diag._verdict({'typ': report})
                 self.assertEqual(verdict, dict(status=expected, total_cap_gate_status=expected,
                                                mutual_cap_gate_status=0, qualification_outcome=outcome))
-
         off = measured(7, 0)
         self.assertTrue(diag._total_gate(measured(5.9999, 5), off))
         self.assertFalse(diag._total_gate(measured(6.0001, 5), off))
@@ -217,7 +213,7 @@ class UnitTests(unittest.TestCase):
                 diag._responsive_pairs(rows, corner)
 
     def test_strict_json_probes_detect_a_lenient_parser(self):
-        payload = {**diagmodel_rules_files(self.on), diag.MANIFEST: diag._json_bytes(self.manifest)}
+        payload = self.payload()
         evidence = diag._seal_receipt(payload, diagmodel_report(self.tech, rules=self.on))
         with patch.object(diag, 'strict_json', side_effect=lambda raw, label: json.loads(raw)):
             hardening = diag._file_controls(payload, evidence)['hardening_probes']
@@ -227,7 +223,7 @@ class UnitTests(unittest.TestCase):
                          {'duplicate_key', 'nonfinite', 'invalid_utf8'})
 
     def test_private_receipt_and_tamper_refusal(self):
-        payload = {**diagmodel_rules_files(self.on), diag.MANIFEST: diag._json_bytes(self.manifest)}
+        payload = self.payload()
         expected = diagmodel_report(self.tech, rules=self.on, additive_ground=True)
         self.assertEqual(expected['qualification_outcome'], 'negative_binary_additive_cgnd')
         evidence = diag._seal_receipt(payload, expected)
@@ -289,8 +285,7 @@ print(_seal_receipt(payload, {'measurements': {key: len(key) for key in {'a', 'a
     def test_fast_mode_set_after_import_skips_live_capture(self):
         live = LiveTests('test_live_three_corner_capture')
         with patch.dict(os.environ, {'ZPDK45_TEST_MODE': 'fast'}), patch.object(diag, 'capture') as capture:
-            with self.assertRaises(unittest.SkipTest):
-                live.test_live_three_corner_capture()
+            self.assertRaises(unittest.SkipTest, live.test_live_three_corner_capture)
         capture.assert_not_called()
 
 
@@ -313,13 +308,19 @@ class ReceiptVerdictTests(unittest.TestCase):
 
     def assert_resealed_refusal(self, record, message):
         (self.out / diag.RECEIPT).write_bytes(diag._seal_receipt(self.payload, record))
-        with self.assertRaisesRegex(ValueError, message):
-            diag.verify_receipt(self.out)
+        self.assertRaisesRegex(ValueError, message, diag.verify_receipt, self.out)
 
     def assert_verify_cli_refusal(self, message):
         with redirect_stderr(StringIO()) as error:
             self.assertEqual(diag.main(['verify', '--receipt', str(self.out)]), 2)
         self.assertRegex(error.getvalue(), message)
+
+    def assert_nonfinite_refusal(self, record):
+        body = dict(schema_version=1, files={key: diag._digest(data) for key, data in self.payload.items()}, **record)
+        raw_body = diag._json_bytes(body).replace(b'"nonfinite sample"', b'1e999')
+        sealed = diag._json_bytes({**body, 'receipt_sha256': diag._digest(raw_body)})
+        (self.out / diag.RECEIPT).write_bytes(sealed.replace(b'"nonfinite sample"', b'1e999'))
+        self.assertRaisesRegex(ValueError, 'Nonfinite JSON number', diag.verify_receipt, self.out)
 
     def test_receipt_accepts_zero_ground_native_sample_with_positive_coupling(self):
         net = self.report['corners']['typ']['measurements']['m2_m3_0p']['nets']['n1']
@@ -330,7 +331,6 @@ class ReceiptVerdictTests(unittest.TestCase):
             net[model] = diag._comparison(diag._sample_result(net[model], model), refs)
         record = self.capture_fixture()
         self.assertEqual(diag.verify_receipt(self.out)['corners']['typ'], record['corners']['typ'])
-
         rejected = record['corners']['typ']['measurements']['m2_m3_0p']['nets']['n1']['native']
         for ground, mutual in ((-1e-15, native['c_c_F']), (0.0, 0.0)):
             with self.subTest(ground=ground, mutual=mutual):
@@ -352,18 +352,15 @@ class ReceiptVerdictTests(unittest.TestCase):
         measurements = typ['measurements']
         diagnostics = typ['openroad_diag_scope']['diagnostic_coupons']
         for rows, label, coupon, model in (
-                (measurements, 'typ', 'm2_m3_0p', 'on'),
-                (measurements, 'typ', 'm2_m3_0p', 'fvm'),
-                (diagnostics, 'typ diagnostic_coupons', 'm1_m2_crossing', 'on'),
-                (diagnostics, 'typ diagnostic_coupons', 'm1_m2_offset_45nm', 'fvm')):
+            (measurements, 'typ', 'm2_m3_0p', 'on'), (measurements, 'typ', 'm2_m3_0p', 'fvm'),
+            (diagnostics, 'typ diagnostic_coupons', 'm1_m2_crossing', 'on'),
+            (diagnostics, 'typ diagnostic_coupons', 'm1_m2_offset_45nm', 'fvm')):
             with self.subTest(scope=label, model=model):
                 sample = rows[coupon]['nets']['n1'][model]
-                original = sample.copy()
-                sample.update(c_gnd_F=0.0, c_c_F=sample['c_total_F'])
                 message = f'sample {label}/{coupon}/n1/{model} resistance or capacitance'
-                self.assert_resealed_refusal(record, message)
-                self.assert_verify_cli_refusal(message)
-                sample.update(original)
+                with patch.dict(sample, c_gnd_F=0.0, c_c_F=sample['c_total_F']):
+                    self.assert_resealed_refusal(record, message)
+                    self.assert_verify_cli_refusal(message)
 
     def test_receipt_rejects_resealed_diagnostic_coupon_samples(self):
         record = self.capture_fixture()
@@ -373,47 +370,33 @@ class ReceiptVerdictTests(unittest.TestCase):
         for field, value in (('c_total_F', '1e-15'), ('r_ohm', True), ('c_gnd_F', -total),
                              ('c_c_F', -total), ('c_total_F', 0), ('c_total_F', 2 * total)):
             with self.subTest(field=field, value=value):
-                original = sample[field]
-                sample[field] = value
-                self.assert_resealed_refusal(record, 'sample typ diagnostic_coupons/')
-                self.assert_verify_cli_refusal('sample typ diagnostic_coupons/')
-                sample[field] = original
-
+                with patch.dict(sample, {field: value}):
+                    self.assert_resealed_refusal(record, 'sample typ diagnostic_coupons/')
+                    self.assert_verify_cli_refusal('sample typ diagnostic_coupons/')
         # A nonfinite number has no canonical encoding, so seal its raw JSON body.
         sample['c_total_F'] = 'nonfinite sample'
-        body = dict(schema_version=1, files={key: diag._digest(data) for key, data in self.payload.items()}, **record)
-        raw_body = diag._json_bytes(body).replace(b'"nonfinite sample"', b'1e999')
-        sealed = diag._json_bytes({**body, 'receipt_sha256': diag._digest(raw_body)})
-        (self.out / diag.RECEIPT).write_bytes(sealed.replace(b'"nonfinite sample"', b'1e999'))
-        with self.assertRaisesRegex(ValueError, 'Nonfinite JSON number'):
-            diag.verify_receipt(self.out)
+        self.assert_nonfinite_refusal(record)
         self.assert_verify_cli_refusal('Nonfinite JSON number')
 
     def test_receipt_rejects_resealed_on_rules_digests(self):
         record = self.capture_fixture()
         for corner in diag.CORNER_RULES:
             with self.subTest(corner=corner):
-                report = record['corners'][corner]
-                original = report['on_rules_sha256']
-                report['on_rules_sha256'] = '0' * 64
                 message = f'{corner} on_rules_sha256 disagrees with bundled rules'
-                self.assert_resealed_refusal(record, message)
-                self.assert_verify_cli_refusal(message)
-                report['on_rules_sha256'] = original
+                with patch.dict(record['corners'][corner], on_rules_sha256='0' * 64):
+                    self.assert_resealed_refusal(record, message)
+                    self.assert_verify_cli_refusal(message)
 
     def test_receipt_rejects_resealed_raw_gate_changes(self):
         report = self.capture_fixture()
         net = report['corners']['typ']['measurements']['m1_m2_0p']['nets']['n0']
         net['on']['signed_error_pct']['fvm']['c_total_F'] = 20.0
         self.assert_resealed_refusal(report, 'signed_error_pct disagrees')
-
         # Change the capacitance and both signed errors together, leaving the gate verdict stale.
         measured = base.Capacitance(net['off']['c_gnd_F'], net['on']['c_c_F'])
         net['on'] = diag._comparison((net['on']['r_ohm'], measured), {model: net[model] for model in ('fvm', 'native')})
         self.assert_resealed_refusal(report, 'total_cap_gate_status disagrees')
-        with redirect_stderr(StringIO()) as error:
-            self.assertEqual(diag.main(['verify', '--receipt', str(self.out)]), 2)
-        self.assertIn('total_cap_gate_status disagrees', error.getvalue())
+        self.assert_verify_cli_refusal('total_cap_gate_status disagrees')
         corner = report['corners']['typ']
         corner.update(diag._interlayer_gates(corner['measurements'], corner['responsive_pairs']))
         self.assert_resealed_refusal(report, 'receipt status disagrees')
@@ -434,12 +417,11 @@ class ReceiptVerdictTests(unittest.TestCase):
         self.assertTrue(all(control['passed'] is True for control in record['controls'].values()))
         live = 'corrupted_diagunder_live'
         for path, value, message in (
-                (('controls', live, 'passed'), False, live),
-                (('controls', live, 'passed'), 1, live),
-                (('controls', live, 'corners', 'typ', 'passed'), False, live),
-                (('corners', 'typ', 'live_controls', live, 'passed'), False, 'live_controls'),
-                (('controls', 'hardening_probes', 'probes', 'duplicate_key'), 0, 'hardening_probes'),
-                (('controls', 'stale_manifest_digest'), {'status': 0, 'passed': False}, 'status disagrees')):
+            (('controls', live, 'passed'), False, live), (('controls', live, 'passed'), 1, live),
+            (('controls', live, 'corners', 'typ', 'passed'), False, live),
+            (('corners', 'typ', 'live_controls', live, 'passed'), False, 'live_controls'),
+            (('controls', 'hardening_probes', 'probes', 'duplicate_key'), 0, 'hardening_probes'),
+            (('controls', 'stale_manifest_digest'), {'status': 0, 'passed': False}, 'status disagrees')):
             with self.subTest(path=path, value=value):
                 altered = deepcopy(record)
                 current = altered
@@ -476,12 +458,7 @@ class ReceiptVerdictTests(unittest.TestCase):
         self.assert_resealed_refusal(record, 'sample .*quantities')
         # JSON cannot canonically encode nonfinite numbers. Hash the raw body with an overflowing literal.
         sample['r_ohm'] = 'nonfinite sample'
-        body = dict(schema_version=1, files={key: diag._digest(data) for key, data in self.payload.items()}, **record)
-        raw_body = diag._json_bytes(body).replace(b'"nonfinite sample"', b'1e999')
-        sealed = diag._json_bytes({**body, 'receipt_sha256': diag._digest(raw_body)})
-        (self.out / diag.RECEIPT).write_bytes(sealed.replace(b'"nonfinite sample"', b'1e999'))
-        with self.assertRaisesRegex(ValueError, 'Nonfinite JSON number'):
-            diag.verify_receipt(self.out)
+        self.assert_nonfinite_refusal(record)
 
 
 class DiagSweepShardTests(unittest.TestCase):
@@ -509,6 +486,18 @@ class DiagSweepShardTests(unittest.TestCase):
         self.check_shard(3)
 
 
+def edit_cached_sweep(store, tech, series, filename, row, value):
+    key = base._sweep_cache_key(tech, series[0], extra_paths=(Path(diag.__file__),))
+    shard = Path(store) / key / filename
+    rows = json.loads(shard.read_bytes())
+    rows[row][1] = value
+    shard.write_text(json.dumps(rows), encoding='utf-8')
+
+
+def forbid_solves():
+    return patch.object(diag, '_qualify_capacitance', side_effect=AssertionError('unexpected solve'))
+
+
 class SweepStoreTests(unittest.TestCase):
     def test_diagonal_sweep_preserves_exact_values_and_checks_decay(self):
         local = diag._diagonal_sweep_local
@@ -516,11 +505,9 @@ class SweepStoreTests(unittest.TestCase):
         self.addCleanup(local.cache_clear)
         tech = base._technology(base._inputs())
         series = (next(diag._sections(tech)),)
-
         def exact(result):
             values, delta = result
             return [(section, cap.hex()) for section, cap in values.items()], delta.hex()
-
         with (TemporaryDirectory() as name, patch.dict(os.environ),
               patch.object(diag, '_sections', return_value=series),
               patch.object(diag, 'ProcessPoolExecutor', side_effect=AssertionError('unexpected process pool'))):
@@ -530,15 +517,11 @@ class SweepStoreTests(unittest.TestCase):
             os.environ[base.SWEEP_STORE_ENV] = name
             diag.solve_diag_sweep_shard(tech, 0)
             self.assertEqual(exact(diag._diagonal_sweep(tech)), direct)
-            with patch.object(diag, '_qualify_capacitance', side_effect=AssertionError('unexpected solve')):
+            with forbid_solves():
                 self.assertEqual(exact(diag._diagonal_sweep(tech)), direct)
-                key = base._sweep_cache_key(tech, series[0], extra_paths=(Path(diag.__file__),))
-                shard = Path(name) / key / 'diag-01-of-04.json'
-                rows = json.loads(shard.read_bytes())
-                rows[0][1] = float.fromhex(direct[0][0][1])
-                shard.write_text(json.dumps(rows), encoding='utf-8')
-                with self.assertRaisesRegex(ValueError, 'strictly decrease'):
-                    diag._diagonal_sweep(tech)
+                largest = float.fromhex(direct[0][0][1])
+                edit_cached_sweep(name, tech, series, 'diag-01-of-04.json', 0, largest)
+                self.assertRaisesRegex(ValueError, 'strictly decrease', diag._diagonal_sweep, tech)
 
     def test_diagonal_sweep_recomputes_for_doubled_dielectrics(self):
         tech = base._technology(base._inputs())
@@ -548,7 +531,7 @@ class SweepStoreTests(unittest.TestCase):
               patch.object(diag, '_sections', return_value=((sample,),))):
             original, _ = diag.solve_diag_sweep_shard(tech, 0, shard_count=1)
             scaled, _ = diag._diagonal_sweep(scaled_tech, shard_count=1)
-            with patch.object(diag, '_qualify_capacitance', side_effect=AssertionError('unexpected solve')):
+            with forbid_solves():
                 self.assertEqual(diag._diagonal_sweep(tech, shard_count=1)[0], original)
                 self.assertEqual(diag.solve_diag_sweep_shard(scaled_tech, 0, shard_count=1)[0], scaled)
             self.assertEqual(len(list(Path(name).iterdir())), 2)
@@ -560,13 +543,8 @@ class SweepStoreTests(unittest.TestCase):
         with (TemporaryDirectory() as name, patch.dict(os.environ, {base.SWEEP_STORE_ENV: name}),
               patch.object(diag, '_sections', return_value=series)):
             diag.solve_diag_sweep_shard(tech, 0, shard_count=1)
-            key = base._sweep_cache_key(tech, series[0], extra_paths=(Path(diag.__file__),))
-            shard = Path(name) / key / 'diag-00-of-01.json'
-            rows = json.loads(shard.read_bytes())
-            rows[-1][1] = 0.0
-            shard.write_text(json.dumps(rows), encoding='utf-8')
-            with (patch.object(diag, '_qualify_capacitance', side_effect=AssertionError('unexpected solve')),
-                  self.assertRaisesRegex(ValueError, 'Invalid OpenRCX sweep shard row')):
+            edit_cached_sweep(name, tech, series, 'diag-00-of-01.json', -1, 0.0)
+            with (forbid_solves(), self.assertRaisesRegex(ValueError, 'Invalid OpenRCX sweep shard row')):
                 diag._diagonal_sweep(tech, shard_count=1)
 
     def test_fast_mode_set_after_import_skips_all_diagonal_shards(self):
@@ -597,13 +575,11 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(record['total_cap_gate_status'], 1)
             self.assertEqual(record['mutual_cap_gate_status'], 0)
             self.assertEqual(record['qualification_outcome'], 'negative_binary_additive_cgnd')
-
         controls = receipt['controls']
         self.assertEqual({name: control['status'] for name, control in controls.items()},
                          dict(corrupted_diagunder_live=1, diagmodel_off_regression_control=1,
                               stale_manifest_digest=2, hardening_probes=2))
         self.assertTrue(all(control['passed'] for control in controls.values()))
-
         for corner, result in receipt['corners'].items():
             with self.subTest(corner=corner):
                 self._check_corner(corner, result)
@@ -623,7 +599,6 @@ class LiveTests(unittest.TestCase):
                       if row['context'] == 'inter_layer' and row['diagunder_sensitive']}
         self.assertEqual(responsive, diag.EXPECTED_RESPONSIVE[corner])
         self.assertEqual(result['responsive_pairs'], sorted(responsive))
-
         for name, row in rows.items():
             with self.subTest(coupon=name):
                 for net in row['nets'].values():

@@ -7,6 +7,7 @@ import subprocess
 from env.check_tools import guarded_run
 
 from checks.cells.oracle import parse_lef
+from generators.digital.library import EULER_NAMES
 from checks.common import write_json
 from checks.digital.simulation import mutate_module, rising_samples
 from generators.digital.liberty.config import truth_table
@@ -76,6 +77,58 @@ def scan_bench():
                       '    endcase',
                       '  end',
                       'endmodule', ''])
+
+# The three cells added by release 5.0. SDFFR_X1 columns: D, SI, SE, CLK, RN.
+ADDED_STEPS = ('01000', '01011', '01001', '10001', '10011', '01111', '01101', '01111', '10111',
+               '10110', '11111', '11101', '11111', '10101', '10111', '00101', '00111', '11110')
+
+
+def added_reference():
+    """Stimulus and expected Q, buffer output, sum and carry; the other inputs count through all cases."""
+    q, previous, rows = 'x', '0', []
+    for index, (d, si, se, clk, rn) in enumerate(ADDED_STEPS):
+        a, b, ci = (index >> 2) & 1, (index >> 1) & 1, index & 1
+        if rn == '0':
+            q = '0'
+        elif clk == '1' and previous == '0':
+            q = si if se == '1' else d
+        previous = clk
+        rows.append((f'{d}{si}{se}{clk}{rn}{a}{b}{ci}', f'{q}{a}{(a+b+ci) & 1}{(a+b+ci) >> 1}'))
+    return rows
+
+
+def added_bench():
+    cases = [f"      5'd{i}: {{d, si, se, clk, rn, a, b, ci}} = 8'b{bits};"
+             for i, (bits, _) in enumerate(added_reference())]
+    return '\n'.join(['module added(input step);',
+                      '  reg [4:0] index = 0;',
+                      '  reg d, si, se, clk, rn, a, b, ci;',
+                      '  wire [3:0] q;',
+                      '  SDFFR_X1 flop(.D(d), .SI(si), .SE(se), .CLK(clk), .RN(rn), .Q(q[3]));',
+                      '  CLKBUF_X4 buffer(.A(a), .Y(q[2]));',
+                      '  FA_X1 adder(.A(a), .B(b), .CI(ci), .S(q[1]), .CO(q[0]));',
+                      '  always @(negedge step) index <= index + 1;',
+                      '  always @* begin',
+                      '    case (index)', *cases,
+                      "      default: {d, si, se, clk, rn, a, b, ci} = 8'bxxxxxxxx;",
+                      '    endcase',
+                      '  end',
+                      'endmodule', ''])
+
+
+def simulate_added(out, label, load):
+    (out/'added.v').write_text(added_bench())
+    yosys(out, label, load + 'read_verilog added.v\nhierarchy -check -top added\nproc\nflatten\n'
+          f'sim -q -clock step -n {len(ADDED_STEPS)} -vcd {label}.vcd added\n', fresh=(out/f'{label}.vcd',))
+    return rising_samples(out/f'{label}.vcd', 'step', ('q',))
+
+
+def compare_added(trace):
+    assert len(trace) == len(ADDED_STEPS), 'Incomplete added-cell simulation'
+    for i, ((actual,), (_, expected)) in enumerate(zip(trace, added_reference(), strict=True)):
+        for cell, got, wanted in zip(('SDFFR_X1', 'CLKBUF_X4', 'FA_X1.S', 'FA_X1.CO'), actual, expected, strict=True):
+            assert got == wanted, f'{cell}: output differs at step {i}'
+
 
 # The longest Yosys cell fixture, including executable startup, took 0.040 s.
 YOSYS_HANG_SECONDS = 60
@@ -189,12 +242,14 @@ def check_liberty_truth(out, path, names):
     return sum(len(rows) for _, rows in tables.values())
 
 
-def run(out, library):
+def run(out, library, *, compact=False):
+    names = EULER_NAMES if compact else ALL_NAMES
     out.mkdir(parents=True, exist_ok=True)
     verilog = library/VERILOG_VIEW
     cdl, ignored = subcircuits((library/'cdl'/(LIBRARY+'.cdl')).read_text())
     assert not ignored
-    lef = parse_lef((library/'lef'/(LIBRARY+'.lef')).read_text())['macros']
+    lef = parse_lef((library/'lef'/(LIBRARY+'.lef')).read_text(),
+                    ('metal1', 'via1', 'metal2') if compact else ('metal1',))['macros']
     tables = truth_tables()
     expected = {name: rows for name, (_, rows) in tables.items()}
     truth = truth_script(tables)
@@ -209,6 +264,8 @@ def run(out, library):
         compare_truth(observed, expected)
         compare_storage(simulate_storage(out, label+'-storage', load))
         compare_scan(simulate_storage(out, label+'-scan', load, bench='scan'))
+        if compact:
+            compare_added(simulate_added(out, label+'-added', load))
 
     text = verilog.read_text()
     term = mutate_module(out, text, 'inverted-term', 'NOR2_X1', '(~A & ~B)', '~(~A & ~B)')
@@ -231,9 +288,22 @@ def run(out, library):
     swapped_scan = mutate_module(out, text, 'swapped-scan', 'SDFF_X1', 'SE ? SI : D', 'SE ? D : SI')
     trace = simulate_storage(out, swapped_scan.stem, f'read_verilog {swapped_scan.name}\n', bench='scan')
     expect_mismatch(lambda: compare_scan(trace), 'SDFF_X1: scan output differs at step 1')
-    counts = dict(verilog_port_lists_matched=2*len(ALL_NAMES),
+    added = ()
+    if compact:
+        added = (('SDFFR_X1', 'SE ? SI : D', 'SE ? D : SI', 'SDFFR_X1'), ('FA_X1', 'assign CO = ', 'assign CO = ~', 'FA_X1.CO'))
+        for cell, old, new, subject in added:
+            fault = mutate_module(out, text, 'added-'+cell, cell, old, new)
+            trace = simulate_added(out, fault.stem, f'read_verilog {fault.name}\n')
+            try:
+                compare_added(trace)
+            except AssertionError as failure:
+                assert str(failure).startswith(subject+': output differs'), str(failure)
+            else:
+                raise AssertionError(f'Fault escaped: {cell}')
+    counts = dict(verilog_port_lists_matched=2*len(names),
                   verilog_truth_vectors_matched=sum(map(len, expected.values())),
-                  verilog_storage_cells_simulated=len(STORAGE)+1, verilog_controls_detected=5)
+                  verilog_storage_cells_simulated=len(STORAGE)+1+bool(compact),
+                  verilog_controls_detected=5+len(added))
     version = report['creator'].split()[1]
     write_json(out/'observations.json', dict(counts=counts, yosys=version))
     return counts, version

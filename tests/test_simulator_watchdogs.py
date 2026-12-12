@@ -19,7 +19,6 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-
 from checks import run_all
 from checks.mixed import check as mixed, execution, process_watchdog
 from checks.mixed.execution import InvocationTimeout
@@ -191,11 +190,9 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
         timeout = 12.5
         simulator = self.simulator(timeout)
         argv = [str(self.spice)]
-        for name, launch in (
-            ('grid', lambda: simulator.execute(self.work/'grid', 'deck')),
-            ('libraries', lambda: libraries.cpu_process(argv, self.work/'cpu.log', timeout, None)),
-            ('mixed', lambda: mixed.simulate(argv, self.work, self.work/'mixed.log', timeout=timeout)),
-        ):
+        for name, launch in (('grid', lambda: simulator.execute(self.work/'grid', 'deck')),
+                ('libraries', lambda: libraries.cpu_process(argv, self.work/'cpu.log', timeout, None)),
+                ('mixed', lambda: mixed.simulate(argv, self.work, self.work/'mixed.log', timeout=timeout))):
             with self.subTest(launcher=name):
                 self.assert_deadline(timeout, launch)
 
@@ -205,18 +202,12 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
         loaded_independent_seconds = 5 * 78
         self.assertGreaterEqual(pilot.INDEPENDENT_HANG_GUARD_S, 3 * loaded_independent_seconds)
         self.assertGreaterEqual(pilot.EXTENDED_HANG_GUARD_S, 3 * loaded_independent_seconds)
-        guards = {
-            'pilot tools': pilot.TOOL_HANG_GUARD_S,
-            'noise decks': spectra.DECK_HANG_GUARD_S,
-            'noise version': noise.VERSION_HANG_GUARD_S,
-            'core extraction': core.EXTRACTION_HANG_GUARD_S,
-            'timing OpenSTA': timing.TIMING_HANG_GUARD_S,
-            'timing loader': timing.LOADER_HANG_GUARD_S,
-            'timing OpenROAD': timing.OPENROAD_HANG_GUARD_S,
-            'bit and column decks': bit.DECK_HANG_GUARD_S,
+        guards = {'pilot tools': pilot.TOOL_HANG_GUARD_S, 'noise decks': spectra.DECK_HANG_GUARD_S,
+            'noise version': noise.VERSION_HANG_GUARD_S, 'core extraction': core.EXTRACTION_HANG_GUARD_S,
+            'timing OpenSTA': timing.TIMING_HANG_GUARD_S, 'timing loader': timing.LOADER_HANG_GUARD_S,
+            'timing OpenROAD': timing.OPENROAD_HANG_GUARD_S, 'bit and column decks': bit.DECK_HANG_GUARD_S,
             'live model version': LiveSimulator.VERSION_HANG_GUARD_S,
-            'varactor evidence decks': varactor_evidence.DECK_HANG_GUARD_S,
-        }
+            'varactor evidence decks': varactor_evidence.DECK_HANG_GUARD_S}
         for operation, guard in guards.items():
             with self.subTest(operation=operation):
                 self.assertGreaterEqual(guard, 60)
@@ -253,8 +244,7 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
         self.assertEqual(str(error),
                          f'deck: ngspice exceeded {self.short_guard:g} s, see {execution.checkout_path(log)}')
         self.assertEqual(error.__notes__, [
-            f'Could not write execution record {execution.checkout_path(receipt)}: {os.strerror(errno.EISDIR)}',
-        ])
+            f'Could not write execution record {execution.checkout_path(receipt)}: {os.strerror(errno.EISDIR)}',])
         row = dict(name='mixed', status='could not run', counts={}, error=str(error))
         table = run_all.render([row], 1, 8)
         self.assertIn(str(error), table)
@@ -280,8 +270,7 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
                 report = b'{"pid": 1}\n' + payload
                 bootstrap = f'import os, sys; os.write(int(sys.argv[2]), {report!r})'
                 log = self.work/'deck.log'
-                with (patch.object(execution, '_WATCHDOG_BOOTSTRAP', bootstrap),
-                      self.assertRaises(OSError) as caught):
+                with (patch.object(execution, '_WATCHDOG_BOOTSTRAP', bootstrap), self.assertRaises(OSError) as caught):
                     execution.timed_run([str(self.spice)], log, mode='noise', timeout=60)
                 row = dict(name='models/noise', status='could not run', counts={}, error=str(caught.exception))
                 table = run_all.render([row], 60, 8)
@@ -298,10 +287,8 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
         kill.assert_not_called()
 
     def test_completed_invocations_keep_status_output_and_child_usage(self):
-        self.write_sleeper(
-            'printf "completed output\\n"\nexit 7\n')
+        self.write_sleeper('printf "completed output\\n"\nexit 7\n')
         simulator = self.simulator(2)
-
         for name in ('captured', 'mixed', 'grid', 'library'):
             with self.subTest(launcher=name):
                 work = self.work/name
@@ -323,7 +310,6 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
                             self.assertNotEqual(process.pid, process.supervisor_pid)
                             self.assertEqual(simulator.active, {process.pid, process.supervisor_pid})
                         return wait(process)
-
                     with patch.object(execution._Invocation, 'wait', check_sampled_pids):
                         result = simulator.execute(work, 'Grid point')
                     self.assertFalse(simulator.active)
@@ -341,8 +327,7 @@ class SimulatorWatchdogs(SleepingSimulatorFixture, unittest.TestCase):
                 self.assert_reaped(1)
 
     def test_simulator_with_piped_stdin_sees_eof(self):
-        self.write_sleeper(
-            'if read -r line; then exit 1; fi\nprintf "EOF\\n"\n')
+        self.write_sleeper('if read -r line; then exit 1; fi\nprintf "EOF\\n"\n')
         log = self.work/'eof.log'
         result = execution.timed_run([self.spice], log, mode='fixture', timeout=2, stdin=subprocess.PIPE,
                                      capture_output=True, text=True, check=True)
@@ -389,9 +374,8 @@ else:
         env = os.environ.copy()
         if mode != 'finished':
             env.update(WATCHDOG_TEST_WRITER_PIDS=str(pid_log), WATCHDOG_TEST_READY_GUARD=str(guard))
-        return execution.timed_run(argv, self.work/f'{name}.log', mode='fixture', case=name, timeout=guard, tool='ngspice',
-                                   capture_output=capture, text=True, env=env,
-                                   stdout=None if capture else subprocess.DEVNULL)
+        return execution.timed_run(argv, self.work/f'{name}.log', mode='fixture', case=name, timeout=guard,
+            tool='ngspice', capture_output=capture, text=True, env=env, stdout=None if capture else subprocess.DEVNULL)
 
     def assert_writer_reaped(self, name):
         pids = (self.work/f'{name}.pids').read_text().splitlines()
@@ -441,16 +425,14 @@ else:
         self.assert_writer_reaped('unrelated')
 
     def test_timeout_reaps_shell_and_its_output_writing_child(self):
-        self.write_sleeper(
-            "sh -c 'printf \"still running\\n\" >> \"$WATCHDOG_TEST_TRACE\"\n"
+        self.write_sleeper("sh -c 'printf \"still running\\n\" >> \"$WATCHDOG_TEST_TRACE\"\n"
             'printf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
             'i=1; while [ "$i" -lt 200 ]; do sleep .01; printf "still running\\n" >> '
             '"$WATCHDOG_TEST_TRACE"; i=$((i+1)); done\' &\nwait\n')
         self.enterContext(patch.dict(os.environ, WATCHDOG_TEST_PIDS_PER_LAUNCH='2'))
         simulator = self.simulator(self.short_guard)
         for name, error in (('captured', InvocationTimeout), ('mixed', mixed.SimulationTimeout),
-                            ('grid', grid.CouldNotRun), ('library', InvocationTimeout),
-                            ('live', InvocationTimeout)):
+                ('grid', grid.CouldNotRun), ('library', InvocationTimeout), ('live', InvocationTimeout)):
             with self.subTest(launcher=name):
                 work = self.work/name
                 work.mkdir()
@@ -490,8 +472,7 @@ else:
                 self.assert_timing(receipt, case, self.short_guard)
 
     def test_width_refusal_requires_electrical_exit(self):
-        self.write_sleeper(
-            'printf "%s\\n" zpdk45_refuse_wf_below_min "could not find a valid modelname"\n'
+        self.write_sleeper('printf "%s\\n" zpdk45_refuse_wf_below_min "could not find a valid modelname"\n'
             'if test -n "$WATCHDOG_TEST_SIGNAL"; then kill -TERM "$$"; fi\nexit 1\n')
         simulator = self.simulator(self.short_guard)
         genuine = self.work/'width-refusal'
@@ -510,19 +491,17 @@ else:
         self.assert_reaped(1)
 
     def test_nominal_targets_forward_the_1200_second_deadline(self):
-        with (patch.object(tt_targets, 'BUILD', self.work),
-              patch.object(tt_targets, 'time', SimpleNamespace(monotonic=lambda: 42)),
-              patch.dict(sys.modules, numpy=SimpleNamespace(), scipy=SimpleNamespace()),
-              patch.object(tt_targets, 'LiveSimulator', side_effect=AssertionError('deadline fixture')) as launch,
-              redirect_stdout(io.StringIO())):
+        with (patch.object(tt_targets, 'BUILD', self.work), patch.object(tt_targets, 'time',
+                SimpleNamespace(monotonic=lambda: 42)), patch.dict(sys.modules, numpy=SimpleNamespace(),
+                scipy=SimpleNamespace()), patch.object(tt_targets, 'LiveSimulator',
+                side_effect=AssertionError('deadline fixture')) as launch, redirect_stdout(io.StringIO())):
             self.assertEqual(tt_targets.main([]), 2)
         launch.assert_called_once_with(1242, execution_log=self.work/'ngspice-executions.jsonl')
         self.assertEqual(sweep.read_json(self.work/'tt_targets.json')['error'], 'deadline fixture')
 
     def test_varactor_retry_cannot_measure_a_sample_from_a_timed_out_attempt(self):
         out = self.work/'varactor'
-        self.sleeper.write_text(
-            '#!/bin/sh\n'
+        self.sleeper.write_text('#!/bin/sh\n'
             'if [ "$WATCHDOG_TEST_SAMPLE" != missing ]; then\n'
             '  printf "frequency imag(i(Vg)) imag(i(Vw))\\n1e6 -1e-6 1e-6\\n" > sample-0.dat\n'
             'fi\nprintf "%s\\n" "$$" >> "$WATCHDOG_TEST_PIDS"\n'
@@ -554,8 +533,7 @@ else:
             f'{bias} {bias} 1e-12 .3 0 0\n' for bias in evidence.BIASES))
         (tables/'ac.dat').write_text(' '.join(evidence.AC_VECTORS)+'\n'
                                     f'{evidence.FREQUENCY} {-2 * math.pi * evidence.FREQUENCY * 1e-12}\n')
-        self.sleeper.write_text(
-            '#!/bin/sh\nif [ "$2" = --version ]; then printf "ngspice-44.2\\n"; exit; fi\n'
+        self.sleeper.write_text('#!/bin/sh\nif [ "$2" = --version ]; then printf "ngspice-44.2\\n"; exit; fi\n'
             'cp "$WATCHDOG_TEST_TABLES/dc.dat" .\n'
             'for sample in 0 1 2 3 4 5 6 7; do\n'
             '  if [ "${PWD##*/}:$WATCHDOG_TEST_SAMPLE:$sample" != ff:missing:7 ]; then\n'
@@ -611,7 +589,6 @@ else:
                 target = work/path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f'{generation} {path}\n')
-
         varactor_evidence._publish(out, lambda work: generate(work, 'previous', files))
         sentinels = [out/'notes.txt', out/'ff/notes.txt', out/'ss/notes.txt']
         for path in sentinels:
@@ -630,7 +607,6 @@ else:
                 if os.access(ss, os.W_OK):  # Cover privileged test runners too.
                     raise PermissionError('Read-only corner')
             return replace(source, target)
-
         try:
             with (patch.object(Path, 'replace', block_later_corner), self.assertRaises(PermissionError)):
                 varactor_evidence._publish(out, lambda work: generate(work, 'new', [*files, extra]))
@@ -650,9 +626,7 @@ else:
         def abstract_version(work):
             with patch.object(abstract, 'run_synthetic', return_value={'counts': {}, 'tool_versions': {}}):
                 abstract.run(work)
-
-        versions = (
-            ('mixed', mixed.ngspice_version, mixed.VERSION_HANG_GUARD_S, 'ngspice-version'),
+        versions = (('mixed', mixed.ngspice_version, mixed.VERSION_HANG_GUARD_S, 'ngspice-version'),
             ('noise', noise.run, noise.VERSION_HANG_GUARD_S, 'ngspice-version'),
             ('junction', junction.run, junction.VERSION_HANG_GUARD_S, 'ngspice-version'),
             ('oxide', installed_oxide, oxide.VERSION_HANG_GUARD_S, 'ngspice-version'),
@@ -664,10 +638,9 @@ else:
             ('assembled', assembled.run, assembled.YOSYS_HANG_GUARD_S, 'yosys-version'),
             ('abstract', abstract_version, abstract.OPENROAD_TIMEOUT, 'openroad-version'),
             ('pilot', lambda work: pilot.native('sta', ('-version',), work, 'sta-version.log'),
-             pilot.TOOL_HANG_GUARD_S, 'sta-version'),
-            ('timing', lambda work: timing._timing_result(work, {}, {'counts': {'replay_decks': 30}}),
-             timing.VERSION_HANG_GUARD_S, 'sta-version'),
-        )
+            pilot.TOOL_HANG_GUARD_S, 'sta-version'), ('timing', lambda work:
+            timing._timing_result(work, {}, {'counts': {'replay_decks': 30}}), timing.VERSION_HANG_GUARD_S,
+            'sta-version'))
         for label, launch, guard, case in versions:
             with self.subTest(probe=label):
                 self.assertGreaterEqual(guard, 60)
@@ -679,9 +652,8 @@ else:
             self.assertGreaterEqual(guard, 60)
             work = self.work/case
             result = work/'result.json'
-
-            with (patch.object(check, 'BUILD', work), self.shortened(execution, 'run_process', guard, sleeper=True) as launch,
-                  redirect_stdout(io.StringIO())):
+            with (patch.object(check, 'BUILD', work), self.shortened(execution, 'run_process', guard,
+                    sleeper=True) as launch, redirect_stdout(io.StringIO())):
                 self.assertEqual(check.main(['--out', str(result)]), 2)
             launch.assert_called_once()
             self.assert_reaped(1)
@@ -705,7 +677,6 @@ else:
                 if mode == 'version':
                     return subprocess.CompletedProcess(argv, 0, stdout='ngspice-44.2')
                 return original(argv, log, mode=mode, **kwargs)
-
             with patch.object(varactor_evidence, 'timed_run', side_effect=with_version):
                 varactor_evidence.run(work)
 
@@ -731,41 +702,31 @@ else:
                   patch.object(timing, '_check_load_calls', side_effect=AssertionError(reason))):
                 timing._check_loader_controls(work, loader, {'ff': {}},
                                               {'tt': (early, late), 'ff': (early, late)}, contract, probe)
-
-        cases = (
-            ('noise', lambda work: spectra.execute(self.spice, work, 'spectra', 'lib', spice_case, ()),
-             spectra.DECK_HANG_GUARD_S, f'{self.work.name}/noise/spectra'),
-            ('varactor', lambda work: varactor.invoke(work, 'refusal', refusal=True),
-             varactor.DECK_HANG_GUARD_S, 'varactor'),
-            ('evidence', evidence_deck, varactor_evidence.DECK_HANG_GUARD_S, 'tt'),
+        cases = (('noise', lambda work: spectra.execute(self.spice, work, 'spectra', 'lib', spice_case, ()),
+            spectra.DECK_HANG_GUARD_S, f'{self.work.name}/noise/spectra'),
+            ('varactor', lambda work: varactor.invoke(work, 'refusal', refusal=True), varactor.DECK_HANG_GUARD_S,
+            'varactor'), ('evidence', evidence_deck, varactor_evidence.DECK_HANG_GUARD_S, 'tt'),
             ('loaded', lambda work: list(loaded.solve(circuit, (), self.spice, work/'drive-1', audit, 'drive=1')),
-             oxide_bench.DECK_HANG_GUARD_S, 'drive-1'),
-            ('bit', lambda work: bit.simulate(self.spice, work, 'tt', 'missed-write', (), 'op', (), 'time', 0, 1),
-             bit.DECK_HANG_GUARD_S, 'missed-write'),
-            ('array', lambda work: array.transient(work, 'crossed-data', '', array.OPERATIONS, crossed_data=True),
-             array.DECK_HANG_GUARD_S, 'crossed-data'),
+            oxide_bench.DECK_HANG_GUARD_S, 'drive-1'), ('bit', lambda work:
+            bit.simulate(self.spice, work, 'tt', 'missed-write', (), 'op', (), 'time', 0, 1), bit.DECK_HANG_GUARD_S,
+            'missed-write'), ('array', lambda work: array.transient(work, 'crossed-data', '', array.OPERATIONS,
+            crossed_data=True), array.DECK_HANG_GUARD_S, 'crossed-data'),
             ('core', lambda work: core_bench.simulate(work, contract, aliases, 'tt', core_bench.operations(), True),
-             core_bench.DECK_HANG_GUARD_S, 'tt-ignored-cs'),
-            ('extraction', lambda work: core.extract_loads(work, 'fine', {}),
-             core.EXTRACTION_HANG_GUARD_S, 'fine-extract'),
-            ('functional', lambda work: functional.yosys(work, 'scoreboard', ''),
-             functional.YOSYS_HANG_GUARD_S, 'scoreboard'),
-            ('assembled', assembled_control, assembled.YOSYS_HANG_GUARD_S, 'assembled'),
+            core_bench.DECK_HANG_GUARD_S, 'tt-ignored-cs'), ('extraction',
+            lambda work: core.extract_loads(work, 'fine', {}), core.EXTRACTION_HANG_GUARD_S, 'fine-extract'),
+            ('functional', lambda work: functional.yosys(work, 'scoreboard', ''), functional.YOSYS_HANG_GUARD_S,
+            'scoreboard'), ('assembled', assembled_control, assembled.YOSYS_HANG_GUARD_S, 'assembled'),
             ('route', route, abstract.OPENROAD_TIMEOUT, 'route'),
             ('pilot', lambda work: pilot.native('sta', ('-exit', 'ss-path.tcl'), work, 'ss-path.log'),
-             pilot.TOOL_HANG_GUARD_S, 'ss-path'),
-            ('timing', lambda work: timing._probe_timing(work, 'tt-sta', '', contract, probe, tool='sta'),
-             timing.TIMING_HANG_GUARD_S, 'tt-sta'),
-            ('timing-openroad', lambda work: timing._probe_timing(work, 'tt-openroad', '', contract, probe,
-                                                                 tool='openroad'),
-             timing.OPENROAD_HANG_GUARD_S, 'tt-openroad'),
+            pilot.TOOL_HANG_GUARD_S, 'ss-path'), ('timing', lambda work:
+            timing._probe_timing(work, 'tt-sta', '', contract, probe, tool='sta'), timing.TIMING_HANG_GUARD_S,
+            'tt-sta'), ('timing-openroad', lambda work: timing._probe_timing(work, 'tt-openroad', '', contract, probe,
+            tool='openroad'), timing.OPENROAD_HANG_GUARD_S, 'tt-openroad'),
             ('loader-refusal', loader_refusal, timing.LOADER_HANG_GUARD_S, 'release-unknown-corner'),
             ('guide', lambda work: timing._check_guide(work, work, timing.ROOT/'docs/guide/digital-flow.md',
-                                                       Mock(timing=lambda corner: ('first.lib', 'second.lib')),
-                                                       {name: ('early.lib', 'late.lib') for name in timing.CORNERS},
-                                                       contract),
-             timing.LOADER_HANG_GUARD_S, 'guide-sta-tt'),
-        )
+            Mock(timing=lambda corner: ('first.lib', 'second.lib')),
+            {name: ('early.lib', 'late.lib') for name in timing.CORNERS}, contract), timing.LOADER_HANG_GUARD_S,
+            'guide-sta-tt'))
         for label, launch, guard, case in cases:
             with self.subTest(probe=label):
                 self.assert_subprocess_timeout(label, launch, guard, case)
@@ -790,13 +751,12 @@ else:
             with patch.object(timing, '_check_load_calls'):
                 timing._check_guide(work, work, guide, Mock(timing=lambda corner: ('a.lib', 'b.lib')),
                                     {name: ('early.lib', 'late.lib') for name in timing.CORNERS}, contract)
-
         with patch.object(timing, 'command', side_effect=complete_sta):
             self.assert_subprocess_timeout('openroad-guide', openroad_guide, timing.OPENROAD_HANG_GUARD_S,
                                            'guide-openroad-tt', mode='loader-guide')
-            self.assert_subprocess_timeout('openroad-version',
-                                           lambda work: timing._timing_result(work, {}, {'counts': {'replay_decks': 30}}),
-                                           timing.OPENROAD_HANG_GUARD_S, 'openroad-version', mode='version')
+            self.assert_subprocess_timeout('openroad-version', lambda work:
+                timing._timing_result(work, {}, {'counts': {'replay_decks': 30}}), timing.OPENROAD_HANG_GUARD_S,
+                'openroad-version', mode='version')
 
     def test_split_clock_timeout_is_not_a_detected_routing_control(self):
         def split_clock(work):
@@ -817,36 +777,30 @@ else:
                 (log.parent/'routed.def').write_text('routed\n')
                 (log.parent/'route.drc').write_text('')
                 return subprocess.CompletedProcess(argv, 0, stdout='')
-
             with (patch.object(abstract, '_straight_guides', return_value=''),
-                  patch.object(abstract, 'timed_command', side_effect=complete_routes),
-                  patch.object(abstract, '_check_route_outputs'),
-                  patch.object(abstract, '_check_route_readback') as readback,
-                  patch.object(abstract, '_merge_route'),
-                  patch.object(abstract, '_merged_probe_overlap', side_effect=(0, 100)),
-                  patch.object(abstract, '_check_merged_connections',
-                               side_effect=(None, AssertionError('probe short to rail'))),
-                  patch.object(abstract, 'read_lef', return_value=view),
-                  patch.object(abstract, '_replace_rectangle', return_value=''),
-                  patch.object(abstract, '_split_clock', return_value='split\n'),
-                  patch.object(abstract, '_merged_drc',
-                               side_effect=(0, abstract.MergedDRCError({'METAL1.5': 1})))):
+                    patch.object(abstract, 'timed_command', side_effect=complete_routes),
+                    patch.object(abstract, '_check_route_outputs'),
+                    patch.object(abstract, '_check_route_readback') as readback,
+                    patch.object(abstract, '_merge_route'), patch.object(abstract, '_merged_probe_overlap',
+                    side_effect=(0, 100)), patch.object(abstract, '_check_merged_connections',
+                    side_effect=(None, AssertionError('probe short to rail'))),
+                    patch.object(abstract, 'read_lef', return_value=view),
+                    patch.object(abstract, '_replace_rectangle', return_value=''),
+                    patch.object(abstract, '_split_clock', return_value='split\n'),
+                    patch.object(abstract, '_merged_drc', side_effect=(0, abstract.MergedDRCError({'METAL1.5': 1})))):
                 try:
                     abstract._route(work, view, abstract.Inputs(), self.bin/'openroad', 'CLK', fixture)
                 finally:
                     self.assertEqual(readback.call_count, 3)
-
         self.assert_subprocess_timeout('split-clock', split_clock, abstract.OPENROAD_TIMEOUT, 'split-clock',
                                        mode='abstract-route-control')
 
     def test_library_timeouts_are_independent_of_cpu_and_electrical_verdicts(self):
-        for name, launch, mode in (
-            ('matrix', lambda runner: runner.run(libraries.Case('matrix', None, '', '', {}, category='range')),
-             'range'),
-            ('passive-load', lambda runner: libraries.passive_load_times(runner, self.work), 'passive-source-op'),
-            ('per-copy-control', lambda runner: libraries.timed_load(runner, self.work/'control.lib', 'tt',
-                                                                    'per-copy-control'), 'paired-source-cpu'),
-        ):
+        for name, launch, mode in (('matrix', lambda runner: runner.run(
+                libraries.Case('matrix', None, '', '', {}, category='range')), 'range'),
+                ('passive-load', lambda runner: libraries.passive_load_times(runner, self.work), 'passive-source-op'),
+                ('per-copy-control', lambda runner: libraries.timed_load(runner, self.work/'control.lib', 'tt',
+                'per-copy-control'), 'paired-source-cpu')):
             with self.subTest(probe=name):
                 runner = libraries.Runner(self.spice, self.work, timeout=self.short_guard)
                 self.assertRaisesRegex(libraries.CouldNotRun, f'{name}: simulator timeout', launch, runner)
@@ -865,10 +819,8 @@ else:
         self.assert_reaped(1)
         self.assert_timing(self.work/'grid-point/ngspice.execution.json', f'{self.work.name}/grid-point',
                            self.short_guard, 'grid')
-
         simulator = LiveSimulator(scratch=self.work, execution_log=self.work/'fit-executions.jsonl')
-        for kind, guard, launch in (
-                ('version', simulator.VERSION_HANG_GUARD_S, simulator.version),
+        for kind, guard, launch in (('version', simulator.VERSION_HANG_GUARD_S, simulator.version),
                 ('bench', 180, lambda: simulator.execute('Nominal target'))):
             with self.shortened(live_spice, 'run_process', guard):
                 self.assertRaisesRegex(InvocationTimeout, f'svt-{kind}-[0-9]+: timed out', launch)
@@ -900,7 +852,6 @@ else:
                     self.assertEqual(kwargs['mode'], f'sweep-{mode}')
                     self.assertEqual(kwargs['omp_thread_limit'], 1 if independent else None)
                     return original(directory, name, **dict(kwargs, timeout=self.short_guard))
-
                 measure = 'independent_evidence' if independent else 'measure'
                 store = sweep.Store(out, contract, inputs, binary=binary)
                 with (patch.object(sweep, 'ngspice', side_effect=shorten),
@@ -920,13 +871,11 @@ else:
                         sweep.verify_saved_simulation(path.parent, target)
                 decks = {(path.parent/'bench.cir').read_bytes() for path in receipts}
                 self.assertEqual(len(decks), 1)
-
                 key = sweep.probe_key(contract, inputs, target, None, independent=independent)
                 # A resumed probe can publish a measured electrical failure.
                 def completed(work, name, **options):
                     (work/'spice.log').write_text('completed\n')
                     sweep.write_json(work/'resources.json', {'exit_status': 0})
-
                 resumed = sweep.Store(out, contract, inputs, binary=binary)
                 with (patch.object(sweep, 'ngspice', side_effect=completed),
                       patch.object(sweep, measure, return_value=(False, {'voltage': .2})),
@@ -935,7 +884,6 @@ else:
                 self.assertEqual(result['key'], key)
                 self.assertIs(result['passed'], False)
                 self.assertEqual(resumed.launched, 1)
-
         key = sweep.probe_key(contract, inputs, target, None, independent=True)
         identity = sweep.digest(sweep.canonical(key))
         item = SimpleNamespace(target=target, case=case, label=case.label,
@@ -947,7 +895,6 @@ else:
             self.assertEqual(kwargs['timeout'], sweep.REPLAY_TIMEOUT_S)
             self.assertEqual(kwargs['omp_thread_limit'], 1)
             return sweep.ngspice(directory, name, **dict(kwargs, timeout=self.short_guard))
-
         with patch.object(replay, 'ngspice', side_effect=shorten_replay):
             with self.assertRaisesRegex(replay.ReplaySimulationError, re.escape(case.label)+'.*exceeded'):
                 replay._run_fresh(out, contract, inputs, binary, item)
@@ -964,7 +911,6 @@ else:
             self.assertRaises(FileNotFoundError, store.trial, case)
             measure.assert_not_called()
         self.assertFalse(list(self.work.rglob('refusal.json')))
-
         self.spice.symlink_to(self.sleeper)
         self.write_sleeper('exit 0\n')
         with (patch.object(sweep, 'measure') as measure,
@@ -975,9 +921,7 @@ else:
         self.assert_reaped(1)
         self.assertFalse(list(self.work.rglob('refusal.json')))
         self.assertFalse(list(self.work.rglob('piece.json')))
-
-        with (patch.object(sweep, 'measure', return_value=(True, {'voltage': .9})),
-              redirect_stdout(io.StringIO())):
+        with (patch.object(sweep, 'measure', return_value=(True, {'voltage': .9})), redirect_stdout(io.StringIO())):
             store = sweep.Store(self.work, contract, inputs, binary=binary)
             piece = store.trial(case)
         self.assert_reaped(1)
@@ -1007,7 +951,6 @@ else:
                 launch(*argv, **options)
             except FileNotFoundError as exc:
                 raise RuntimeError(sweep.refusal_error(exc)) from exc
-
         with (patch.object(sweep, 'qualify_launch', return_value=(frozen, inputs, binary)),
               patch.object(sweep, 'measure', return_value=(True, {'voltage': .9})) as measure,
               redirect_stdout(io.StringIO())):
@@ -1025,7 +968,6 @@ else:
             self.assertTrue(record['error'].endswith(': '+command))
             self.assertEqual((probe/'spice.log').read_bytes(), b'')
             self.assertFalse((probe/'resources.json').exists())
-
             self.write_sleeper('exit 0\n')
             collector = sweep.Store(out, contract, inputs, collecting=True)
             with self.assertRaises(sweep.CaseRefusal) as saved:
@@ -1041,7 +983,6 @@ else:
             sweep.atomic_json(refusal, sweep.read_json(refusal) | {'error': 'Different error'})
             with self.assertRaisesRegex(ValueError, 'Invalid legacy launcher case receipt'):
                 sweep.run_shard(args, contract, cases)
-
             sweep.atomic_json(refusal, json.loads(refused_case) | {'refused_piece': '0'*64})
             conflicting = refusal.read_bytes()
             bundle = {p: p.read_bytes() for p in probe.iterdir()}
@@ -1056,7 +997,6 @@ else:
                 self.assertFalse((out/'requeued-launches').exists())
                 self.assertFalse(list(out.rglob('piece.json')))
                 self.assertFalse(sweep.case_path(out, case).exists())
-
                 refusal.write_bytes(refused_case)
                 self.assertEqual(sweep.run_shard(args, contract, cases), 0)
                 resumed_launch.assert_called_once()
@@ -1077,7 +1017,6 @@ else:
             destination = log.parent/'flow'
             destination.mkdir()
             (destination/'synth.json').write_text('{"modules":{"ramp_ctrl":{}}}')
-
         with (patch.object(mixed, 'ngspice_version', return_value='44.2'),
               patch.object(mixed, 'command', side_effect=synthesize),
               patch.object(mixed.converter, 'libraries', return_value=('', (), {})),
@@ -1095,8 +1034,7 @@ else:
         self.assertEqual(json.loads(summary.read_text())['conversions'], [])
 
     def test_pilot_keeps_a_resource_receipt_for_a_killed_child(self):
-        for name, extended, guard, mode in (
-                ('bench.cir', False, pilot.PRIMARY_HANG_GUARD_S, 'pilot-primary'),
+        for name, extended, guard, mode in (('bench.cir', False, pilot.PRIMARY_HANG_GUARD_S, 'pilot-primary'),
                 ('independent.cir', False, pilot.INDEPENDENT_HANG_GUARD_S, 'pilot-independent'),
                 ('independent.cir', True, pilot.EXTENDED_HANG_GUARD_S, 'pilot-extended-independent')):
             with self.subTest(deck=name, extended=extended):

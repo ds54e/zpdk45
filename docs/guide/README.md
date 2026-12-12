@@ -5,15 +5,12 @@ SPDX-License-Identifier: Apache-2.0
 
 # ZPDK45 user guide
 
-This checkout is for the [4.5 preview](../release-notes.md#45).
-Build it with `make pdk`. Compared with 4.0, the kit adds three simulation
-benches and their sealed results in `models/lib/v45_receipts/`.
-Read their [limits](../limits.md#release-45-circuit-benches) before using a
-number. The timing libraries under `liberty/v40/` hold the same 53 cells at
-three corners. Measured seven-by-seven tables cover the 47 cells per corner
-that have timing arcs. None of the 54 routed timing cases passes the full
-gate yet. To build the 4.0 kit, run
-`make kit-version VERSION=4.0` followed by `make pdk`.
+This checkout is for the [5.0 preview](../release-notes.md#50).
+Build it with `make pdk`. The kit installs 56 standard cells with new timing
+libraries. Read the [limits](../limits.md#release-50-compact-standard-cells)
+and [check results](../status.md) first, or build the 4.5 kit with
+`make kit-version VERSION=4.5` followed by `make pdk`.
+`make kit-version VERSION=5.0` selects this release again.
 
 ZPDK45 is an open 45 nm CMOS process design kit for circuit simulation and
 layout with open-source tools. The guide uses ngspice, Xschem and KLayout
@@ -66,18 +63,13 @@ technology files. See [NOTICE](../../NOTICE) for attribution.
 - [Command exit codes](exit-codes.md)
 - [What ZPDK45 leaves out or approximates](../limits.md)
 
-The standard-cell library has 53 cells and seven-by-seven timing tables.
-The kit installs six Liberty files. The OpenROAD flow uses the minimum file
-for early paths and the maximum file for late paths at each of the typical,
-slow and fast corners. You can instantiate `SDFF_X1` explicitly. Automatic
-synthesis mapping excludes it, and tool-driven scan insertion requires a
-`test_cell` group that the libraries omit.
+The standard-cell library has 56 cells and seven-by-seven timing tables.
+The kit installs one Liberty file for each of the typical, slow and fast
+corners. The OpenROAD flow loads the same file for early and late paths at
+each corner. See the [5.0 timing limits](../limits.md#release-50-compact-standard-cells).
 
 The [digital flow guide](digital-flow.md) shows how to load the timing
-libraries, simulate the synthesized counter and read its routed timing. The
-[four-bit counter](../../examples/digital/counter4/README.md),
-[programmable divider](../../examples/digital/divider/README.md),
-[fractional-N controller](../../examples/digital/fracn/README.md) and
-[ramp controller](../../examples/digital/ramp_ctrl/README.md) all passed
-the [routed example checks](../limits.md#routed-example-measurements)
-with the published libraries.
+libraries, simulate the synthesized counter and read its routed timing.
+The [routed example checks](../limits.md#routed-example-measurements) on
+the four-bit counter, programmable divider, fractional-N controller and
+ramp controller passed with the 4.5 libraries.

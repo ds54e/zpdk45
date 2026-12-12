@@ -12,8 +12,10 @@ import importlib.metadata
 import re
 from checks.common import ROOT, main
 from checks.techlef.oracle import check_lef
-from generators.klayout.manifest import validate_manifest, check_python, check_version
+from generators.digital.library import EULER_FIRST, EULER_NAMES
 from generators.digital.stdcells.generate import ALL_NAMES
+from generators.klayout.manifest import validate_manifest, check_python, check_version
+from generators.klayout.release import kit_version
 
 
 def mutations(text):
@@ -71,8 +73,9 @@ def run(out):
     layout = db.Layout()
     layout.read(str(path))
     layout.read(str(ROOT/'build/pdk/libs.ref/zpdk45_std/lef/zpdk45_std.lef'))
-    assert {c.name for c in layout.top_cells()} == set(ALL_NAMES)
-    counts.update(cells=len(ALL_NAMES), KLayout_reads=2, controls_detected=controls)
+    names = EULER_NAMES if kit_version(ROOT/'build/pdk/tech') >= EULER_FIRST else ALL_NAMES
+    assert {c.name for c in layout.top_cells()} == set(names)
+    counts.update(cells=len(names), KLayout_reads=2, controls_detected=controls)
     return dict(counts=counts,tool_versions={'klayout':version},limits=[
         'Technology LEF defines per-metal antenna limits. The absence of a diffusion limit exempts connected n-diffusion in OpenROAD. Technology LEF has no cut or cumulative antenna limits, capacitance tables, end-of-line or area rules. The digital smoke check reads technology and cell LEF in OpenROAD and compares layer, via, library-cell and instance counts.'])
 

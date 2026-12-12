@@ -37,25 +37,21 @@ CMOS process at 1.0 V.
 > Cell names and the installed folder layout follow common practice in
 > open-source kits.
 
-**Release 4.5 preview, predictive only.** This release adds simulation
-benches for a 10-bit SAR converter, a banked SRAM core and substrate
-isolation, and `make pdk` installs them with their sealed results. They are
-pre-layout simulations with idealized parts. The three timing libraries in
-`liberty/v40/` each hold the same 53 cells, with measured seven-by-seven tables
-for the 47 that have timing arcs. None of the 54 routed timing cases passes
-the full gate yet; see the release notes. For the 4.0 kit,
-run `make kit-version VERSION=4.0` and rebuild with `make pdk`.
-[Release notes](docs/release-notes.md#45) · [Limits](docs/limits.md#release-45-circuit-benches) ·
+**Release 5.0 preview, predictive only.** `make pdk` installs 56 standard
+cells with shared diffusion and their timing libraries, and the records of a
+routed timing comparison. The complete check suite is recorded in
+[Check results](docs/status.md), including three checks with known failures listed.
+For the 4.5 kit, run
+`make kit-version VERSION=4.5` and rebuild with `make pdk`;
+`make kit-version VERSION=5.0` selects this release again.
+[Release notes](docs/release-notes.md#50) · [Limits](docs/limits.md#release-50-compact-standard-cells) ·
 [Check results](docs/status.md)
 
 The published digital library has
-53 standard cells and seven-by-seven timing tables. The kit installs six
-Liberty files, a minimum library for early timing and a maximum library for
-late timing at each of the typical, slow and fast corners. The OpenROAD flow
-loads the pairs for timing reports. The scan flip-flop is available for
-explicit instances.
-Automatic synthesis mapping excludes it, and the libraries omit the `test_cell`
-group needed for tool-driven scan insertion.
+56 standard cells and seven-by-seven timing tables. The kit installs three
+Liberty files, one for each of the typical, slow and fast corners, in the
+same units as 4.5 (ns, pF and pJ); see the
+[limits](docs/limits.md#release-50-compact-standard-cells).
 
 The IO library provides 1.0 V input, output and bidirectional pads, along
 with supply and analog pads, corners and fillers.

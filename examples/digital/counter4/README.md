@@ -63,8 +63,9 @@ yosys -p "read_verilog \"$PDK_ROOT/$PDK/libs.ref/zpdk45_std/verilog/zpdk45_std.v
 ## Load the timing libraries
 
 To load the same timing libraries in OpenSTA and OpenROAD, run this block.
-It loads separate typical, slow and fast corners in each tool, using the
-minimum library for early timing and the maximum for late timing.
+It loads separate typical, slow and fast corners in each tool. The 5.0 kit
+has one library at each corner for early and late timing. The 4.5 kit has a
+minimum library for early timing and a maximum library for late timing.
 OpenROAD runs only after the Tcl file is written and OpenSTA exits successfully.
 
 <!-- guide: counter-timing-libraries -->
@@ -73,6 +74,11 @@ cat > build/counter4/read-liberty.tcl <<'TCL' &&
 set libdir [file join $::env(PDK_ROOT) $::env(PDK) libs.ref zpdk45_std liberty]
 define_corners tt ss ff
 foreach {corner conditions} {tt 1p00V_27C ss 0p90V_125C ff 1p10V_m40C} {
+    set single [file join $libdir zpdk45_v50_${corner}_${conditions}.lib]
+    if {[file exists $single]} {
+        read_liberty -corner $corner $single
+        continue
+    }
     foreach mode {min max} {
         set lib zpdk45_std__${corner}_${conditions}__${mode}
         read_liberty -corner $corner -$mode [file join $libdir $lib.lib]
@@ -90,8 +96,9 @@ OpenSTA may print `Failed to load tclreadline.tcl` at startup. The pinned
 tool environment omits this optional script for interactive command-line
 editing. Batch commands still run. See the [tool environment](../../../env/README.md).
 
-In each tool's output, look for both the `min` and `max` libraries at
-each corner (TT, SS and FF). Investigate any library-read error.
+In each tool's output, look for the library at each corner (TT, SS and FF),
+or on 4.5 for both its `min` and `max` libraries. Investigate any
+library-read error.
 
 ## Run the example check
 

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Interpreter selection and early refusals, including deliberate old versions."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
 import io
 import os
@@ -14,6 +15,7 @@ import unittest
 
 from tests.hvt_fit_fixture import guarded_run
 
+from checks.common import job_budget
 from env.python_requirement import require_python
 from tests.test_klayout_python import APPLICATION_SCRIPTS
 
@@ -37,6 +39,7 @@ def run_old_entry_point(relative, launch):
     return guarded_run([sys.executable, '-c',
                         'import runpy, sys; sys.version_info = (3, 9, 25); ' + launch],
                        cwd=ROOT, text=True, capture_output=True, timeout=REFUSAL_SECONDS,
+                       env=dict(os.environ, OMP_THREAD_LIMIT='1'),
                        operation=f'Python entry point refusal {relative}')
 
 
@@ -199,15 +202,20 @@ class PythonRequirementTests(unittest.TestCase):
         self.assertFalse(guarded_before_kit(bad, sys_bootstrap=True))
 
     def test_entry_points_actually_refuse_before_work(self):
+        tasks = []
         for path in entry_points():
             relative = path.relative_to(ROOT)
             launches = ['runpy.run_path(' + repr(str(path)) + ", run_name='__main__')"]
             if relative.parts[0] in ('generators', 'models', 'examples'):
                 launches.append('runpy.run_module(' + repr('.'.join(relative.with_suffix('').parts)) +
                                 ", run_name='__main__')")
-            for launch in launches:
+            tasks.extend((relative, launch) for launch in launches)
+        # The fast runner counts this class as one slot: at most four launches, each with three processes.
+        with ThreadPoolExecutor(max_workers=min(4, max(1, job_budget() // 4))) as pool:
+            # Assert on this thread, in task order. A hang fails only its own subtest.
+            for (relative, launch), future in zip(tasks, [pool.submit(run_old_entry_point, *t) for t in tasks]):
                 with self.subTest(path=relative, launch=launch):
-                    result = run_old_entry_point(relative, launch)
+                    result = future.result()
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertEqual(result.stdout, '')
                     self.assertTrue(result.stderr.startswith('Python 3.9.25 was found;'))

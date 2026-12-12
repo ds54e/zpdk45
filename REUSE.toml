@@ -42,10 +42,19 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# One-line data of the analog design-table grid and the sizing replay bundle.
+[[annotations]]
+path = ["models/fit/gmid5d_grid.json", "examples/analog/bundle_sizing/*.json"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Generated libraries and their record are installed as shipped.
 [[annotations]]
 path = ["**/liberty/record.json", "**/liberty/zpdk45_*__*__*.lib", "models/lib/*", "models/lib/v40/*",
-        "models/lib/v45_receipts/*.json", "liberty/v40/*.lib", "liberty/v40/*.json"]
+        "models/lib/v45_receipts/*.json",
+        "models/lib/v50_receipts/*.json", "liberty/v40/*.lib", "liberty/v40/*.json",
+        "liberty/v50/*.lib", "liberty/v50/*.json"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
 SPDX-License-Identifier = "Apache-2.0"
@@ -82,6 +91,7 @@ path = [
     "generators/pex/*qualification.json.gz",
     "generators/sram/macro.json",
     "examples/sram/assembled/chip.json",
+    "models/capabilities.json",
     "models/corner/calibration.json",
     "models/fit/log/hvt/p/*.json",
     "models/fit/log/hvt/p/rows.tsv",
@@ -136,6 +146,20 @@ path = [
     "tests/cell_physical_bytes.json",
     "tests/fixtures/netgen-counter-removed.rpt",
     "tests/fixtures/threshold-coupons.gds",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Fixtures of the standalone reproduction bundles. Their formats carry no comment header.
+[[annotations]]
+path = [
+    "examples/repro_bundles/*/*.lef",
+    "examples/repro_bundles/*/*.lib",
+    "examples/repro_bundles/*/*.spef",
+    "examples/repro_bundles/*/*.spice",
+    "examples/repro_bundles/*/*.sdc",
+    "examples/repro_bundles/*/*.json",
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 The ZPDK45 contributors"

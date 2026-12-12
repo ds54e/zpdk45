@@ -1,0 +1,121 @@
+{
+  "case_id": "sta_card_sram_ctrl_tier20",
+  "consumer_gate": "v50-digital-sta-card",
+  "domain": "digital",
+  "evidence_mode": "measured-comparison",
+  "indistinguishable_candidates": [
+    "Macro read arc when row_far: the macro answers like a read at the far end of the column",
+    "Macro read arc when row_near: the macro answers like a read near the column periphery"
+  ],
+  "levers": [
+    "Constrain the address so that one macro row condition reaches the endpoint.",
+    "Lengthen the clock period by the closing delta of the slower row arc."
+  ],
+  "limit_ids": [
+    "limit.release-40-routed-timing",
+    "limit.parasitic-extraction",
+    "limit.sram-read-timing"
+  ],
+  "metrics": {
+    "boundary_path_count": 3,
+    "delta_raw_ps": {
+      "lower": -5.989331484203063,
+      "upper": 0.07670814821253202
+    },
+    "judged_observation_count": 2,
+    "judged_path_count": 1,
+    "min_optimism_margin_ps": 14.920662351787485,
+    "observation_count": 5,
+    "path_count": 4,
+    "path_tier": 20,
+    "raw_false_optimism_count": 1,
+    "raw_false_optimism_observation_count": 1,
+    "waveform_bytes_purged": 0,
+    "waveform_bytes_retained": 0,
+    "widen_fraction": 0.1,
+    "widened_false_optimism_count": 0,
+    "widened_false_optimism_observation_count": 0,
+    "widened_pessimism_count": 0,
+    "widened_pessimism_observation_count": 0
+  },
+  "negative_controls": [
+    {
+      "control_id": "wire_r_1p3x",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    },
+    {
+      "control_id": "cc_zero",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    }
+  ],
+  "next_best_probe": {
+    "discriminates": [
+      "row_far",
+      "row_near"
+    ],
+    "measurement": "Transient of the macro output pin after the clock edge for a read of the first and of the last row with the routed bit-line RC, against both Liberty arcs.",
+    "probe_id": "macro-boundary-row-transient"
+  },
+  "paths": [
+    {
+      "boundary": true,
+      "early_ps": 405.2481,
+      "late_ps": 416.223,
+      "path_id": "sram_ctrl/p00/sram_read_dout0",
+      "physical_id": "sram_ctrl/boundary/sram_read_dout0",
+      "spice_ps": null
+    },
+    {
+      "boundary": true,
+      "early_ps": 407.252,
+      "late_ps": 421.1352,
+      "path_id": "sram_ctrl/p01/sram_read_dout1",
+      "physical_id": "sram_ctrl/boundary/sram_read_dout1",
+      "spice_ps": null
+    },
+    {
+      "boundary": true,
+      "early_ps": 48.4181,
+      "late_ps": 74.6147,
+      "path_id": "sram_ctrl/p02/sram_ctrl_to_cs",
+      "physical_id": "sram_ctrl/boundary/sram_ctrl_to_cs",
+      "spice_ps": null
+    },
+    {
+      "boundary": false,
+      "delta_raw_ps": -5.989331484203063,
+      "early_ps": 149.973676,
+      "late_ps": 149.97370500000002,
+      "path_id": "sram_ctrl/p03/ideal clocks/high",
+      "physical_id": "sram_ctrl/ecc8132ebbb5f991",
+      "raw_false_optimism": false,
+      "spice_ps": 143.98437351579696,
+      "t_max_wide_ps": 164.97107550000004,
+      "t_min_wide_ps": 134.97630840000002,
+      "widened_false_optimism": false,
+      "widened_pessimism": false
+    },
+    {
+      "boundary": false,
+      "delta_raw_ps": 0.07670814821253202,
+      "early_ps": 149.973676,
+      "late_ps": 149.97370500000002,
+      "path_id": "sram_ctrl/p03/ideal clocks/low",
+      "physical_id": "sram_ctrl/ecc8132ebbb5f991",
+      "raw_false_optimism": true,
+      "spice_ps": 150.05041314821256,
+      "t_max_wide_ps": 164.97107550000004,
+      "t_min_wide_ps": 134.97630840000002,
+      "widened_false_optimism": false,
+      "widened_pessimism": false
+    }
+  ],
+  "schema_version": 1,
+  "source_card_sha256": "c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2",
+  "summary": "sram_ctrl (measured-comparison): 1 of 4 distinct physical paths compared (2 of 5 observations); 0 paths with false optimism outside the widened interval (1 outside the raw interval).",
+  "verdict": "INCONCLUSIVE"
+}

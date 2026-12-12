@@ -1,0 +1,31 @@
+*SPEF "IEEE 1481-1998"
+*DESIGN "stage"
+*DIVIDER /
+*DELIMITER :
+*T_UNIT 1 PS
+*C_UNIT 1 FF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*D_NET victim 45.0
+*CONN
+*P victim:0 I
+*P victim:5 O
+*CAP
+1 victim:1 6.0
+2 victim:2 6.0
+3 victim:3 6.0
+4 victim:4 6.0
+5 victim:5 9.0
+6 victim:1 aggr:1 2.4
+7 victim:2 aggr:2 2.4
+8 victim:3 aggr:3 2.4
+9 victim:4 aggr:4 2.4
+10 victim:5 aggr:5 2.4
+*RES
+1 victim:0 victim:1 400
+2 victim:1 victim:2 400
+3 victim:2 victim:3 400
+4 victim:3 victim:4 400
+5 victim:4 victim:5 400
+*END

@@ -13,7 +13,7 @@ import time
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.liberty.config import CORNERS
 from tools.zpdk45_drc import run_tool
-from . import scripts
+from . import kit_select, scripts
 from .validate import macro_plan, macro_synthesis
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -151,7 +151,13 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
     platform = pdk/'libs.tech/openroad'
     if not (platform/'config.mk').is_file():
         raise ValueError('Missing installed kit for --pdk; run make pdk or select an installed kit.')
-    libraries = read(pdk/LIBERTY_PATH)
+    # A kit without a version marker keeps the legacy views; a marked kit is
+    # validated, and a 5.0 kit never falls back to the legacy library.
+    profile = kit_select.installed_profile(pdk)
+    if profile is not None and profile['profile'] == kit_select.EULER_V2:
+        libraries = kit_select.euler_libraries(profile)   # inventory of the Euler v2 cells
+    else:
+        libraries = read(profile['views']['liberty'] if profile else pdk/LIBERTY_PATH)
     macro = macro_plan(macro_manifest, pdk) if macro_manifest else None
     if macro and hold_dont_touch:
         raise ValueError('Hold repair constraints require characterized macro timing')

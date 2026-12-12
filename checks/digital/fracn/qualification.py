@@ -14,7 +14,8 @@ from threading import Event, Thread
 from checks.common import CheckFailure, ROOT, job_budget, main as check_main
 from checks.digital.fracn.functional import verify
 from checks.digital.routed import run_example
-from generators.digital.library import LIBERTY_PATH, read
+from generators.digital.library import EULER_FIRST, LIBERTY_PATH, read
+from generators.klayout.release import kit_version
 from generators.digital.flow import choices
 from generators.digital.flow.physical import inventory
 from generators.digital.stdcells.install import VERILOG_VIEW
@@ -265,8 +266,11 @@ def check_design(work, runner, _lvs, top, source, constraints, counts, measureme
     synth = json.loads((flow/'synth.json').read_text())['modules'][top]
     by_type = Counter(cell['type'] for cell in synth['cells'].values())
     size = sum(by_type.values())
-    flip_flops = sum(by_type[name] for name in ('DFF_X1', 'DFF_X2', 'DFF_X4'))
-    assert 2000 < size <= 3500 and flip_flops >= 250, 'Mapped design size or flop count'
+    flip_flops = sum(by_type[name] for name in ('DFF_X1', 'DFF_X2', 'DFF_X4', 'SDFFR_X1'))
+    # Synthesis with the compact 5.0 library produces about 1,800 cells.
+    minimum = 1700 if kit_version(pdk/'tech') >= EULER_FIRST else 2000
+    assert minimum < size <= 3500 and flip_flops >= 250, (
+        f'Mapped design size or flop count: {size}, {flip_flops}')
     counts['synthesized_cells_by_type'] = dict(sorted(by_type.items()))
     counts['synthesized_cells'] = size
     counts['flip_flops'] = flip_flops

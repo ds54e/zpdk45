@@ -17,6 +17,7 @@ import shutil
 import tempfile
 
 from checks.common import ROOT, main, write_json
+from generators.digital.flow.kit_select import EULER_FIRST
 from generators.klayout import release
 
 MARKER = 'tech/kit.json'
@@ -223,8 +224,10 @@ def expected_files(selected):
     from generators.klayout import pdk
 
     projection = release.Projection(selected=selected)
-    full = max(release.kit_version(), selected,
-               *(release.version(group['release']) for group in projection.ownership.groups))
+    releases = [release.kit_version(), selected,
+                *(release.version(group['release']) for group in projection.ownership.groups)]
+    # The 5.0 cell library replaces the earlier one, so an earlier kit needs an earlier reference.
+    full = max(value for value in releases if selected >= EULER_FIRST or value < EULER_FIRST)
     build = ROOT/'build'
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as folder:

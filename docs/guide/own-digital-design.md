@@ -163,9 +163,14 @@ Open `merged.gds` in KLayout to see the cells, wiring and port labels.
 netlist and physical design after the flow adds clock buffers, repair
 buffers and taps. Use `routed.cdl` for the layout comparison below.
 Read `placement.log`, `clock-tree.log`, `post-clock-repair.log` and
-`hold-check.log` for the placement and legalization results. Look for
-`Total Placement Failures: 0` in the placement summary. The last
-stage of routing reports the number of routing violations in
+`hold-check.log` for the placement and legalization results. The sign of a
+legal placement depends on the floorplan. On a scaled floorplan (the flow
+writes `scaled-floorplan.tsv`; this design with the 4.5 cells), look for
+`Total Placement Failures: 0` in `placement.log`. When a design fits the
+fixed floorplan (as with the narrower 5.0 cells), the flow places the cells
+into tapped rows and verifies legality with `check_placement -verbose`;
+`placement.log` then has no failure count and reports no placement error.
+The last stage of routing reports the number of routing violations in
 `detailed-route.log` and writes `antennas.rpt`. A successful route shows
 `ROUTED_ANTENNA_VIOLATIONS 0` in the log. The antenna report can be empty
 when there are no markers.
@@ -180,6 +185,10 @@ in OpenSTA or OpenROAD, use the
 | `timing-tt.log` | Typical | `zpdk45_std__tt_1p00V_27C__min.lib` and `zpdk45_std__tt_1p00V_27C__max.lib` |
 | `timing-ss.log` | Slow | `zpdk45_std__ss_0p90V_125C__min.lib` and `zpdk45_std__ss_0p90V_125C__max.lib` |
 | `timing-ff.log` | Fast | `zpdk45_std__ff_1p10V_m40C__min.lib` and `zpdk45_std__ff_1p10V_m40C__max.lib` |
+
+The table names the 4.5 files. The 5.0 kit reads one file at each corner for
+both: `zpdk45_v50_tt_1p00V_27C.lib`, `zpdk45_v50_ss_0p90V_125C.lib` and
+`zpdk45_v50_ff_1p10V_m40C.lib`.
 
 In each report, read the setup and hold worst slack and total negative slack
 under `SUMMARY max` and `SUMMARY min`. Look for non-negative worst slack

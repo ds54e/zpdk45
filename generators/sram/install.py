@@ -697,19 +697,22 @@ def _loader_inputs(kit):
 
 
 def _standard_pair(kit, standard, corner):
-    from generators.digital.library import LIBERTY_PATH
+    from generators.digital.library import EULER_SET, LIBERTY_PATH
 
     pair = standard.timing(corner)
+    # Keep both timing roles in the binding when they use the same release file.
+    if len(pair) == 1 and standard.record.get('cell_set', {}).get('name') == EULER_SET:
+        pair *= 2
     if len(pair) != 2:
         raise ValueError(f'{corner}: SRAM loader requires standard-cell min and max Liberty')
-    bindings = {}
+    bindings = []
     for absolute in pair:
         path = LIBERTY_PATH / absolute.name
         _kit_input(kit, path)
         expected = standard.record['files'][path.name].get('sha256')
         if not isinstance(expected, str) or not re.fullmatch(r'[0-9a-f]{64}', expected):
             raise ValueError(f'{path}: invalid standard-cell SHA-256')
-        bindings[path] = expected
+        bindings.append((path, expected))
     return bindings
 
 
@@ -726,6 +729,9 @@ def _loader_bytes(kit, directory, contract, macro_pairs):
         return f'[file join $sram_kit {quote(path.as_posix())}]'
 
     def pair_commands(pair):
+        if len(pair) == 1:
+            # An unqualified load serves both timing roles without a duplicate-library warning.
+            return [f'read_liberty {installed(pair[0])}']
         return [f'read_liberty -{mode} {installed(path)}'
                 for mode, path in zip(('min', 'max'), pair, strict=True)]
 
@@ -755,7 +761,7 @@ def _loader_bytes(kit, directory, contract, macro_pairs):
         '  switch -exact -- $corner {',
     ]
     for corner, macro in macro_pairs.items():
-        bindings = _standard_pair(kit, standard, corner)
+        bindings = dict(_standard_pair(kit, standard, corner))
         pair = tuple(bindings)
         macro = tuple(library / path.relative_to(directory) for path in macro)
         lines.append(f'    {corner} {{')
@@ -801,8 +807,15 @@ def _family_loader_bytes(kit, libraries, generation):
         '  variable sram_macros {}',
         '  variable sram_lefs {}',
     ])
+    reads = ['    foreach side {min max} path $pair { read_liberty -$side $path }']
+    if len(standard.timing('tt')) == 1:
+        reads = ['    if {[llength $pair] == 1} {',
+                 '      read_liberty [lindex $pair 0]',
+                 '    } else {',
+                 '  ' + reads[0],
+                 '    }']
     for corner in CORNERS:
-        bindings = _standard_pair(kit, standard, corner)
+        bindings = dict(_standard_pair(kit, standard, corner))
         for path, sha256 in bindings.items():
             if digest(_read_bytes(kit / path, context='kit')) != sha256:
                 raise ValueError(f'{path}: SHA-256 differs from record.json')
@@ -875,7 +888,7 @@ def _family_loader_bytes(kit, libraries, generation):
         '    lappend checked_lefs $checked_lef_group',
         '  }',
         '  foreach pair $checked_pairs lef_group $checked_lefs {',
-        '    foreach side {min max} path $pair { read_liberty -$side $path }',
+        *reads,
         '    foreach path $lef_group { read_lef $path }',
         '  }',
         '}',

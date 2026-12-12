@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exercise both technologies and the installed thin-oxide reader from one tree."""
+from decimal import Decimal
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -16,16 +17,22 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from checks.digital.platform import fixture as platform_fixture
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
 from checks.status_inputs import install_receipt
+from generators.digital import library
+from generators.digital.flow import kit_select
+from generators.digital.librelane import generate as librelane
+from generators.digital.stdcells import euler_v2
 from generators.klayout import generate, lvs, pdk, release
 from generators.klayout.set_version import checkout_files, copy_checkout
+from generators.sram import install as sram_install
 from generators.sram.install import verify_views
+from models.fit import limits
+from tests.librelane_steps import misbound_liberty
 from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
 from tools.strict_io import canonical_json
-from tools.fast_kit_fixture import (
-    MANIFEST, create_readonly_fixture, make_tech_overlay, teardown_readonly_fixture,
-)
+from tools.fast_kit_fixture import (MANIFEST, create_readonly_fixture, make_tech_overlay, teardown_readonly_fixture)
 
 
 def make_command(root, *targets, **kwargs):
@@ -193,8 +200,7 @@ class InstalledKitFixture(SharedKitFixture):
                 if result.returncode:
                     raise AssertionError(result.stdout + result.stderr)
                 kit = root/'build/pdk'
-                cls.installs[version] = (cls.seal(kit, f'installed-{version}'),
-                                         cls.executable_modes(kit),
+                cls.installs[version] = (cls.seal(kit, f'installed-{version}'), cls.executable_modes(kit),
                                          install_receipt(root, version).read_bytes())
 
     @staticmethod
@@ -223,7 +229,6 @@ def reuse_rendered_tables(root, cache):
     from checks.status_inputs import STATUS_INPUTS
     from docs.guide import generate_reference as guide
     from models.fit import limits
-
     outputs = set(map(Path, (*guide.USER_PAGES, STATUS_INPUTS, 'docs/status.md', 'docs/limits.md')))
     reference = Path(guide.DIRECTORY)
     render_limits, render_io = limits.render, guide.io_page
@@ -278,8 +283,7 @@ def reuse_rendered_tables(root, cache):
 
     def cached_io(directory, measurements, selection=None):
         parameters = json.dumps([measurements, selection.version if selection is not None else None]).encode()
-        return cached('io', directory, lambda: render_io(directory, measurements, selection),
-                      parameters=parameters)
+        return cached('io', directory, lambda: render_io(directory, measurements, selection), parameters=parameters)
 
     limits.render = cached_limits
     guide.io_page = cached_io
@@ -352,6 +356,142 @@ class ReleasePageCacheTests(ReleasePagesFixture, unittest.TestCase):
         self.assertEqual(assert_refused(), cold_error)
 
 
+class SealedReleaseInputTests(unittest.TestCase):
+    def test_euler_timing_serves_both_roles_and_refuses_a_changed_inventory(self):
+        corners = librelane.CORNER_NAMES
+        with tempfile.TemporaryDirectory() as temporary:
+            kit = Path(temporary).resolve()
+            shutil.copytree(release.ROOT/'liberty/v50', kit/library.LIBERTY_PATH)
+            views = library.read(kit/library.LIBERTY_PATH)
+            both = {key: (views.path(key),)*2 for key in corners}
+            config = dict(DEFAULT_CORNER=corners['tt'], STA_CORNERS=list(corners.values()),
+                          LIB={corners[key]: [str(path) for path in pair] for key, pair in both.items()})
+            self.assertEqual(librelane.timing_views(kit, config), both)
+            wrong = misbound_liberty(config)
+            self.assertEqual(wrong[corners['tt']], [str(both['tt'][0]), str(both['ss'][1])])
+            self.assertRaisesRegex(library.LibraryError, 'early/late', librelane.timing_views, kit,
+                                   dict(config, LIB=wrong))
+            pair = dict(config, LIB={**config['LIB'], corners['tt']: ['early.lib', 'late.lib']})
+            self.assertEqual(misbound_liberty(pair)[corners['tt']], ['late.lib', 'early.lib'])
+            for key in corners:
+                self.assertEqual([path.name for path, _ in sram_install._standard_pair(kit, views, key)],
+                                 [path.name for path in both[key]])
+            config['LIB'][corners['tt']].pop()
+            self.assertRaisesRegex(library.LibraryError, 'early/late', librelane.timing_views, kit, config)
+            cells = views.record['cell_set']['cells']
+            for changed in (cells[:-1], [*cells, 'BUF_X16'], [*cells[:-1], cells[0]]):
+                record = dict(views.record, cell_set=dict(views.record['cell_set'], cells=changed))
+                (views.directory/'record.json').write_text(json.dumps(record))
+                self.assertRaisesRegex(library.LibraryError, 'inventory', library.read, views.directory)
+
+    def test_euler_timing_refuses_other_units_axes_and_areas(self):
+        text = (release.ROOT/'liberty/v50/zpdk45_v50_tt_1p00V_27C.lib').read_text()
+        areas = {name: Decimal(area) for name, area in re.findall(r'cell \((\w+)\) \{\s+area : ([0-9.]+);', text)}
+        self.assertEqual(len(areas), 56)
+        library.check_euler_timing(text, areas)
+        old_units = (release.ROOT/'liberty/v40/zpdk45_v40_tt_1p00V_27C.lib').read_text()
+        self.assertRaisesRegex(library.LibraryError, 'units', library.check_euler_timing, old_units)
+        for old, new, reason in (('time_unit : "1ns"', 'time_unit : "1ps"', 'units'),
+                                 ('voltage_unit : "1V"', 'voltage_unit : "1mV"', 'units'),
+                                 ('(1, pf)', '(1, ff)', 'units'),
+                                 ('index_1 ("0.002,', 'index_1 ("2,', 'axis'),
+                                 ('lu_table_template (constraint)', 'power_lut_template (constraint)', 'declaration'),
+                                 ('rise_constraint (constraint)', 'rise_constraint (delay)', 'table template'),
+                                 ('cell_rise (delay)', 'cell_rise (constraint)', 'table template'),
+                                 ('rise_power (power_output)', 'rise_power (power_input)', 'table template'),
+                                 ('area : 6.118;', 'area : 6.119;', 'area differs from the LEF for FA_X1')):
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                self.assertRaisesRegex(library.LibraryError, reason, library.check_euler_timing,
+                                       text.replace(old, new, 1), areas)
+
+    def test_timing_receipts_are_the_measured_twenty_path_set(self):
+        receipts = limits.v50_receipts(release.ROOT)
+        self.assertEqual({name: record['verdict'] for name, record in receipts.items()},
+                         {'fracn': 'PASS', 'ramp_ctrl': 'PASS', 'sram_ctrl': 'INCONCLUSIVE'})
+        memory = receipts['sram_ctrl']['metrics']
+        self.assertEqual((memory['boundary_path_count'], memory['judged_path_count']), (3, 1))
+        self.assertEqual(sum(len(record['negative_controls']) for record in receipts.values()), 6)
+        self.assertIn(receipts['sram_ctrl']['source_card_sha256'], '\n'.join(limits.v50_lines(release.ROOT)))
+        faults = {
+            'synthetic': lambda record: record.update(evidence_mode='synthetic-fixture'),
+            'supplied': lambda record: record.update(evidence_mode='supplied-paths'),
+            'tier': lambda record: record['metrics'].update(path_tier=60),
+            'waveform': lambda record: record['metrics'].update(waveform_bytes_retained=1),
+            'control': lambda record: record['negative_controls'][1].update(observed='PASS', passed=False),
+            'source': lambda record: record.update(source_card_sha256='0'*63),
+            'arrival': lambda record: next(row for row in record['paths'] if not row['boundary']).update(spice_ps=1e6),
+            'boundary': lambda record: record['metrics'].update(judged_path_count=4),
+            'missing': lambda record: record.pop('source_card_sha256'),
+        }
+        folder = Path('models/lib/v50_receipts')
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copytree(release.ROOT/folder, root/folder)
+            target = root/folder/'sta_card_sram_ctrl.json'
+            original = target.read_bytes()
+            for name, fault in faults.items():
+                with self.subTest(fault=name):
+                    record = json.loads(original)
+                    fault(record)
+                    target.write_text(json.dumps(record))
+                    with self.assertRaisesRegex(ValueError, 'sta_card_sram_ctrl|receipt'):
+                        limits.v50_lines(root)
+            target.write_bytes(original.replace(b'c8e4c801', b'c8e4c802'))
+            with self.assertRaisesRegex(ValueError, 'one combined card'):
+                limits.v50_lines(root)
+            boundary = json.loads(original)
+            boundary['paths'][0].update(spice_ps=1e6)
+            target.write_text(json.dumps(boundary))
+            self.assertRaisesRegex(ValueError, 'sta_card_sram_ctrl.json: not the sealed', limits.v50_lines, root)
+            target.write_bytes(original)
+            fraction = root/folder/'sta_card_fracn.json'
+            sealed = json.loads(fraction.read_bytes())
+
+            def refused(change, reason):
+                record = json.loads(json.dumps(sealed))
+                change(record)
+                fraction.write_text(json.dumps(record))
+                self.assertRaisesRegex(ValueError, reason, limits.v50_lines, root)
+
+            def drop(record):
+                record['paths'] = [row for row in record['paths'] if row['path_id'] != 'fracn/p04/ideal clocks/low']
+
+            refused(drop, 'sta_card_fracn.json: not the sealed')
+            # Rows that still add up to the stored numbers are caught by the digest of the combined card.
+            refused(lambda record: record['paths'][0].update(path_id='fracn/p00/renamed'), 'one combined card')
+            refused(lambda record: record['metrics'].update(min_optimism_margin_ps=1e6),
+                    'sta_card_fracn.json: not the sealed')
+            fraction.write_text(json.dumps(sealed))
+            self.assertEqual(len(limits.v50_receipts(root)), 3)
+            target.unlink()
+            with self.assertRaisesRegex(ValueError, 'unreadable'):
+                limits.v50_lines(root)
+
+    def test_digital_tool_smoke_instantiates_every_signal_cell(self):
+        masters = (*platform_fixture.LOGIC, *kit_select.LATER_RELEASE_MASTERS)
+        self.assertEqual((len(platform_fixture.LOGIC), sorted(masters)), (49, sorted(euler_v2.NAMES)))
+        netlist = platform_fixture.generate(masters)
+        self.assertEqual(re.findall(r'^  (\w+) cell_\d+ ', netlist, re.M), list(masters))
+        driven = re.findall(r'\.(?:Y|Q|CO|S)\((q\[\d+\])\)', netlist)
+        self.assertEqual((len(driven), len(set(driven))), (53, 53))    # 52 cells, the full adder drives two
+
+    def test_release_45_sources_are_refused_after_any_change(self):
+        shipped = pdk.shipped_45_sources()
+        self.assertEqual({name: len(data) for name, data in shipped.items()},
+                         {'generators/mixed/v45_sar10b.py': 17538, 'tools/stage0_p1_m1_probes.py': 45640,
+                          'tools/strict_io.py': 38941})
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in shipped:
+                (root/name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(release.ROOT/name, root/name)
+            target = root/'tools/strict_io.py'
+            target.write_text(target.read_text().replace('OVERFLOW_UID = 65534', 'OVERFLOW_UID = 65535'))
+            with self.assertRaisesRegex(ValueError, 'differ from the shipped files'):
+                pdk.shipped_45_sources(root)
+
+
 class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -367,6 +507,55 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
 
     def thin_inputs(self):
         return self.overlay(self.thin, self.scratch()/'kit', local=True)
+
+    def relocated_newer_kit(self):
+        """A private copy of the installed newer kit outside the checkout."""
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        fixture, modes, _ = self.installs[NEWER]
+        return self.copy_install(fixture, modes, folder/'kit', writable=('.',))
+
+    def test_relocated_kit_runs_its_own_command_without_the_checkout(self):
+        kit = self.relocated_newer_kit()
+        environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
+
+        def command(*arguments):
+            return subprocess.run([sys.executable, '-I', '-B', str(kit/'tools/zpdk45_cli.py'), *arguments],
+                                  cwd=kit.parent, env=environment, capture_output=True, text=True)
+
+        result = command('capabilities', '--check')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout),
+                         dict(missing_limit_ids=[], registry_errors=[], unmapped_limit_sections=[]))
+        result = command('validate-receipt', str(kit/'models/lib/v50_receipts/sta_card_fracn.json'))
+        self.assertEqual((result.returncode, result.stdout), (0, 'Receipt is valid: PASS\n'), result.stderr)
+        probe = ('import sys; sys.path.insert(0, sys.argv[1]); from checks.kit import cold_start_ux\n'
+                 'print(cold_start_ux.kit_select.installed_profile(sys.argv[1])["profile"])\n')
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(kit)], cwd=kit.parent,
+                                env=environment, capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (0, 'euler_v2\n'), result.stderr)
+
+    def test_installed_selection_refuses_other_units_and_areas_with_a_fresh_hash(self):
+        kit = self.relocated_newer_kit()
+        folder = kit/library.LIBERTY_PATH
+        timing = folder/'zpdk45_v50_tt_1p00V_27C.lib'
+        lef = kit/'libs.ref/zpdk45_std/lef/zpdk45_std.lef'
+        originals = {path: path.read_text() for path in (timing, folder/'record.json', lef)}
+        self.assertEqual(kit_select.installed_profile(kit)['profile'], kit_select.EULER_V2)
+        size = re.search(r'MACRO INV_X1\n(?:  .*\n)*?  SIZE 0\.38 BY 1\.4 ;', originals[lef])[0]
+        for path, old, new, reason in (
+                (timing, 'time_unit : "1ns"', 'time_unit : "1ps"', 'units differ'),
+                (timing, 'voltage_unit : "1V"', 'voltage_unit : "1mV"', 'units differ'),
+                (timing, 'area : 6.118;', 'area : 6.119;', 'area differs from the LEF for FA_X1'),
+                (lef, size, size.replace('0.38 BY', '0.57 BY'), 'area differs from the LEF for INV_X1')):
+            with self.subTest(new=new):
+                self.assertIn(old, originals[path])
+                path.write_text(originals[path].replace(old, new, 1))
+                record = json.loads(originals[folder/'record.json'])
+                record['files'][timing.name]['sha256'] = sha256(timing.read_bytes()).hexdigest()
+                (folder/'record.json').write_text(json.dumps(record))
+                self.assertRaisesRegex(ValueError, reason, kit_select.installed_profile, kit)
+                for name, text in originals.items():
+                    name.write_text(text)
 
     def test_ac_range_ownership_normalizes_paths(self):
         relative = (release.AC_RANGE, f'./{release.AC_RANGE}',
@@ -420,7 +609,6 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
             outside_file.touch()
             outward_link = kit_alias / 'outward.json'
             outward_link.symlink_to(outside_file)
-
             missing_target = kit / 'models/targets/thkox/ac13/n-fit.json'
             self.assertFalse(missing_target.exists())
             for selected in ((1, 1), (1, 2), (1, 3)):
@@ -435,10 +623,9 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                         projection.includes(outward_link)
 
     def test_reject_parent_directory_segments_in_release_paths(self):
-        paths = ('devices/thkox/../thkox/ac_range.json',
-                 'devices/thkox/../thkox/ac13/n-fit.json',
-                 'models/targets/thkox/../thkox/ac13/n-fit.json',
-                 '../tech/kit.json', '../outside.json', 'devices/../../etc/passwd')
+        paths = ('devices/thkox/../thkox/ac_range.json', 'devices/thkox/../thkox/ac13/n-fit.json',
+                 'models/targets/thkox/../thkox/ac13/n-fit.json', '../tech/kit.json', '../outside.json',
+                 'devices/../../etc/passwd')
         for relative in paths:
             for path_type in (str, Path, PurePosixPath):
                 path = path_type(relative)
@@ -454,8 +641,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
 
     def test_device_name_rejects_parent_directory_segments_before_extracting_suffix(self):
         declaration = {'schema_version': 1}
-        paths = ('devices/thkox/../thkox/ac_range.json',
-                 release.ROOT / 'devices/..' / release.AC_RANGE)
+        paths = ('devices/thkox/../thkox/ac_range.json', release.ROOT / 'devices/..' / release.AC_RANGE)
         for location in paths:
             with self.subTest(location=location):
                 with self.assertRaisesRegex(ValueError, r"parent-directory segment '\.\.'"):
@@ -477,8 +663,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                     pdk.install_inputs(kit, projection)
                     pdk.install_netgen_setups(kit, kit/'tech')
                     enabled = selected == (1, 4)
-                    for path in (lvs.ROUTED_IO_SETUP, 'checks/lvs/io_routed/check.py',
-                                 'tests/test_io_routed_lvs.py'):
+                    for path in (lvs.ROUTED_IO_SETUP, 'checks/lvs/io_routed/check.py', 'tests/test_io_routed_lvs.py'):
                         self.assertEqual(projection.includes(path), enabled, path)
                     self.assertEqual((kit/lvs.ROUTED_IO_SETUP).is_file(), enabled)
                     core = kit/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
@@ -521,8 +706,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                     self.assertEqual((installed/release.AC_RANGE).read_bytes(), (source/release.AC_RANGE).read_bytes())
                 if version == '1.2':
                     self.check_ac_leaks(installed, projection.version)
-                self.assertEqual((installed/'examples/analog/ldo/bench.py').is_file(),
-                                 projection.version >= (1, 4))
+                self.assertEqual((installed/'examples/analog/ldo/bench.py').is_file(), projection.version >= (1, 4))
                 if version == THIN_RELEASE:
                     self.check_thin_sram(source, installed)
                 self.check_required_sram_timing(source, installed, projection)
@@ -558,11 +742,10 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
 
     def check_ac_leaks(self, kit, selected):
         expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}
-        for name, data, diagnostic in (
-                (release.AC_RANGE, json.dumps({'schema_version': 1, 'release': '1.3'}),
-                 f'{release.AC_RANGE}: range declaration belongs to a later release'),
-                ('tests/test_thkox_ac_grid.py', '# AC grid test fixture\n',
-                 'tests/test_thkox_ac_grid.py: unexpected installed file')):
+        for name, data, diagnostic in ((release.AC_RANGE, json.dumps({'schema_version': 1, 'release': '1.3'}),
+                                        f'{release.AC_RANGE}: range declaration belongs to a later release'),
+                                       ('tests/test_thkox_ac_grid.py', '# AC grid test fixture\n',
+                                        'tests/test_thkox_ac_grid.py: unexpected installed file')):
             with self.subTest(leaked=name):
                 self.assertNotIn(name, expected)
                 path = kit/name
@@ -582,7 +765,6 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
     def check_inventory_body_modes(self, kit, selected):
         expected = {path.relative_to(kit).as_posix() for path in kit.rglob('*') if path.is_file()}
         verify(kit, selected, expected=expected)
-
         marker = kit/'tech/kit.json'
         original = marker.read_bytes()
         document = json.loads(original)
@@ -593,7 +775,6 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
             document[field] = ['tied']
         else:
             del document[field]
-
         try:
             marker.write_text(json.dumps(document)+'\n')
             with self.assertRaises(InventoryError) as caught:
@@ -612,12 +793,10 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         required = projection.ownership.required_installed(selected, source='sram/liberty')
         self.assertEqual(len(required), 8)
         before = {name: (kit/name).read_bytes() for name in required}
-
         (source/'sram/liberty').rename(source.parent/'withheld-liberty')
         rebuild = make_command(source, 'pdk')
         self.assertNotEqual(rebuild.returncode, 0)
-        self.assertIn('libs.ref/zpdk45_sram/liberty/record.json: missing required SRAM timing file',
-                      rebuild.stderr)
+        self.assertIn('libs.ref/zpdk45_sram/liberty/record.json: missing required SRAM timing file', rebuild.stderr)
         self.assertEqual({name: (kit/name).read_bytes() for name in required}, before)
 
         # A generated expectation without timing still cannot accept the kit.
@@ -626,8 +805,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         core_files, _ = scan_contents(kit, selected)
         with self.assertRaises(InventoryError) as caught:
             verify(kit, selected, expected=set(core_files))
-        self.assertEqual(set(caught.exception.faults),
-                         {f'{name}: missing installed file' for name in required})
+        self.assertEqual(set(caught.exception.faults), {f'{name}: missing installed file' for name in required})
 
     def check_thin_sram(self, source, kit):
         expected = expected_files(THIN_NUMBER)
@@ -635,7 +813,6 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         _, views = verify_views(kit)
         for view in views:
             self.assertIn(view.relative_to(kit).as_posix(), files)
-
         for name in ('devices/nfet_core.json', 'libs.tech/ngspice/zpdk45_hvt.lib'):
             path = kit/name
             original = path.read_bytes()
@@ -650,7 +827,6 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
             verify(kit, THIN_NUMBER, expected=expected)
         self.assertIn('extra.txt: unexpected installed file', caught.exception.faults)
         extra.unlink()
-
         reader = 'generators/pcells/hvt_rules.py'
         shutil.copyfile(source / reader, kit / reader)
         with self.assertRaises(InventoryError) as caught:
@@ -694,8 +870,7 @@ assert tech.rules['PRJ.VT.1']['excluded_layers'] == []
 assert not {'inductor', 'thkox'}.intersection(tech.drawings)
 """
         def probe():
-            return subprocess.run([sys.executable, '-IB', '-c', read], cwd=kit,
-                                  capture_output=True, text=True)
+            return subprocess.run([sys.executable, '-IB', '-c', read], cwd=kit, capture_output=True, text=True)
         result = probe()
         self.assertEqual(result.returncode, 0, result.stderr)
         hvt = kit/'tech/hvt.json'
@@ -727,9 +902,8 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
         (kit/cached).write_bytes(b'')
         future_major, future_minor = release.version(FUTURE)
         layer_release = f'v{future_major}.{max(10, future_minor)}'
-        for filename, key, row in [
-                ('layers', 'layers', {'name': 'future_layer', 'release': layer_release}),
-                ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': f'v{FUTURE}'})]:
+        for filename, key, row in [('layers', 'layers', {'name': 'future_layer', 'release': layer_release}),
+                                   ('rules', 'rules', {'id': 'FUTURE.1', 'applies_from': f'v{FUTURE}'})]:
             path = kit/'tech'/(filename+'.json')
             data = json.loads(path.read_bytes())
             data[key].append(row)
@@ -750,7 +924,6 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
                 shutil.copytree(release.ROOT/name, source/name)
             option = source/release.LAYOUT_OPTION
             option.write_text(json.dumps(dict(release.read(option), release=FUTURE)))
-
             cases = (
                 ('selected', release.Projection(selected=NEWER_NUMBER), ['tied', 'separate'], ['separate', 'tied']),
                 ('tied-only', release.Projection(source/'tech', NEWER_NUMBER), ['tied'], ['tied', 'separate']),
@@ -787,7 +960,6 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
         from checks.run_all import CHECKS, render
         from docs.guide import generate_reference
         from models.fit import limits
-
         active = release.includes('devices/ind_spiral.json')
         later_checks = {'models/inductor', 'examples/tank', 'models/thkox', 'models/thkox/installed'}
         self.assertEqual(later_checks & CHECKS.keys(), later_checks if active else set())
@@ -799,8 +971,7 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
         pages = generate_reference.render()
         for device in ('nfet_thkox', 'pfet_thkox', 'ind_spiral'):
             self.assertEqual('## '+device in pages['devices.md'].splitlines(), active)
-        for page, item in [('models.md', 'zpdk45_inductor.lib'),
-                           ('layers.md', 'inductor'), ('layers.md', 'thkox')]:
+        for page, item in [('models.md', 'zpdk45_inductor.lib'), ('layers.md', 'inductor'), ('layers.md', 'thkox')]:
             table = '\n'.join(line for line in pages[page].splitlines() if line.startswith('|'))
             self.assertEqual(item in table, active, (page, item))
         text = limits.render()
@@ -808,26 +979,16 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
         self.assertEqual('## Thick-oxide layout' in text, active)
         self.assertEqual(text.count('cannot be used with it.'), 0 if active else 1)
         paragraphs = (' '.join(paragraph.split()) for paragraph in text.split('\n\n'))
-        spiral_paragraphs = [paragraph for paragraph in paragraphs
-                             if paragraph.startswith('The square spiral ')]
+        spiral_paragraphs = [paragraph for paragraph in paragraphs if paragraph.startswith('The square spiral ')]
         self.assertEqual(len(spiral_paragraphs), int(active))
         if active:
             spiral = spiral_paragraphs[0]
-            self.assertIn(
-                'The `typ`, `high` and `low` sections of `zpdk45_inductor.lib` '
-                'use the same nominal resistance and inductance.',
-                spiral,
-            )
-            self.assertIn(
-                'The passive library `zpdk45_passive.lib` does not define `ind_spiral`.',
-                spiral,
-                'The spiral limits must say that the passive library omits ind_spiral.',
-            )
-            self.assertIn(
-                'The spiral has no characterized process corners.',
-                spiral,
-                'The spiral limits must qualify the lack of corners as characterized process corners.',
-            )
+            self.assertIn('The `typ`, `high` and `low` sections of `zpdk45_inductor.lib` '
+                          'use the same nominal resistance and inductance.', spiral)
+            self.assertIn('The passive library `zpdk45_passive.lib` does not define `ind_spiral`.', spiral,
+                          'The spiral limits must say that the passive library omits ind_spiral.')
+            self.assertIn('The spiral has no characterized process corners.', spiral,
+                          'The spiral limits must qualify the lack of corners as characterized process corners.')
             self.assertIn(
                 "The extractor's formula for a right-angle metal10 bend adds "
                 '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the '
@@ -850,17 +1011,14 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
         measured = f'{(native_ohm - counted_ohm) / sheet_ohm_per_square:.5f}'
 
         def check_figure(text):
-            figures = re.findall(
-                r'The extractor gave (\d+\.\d{5}) squares on the 1\.2 µm bend coupon\.', text)
+            figures = re.findall(r'The extractor gave (\d+\.\d{5}) squares on the 1\.2 µm bend coupon\.', text)
             self.assertEqual(len(figures), 1, 'Expected one five-place bend coupon figure in docs/limits.md.')
             stated, = figures
-            self.assertEqual(stated, measured,
-                             f'docs/limits.md gives {stated} squares for the bend coupon. '
+            self.assertEqual(stated, measured, f'docs/limits.md gives {stated} squares for the bend coupon. '
                              f'The coupon measured {measured} squares.')
 
         check_figure(page)
-        wrong_page = page.replace(f'The extractor gave {measured} squares',
-                                  'The extractor gave 0.38630 squares')
+        wrong_page = page.replace(f'The extractor gave {measured} squares', 'The extractor gave 0.38630 squares')
         with self.assertRaisesRegex(AssertionError, r'0\.38630.*measured 0\.38629 squares'):
             check_figure(wrong_page)
 

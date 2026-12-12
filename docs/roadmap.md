@@ -23,6 +23,7 @@ SPDX-License-Identifier: Apache-2.0
 | 3.0 | Separate tools for reduced-path SRAM timing and metal-fill RC reduction on a built-in 100 µm, three-wire test structure using 2D slices. Other tools cover Monte Carlo yield sensitivity, a bandgap simulation with an unfitted stand-alone vertical PNP model and a behavioral amplifier, noise, and transient supply drop. The tiled SRAM compiler generates physical, SPICE and behavioral views. A characterized timing library and other planned items that did not ship in 3.0 remain deferred. `make pdk` installs the same base kit as in 2.2. | [Product decisions](decisions.md) · [3.0 release notes](release-notes.md#30) |
 | 4.0 | Six-family transistor models, three-terminal passives, diffusion-shared standard cells and tools for mixed-signal simulation and routed timing | [4.0 preview and timing limits](release-notes.md#40) |
 | 4.5 | Installed simulation benches for a 10-bit split-DAC SAR converter, a banked SRAM core and substrate isolation, with their sealed results | [4.5 circuit bench limits](limits.md#release-45-circuit-benches) · [4.5 release notes](release-notes.md#45) |
+| 5.0 | Compact standard cells with one timing library per corner, and a routed timing comparison on 20 paths | [5.0 limits](limits.md#release-50-compact-standard-cells) · [5.0 release notes](release-notes.md#50) |
 
 Rows marked `(planned)` describe directional targets rather than commitments; each
 release ships only what passes its checks in the pinned tool environment.

@@ -16,7 +16,8 @@ from generators.pcells.tapvia import Inputs, ROOT
 from .junction_geometry import measure
 
 
-def parse_lef(text):
+def parse_lef(text, planes=('metal1',)):
+    """Read the LEF subset; `planes` names the layers shapes may use (release 5.0 adds two)."""
     result = {'site': {}, 'macros': {}}
     stack = []; target = result; rects = None
     for raw in text.splitlines():
@@ -58,8 +59,9 @@ def parse_lef(text):
             assert w[-1] == ';', line
             values = w[1:-1]
             if key == 'RECT':
-                assert len(values) == 4 and target.get('LAYER') == ['metal1']
+                assert len(values) == 4 and target.get('LAYER') in [[plane] for plane in planes]
                 target['rects'].append(tuple(Decimal(x) for x in values))
+                target.setdefault('planes', []).append(target['LAYER'][0])
             else:
                 assert key in {'VERSION','BUSBITCHARS','DIVIDERCHAR','DATABASE','CLASS',
                                'SYMMETRY','SIZE','ORIGIN','SITE','DIRECTION','USE','LAYER',
@@ -68,14 +70,14 @@ def parse_lef(text):
                     assert stack, line
                     name, parent = stack[-1]
                     assert parent.get('pins', {}).get(name) is target, line
-                assert key not in target, line
+                assert key not in target or (key == 'LAYER' and len(planes) > 1), line
                 target[key] = values
     assert not stack and result.get('ended')
     return result
 
 
-def check_lef(text, cells):
-    got = parse_lef(text); i = Inputs()
+def check_site(got):
+    i = Inputs()
     arch = json.loads((ROOT / 'generators/digital/stdcells/architecture.json').read_text())
     assert got['DATABASE'] == ['MICRONS', str(int(1000 / i.dbu_nm))]
     site = got['site']
@@ -86,6 +88,12 @@ def check_lef(text, cells):
         f"(expected ['Y'], observed {symmetry if symmetry is not None else 'missing'})")
     assert tuple(Decimal(x) for x in (site['SIZE'][0], site['SIZE'][2])) == (
         Decimal(str(arch['site_pitch_nm'])) / 1000, Decimal(str(arch['row_height_nm'])) / 1000)
+    return site
+
+
+def check_lef(text, cells):
+    got = parse_lef(text); i = Inputs()
+    site = check_site(got)
     assert set(got['macros']) == {c.name for c in cells}
     def dbu(rect):
         return tuple(Fraction(v) * 1000 / i.dbu_nm for v in rect)

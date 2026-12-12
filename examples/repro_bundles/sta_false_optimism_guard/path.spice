@@ -1,0 +1,18 @@
+* One routed stage: driver resistance, five wire segments, receiver pin.
+* The aggressor is quiet, so each coupling capacitor is a grounded capacitor.
+Vin in 0 PULSE(0 1 40p 0.001p 0.001p 5n 10n)
+Rdrv in n0 800
+Cd n0 0 0.01f
+R1 n0 n1 400
+C1 n1 0 8.4f
+R2 n1 n2 400
+C2 n2 0 8.4f
+R3 n2 n3 400
+C3 n3 0 8.4f
+R4 n3 n4 400
+C4 n4 0 8.4f
+R5 n4 n5 400
+C5 n5 0 11.4f
+.tran 0.01p 600p
+.meas tran arrival when v(n5)=0.5 rise=1
+.end

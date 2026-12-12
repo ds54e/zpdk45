@@ -1,8 +1,8 @@
 {
-  "version": "4.5",
+  "version": "5.0",
   "selectable_versions": [
-    "4.0",
-    "4.5"
+    "4.5",
+    "5.0"
   ],
   "components": [
     {
@@ -462,6 +462,7 @@
         "generators/cosim/equivalence.py",
         "generators/cosim/pwl.py",
         "generators/digital/reseal_liberty.py",
+        "generators/digital/stdcells/euler_publish.py",
         "generators/digital/stdcells/euler_v2.py",
         "models/fit/assume.py",
         "models/fit/gm_id_lut.py",
@@ -550,6 +551,138 @@
         "models/lib/v45_receipts/sram_kib_summary.json"
       ],
       "required": true
+    },
+    {
+      "release": "5.0",
+      "label": "compact standard cells and their timing",
+      "files": [
+        "liberty/v50/record.json",
+        "liberty/v50/zpdk45_v50_ff_1p10V_m40C.lib",
+        "liberty/v50/zpdk45_v50_ss_0p90V_125C.lib",
+        "liberty/v50/zpdk45_v50_tt_1p00V_27C.lib"
+      ],
+      "installed": [
+        "libs.ref/zpdk45_std/liberty/zpdk45_v50_ff_1p10V_m40C.lib",
+        "libs.ref/zpdk45_std/liberty/zpdk45_v50_ss_0p90V_125C.lib",
+        "libs.ref/zpdk45_std/liberty/zpdk45_v50_tt_1p00V_27C.lib",
+        "libs.ref/zpdk45_std/cdl/CLKBUF_X4.cdl",
+        "libs.ref/zpdk45_std/gds/CLKBUF_X4.gds",
+        "libs.ref/zpdk45_std/lef/CLKBUF_X4.lef",
+        "libs.ref/zpdk45_std/cdl/FA_X1.cdl",
+        "libs.ref/zpdk45_std/gds/FA_X1.gds",
+        "libs.ref/zpdk45_std/lef/FA_X1.lef",
+        "libs.ref/zpdk45_std/cdl/SDFFR_X1.cdl",
+        "libs.ref/zpdk45_std/gds/SDFFR_X1.gds",
+        "libs.ref/zpdk45_std/lef/SDFFR_X1.lef"
+      ],
+      "required": true
+    },
+    {
+      "release": "5.0",
+      "label": "routed timing comparison records",
+      "files": [
+        "models/lib/v50_receipts"
+      ],
+      "installed": [
+        "models/lib/v50_receipts/sta_card_fracn.json",
+        "models/lib/v50_receipts/sta_card_ramp_ctrl.json",
+        "models/lib/v50_receipts/sta_card_sram_ctrl.json"
+      ],
+      "required": true
+    },
+    {
+      "release": "5.0",
+      "label": "standalone reproduction cases",
+      "files": [
+        "examples/repro_bundles",
+        "examples/analog/bundle_sizing",
+        "examples/mixed/bundle_sar_write"
+      ],
+      "installed": [
+        "examples/repro_bundles/README.md",
+        "examples/repro_bundles/pex_coupling_drop/case.json",
+        "examples/repro_bundles/pex_coupling_drop/coupon.spef",
+        "examples/repro_bundles/pex_coupling_drop/coupon_geom.json",
+        "examples/repro_bundles/pex_coupling_drop/rc.spice",
+        "examples/repro_bundles/pex_coupling_drop/verify.py",
+        "examples/repro_bundles/sram_ctrl_inconclusive_boundary/boundary.sdc",
+        "examples/repro_bundles/sram_ctrl_inconclusive_boundary/boundary.spef",
+        "examples/repro_bundles/sram_ctrl_inconclusive_boundary/case.json",
+        "examples/repro_bundles/sram_ctrl_inconclusive_boundary/macro.lib",
+        "examples/repro_bundles/sram_ctrl_inconclusive_boundary/verify.py",
+        "examples/repro_bundles/sta_false_optimism_guard/case.json",
+        "examples/repro_bundles/sta_false_optimism_guard/early.lib",
+        "examples/repro_bundles/sta_false_optimism_guard/late.lib",
+        "examples/repro_bundles/sta_false_optimism_guard/path.lef",
+        "examples/repro_bundles/sta_false_optimism_guard/path.spef",
+        "examples/repro_bundles/sta_false_optimism_guard/path.spice",
+        "examples/repro_bundles/sta_false_optimism_guard/verify.py",
+        "examples/analog/bundle_sizing/README.md",
+        "examples/analog/bundle_sizing/capabilities.json",
+        "examples/analog/bundle_sizing/fault.json",
+        "examples/analog/bundle_sizing/manifest.json",
+        "examples/analog/bundle_sizing/nominal.json",
+        "examples/analog/bundle_sizing/repaired.json",
+        "examples/analog/bundle_sizing/replay.py",
+        "examples/mixed/bundle_sar_write/README.md",
+        "examples/mixed/bundle_sar_write/env/python_requirement.py",
+        "examples/mixed/bundle_sar_write/fixture.py",
+        "examples/mixed/bundle_sar_write/replay.py"
+      ],
+      "required": true
+    },
+    {
+      "release": "5.0",
+      "label": "capability and receipt command with the modules it loads",
+      "files": [
+        "models/capabilities.json",
+        "checks/evidence_schema.py",
+        "tools/zpdk45_cli.py",
+        "checks/kit/cold_start_ux.py",
+        "generators/digital/flow/kit_select.py"
+      ],
+      "installed": [
+        "checks/evidence_schema.py",
+        "checks/kit/cold_start_ux.py",
+        "docs/limits.md",
+        "generators/digital/flow/kit_select.py",
+        "generators/digital/library.py",
+        "generators/digital/stdcells/lef.py",
+        "models/capabilities.json",
+        "tools/code_budget_gate.py",
+        "tools/zpdk45_cli.py"
+      ],
+      "required": true
+    },
+    {
+      "release": "5.0",
+      "label": "evidence cards and generators run from the source tree",
+      "files": [
+        "checks/digital/sta_card.py",
+        "checks/digital/pex_card.py",
+        "checks/digital/hvt_stdcell_card.py",
+        "checks/digital/scan_shift_equiv.py",
+        "generators/digital/stdcells/hvt_library.py",
+        "generators/digital/stdcells/scan_attr.py",
+        "generators/pex/layout_ports_multi.py",
+        "tools/field_rc.py",
+        "checks/analog/matching_card.py",
+        "checks/analog/soa_card.py",
+        "checks/mixed/sar_write_card.py",
+        "checks/mixed/substrate_erc.py",
+        "checks/mixed/ownership_ledger.py",
+        "checks/mixed/zprobe_ms_check.py",
+        "generators/analog/diff_pair_cc.py",
+        "generators/analog/sizing.py",
+        "generators/analog/boot_mos.py",
+        "generators/mixed/mom_cdac_array.py",
+        "models/fit/gmid5d_grid.json",
+        "tech/dnwell_erc.json",
+        "examples/mixed/converter/substrate_isolation.py",
+        "examples/mixed/converter/corners-v50.toml",
+        "examples/mixed/converter/currents-v50.toml"
+      ],
+      "installed": []
     }
   ],
   "inherited": [

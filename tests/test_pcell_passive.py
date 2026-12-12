@@ -53,7 +53,6 @@ def samples(name):
     return selected
 
 
-
 def diode_tap_reach_bound(root=ROOT):
     """Necessary bound only: a centre cannot reach an outside, separated tap.
 
@@ -69,8 +68,7 @@ def diode_tap_reach_bound(root=ROOT):
     gap = max(nm('ACTIVE.2'), nm('IMPLANT.4'))
     border = max(nm('CONTACT.4'), nm('IMPLANT.2'))
     reach = nm('PRJ.WELL.TAP.1')
-    return dict(gap_nm=gap, reach_nm=reach, max_short_side_not_excluded_nm=2*(reach-gap),
-                contact_border_nm=border,
+    return dict(gap_nm=gap, reach_nm=reach, max_short_side_not_excluded_nm=2*(reach-gap), contact_border_nm=border,
                 minimum_tap_side_nm=max(nm('ACTIVE.1'), nm('CONTACT.1')+2*border),
                 shared_well_enclosure_nm=nm('ACTIVE.3'), grid_nm=nm('GRID.1'))
 
@@ -92,8 +90,7 @@ def diode_tap_unreachable_samples(name):
 class PassiveOracle(GeometryOracle):
     def __init__(self, root=ROOT):
         super().__init__(root)
-        self.wide_rules = {layer: [r for r in self.rules
-                                  if r['kind'] == 'wide_space' and layer in r['layers']]
+        self.wide_rules = {layer: [r for r in self.rules if r['kind'] == 'wide_space' and layer in r['layers']]
                            for layer in self.layers}
 
     def wide_violations(self, a, b, layer):
@@ -205,8 +202,7 @@ class PassiveOracle(GeometryOracle):
             raise ValueError('Only a closed rectangular four-side ring is supported')
         for i, (x1, x2) in enumerate(zip(xs, xs[1:])):
             for j, (y1, y2) in enumerate(zip(ys, ys[1:])):
-                covered = any(r.x1 <= x1 < x2 <= r.x2 and r.y1 <= y1 < y2 <= r.y2
-                              for r in rectangles)
+                covered = any(r.x1 <= x1 < x2 <= r.x2 and r.y1 <= y1 < y2 <= r.y2 for r in rectangles)
                 if covered != ((i, j) != (1, 1)):
                     raise ValueError('Ring has an opening, filled hole or unsupported topology')
         return replace(rectangles[0], x1=xs[1], y1=ys[1], x2=xs[2], y2=ys[2])
@@ -266,25 +262,20 @@ class PassiveOracle(GeometryOracle):
             if not ok: errors.append(rule)
         dimensions = Fraction(p['W'])/self.dbu, Fraction(p['L'])/self.dbu
         check((junction.x2-junction.x1, junction.y2-junction.y1) == dimensions, 'JUNCTION_AREA')
-        check(len(grouped[other['implant']]) == 1 and
-              self.covers(grouped[other['implant']][0], junction) and
-              self.covers(junction, grouped[other['implant']][0]), 'JUNCTION_AREA')
+        check(len(grouped[other['implant']]) == 1 and self.covers(grouped[other['implant']][0], junction)
+              and self.covers(junction, grouped[other['implant']][0]), 'JUNCTION_AREA')
         check(sorted((r.x1,r.y1,r.x2,r.y2) for r in taps) ==
               sorted((r.x1,r.y1,r.x2,r.y2) for r in grouped[variant['implant']]), 'RING_IMPLANT')
-        gaps = (junction.x1-hole.x1, junction.y1-hole.y1,
-                hole.x2-junction.x2, hole.y2-junction.y2)
+        gaps = (junction.x1-hole.x1, junction.y1-hole.y1, hole.x2-junction.x2, hole.y2-junction.y2)
         check(len(set(gaps)) == 1 and gaps[0] == max(self.units(self.by_id[k])
               for k in ('ACTIVE.2','IMPLANT.4')), 'RING_GAP')
         check(all(g >= self.units(self.by_id['ACTIVE.2']) for g in gaps), 'ACTIVE.2')
         check(all(g >= self.units(self.by_id['IMPLANT.4']) for g in gaps), 'IMPLANT.4')
         well = grouped[variant['well']][0]
-        check(all(self.covers(well, a, self.units(self.by_id['ACTIVE.3']))
-                  for a in grouped['active']), 'ACTIVE.3')
-        check(all(min(a.x2-a.x1,a.y2-a.y1) >= self.lookup('width','active')
-                  for a in grouped['active']), 'ACTIVE.1')
+        check(all(self.covers(well, a, self.units(self.by_id['ACTIVE.3'])) for a in grouped['active']), 'ACTIVE.3')
+        check(all(min(a.x2-a.x1,a.y2-a.y1) >= self.lookup('width','active') for a in grouped['active']), 'ACTIVE.1')
         for layer in (variant['well'], variant['implant'], other['implant'], 'metal1'):
-            check(all(min(r.x2-r.x1,r.y2-r.y1) >= self.lookup('width',layer)
-                      for r in grouped[layer]), 'WIDTH_'+layer)
+            check(all(min(r.x2-r.x1,r.y2-r.y1) >= self.lookup('width',layer) for r in grouped[layer]), 'WIDTH_'+layer)
         cuts = grouped['contact']
         check(len(cuts) == 5, 'CONTACT_COUNT')
         border = max(self.units(self.by_id[k]) for k in ('CONTACT.4','IMPLANT.2'))
@@ -293,8 +284,7 @@ class PassiveOracle(GeometryOracle):
         check(all(any(self.covers(a,c,border) for c in cuts) for a in taps), 'RING_CONTACT_SIDES')
         for c in cuts:
             check((c.x2-c.x1,c.y2-c.y1) == (self.lookup('cut_size','contact'),)*2, 'CONTACT.1')
-            check(any(self.covers(a,c,self.units(self.by_id['CONTACT.4']))
-                      for a in grouped['active']), 'CONTACT.4')
+            check(any(self.covers(a,c,self.units(self.by_id['CONTACT.4'])) for a in grouped['active']), 'CONTACT.4')
             check(any(self.covers(i,c,self.units(self.by_id['IMPLANT.2']))
                       for layer in (variant['implant'],other['implant']) for i in grouped[layer]), 'IMPLANT.2')
             check(any(self.covers(m,c,self.units(self.by_id['METAL1.3']),opposite=True)
@@ -321,8 +311,7 @@ class PassiveOracle(GeometryOracle):
             check(all(any(self.covers(m,c) for m in rm) for c in cuts if c not in junction_cuts), 'RING_METAL_CONTACT')
             check(not any(any(distance2(m,c) == 0 for m in jm) and any(distance2(m,c) == 0 for m in rm)
                           for c in cuts), 'CUT_AK_SHORT')
-            for terminal, net in (('A',rm if name=='dio_np' else jm),
-                                  ('K',jm if name=='dio_np' else rm)):
+            for terminal, net in (('A',rm if name=='dio_np' else jm), ('K',jm if name=='dio_np' else rm)):
                 check(set(geometry.terminals.get(terminal,())) == set(net), 'TERMINAL_MAPPING')
         try:
             reach = self.exact_tap_reach(geometry,name)
@@ -668,8 +657,7 @@ class PassiveTests(unittest.TestCase):
         self.assertEqual(sum(c['kind']=='positive' for c in low),252)
         self.assertEqual(sum(c['kind']=='positive' for c in high),378)
         self.assertFalse({c['case_id'] for c in low}&{c['case_id'] for c in high})
-        self.assertEqual({c['case_id'] for c in low+high},
-                         {c['case_id'] for c in all_cases('mom')})
+        self.assertEqual({c['case_id'] for c in low+high}, {c['case_id'] for c in all_cases('mom')})
         with self.assertRaises(ValueError):all_cases('unknown')
 
     def test_native_writer_exact_integer_dbu_adapter(self):
@@ -682,8 +670,7 @@ class PassiveTests(unittest.TestCase):
             encoded=_integer_dbu(value,inputs.grid)
             self.assertIs(type(encoded),int)
             self.assertEqual(Fraction(encoded),Fraction(value))
-        for bad in (Fraction(1,2),Fraction(-1,2),1,6,True,False,None,'5',
-                    float('nan'),float('inf'),-float('inf')):
+        for bad in (Fraction(1,2),Fraction(-1,2),1,6,True,False,None,'5', float('nan'),float('inf'),-float('inf')):
             with self.subTest(coordinate=bad),self.assertRaises(ValueError):
                 _integer_dbu(bad,inputs.grid)
 
@@ -770,8 +757,7 @@ class PassiveTests(unittest.TestCase):
             for rule in self.oracle.rules:
                 if rule['kind']=='inside' and rule.get('relative_to')==['well']:
                     subject_names=rule['layers']; margin=0
-                elif (rule['kind']=='enclosure' and rule['layers']==['well']
-                      and rule.get('relative_to')==['active']):
+                elif (rule['kind']=='enclosure' and rule['layers']==['well'] and rule.get('relative_to')==['active']):
                     subject_names=rule['relative_to']; margin=self.oracle.units(rule)
                 else:continue
                 subjects={self.oracle.layers[name] for name in subject_names}
@@ -786,8 +772,7 @@ class PassiveTests(unittest.TestCase):
         # The former two-ID registration must fail this rule-derived check.
         self.assertNotEqual(entailed_well_checks(bad),['ACTIVE.3','ACTIVE.4'])
         # VT.1 depends on the retained marker, not a hard-coded observation.
-        unmarked=replace(bad,rectangles=tuple(r for r in bad.rectangles
-                         if (r.layer,r.datatype) not in vt_pairs))
+        unmarked=replace(bad,rectangles=tuple(r for r in bad.rectangles if (r.layer,r.datatype) not in vt_pairs))
         self.assertEqual(entailed_well_checks(unmarked),['ACTIVE.3','ACTIVE.4'])
         self.assertNotEqual(entailed_well_checks(unmarked),case['expected'])
 
@@ -817,7 +802,6 @@ class PassiveTests(unittest.TestCase):
         p=dict(W=90,L=50,NF=2);g=var_nmos(**p)
         shapes=tuple(r for r in g.rectangles if (r.layer,r.datatype)!=self.oracle.layers['nwell'])
         self.assertIn('NWELL',self.oracle.varactor(replace(g,rectangles=shapes),p))
-
         p = samples('dio_np')[0]
         geometry = dio_np(**p)
         bad = tuple(replace(r, layer=self.oracle.layers['pimplant'][0])

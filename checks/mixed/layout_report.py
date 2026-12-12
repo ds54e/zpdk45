@@ -23,19 +23,25 @@ def analog_wire_summary(analog):
             f"{CLAMP_FF:.3f} fF lower bound for each simulated pair of clamp junctions.")
 
 
-def require_published_layout(result, readme, limits):
+def require_published_layout(result, readme, limits, *, release_50):
     devices = result['devices']
     mosfets = devices['nfet_core'] + devices['pfet_core']
     diodes = devices['dio_np'] + devices['dio_pn']
     assert mosfets + diodes == result['layout_devices'], 'Unexpected device type on the converter die'
     violations = result['drc_violations'] or 'zero'
-    shared = [f"The {result['die_width_um']:g} × {result['die_height_um']:g} µm die has "
+    shared = [f"{result['die_width_um']:g} × {result['die_height_um']:g} µm die has "
               f"{result['die_instances']} top-level instances, including {result['pad_slots']} pads.",
-              f"Whole-die DRC found {violations} violations and {result['density_warnings']} density warnings.",
-              f'Both LVS comparisons matched {mosfets} MOSFETs and {diodes} clamp diodes.']
+              f"Whole-die DRC found {violations} violations and {result['density_warnings']} density warnings."]
+    release = '5.0' if release_50 else '4.5'
+    prefix = f'With the {release} controller,'
+    device_counts = f'Both LVS comparisons matched {mosfets} MOSFETs and {diodes} clamp diodes.'
     for name, document, wire_figures in (
             ('README', readme, analog_wire_table(result['analog'])),
             ('limits', limits, analog_wire_summary(result['analog']))):
+        paragraphs = [' '.join(paragraph.split()) for paragraph in document.split('\n\n')]
+        matching = [paragraph for paragraph in paragraphs if paragraph.startswith(prefix)]
+        assert len(matching) == 1 and device_counts in matching[0], (
+            f'Stale converter device count in {name} for {release}. Expected {device_counts}')
         prose = ' '.join(document.split())
         for figures in (*shared, wire_figures):
             assert ' '.join(figures.split()) in prose, f'Stale converter die figures in {name}: {figures}'

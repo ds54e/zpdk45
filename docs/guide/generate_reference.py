@@ -10,6 +10,8 @@ import tomllib
 from generators.digital import library
 from generators.digital.liberty.config import CORNERS, truth_table
 from generators.digital.liberty.parse import parse
+from generators.digital.flow.kit_select import EULER_FIRST, EULER_ONLY_CELLS
+from generators.digital.stdcells.euler_v2 import source_cell
 from generators.digital.platform.choices import SYNTH_DONT_USE, TAP_MASTER
 from generators.digital.stdcells.generate import ALL_NAMES, FILLERS, topology
 from generators.digital.stdcells.install import LIBRARY, VERILOG_VIEW
@@ -86,6 +88,10 @@ RELEASE_40_REFERENCE = re.compile(
 )
 RELEASE_45_REFERENCE = re.compile(
     r'(?<![\w.])v?4\.5(?![\w%]|\.\d)|release-notes\.md#45|limits\.md#release-45|\bv45_\w+',
+    re.I,
+)
+RELEASE_50_REFERENCE = re.compile(
+    r'(?<![\w.])v?5\.0(?![\w%]|\.\d)|release-notes\.md#50|limits\.md#release-50|\bv50_\w+',
     re.I,
 )
 # REUSE-IgnoreStart
@@ -462,6 +468,9 @@ def cell_function(name, inputs, outputs, liberty):
         return 'Well and substrate tap'
     if name in FILLERS:
         return 'Row filler'
+    if len(outputs) > 1:
+        driven = {pin.args[0]: pin.attrs.get('function') for pin in liberty.children('pin')}
+        return ', '.join(f'`{output} = {driven[output]}`' for output in outputs)
     if latch := liberty.children('latch'):
         attrs = latch[0].attrs
         return f"`{outputs[0]}` follows `{attrs['data_in']}` while `{attrs['enable']}` is high"
@@ -476,10 +485,11 @@ def cell_function(name, inputs, outputs, liberty):
     return f'`{outputs[0]} = {logic}`'
 
 
-def cell_page(root):
-    timing = library.read(root/'liberty')
+def cell_page(root, compact=False):
+    """List the cells of the installed library; `compact` selects the 5.0 cells and their timing."""
+    timing = library.read(root/('liberty/v50' if compact else 'liberty'))
     cells = {cell.args[0]: cell for cell in parse(timing.path('tt').read_text()).children('cell')}
-    if tuple(cells) != ALL_NAMES:
+    if tuple(cells) != (library.EULER_NAMES if compact else ALL_NAMES):
         raise ValueError('Published Liberty cells differ from the cell generator')
 
     # dfflibmap picks the smallest matching flip-flop for each state function.
@@ -492,7 +502,7 @@ def cell_page(root):
 
     rows = []
     for name, cell in cells.items():
-        pins, _ = topology(name)
+        pins = source_cell(name).ports if name in EULER_ONLY_CELLS else topology(name)[0]
         directions = {pin.args[0]: pin.attrs['direction'] for pin in cell.children('pin')}
         supplies = {pin.args[0] for pin in cell.children('pg_pin')}
         if set(pins) != directions.keys() | supplies:
@@ -500,7 +510,8 @@ def cell_page(root):
         inputs = [pin for pin in pins if directions.get(pin) == 'input']
         outputs = [pin for pin in pins if directions.get(pin) == 'output']
         drive = re.search(r'_X(\d+)$', name) if outputs else None
-        if name in SYNTH_DONT_USE or (outputs and not inputs):
+        # Yosys selects neither the full adder (two outputs) nor the scan flip-flop with reset.
+        if name in (*SYNTH_DONT_USE, *EULER_ONLY_CELLS) or (outputs and not inputs):
             mapping = 'Explicit instance'
         elif name in flip_flops.values():
             mapping = 'Flip-flop mapping'
@@ -516,9 +527,10 @@ def cell_page(root):
         '[standard-cell limits](../../limits.md#standard-cells-and-technology-lef) for what the views cover.',
         '',
         'Each cell has `VDD` and `VSS` supply pins. The functional Verilog exposes',
-        'them when read with `USE_POWER_PINS` defined. The typical maximum Liberty',
+        f"them when read with `USE_POWER_PINS` defined. The typical{'' if compact else ' maximum'} Liberty",
         'library gives the cell areas. In the functions below, `!`',
-        'means NOT, `&` means AND and `|` means OR. Drive labels give the nominal',
+        'means NOT, `&` means AND and `|` means OR'
+        + (', and `^` means exclusive OR' if compact else '') + '. Drive labels give the nominal',
         'size within a cell family. A dash in the drive column means the cell has no',
         'drive suffix or no signal output. Use the',
         '[Liberty tables](../../limits.md#liberty-characterization) to compare timing and loads.',
@@ -540,7 +552,9 @@ def cell_page(root):
             for name in cells)),
         f'All cells also appear in `lef/{LIBRARY}.lef`, `cdl/{LIBRARY}.cdl`',
         f'and the functional simulation file `{VERILOG_VIEW}`.',
-        'Each of the timing libraries below contains the full cell inventory.', '',
+        'Each of the timing libraries below contains the full cell inventory.',
+        *(['One file at each corner serves both early and late timing. See the',
+           '[limits of the compact cells](../../limits.md#release-50-compact-standard-cells).'] if compact else []), '',
         *table(('Corner', 'Early timing', 'Late timing'), (
             (f'`{corner}`', *(f'`liberty/{timing.path(corner, view).name}`' for view in ('min', 'max')))
             for corner in CORNERS)),
@@ -797,6 +811,8 @@ def user_pages(root, selection):
         'release_40': selection.version >= (4, 0),
         'release_40_only': selection.version == (4, 0),
         'release_45': selection.version >= (4, 5),
+        'release_45_only': selection.version == (4, 5),
+        'release_50': selection.version >= (5, 0),
     }
     pages = {}
     for name in USER_PAGES:
@@ -880,6 +896,8 @@ def user_pages(root, selection):
                 raise ValueError(f'{path}: later release reference {match[0]!r}')
         if not available['release_45'] and (match := RELEASE_45_REFERENCE.search(text)):
             raise ValueError(f'{path}: later release reference {match[0]!r}')
+        if not available['release_50'] and (match := RELEASE_50_REFERENCE.search(text)):
+            raise ValueError(f'{path}: later release reference {match[0]!r}')
         pages[path] = SPDX_HEADER + '\n\n' + text
     return pages
 
@@ -904,7 +922,8 @@ def render(root=ROOT, *, io_measurements=None, include_user_pages=False):
         'rules.md': rule_page(tech['rules'], source_titles, extensions=tech['hvt']['rules'],
                               oxide=selection.oxide, ownership=selection.ownership),
         'layers.md': layer_page(tech['layers'], ownership=selection.ownership, link_source=selection.oxide),
-        'stack.md': stack_page(tech['stack']), 'standard-cells.md': cell_page(root),
+        'stack.md': stack_page(tech['stack']),
+        'standard-cells.md': cell_page(root, selection.version >= EULER_FIRST),
         'io-cells.md': io_page(root, io_measurements, selection),
     }
     if include_user_pages:

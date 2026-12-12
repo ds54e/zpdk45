@@ -33,7 +33,7 @@ from checks.common import job_budget
 from examples.analog.schematic import selectors
 from generators.digital.liberty.config import corner_conditions
 from tools import strict_io
-from tools.stage0_p1_m1_probes import Spice, output_parent
+from tools.strict_io import Spice, output_parent
 
 ROOT = Path(__file__).resolve().parents[2]
 CORNERS = ('tt', 'ss', 'ff')

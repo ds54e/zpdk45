@@ -13,10 +13,13 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 import math
+import shutil
+import stat
 import subprocess
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 import threading
 from contextlib import contextmanager, suppress
 from decimal import Decimal
@@ -49,6 +52,9 @@ GRID_NAME = 'grid-7x7-spec.json'
 CELL_PARASITICS = 'euler_v2_diffusion_geometry_cdl'
 LARGE_LOAD_FF = 48
 SETTLING_PS = 12000
+# Each ngspice run gets a directory of its own here, or under the work directory without it.
+SCRATCH = Path('/dev/shm')
+MAX_JOBS = 16
 
 
 def reseal_path(path, *, allow_missing=False):
@@ -311,6 +317,46 @@ class Simulator(run.Simulator):
         (work / self.model).write_bytes(nominal if corner == 'tt' else corners)
         (work / (cell + '.cdl')).write_bytes(cdl)
         (work / 'dut.cdl').write_bytes(cdl)
+        self.inputs = (self.model, cell + '.cdl', 'dut.cdl')
+
+    def read_input(self, name):
+        """Read one prepared input; refuse links and non-regular files without leaking the descriptor."""
+        # O_NONBLOCK: a FIFO is refused below, not waited on.
+        fd = os.open(self.directory / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f'Reseal input is not a regular file: {name}')
+            source = os.fdopen(fd, 'rb')
+        except BaseException:
+            os.close(fd)
+            raise
+        with source:
+            return source.read()
+
+    def stage(self, parent, stimulus, files):
+        """Write the inputs and the deck into a new mode-0700 directory."""
+        directory = Path(mkdtemp(prefix='zpdk45-reseal-', dir=parent))
+        try:
+            for name, data in files.items():
+                (directory / name).write_bytes(data)
+            (directory / 'bench.cir').write_text(stimulus)
+        except BaseException:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        return directory
+
+    @contextmanager
+    def private_run(self, stimulus):
+        """Yield a staged directory that is removed on exit. Only a scratch failure retries on disk."""
+        files = {name: self.read_input(name) for name in self.inputs}  # A refusal is final: no retry.
+        try:
+            directory = self.stage(SCRATCH, stimulus, files)
+        except OSError:
+            directory = self.stage(self.directory, stimulus, files)
+        try:
+            yield directory
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
 
     def execute(self, text, label=None):
         old = power_bench.power_model(self.corner)
@@ -318,13 +364,16 @@ class Simulator(run.Simulator):
         if text.count(source) != 1:
             raise ValueError('Invalid characterization model selection')
         stimulus = settled_timing_deck(text).replace(source, f'.lib {self.model} {self.corner}')
-        (self.directory / 'bench.cir').write_text(stimulus)
-        result = subprocess.run([self.binary, '-n', '-b', 'bench.cir'], cwd=self.directory,
-                                env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, timeout=900)
-        if result.returncode or re.search(r'(?im)^(?:doAnalyses:|fatal error|simulation interrupted)',
-                                          result.stdout):
-            raise ValueError(f'ngspice failed: {result.stdout[-512:]}')
+        with self.private_run(stimulus) as directory:
+            result = subprocess.run([self.binary, '-n', '-b', 'bench.cir'], cwd=directory,
+                                    env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=900)
+            if result.returncode or re.search(r'(?im)^(?:doAnalyses:|fatal error|simulation interrupted)',
+                                              result.stdout):
+                raise ValueError(f'ngspice failed: {result.stdout[-512:]}')
+            # The inherited capacitance measurement reads its waveform from the work directory.
+            if label and (wave := directory / (label + '.wave')).exists():
+                shutil.move(wave, self.directory / wave.name)
         return result.stdout
 
     def measure(self, case):
@@ -347,12 +396,20 @@ class Simulator(run.Simulator):
                      value=search['estimate_ps'] / 1000)]
 
 
-def timing_piece(sim, cell):
+def parallel_map(function, items, jobs):
+    """Apply function to independent items on a bounded pool; keep the item order."""
+    if jobs is None:
+        jobs = max(1, int(os.environ.get('ZPDK45_RESEAL_JOBS') or os.environ.get('ZPDK45_JOBS') or '1'))
+    # A failure cancels the items that have not started.
+    with ThreadPoolExecutor(max_workers=min(jobs, MAX_JOBS)) as pool:
+        return list(pool.map(function, items))
+
+
+def timing_piece(sim, cell, jobs=None):
     pins, arcs, constraints = [], [], []
-    for case in run.plan(sim.specs, AXES.slews_ps, AXES.loads_ff):
-        if case.get('quantity') == 'leakage':
-            continue
-        rows = sim.measure(case)
+    cases = [case for case in run.plan(sim.specs, AXES.slews_ps, AXES.loads_ff)
+             if case.get('quantity') != 'leakage']
+    for case, rows in zip(cases, parallel_map(sim.measure, cases, jobs), strict=True):
         if 'arc' not in case:
             pins.extend(rows)
         elif case['arc']['timing'] in config.CONSTRAINT_TIMINGS:
@@ -387,26 +444,28 @@ def event_energy(sim, cell, event, slew, load):
     return row
 
 
-def power_piece(sim, cell):
+def state_leakage(sim, cell, before, q):
     spec = sim.specs[cell]
-    events, leakage = [], []
-    for event in inventory.events(cell, spec):
-        for slew in AXES.slews_ps:
-            for load in AXES.loads_ff if event.switching else (inventory.INPUT_LOAD_FF,):
-                events.append(event_energy(sim, cell, event, slew, load))
-    for before, q in inventory.states(cell, spec):
-        log = sim.execute(power_bench.static_deck(cell, spec, sim.corner, before, q))
-        pairs = re.findall(r'(?m)^\s*(bias|low|high)\s*=\s*(\S+)', log)
-        values = {key: float(value) for key, value in pairs}
-        if (len(pairs) != 3 or values.keys() != {'bias', 'low', 'high'}
-                or not all(math.isfinite(v) for v in values.values())
-                or (values['bias'] < -1e-15 if cell in inventory.TIES else values['bias'] <= 0)
-                or any(abs(values[k] - q * sim.voltage) > power_bench.SETTLE_V_FRACTION * sim.voltage
-                       for k in ('low', 'high'))):
-            raise ValueError(f'{cell}: invalid settled leakage measurement')
-        # A tie cell has no DC supply path, so roundoff can put its leakage just below zero.
-        watts = max(0.0, values['bias'])
-        leakage.append(dict(state=list(before.items()), q=q, leakage_w=watts))
+    log = sim.execute(power_bench.static_deck(cell, spec, sim.corner, before, q))
+    pairs = re.findall(r'(?m)^\s*(bias|low|high)\s*=\s*(\S+)', log)
+    values = {key: float(value) for key, value in pairs}
+    if (len(pairs) != 3 or values.keys() != {'bias', 'low', 'high'}
+            or not all(math.isfinite(v) for v in values.values())
+            or (values['bias'] < -1e-15 if cell in inventory.TIES else values['bias'] <= 0)
+            or any(abs(values[k] - q * sim.voltage) > power_bench.SETTLE_V_FRACTION * sim.voltage
+                   for k in ('low', 'high'))):
+        raise ValueError(f'{cell}: invalid settled leakage measurement')
+    # A tie cell has no DC supply path, so roundoff can put its leakage just below zero.
+    watts = max(0.0, values['bias'])
+    return dict(state=list(before.items()), q=q, leakage_w=watts)
+
+
+def power_piece(sim, cell, jobs=None):
+    spec = sim.specs[cell]
+    points = [(event, slew, load) for event in inventory.events(cell, spec) for slew in AXES.slews_ps
+              for load in (AXES.loads_ff if event.switching else (inventory.INPUT_LOAD_FF,))]
+    events = parallel_map(lambda point: event_energy(sim, cell, *point), points, jobs)
+    leakage = parallel_map(lambda state: state_leakage(sim, cell, *state), inventory.states(cell, spec), jobs)
     tables, states = power_tables.payload(dict(header=dict(mode='production'), events=events, leakage=leakage), spec)
     groups = []
     for table in tables:

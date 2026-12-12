@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 from generators.digital.flow import choices
 from generators.digital.liberty.config import CORNERS
-from generators.digital.library import LIBERTY_PATH, LibraryError, read
+from generators.digital.library import EULER_SET, LIBERTY_PATH, LibraryError, read
 from generators.digital.platform.choices import SYNTH_DONT_USE, TAP_MASTER, TRACK_OFFSET_GRID_STEPS
 from generators.digital.platform.routing import pin_layers, signal_layers
 from generators.digital.stdcells.generate import FILLERS
@@ -28,10 +28,19 @@ PAIR_REQUIRED = 'ZPDK45 LibreLane requires the paired minimum and maximum Libert
 HEADER = '# Generated for LibreLane 3.0.17 from the installed ZPDK45 views.\n'
 
 
+def _euler_default(libraries):
+    """The Euler v2 timing release holds one library per corner, bound to both roles."""
+    return libraries.record['cell_set']['name'] == EULER_SET and libraries.record['views'] == ['default']
+
+
+def _early_late(libraries, corner):
+    return libraries.path(corner, 'min'), libraries.path(corner, 'max')
+
+
 def timing_views(kit, config):
     """Validate the configured roles and contents before selecting a timing view."""
     libraries = read(Path(kit)/LIBERTY_PATH)
-    if libraries.record['views'] != ['min', 'max']:
+    if libraries.record['views'] != ['min', 'max'] and not _euler_default(libraries):
         raise LibraryError(PAIR_REQUIRED)
     configured = config['LIB']
     if (set(configured) != set(CORNER_NAMES.values())
@@ -40,7 +49,7 @@ def timing_views(kit, config):
         raise LibraryError('Incorrect LibreLane corner configuration')
     pairs = {}
     for key, corner in CORNER_NAMES.items():
-        expected = libraries.timing(key)
+        expected = _early_late(libraries, key)
         paths = tuple(Path(path) for path in configured[corner])
         contents = {}
         for path in paths:
@@ -157,7 +166,7 @@ def install(out):
     target = kit/CONFIG_DIR
     scl = target/LIBRARY
     scl.mkdir(parents=True, exist_ok=True)
-    if libraries.record['views'] != ['min', 'max']:
+    if libraries.record['views'] != ['min', 'max'] and not _euler_default(libraries):
         (target/'config.tcl').write_text(HEADER + _env(dict(STD_CELL_LIBRARY=LIBRARY)))
         (scl/'config.tcl').write_text(HEADER + f'error {{{PAIR_REQUIRED}}}\n')
         return target
@@ -217,7 +226,7 @@ def install(out):
                      CLOCK_UNCERTAINTY_CONSTRAINT=0, CLOCK_TRANSITION_CONSTRAINT='0.04',
                      TIME_DERATING_CONSTRAINT=0, IO_DELAY_CONSTRAINT=0))
     for key, corner in CORNER_NAMES.items():
-        paths = _path_list(path.relative_to(kit) for path in libraries.timing(key))
+        paths = _path_list(path.relative_to(kit) for path in _early_late(libraries, key))
         std += f'dict set ::env(LIB) {corner} {paths}\n'
     (target/'tracks.info').write_text(tracks)
     (target/'def.map').write_text(layer_map)

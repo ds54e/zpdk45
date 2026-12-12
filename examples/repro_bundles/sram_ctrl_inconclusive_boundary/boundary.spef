@@ -1,0 +1,20 @@
+*SPEF "IEEE 1481-1998"
+*DESIGN "sram_ctrl"
+*DIVIDER /
+*DELIMITER :
+*T_UNIT 1 PS
+*C_UNIT 1 FF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*D_NET dout 15.0
+*CONN
+*P u_macro:DOUT O
+*P u_capture:D I
+*CAP
+1 dout:1 6.0
+2 dout:2 9.0
+*RES
+1 u_macro:DOUT dout:1 150
+2 dout:1 dout:2 150
+*END

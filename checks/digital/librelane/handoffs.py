@@ -29,6 +29,7 @@ from generators.digital.librelane.steps import (
 from generators.digital.librelane.verification import DRC, LVS, RoutedCDL
 from generators.klayout.generate import load_tech
 from generators.klayout.manifest import executable
+from tests.librelane_steps import misbound_liberty
 from tools.zpdk45_drc import report_counts
 from .divider import check_divider
 
@@ -252,9 +253,7 @@ def check_step_faults(work, flow, state, runner):
     bad = timing((output/'timing-tt.log').read_text())
     assert bad['setup_slack_ns'] < 0, 'Impossible clock did not violate setup'
 
-    libs = dict(config['LIB'])
-    typical = config['DEFAULT_CORNER']
-    libs[typical] = list(reversed(libs[typical]))
+    libs = misbound_liberty(config)
     liberty_error = 'early/late Liberty binding'
     with require_refusal(FlowError, liberty_error):
         start_flow(type(flow)(config.copy(LIB=libs)), work/'swapped-liberty', to=Synthesis.id)

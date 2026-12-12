@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Hierarchical layout and positional CDL from one placement and wiring description."""
+from collections import defaultdict
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -18,6 +19,32 @@ from tools.zpdk45_lvs import mixed_reference
 
 _REQUIRED_FIELDS = 'name die_dbu pads blocks nets'
 _OPTIONAL_FIELDS = 'open_pins'
+
+
+def label_points(layout, master, layers):
+    """Yield named metal labels on the master in local database units."""
+    for metal, spec in sorted(layers.items()):
+        if metal.startswith('metal'):
+            layer = layout.layer(spec['gds_layer'], spec['purposes']['label'])
+            for shape in master.shapes(layer).each():
+                if shape.is_text():
+                    pos = shape.text.trans.disp
+                    yield shape.text.string, metal, pos.x, pos.y
+
+
+def routed_ports(work, block):
+    """Read the routed block's pin labels in die coordinates."""
+    import klayout.db as db
+
+    layout = db.Layout()
+    layout.read(str(work/block['gds']))
+    master = layout.cell(block['cell'])
+    transform = db.Trans(ROTATIONS.index(block['orientation']), False, *block['origin'])
+    ports = defaultdict(set)
+    for pin, metal, x, y in label_points(layout, master, Frame().inputs.layers):
+        loc = transform * db.Point(x, y)
+        ports[pin].add((metal, loc.x, loc.y))
+    return ports
 
 
 class Assembly:
@@ -120,12 +147,9 @@ class Assembly:
         master.copy_tree(original)
         ports = definitions[cell.lower()][1]
         labels = {port: set() for port in ports}
-        for metal in sorted(self.metals):
-            for shape in master.shapes(self.layer(metal, 'label')).each():
-                if not shape.is_text() or shape.text.string not in labels:
-                    continue
-                pos = shape.text.trans.disp
-                labels[shape.text.string].add((metal, pos.x, pos.y))
+        for pin, metal, x, y in label_points(self.layout, master, self.tech.layers):
+            if pin in labels:
+                labels[pin].add((metal, x, y))
         for port, anchors in labels.items():
             if not anchors:
                 raise ValueError(f'{cell}: no metal label for pin {port}')

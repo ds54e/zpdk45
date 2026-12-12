@@ -20,8 +20,10 @@ import tempfile
 from checks.common import ROOT, main, job_budget
 from checks.digital.platform import fixture as platform_fixture
 from checks.techlef.oracle import check_lef
+from generators.digital.flow.kit_select import LATER_RELEASE_MASTERS
 from generators.digital.flow.scripts import quote, read_liberty
-from generators.digital.library import LIBERTY_PATH, read
+from generators.digital.library import EULER_FIRST, EULER_NAMES, LIBERTY_PATH, read
+from generators.klayout import release
 from generators.digital.stdcells.install import VERILOG_VIEW
 from generators.digital.techlef.generate import generate as technology_lef
 from generators.digital.stdcells.generate import ALL_NAMES, build
@@ -99,8 +101,10 @@ def require_link_counts(stdout, reader, expected):
 def installed_smoke(out, command, pdk, libraries):
     """Link an explicit instance of every signal cell to the published views."""
     library = pdk/LIBERTY_PATH.parent
-    (out/'installed.v').write_text(platform_fixture.generate())
-    masters = platform_fixture.LOGIC
+    # The selected release names the inventory; the installed record cannot lower it.
+    euler = release.kit_version() >= EULER_FIRST
+    masters = (*platform_fixture.LOGIC, *LATER_RELEASE_MASTERS) if euler else platform_fixture.LOGIC
+    (out/'installed.v').write_text(platform_fixture.generate(masters))
     typical = libraries.path('tt')
     for label, view in (
         ('liberty', f'read_liberty -lib "{typical}"'),
@@ -134,8 +138,9 @@ def installed_smoke(out, command, pdk, libraries):
                     'puts "LINKED $masters [llength [[ord::get_db_block] getInsts]]"\nexit\n')
     result = command('openroad', ['-exit', road.name], 'installed-road')
     assert clean(result), 'OpenROAD cannot link the installed views'
-    require_link_counts(result.stdout, 'OpenROAD', (len(ALL_NAMES), len(masters)))
-    return dict(installed_lef_cells=len(ALL_NAMES), installed_linked_signal_cells=len(masters))
+    cells = len(EULER_NAMES if euler else ALL_NAMES)
+    require_link_counts(result.stdout, 'OpenROAD', (cells, len(masters)))
+    return dict(installed_lef_cells=cells, installed_linked_signal_cells=len(masters))
 
 
 def run(out):

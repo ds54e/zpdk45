@@ -1,0 +1,468 @@
+{
+  "capabilities": {
+    "analog": {
+      "analog_examples": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.analog-examples"
+        ],
+        "status": "installed"
+      },
+      "low_dropout_regulator": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.low-dropout-regulator"
+        ],
+        "status": "installed"
+      },
+      "noise_and_transient_supply_drop": {
+        "consumer_gate": "ngspice noise and multi-rail transient voltage-drop simulation",
+        "limit_ids": [
+          "limit.high-threshold-transistors",
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "source-tree"
+      },
+      "vertical_pnp_and_bandgap_reference": {
+        "consumer_gate": "KLayout design-rule check of the PNP layouts and ngspice simulation of the bandgap reference",
+        "limit_ids": [
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "source-tree"
+      }
+    },
+    "devices": {
+      "core_mos": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.checked-transistor-instances",
+          "limit.simulator-multipliers",
+          "limit.library-section-selection",
+          "limit.leakage-currents",
+          "limit.large-circuits",
+          "limit.release-40-transistor-library-fit"
+        ],
+        "status": "installed"
+      },
+      "deterministic_monte_carlo_sampling": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [],
+        "status": "source-tree"
+      },
+      "high_threshold_mos": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.high-threshold-transistors",
+          "limit.simulator-multipliers",
+          "limit.release-40-transistor-library-fit"
+        ],
+        "status": "installed"
+      },
+      "junction_diode": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "installed"
+      },
+      "model_assumption_audit": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [],
+        "status": "source-tree"
+      },
+      "mom_capacitor": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "installed"
+      },
+      "mos_varactor": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.mos-varactor"
+        ],
+        "status": "installed"
+      },
+      "poly_resistor": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "installed"
+      },
+      "spiral_inductor": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "installed"
+      },
+      "tap_via_guard_ring": {
+        "consumer_gate": "KLayout design-rule check",
+        "limit_ids": [
+          "limit.passive-and-multiplier-checks"
+        ],
+        "status": "installed"
+      },
+      "thick_oxide_mos": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.thick-oxide-transistors",
+          "limit.thick-oxide-layout",
+          "limit.version-21-typical-corner-temperature-models",
+          "limit.release-40-transistor-library-fit"
+        ],
+        "status": "installed"
+      }
+    },
+    "digital": {
+      "librelane_flow": {
+        "consumer_gate": "KLayout design-rule check, netgen comparison of KLayout extraction and OpenSTA timing analysis",
+        "limit_ids": [
+          "limit.standard-cells-and-technology-lef",
+          "limit.liberty-characterization"
+        ],
+        "status": "installed"
+      },
+      "openroad_platform": {
+        "consumer_gate": "OpenROAD place and route",
+        "limit_ids": [
+          "limit.openroad-platform"
+        ],
+        "status": "installed"
+      },
+      "routed_timing": {
+        "consumer_gate": "OpenSTA timing analysis",
+        "limit_ids": [
+          "limit.release-40-routed-timing",
+          "limit.release-40-transistor-library-fit",
+          "limit.release-50-evidence-cards"
+        ],
+        "status": "source-tree"
+      },
+      "rtl_to_layout_flow": {
+        "consumer_gate": "DRC, LVS and OpenSTA on the routed design",
+        "limit_ids": [
+          "limit.rtl-to-routed-layout"
+        ],
+        "status": "source-tree"
+      },
+      "sram_macros": {
+        "consumer_gate": "OpenSTA timing analysis",
+        "limit_ids": [
+          "limit.sram-read-timing"
+        ],
+        "status": "installed"
+      },
+      "standard_cell_liberty": {
+        "consumer_gate": "OpenSTA timing analysis",
+        "limit_ids": [
+          "limit.liberty-characterization",
+          "limit.leakage-currents",
+          "limit.release-50-compact-standard-cells",
+          "limit.release-50-evidence-cards"
+        ],
+        "status": "installed"
+      },
+      "standard_cells_and_tech_lef": {
+        "consumer_gate": "OpenROAD place and route",
+        "limit_ids": [
+          "limit.standard-cells-and-technology-lef",
+          "limit.release-50-compact-standard-cells"
+        ],
+        "status": "installed"
+      }
+    },
+    "mixed_signal": {
+      "circuit_benches_45": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.release-45-circuit-benches"
+        ],
+        "status": "installed"
+      },
+      "cosimulation": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [],
+        "status": "source-tree"
+      },
+      "dual_domain_converter": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.dual-domain-converter-limits-in-release-17"
+        ],
+        "status": "source-tree"
+      },
+      "f0_coupling_experiment": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [],
+        "status": "source-tree"
+      },
+      "four_bit_converter": {
+        "consumer_gate": "ngspice simulation",
+        "limit_ids": [
+          "limit.four-bit-converter-simulation"
+        ],
+        "status": "source-tree"
+      },
+      "io_signal_pads": {
+        "consumer_gate": "whole-die DRC and LVS",
+        "limit_ids": [
+          "limit.io-signal-pads"
+        ],
+        "status": "installed"
+      },
+      "top_assembly": {
+        "consumer_gate": "whole-die DRC and LVS",
+        "limit_ids": [
+          "limit.mixed-signal-top-assembly"
+        ],
+        "status": "source-tree"
+      }
+    },
+    "physical": {
+      "drc": {
+        "consumer_gate": "KLayout design-rule check",
+        "limit_ids": [
+          "limit.thick-oxide-layout"
+        ],
+        "status": "installed"
+      },
+      "lvs": {
+        "consumer_gate": "KLayout layout-versus-schematic",
+        "limit_ids": [
+          "limit.layout-versus-schematic-lvs"
+        ],
+        "status": "installed"
+      },
+      "metal_fill": {
+        "consumer_gate": "KLayout design-rule check",
+        "limit_ids": [
+          "limit.metal-fill"
+        ],
+        "status": "source-tree"
+      },
+      "openrcx_rules": {
+        "consumer_gate": "OpenRCX extraction",
+        "limit_ids": [
+          "limit.version-22-standalone-openrcx-rules-limits"
+        ],
+        "status": "source-tree"
+      },
+      "pad_openings": {
+        "consumer_gate": "KLayout design-rule check",
+        "limit_ids": [
+          "limit.pad-openings"
+        ],
+        "status": "installed"
+      },
+      "parasitic_extraction": {
+        "consumer_gate": "post-extraction ngspice simulation",
+        "limit_ids": [
+          "limit.parasitic-extraction"
+        ],
+        "status": "source-tree"
+      },
+      "routed_lvs": {
+        "consumer_gate": "netgen comparison of KLayout extraction",
+        "limit_ids": [
+          "limit.routed-lvs"
+        ],
+        "status": "source-tree"
+      },
+      "supply_network_synthesis": {
+        "consumer_gate": "supply-grid analysis",
+        "limit_ids": [],
+        "status": "source-tree"
+      },
+      "supply_pads": {
+        "consumer_gate": "supply-grid analysis",
+        "limit_ids": [
+          "limit.supply-pad-resistance"
+        ],
+        "status": "installed"
+      }
+    }
+  },
+  "kit_release": "5.0",
+  "limits": {
+    "limit.analog-examples": {
+      "anchor": "analog-examples",
+      "doc_path": "docs/limits.md",
+      "heading": "Analog examples"
+    },
+    "limit.checked-transistor-instances": {
+      "anchor": "checked-transistor-instances",
+      "doc_path": "docs/limits.md",
+      "heading": "Checked transistor instances"
+    },
+    "limit.dual-domain-converter-limits-in-release-17": {
+      "anchor": "dual-domain-converter-limits-in-release-17",
+      "doc_path": "docs/limits.md",
+      "heading": "Dual-domain converter limits in release 1.7"
+    },
+    "limit.four-bit-converter-simulation": {
+      "anchor": "four-bit-converter-simulation",
+      "doc_path": "docs/limits.md",
+      "heading": "Four-bit converter simulation"
+    },
+    "limit.high-threshold-transistors": {
+      "anchor": "high-threshold-transistors",
+      "doc_path": "docs/limits.md",
+      "heading": "High-threshold transistors"
+    },
+    "limit.io-signal-pads": {
+      "anchor": "io-signal-pads",
+      "doc_path": "docs/limits.md",
+      "heading": "IO signal pads"
+    },
+    "limit.large-circuits": {
+      "anchor": "large-circuits",
+      "doc_path": "docs/limits.md",
+      "heading": "Large circuits"
+    },
+    "limit.layout-versus-schematic-lvs": {
+      "anchor": "layout-versus-schematic-lvs",
+      "doc_path": "docs/limits.md",
+      "heading": "Layout versus schematic (LVS)"
+    },
+    "limit.leakage-currents": {
+      "anchor": "leakage-currents",
+      "doc_path": "docs/limits.md",
+      "heading": "Leakage currents"
+    },
+    "limit.liberty-characterization": {
+      "anchor": "liberty-characterization",
+      "doc_path": "docs/limits.md",
+      "heading": "Liberty characterization"
+    },
+    "limit.library-section-selection": {
+      "anchor": "library-section-selection",
+      "doc_path": "docs/limits.md",
+      "heading": "Library section selection"
+    },
+    "limit.low-dropout-regulator": {
+      "anchor": "low-dropout-regulator",
+      "doc_path": "docs/limits.md",
+      "heading": "Low-dropout regulator"
+    },
+    "limit.metal-fill": {
+      "anchor": "metal-fill",
+      "doc_path": "docs/limits.md",
+      "heading": "Metal fill"
+    },
+    "limit.mixed-signal-top-assembly": {
+      "anchor": "mixed-signal-top-assembly",
+      "doc_path": "docs/limits.md",
+      "heading": "Mixed-signal top assembly"
+    },
+    "limit.mos-varactor": {
+      "anchor": "mos-varactor",
+      "doc_path": "docs/limits.md",
+      "heading": "MOS varactor"
+    },
+    "limit.openroad-platform": {
+      "anchor": "openroad-platform",
+      "doc_path": "docs/limits.md",
+      "heading": "OpenROAD platform"
+    },
+    "limit.pad-openings": {
+      "anchor": "pad-openings",
+      "doc_path": "docs/limits.md",
+      "heading": "Pad openings"
+    },
+    "limit.parasitic-extraction": {
+      "anchor": "parasitic-extraction",
+      "doc_path": "docs/limits.md",
+      "heading": "Parasitic extraction"
+    },
+    "limit.passive-and-multiplier-checks": {
+      "anchor": "passive-and-multiplier-checks",
+      "doc_path": "docs/limits.md",
+      "heading": "Passive and multiplier checks"
+    },
+    "limit.release-40-routed-timing": {
+      "anchor": "release-40-routed-timing",
+      "doc_path": "docs/limits.md",
+      "heading": "Release 4.0 routed timing"
+    },
+    "limit.release-40-transistor-library-fit": {
+      "anchor": "release-40-transistor-library-fit",
+      "doc_path": "docs/limits.md",
+      "heading": "Release 4.0 transistor library fit"
+    },
+    "limit.release-45-circuit-benches": {
+      "anchor": "release-45-circuit-benches",
+      "doc_path": "docs/limits.md",
+      "heading": "Release 4.5 circuit benches"
+    },
+    "limit.release-50-compact-standard-cells": {
+      "anchor": "release-50-compact-standard-cells",
+      "doc_path": "docs/limits.md",
+      "heading": "Release 5.0 compact standard cells"
+    },
+    "limit.release-50-evidence-cards": {
+      "anchor": "release-50-evidence-cards",
+      "doc_path": "docs/limits.md",
+      "heading": "Release 5.0 evidence cards"
+    },
+    "limit.routed-lvs": {
+      "anchor": "routed-lvs",
+      "doc_path": "docs/limits.md",
+      "heading": "Routed LVS"
+    },
+    "limit.rtl-to-routed-layout": {
+      "anchor": "rtl-to-routed-layout",
+      "doc_path": "docs/limits.md",
+      "heading": "RTL to routed layout"
+    },
+    "limit.simulator-multipliers": {
+      "anchor": "simulator-multipliers",
+      "doc_path": "docs/limits.md",
+      "heading": "Simulator multipliers"
+    },
+    "limit.sram-read-timing": {
+      "anchor": "sram-read-timing",
+      "doc_path": "docs/limits.md",
+      "heading": "SRAM read timing"
+    },
+    "limit.standard-cells-and-technology-lef": {
+      "anchor": "standard-cells-and-technology-lef",
+      "doc_path": "docs/limits.md",
+      "heading": "Standard cells and technology LEF"
+    },
+    "limit.supply-pad-resistance": {
+      "anchor": "supply-pad-resistance",
+      "doc_path": "docs/limits.md",
+      "heading": "Supply pad resistance"
+    },
+    "limit.thick-oxide-layout": {
+      "anchor": "thick-oxide-layout",
+      "doc_path": "docs/limits.md",
+      "heading": "Thick-oxide layout"
+    },
+    "limit.thick-oxide-transistors": {
+      "anchor": "thick-oxide-transistors",
+      "doc_path": "docs/limits.md",
+      "heading": "Thick-oxide transistors"
+    },
+    "limit.version-21-typical-corner-temperature-models": {
+      "anchor": "version-21-typical-corner-temperature-models",
+      "doc_path": "docs/limits.md",
+      "heading": "Version 2.1 typical-corner temperature models"
+    },
+    "limit.version-22-standalone-openrcx-rules-limits": {
+      "anchor": "version-22-standalone-openrcx-rules-limits",
+      "doc_path": "docs/limits.md",
+      "heading": "Version 2.2 standalone OpenRCX rules limits"
+    }
+  },
+  "schema_version": 1,
+  "verdict_enum": [
+    "PASS",
+    "FAIL",
+    "UNSUPPORTED",
+    "INCONCLUSIVE"
+  ]
+}

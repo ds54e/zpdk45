@@ -94,7 +94,7 @@ def sample(cell, text, library, folder, nets):
              for j,net in enumerate(ordered)} for offset in (0,2*count)]
 
 
-def run(cells, installed, work):
+def run(cells, installed, work, *, folded=False):
     start = time.monotonic()
     library = (ROOT/'models/lib/zpdk45.lib').read_text()
     cards = parse_library(library)
@@ -103,7 +103,7 @@ def run(cells, installed, work):
     assert re.search(r'ngspice-44\.2\b',version), 'Pinned ngspice required'
     def execute(cell):
         text = (installed/(cell.name+'.cdl')).read_text()
-        regions = compare(cell,text)
+        regions = compare(cell,text,folded)
         totals = drawn_totals(regions)
         expected = expected_capacitance(totals,cards)
         for _,_,net,_,_ in cell.labels:

@@ -49,7 +49,7 @@ def measure(cell, *, antenna=False):
         spec = inputs.layers[name]
         return [(r.x1,r.y1,r.x2,r.y2) for r in cell.rectangles
                 if (r.layer,r.datatype) == (spec['gds_layer'],spec['purposes']['drawing'])]
-    active,poly,metal,cuts = map(layer, ('active','poly','metal1','contact'))
+    active,poly,metal,cuts,upper,vias = map(layer, ('active','poly','metal1','contact','metal2','via1'))
     nimplant, nwell = (layer('nimplant'), layer('nwell')) if antenna else ([], [])
     # Merge intersecting active boxes before tiling, independently of templates.
     clusters = []
@@ -102,8 +102,8 @@ def measure(cell, *, antenna=False):
                 region['antenna_area'] = sum((c-a)*(d-b) for a,b,c,d in tiles
                                             if inside(nimplant,a+c,b+d) and not inside(nwell,a+c,b+d))
             regions.append(region)
-    # Union metal and poly on their own layers; contacts bridge these and OD.
-    conductors = [('metal1',b) for b in metal]+[('poly',b) for b in poly]
+    # Union metal and poly on their own layers; contacts bridge these and OD, vias the two metals.
+    conductors = [('metal1',b) for b in metal]+[('poly',b) for b in poly]+[('metal2',b) for b in upper]
     base = len(conductors)
     parent = list(range(base+len(regions)))
     def find(index):
@@ -117,9 +117,9 @@ def measure(cell, *, antenna=False):
         for other in range(index):
             if kind == conductors[other][0] and touches(box,conductors[other][1]):
                 join(index,other)
-    for cut in cuts:
-        attached = [j for j,(_,box) in enumerate(conductors) if overlap(cut,box)]
-        attached += [base+j for j,region in enumerate(regions)
+    for cut,joins in [(c,('metal1','poly')) for c in cuts]+[(c,('metal1','metal2')) for c in vias]:
+        attached = [j for j,(kind,box) in enumerate(conductors) if kind in joins and overlap(cut,box)]
+        attached += [base+j for j,region in enumerate(regions) if 'poly' in joins
                      if any(overlap(cut,tile) for tile in region['tiles'])]
         for j in attached[1:]:
             join(attached[0],j)
@@ -130,6 +130,11 @@ def measure(cell, *, antenna=False):
             if (la,dt) == (spec['gds_layer'],spec['purposes'].get('label')) and (
                     box[0] <= x <= box[2] and box[1] <= y <= box[3]):
                 labels[find(j)].add(net)
+        # A diffusion node without a contact carries its name on the text layer.
+        if (la,dt) == (inputs.layers['text']['gds_layer'], inputs.layers['text']['purposes']['drawing']):
+            for j,region in enumerate(regions):
+                if any(a <= x <= c and b <= y <= d for a,b,c,d in region['tiles']):
+                    labels[find(base+j)].add(net)
     for j,region in enumerate(regions):
         names = labels[find(base+j)]
         if len(names) != 1:
@@ -148,7 +153,7 @@ def drawn_totals(regions):
     return dict(result)
 
 
-def written_totals(text):
+def written_totals(text, folded=False):
     """Read exact SI decimals back to DBU, with W as each terminal's gate edge."""
     scale = Inputs().dbu_nm / 10**9
     totals = defaultdict(lambda: dict(area=Fraction(0),isolation=Fraction(0),gate=Fraction(0)))
@@ -161,7 +166,9 @@ def written_totals(text):
         names.add(words[0])
         terms = dict(word.split('=') for word in words[6:])
         assert {'AS','AD','PS','PD'} <= terms.keys(), 'Missing junction terms'
-        assert terms['NF'] == terms['M'] == '1', 'Unexpected cell multiplicity'
+        # Folded cells state the total width and junctions of NF parallel gates.
+        assert terms['M'] == '1' and (terms['NF'] == '1' or folded and int(terms['NF']) > 1), (
+            'Unexpected cell multiplicity')
         assert words[5] in ('nfet_core','pfet_core'), 'Unknown cell model'
         assert terms['W'].endswith('n')
         gate = Fraction(terms['W'][:-1])/Inputs().dbu_nm
@@ -176,12 +183,12 @@ def written_totals(text):
     return dict(totals)
 
 
-def compare(cell,text):
+def compare(cell,text,folded=False):
     regions = measure(cell)
     if sum(len(r['gate_edges']) for r in regions) != 2*len(cell.devices):
         raise GeometryError(cell.name+': missing or extra drawn transistor terminal')
     drawn = drawn_totals(regions)
-    written = written_totals(text)
+    written = written_totals(text, folded)
     # Gate-only nets have exactly zero diffusion contribution.
     for _,_,net,_,_ in cell.labels:
         for polarity in 'np':

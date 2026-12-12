@@ -20,11 +20,9 @@ from generators.digital.liberty.config import ALL_NAMES
 from generators.digital.stdcells.generate import build, cdl, topology
 
 
-TIMESTEP_ABORT = SimpleNamespace(returncode=1, stdout=(
-    'doAnalyses: TRAN:  Timestep too small; time = 2.47867e-09\n'))
-SETTLED_FALL = SimpleNamespace(returncode=0, stdout=(
-    'delay = 5.577173e-11\ntransition = 2e-11\ny_before = 0.9\n'
-    'y_after = 0\nq_late = 0\n'))
+TIMESTEP_ABORT = SimpleNamespace(returncode=1, stdout=('doAnalyses: TRAN:  Timestep too small; time = 2.47867e-09\n'))
+SETTLED_FALL = SimpleNamespace(returncode=0, stdout=('delay = 5.577173e-11\ntransition = 2e-11\ny_before = 0.9\n'
+                                                     'y_after = 0\nq_late = 0\n'))
 
 
 def fixture(names=ALL_NAMES, corner='tt', slews=(10, 40, 160), loads=(1, 4, 16)):
@@ -48,10 +46,8 @@ class LibertyTests(unittest.TestCase):
         self.assertEqual(set(specs), set(ALL_NAMES))
         self.assertEqual(len(specs), 38)
         expected = {'NAND4_X1': lambda a,b,c,d: not(a and b and c and d),
-                    'NOR4_X1': lambda a,b,c,d: not(a or b or c or d),
-                    'AND3_X1': lambda a,b,c: a and b and c,
-                    'OR3_X1': lambda a,b,c: a or b or c,
-                    'XNOR2_X1': lambda a,b: a == b,
+                    'NOR4_X1': lambda a,b,c,d: not(a or b or c or d), 'AND3_X1': lambda a,b,c: a and b and c,
+                    'OR3_X1': lambda a,b,c: a or b or c, 'XNOR2_X1': lambda a,b: a == b,
                     'AOI211_X1': lambda a,b,c,d: not((a and b) or c or d),
                     'OAI211_X1': lambda a,b,c,d: not((a or b) and c and d)}
         for name, spec in specs.items():
@@ -99,7 +95,6 @@ class LibertyTests(unittest.TestCase):
 
     def test_writer_sense_follows_each_truth_table_condition(self):
         from checks.liberty.validation import sensitizing_states, switch_function
-
         names = ('XOR2_X1', 'XNOR2_X1', 'MUX2_X1', 'AOI21_X1')
         text = writer.emit(fixture(names))
         for cell in parse(text).children('cell'):
@@ -137,19 +132,15 @@ class LibertyTests(unittest.TestCase):
         new = writer.reemit_arc_senses(old, 'tt', names=names)
         self.assertEqual(new, expected)
         changed = [(a, b) for a, b in zip(old.splitlines(), new.splitlines(), strict=True) if a != b]
-        self.assertCountEqual(changed, [
-            ('        timing_sense : non_unate;', f'        timing_sense : {sense};')
-            for sense in ('negative_unate', 'positive_unate') for _ in range(2)])
+        self.assertCountEqual(changed, [('        timing_sense : non_unate;', f'        timing_sense : {sense};')
+                                        for sense in ('negative_unate', 'positive_unate') for _ in range(2)])
         with self.assertRaisesRegex(ValueError, 'previous Liberty writer'):
-            writer.reemit_arc_senses(old.replace('        when :', '         when :', 1),
-                                     'tt', names=names)
+            writer.reemit_arc_senses(old.replace('        when :', '         when :', 1), 'tt', names=names)
 
     def test_named_axes_and_malformed_seven_point_tables(self):
         import re
-        self.assertEqual(config.GRIDS, {
-            'shipped': config.Grid((10, 40, 160), (1, 4, 16)),
-            'pilot': config.Grid((2, 5, 10, 20, 40, 80, 160), (.25, .5, 1, 2, 4, 8, 16)),
-        })
+        self.assertEqual(config.GRIDS, {'shipped': config.Grid((10, 40, 160), (1, 4, 16)),
+                                        'pilot': config.Grid((2, 5, 10, 20, 40, 80, 160), (.25, .5, 1, 2, 4, 8, 16))})
         names = config.PILOT_CELLS
         for grid in config.GRIDS.values():
             data = fixture(names, slews=grid.slews_ps, loads=grid.loads_ff)
@@ -173,7 +164,6 @@ class LibertyTests(unittest.TestCase):
 
     def test_trial_library_preserves_unselected_cells_and_uses_both_template_sets(self):
         from checks.liberty.validation import trial_library
-
         grid = config.GRIDS['pilot']
         names = ('INV_X1', 'DFFR_X1')
         shipped = writer.emit(fixture())
@@ -215,8 +205,7 @@ class LibertyTests(unittest.TestCase):
     def test_record_refusals(self):
         original = fixture(('INV_X1',))
         for mutate in (lambda d: d['values'].pop(), lambda d: d['values'].append(d['values'][0]),
-                       lambda d: d['values'][0].update(value=math.nan),
-                       lambda d: d.update(slews_ps=[40, 10, 160]),
+                       lambda d: d['values'][0].update(value=math.nan), lambda d: d.update(slews_ps=[40, 10, 160]),
                        lambda d: d['cells']['INV_X1'].update(function='A')):
             data = deepcopy(original); mutate(data)
             with self.assertRaises(ValueError): writer.emit(data)
@@ -236,7 +225,6 @@ class LibertyTests(unittest.TestCase):
 
     def test_constraint_bound_uses_decimal_midpoints(self):
         from checks.liberty.check import compare_value
-
         for kind in ('setup', 'hold', 'recovery', 'removal'):
             with self.subTest(kind=kind):
                 result = compare_value(kind, .0305, .0315)
@@ -246,7 +234,6 @@ class LibertyTests(unittest.TestCase):
 
     def test_only_pilot_constraint_timestep_abort_retries(self):
         from generators.digital.liberty.run import NgspiceTimestepError, Simulator
-
         killed = SimpleNamespace(returncode=-9, stdout='')
         for grid, probe, outcomes, error, steps in (
             ('pilot', True, [TIMESTEP_ABORT, SETTLED_FALL], None, ('0.625', '0.3125')),
@@ -260,8 +247,7 @@ class LibertyTests(unittest.TestCase):
                     patch.object(Path, 'mkdir'), patch.object(Path, 'write_bytes'), \
                     patch.object(Path, 'write_text') as written, \
                     patch('generators.digital.liberty.run.subprocess.run', side_effect=outcomes) as native:
-                sim = Simulator(Path('runs'), config.contracts(('DFFR_X1',)),
-                                'ss', 'ngspice', config.GRIDS[grid])
+                sim = Simulator(Path('runs'), config.contracts(('DFFR_X1',)), 'ss', 'ngspice', config.GRIDS[grid])
                 if error:
                     with self.assertRaises(error):
                         sim.sequential('DFFR_X1', 'capture', False, x, clock, 4, 30, probe=probe)
@@ -281,13 +267,11 @@ class LibertyTests(unittest.TestCase):
 
     def test_constraint_retry_receipts_count_native_runs(self):
         from generators.digital.liberty import run
-
         names = ('DFFR_X1',)
         specs = config.contracts(names)
         invalid = SimpleNamespace(returncode=0, stdout='delay measurement failed\n')
         good = SETTLED_FALL
-        search_outcomes = [good, good, invalid, invalid, good, good, good,
-                           good, invalid, invalid, invalid, good, good]
+        search_outcomes = [good, good, invalid, invalid, good, good, good, good, invalid, invalid, invalid, good, good]
         for grid, clock, expected_calls in (('pilot', 5, 14), ('shipped', 10, 13)):
             axes = config.GRIDS[grid]
             case = next(case for case in run.plan(specs, axes.slews_ps, axes.loads_ff)
@@ -322,18 +306,15 @@ class LibertyTests(unittest.TestCase):
                 self.assertEqual(len(receipts), 1)
                 search = json.loads(receipts[0].read_text())['search']
                 self.assertEqual(search['simulator_calls'], expected_calls)
-                self.assertEqual((search['fail_ps'], search['pass_ps'], search['estimate_ps']),
-                                 (28, 29, 28.5))
+                self.assertEqual((search['fail_ps'], search['pass_ps'], search['estimate_ps']), (28, 29, 28.5))
                 expected_retries = []
                 if grid == 'pilot':
-                    expected_retries.append(dict(corner='ss', cell='DFFR_X1', arc=case['arc'],
-                        table_edge='fall', pulse_edge='fall', slew_ps=40, clock_slew_ps=5,
-                        load_ff=4, setup_ps=30, hold_ps=512,
-                        aborted_run=dict(label='run-000011', step_ps=.625),
-                        retry_run=dict(label='run-000011-retry', step_ps=.3125),
-                        completed=True, completed_delay_ps=5.577173e-11*1e12))
-                    for label, output in (('run-000011', TIMESTEP_ABORT),
-                                          ('run-000011-retry', SETTLED_FALL)):
+                    expected_retries.append(dict(corner='ss', cell='DFFR_X1', arc=case['arc'], table_edge='fall',
+                                                 pulse_edge='fall', slew_ps=40, clock_slew_ps=5, load_ff=4, setup_ps=30,
+                                                 hold_ps=512, aborted_run=dict(label='run-000011', step_ps=.625),
+                                                 retry_run=dict(label='run-000011-retry', step_ps=.3125),
+                                                 completed=True, completed_delay_ps=5.577173e-11*1e12))
+                    for label, output in (('run-000011', TIMESTEP_ABORT), ('run-000011-retry', SETTLED_FALL)):
                         self.assertEqual((runs/(label+'.log')).read_text(), output.stdout)
                 self.assertEqual(json.loads((out/'run.json').read_text())['retries'], expected_retries)
                 self.assertEqual(report['retries'], expected_retries)
@@ -393,18 +374,16 @@ class LibertyTests(unittest.TestCase):
     def test_user_limits_are_generated(self):
         from models.fit.limits import liberty_lines
         text = ' '.join(' '.join(liberty_lines()).split())
-        for token in ('pre-layout', 'predictive', '2, 5, 10, 20, 40, 80, 160 ps',
-                      '0.25, 0.5, 1, 2, 4, 8, 16 fF', 'tt at 1 V and 27 °C',
-                      'ss at 0.9 V and 125 °C', 'ff at 1.1 V and -40 °C',
+        for token in ('pre-layout', 'predictive', '2, 5, 10, 20, 40, 80, 160 ps', '0.25, 0.5, 1, 2, 4, 8, 16 fF',
+                      'tt at 1 V and 27 °C', 'ss at 0.9 V and 125 °C', 'ff at 1.1 V and -40 °C',
                       'Internal power is not characterized', '512 ps', '20%',
                       '53-cell library has two Liberty files at each of three corners',
                       'minimum library for early paths (hold and removal)',
                       'maximum library for late paths (setup and recovery)',
-                      'cells whose nets have finished their previous transition',
-                      'shortest interval between its edges', '`set_max_transition` limit',
-                      'data pin its capacitance with the clock low (about 1.1 to 1.2 fF)',
-                      'With the clock high the pin loads its net with about 0.23 fF',
-                      'while its latch is still open', 'hold margin of those other cells',
+                      'cells whose nets have finished their previous transition', 'shortest interval between its edges',
+                      '`set_max_transition` limit', 'data pin its capacitance with the clock low (about 1.1 to 1.2 fF)',
+                      'With the clock high the pin loads its net with about 0.23 fF', 'while its latch is still open',
+                      'hold margin of those other cells',
                       'Sequential arcs use only the DC start. Clock-to-output delays and '
                       'transitions and all constraint tables are identical in both libraries.',
                       'The history replay samples 192 of the 223,440 minimum and maximum delay '
@@ -419,7 +398,6 @@ class LibertyTests(unittest.TestCase):
     def test_limits_use_the_history_sample_plan(self):
         from checks.liberty import history
         from models.fit.limits import liberty_lines
-
         with patch.object(history, 'sample_plan', return_value=[object()]) as plan:
             text = ' '.join(' '.join(liberty_lines()).split())
         self.assertEqual({call.args[-1] for call in plan.call_args_list}, {'tt', 'ss', 'ff'})
@@ -428,7 +406,6 @@ class LibertyTests(unittest.TestCase):
 
     def test_output_transition_limits_match_the_published_tables(self):
         from models.fit.limits import ROOT, liberty_lines
-
         liberty = ROOT/'liberty'
         files = json.loads((liberty/'record.json').read_text())['files']
         crossings, transitions = {}, {}
@@ -455,23 +432,20 @@ class LibertyTests(unittest.TestCase):
                 rows = [sorted(row) for key, row in arcs.items() if key[0] == cell]
                 transitions[cell, corner] = max(row[-1][1] for row in rows if row[-1][0] == 16)
                 if cell in ('NAND2_X1', 'NOR4_X1'):
-                    crossings[cell, corner] = min(
-                        x0 + (limit - y0)/(y1 - y0)*(x1 - x0)
-                        for row in rows for (x0, y0), (x1, y1) in pairwise(row) if y0 < limit <= y1)
-
+                    crossings[cell, corner] = min(x0 + (limit - y0)/(y1 - y0)*(x1 - x0) for row in rows
+                                                  for (x0, y0), (x1, y1) in pairwise(row) if y0 < limit <= y1)
         text = ' '.join(' '.join(liberty_lines()).split())
-        for token in (
-                'output transition (160 ps) and capacitance (16 fF)',
-                '10 ps input transition, interpolating the maximum-library tables',
-                f"`NAND2_X1` at about {crossings['NAND2_X1', 'tt']:.1f} fF at the typical corner "
-                f"and {crossings['NAND2_X1', 'ss']:.1f} fF at the slow corner",
-                f"For `NOR4_X1` the corresponding loads are {crossings['NOR4_X1', 'tt']:.1f} fF "
-                f"and {crossings['NOR4_X1', 'ss']:.1f} fF",
-                f"`INV_X1` are {transitions['INV_X1', 'tt']:.0f} ps at typical and "
-                f"{transitions['INV_X1', 'ss']:.0f} ps at slow",
-                f"`BUF_X8` drives 16 fF with transitions of at most {transitions['BUF_X8', 'tt']:.0f} ps "
-                f"at typical and {transitions['BUF_X8', 'ss']:.0f} ps at slow",
-                'Check both slew and capacitance at every corner.'):
+        for token in ('output transition (160 ps) and capacitance (16 fF)',
+                      '10 ps input transition, interpolating the maximum-library tables',
+                      f"`NAND2_X1` at about {crossings['NAND2_X1', 'tt']:.1f} fF at the typical corner "
+                      f"and {crossings['NAND2_X1', 'ss']:.1f} fF at the slow corner",
+                      f"For `NOR4_X1` the corresponding loads are {crossings['NOR4_X1', 'tt']:.1f} fF "
+                      f"and {crossings['NOR4_X1', 'ss']:.1f} fF",
+                      f"`INV_X1` are {transitions['INV_X1', 'tt']:.0f} ps at typical and "
+                      f"{transitions['INV_X1', 'ss']:.0f} ps at slow",
+                      f"`BUF_X8` drives 16 fF with transitions of at most {transitions['BUF_X8', 'tt']:.0f} ps "
+                      f"at typical and {transitions['BUF_X8', 'ss']:.0f} ps at slow",
+                      'Check both slew and capacitance at every corner.'):
             with self.subTest(token=token):
                 self.assertIn(token, text)
 
@@ -510,9 +484,8 @@ class LibertyTests(unittest.TestCase):
                 for edge in case['edges']:
                     text=bench.clk_cap_deck(case,edge,specs,'capture',corner)
                     bit=int(edge=='fall')
-                    wave=[(t,voltage*(bit if t<=1.8e-9 else 1-bit),
-                           (-1 if edge=='rise' else 1)*1e-6,0,case['storage_state']*voltage)
-                          for t in (0,1.2e-9,1.8e-9,2.4e-9,5e-9)]
+                    wave=[(t,voltage*(bit if t<=1.8e-9 else 1-bit), (-1 if edge=='rise' else 1)*1e-6,0,
+                           case['storage_state']*voltage) for t in (0,1.2e-9,1.8e-9,2.4e-9,5e-9)]
                     value=bench.initialized_clk_capacitance(text,wave,case,edge,specs,corner)
                     self.assertGreater(value,0)
                     wrong_state=[(t,v,i,s,voltage-q) for t,v,i,s,q in wave]
@@ -640,8 +613,7 @@ class ShippedLibertyTests(unittest.TestCase):
         from checks.liberty.interpolation import bilinear, bracket, distribution, interior_points
         key = ('INV_X1', 'A', 'Y', 'combinational', 'cell_rise', 10, 1, '')
         for grid in config.GRIDS.values():
-            values = {(*key[:5], x, y, ''): 2*x+3*y+x*y
-                      for x in grid.slews_ps for y in grid.loads_ff}
+            values = {(*key[:5], x, y, ''): 2*x+3*y+x*y for x in grid.slews_ps for y in grid.loads_ff}
             for axis in (grid.slews_ps, grid.loads_ff):
                 for point, interval in zip(interior_points(axis), zip(axis, axis[1:])):
                     self.assertEqual(bracket(axis, point), interval)
@@ -711,18 +683,15 @@ class ShippedLibertyTests(unittest.TestCase):
         for invalid in (0, -1, math.inf, math.nan):
             self.assertEqual(len(ordering({'tt':{key:1},'ss':{key:invalid},'ff':{key:.1}})['exceptions']), 1)
         keys = [(*key[:-1], str(i)) for i in range(3)]
-        values = {'tt':dict.fromkeys(keys, 1), 'ss':dict(zip(keys, (2, 2, .5))),
-                  'ff':dict(zip(keys, (.5, .5, 2)))}
+        values = {'tt':dict.fromkeys(keys, 1), 'ss':dict(zip(keys, (2, 2, .5))), 'ff':dict(zip(keys, (.5, .5, 2)))}
         facts = ordering(values)
         self.assertEqual(facts['leakage_slow_above_typical'], 2)
         self.assertEqual(facts['leakage_fast_above_typical'], 1)
-        self.assertEqual(facts['leakage_minority_states'],
-                         [dict(key=list(keys[2]), tt=1, ss=.5, ff=2)])
+        self.assertEqual(facts['leakage_minority_states'], [dict(key=list(keys[2]), tt=1, ss=.5, ff=2)])
 
     def test_republication_refreshes_only_file_and_writer_input_hashes(self):
         from checks.liberty.validation import ordering
         from generators.digital.liberty import record
-
         data = {c: fixture(corner=c) for c in config.CORNERS}
         texts = {c: writer.emit(d, _legacy_arc_senses=True) for c, d in data.items()}
         writer_input = 'generators/digital/liberty/writer.py'
@@ -859,17 +828,15 @@ class ShippedLibertyTests(unittest.TestCase):
     def test_a_failed_published_check_cannot_print_a_passing_verdict(self):
         from checks.liberty import history
         from models.fit import limits
-
         self.enterContext(patch.object(history, 'release_sample', cache(history.release_sample)))
         record = json.loads((limits.ROOT/'liberty/record.json').read_text())
         with TemporaryDirectory() as directory:
             root = Path(directory)
             path = root/'liberty/record.json'
             link_max_libraries(limits.ROOT/'liberty', path.parent, record)
-            for failure, counts in (
-                    ('independent', '568 of 569 independent entries matched'),
-                    ('min', 'exceptions total 1 for the minimum view and 0 for the maximum view'),
-                    ('max', 'exceptions total 0 for the minimum view and 1 for the maximum view')):
+            for failure, counts in (('independent', '568 of 569 independent entries matched'),
+                                    ('min', 'exceptions total 1 for the minimum view and 0 for the maximum view'),
+                                    ('max', 'exceptions total 0 for the minimum view and 1 for the maximum view')):
                 with self.subTest(failure=failure):
                     changed = deepcopy(record)
                     checks = changed['checks']
@@ -964,7 +931,6 @@ class ShippedLibertyTests(unittest.TestCase):
 
     def test_sta_selects_recovery_and_removal_from_the_same_pin_pair(self):
         from checks.liberty.sta import reported
-
         keys = [('DFFR_X1', 'CLK', 'RN', timing+'_rising', 'rise_constraint', 5, 40, '')
                 for timing in ('recovery', 'removal')]
         values = dict(zip(keys, (.012, -.034)))
@@ -1139,13 +1105,10 @@ class ShippedLibertyTests(unittest.TestCase):
         texts = {c: writer.emit(entries) for c, entries in data.items()}
         values = {c: writer.read_values(t) for c, t in texts.items()}
         hashes = {c: check.record.digest(t.encode()) for c, t in texts.items()}
-        sta_controls = [dict(corner=c, control=name, detected=True)
-                        for c in config.CORNERS
+        sta_controls = [dict(corner=c, control=name, detected=True) for c in config.CORNERS
                         for name in ('sta_changed_value', 'sta_syntax')]
-        sta_controls.extend(dict(corner=c, control=name, detected=True,
-                                 cell='XOR2_X1', pin='A', condition='!B')
-                            for c in config.CORNERS
-                            for name in ('sta_flipped_sense', 'sta_non_unate_sense'))
+        sta_controls.extend(dict(corner=c, control=name, detected=True, cell='XOR2_X1', pin='A', condition='!B')
+                            for c in config.CORNERS for name in ('sta_flipped_sense', 'sta_non_unate_sense'))
         sequential = check.sequential_timing_groups
         for case in ('complete', 'unrelated sequential error'):
             with self.subTest(case=case), TemporaryDirectory() as directory:
@@ -1212,7 +1175,6 @@ class ShippedLibertyTests(unittest.TestCase):
         import io
         from checks import common
         from checks.liberty import check
-
         data = fixture(names=('INV_X1', 'XOR2_X1', 'AOI21_X1'))
         text = writer.emit(data)
         values = writer.read_values(text)
@@ -1221,18 +1183,15 @@ class ShippedLibertyTests(unittest.TestCase):
         planned_target = dict(cell='XOR2_X1', pin='A', condition='!B')
         wrong_targets = dict(cell='INV_X1', pin='B', condition='B')
         sense = 'tt sta_flipped_sense (XOR2_X1.A when !B)'
-        cases = (
-            ('complete', None, 10, 10),
-            ('missing sense', 'Missing controls (tt sta_non_unate_sense (XOR2_X1.A when !B))', 9, 9),
-            ('undetected sense', f'Undetected controls ({sense})', 10, 9),
-            ('missing mutation', 'Missing controls (tt ten_percent)', 9, 9),
-            ('ineffective conditional arc', 'Undetected controls (tt conditional_arc)', 10, 9),
-            ('cell', f'Wrong control targets ({sense} ran on INV_X1.A when !B)', 10, 10),
-            ('pin', f'Wrong control targets ({sense} ran on XOR2_X1.B when !B)', 10, 10),
-            ('condition', f'Wrong control targets ({sense} ran on XOR2_X1.A when B)', 10, 10),
-            ('timing error', timing_error, 9, 9),
-            ('timing assertion', timing_error, 6, 6),
-        )
+        cases = (('complete', None, 10, 10),
+                 ('missing sense', 'Missing controls (tt sta_non_unate_sense (XOR2_X1.A when !B))', 9, 9),
+                 ('undetected sense', f'Undetected controls ({sense})', 10, 9),
+                 ('missing mutation', 'Missing controls (tt ten_percent)', 9, 9),
+                 ('ineffective conditional arc', 'Undetected controls (tt conditional_arc)', 10, 9),
+                 ('cell', f'Wrong control targets ({sense} ran on INV_X1.A when !B)', 10, 10),
+                 ('pin', f'Wrong control targets ({sense} ran on XOR2_X1.B when !B)', 10, 10),
+                 ('condition', f'Wrong control targets ({sense} ran on XOR2_X1.A when B)', 10, 10),
+                 ('timing error', timing_error, 9, 9), ('timing assertion', timing_error, 6, 6))
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root/'tt.json').write_text(json.dumps(data))
@@ -1274,7 +1233,6 @@ class ShippedLibertyTests(unittest.TestCase):
                          patch.object(check, 'mutations', side_effect=make_mutations), \
                          patch('sys.argv', ['check', '--out', str(result)]), contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(common.main('liberty', validate), int(reason is not None))
-
                     receipt = json.loads(result.read_text())
                     self.assertEqual(receipt['status'], 'pass' if reason is None else 'fail')
                     controls = json.loads((root/'checks/liberty/controls.json').read_text())

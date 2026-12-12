@@ -31,6 +31,8 @@ from checks.status_inputs import (
     record_install, selected_install,
 )
 from docs.guide import generate_reference
+from generators.digital.flow import kit_select
+from generators.digital.library import check_euler_areas
 from generators.klayout import lvs, pdk, release
 from generators.klayout.set_version import copy_checkout
 from generators.symbols import generate as symbols
@@ -1078,6 +1080,54 @@ with (patch.object(Path, 'replace', interrupt),
                     path.write_bytes(malformed)
                     self.assertIsNone(matching_inputs(read_companion(path), table, CHECKS))
 
+    def test_republication_of_identical_report_refreshes_archived_bindings(self):
+        root = self.checkout(writable=('checks/drc/fixtures.py',))
+        self.select_release(root, NEWER)
+        self.seed_install(root)
+        passes = {'drc': 1, 'models/grid': 2}
+        measured = self.measure(root, passes, publish=True)
+        self.select_release(root, OLDER)
+        self.select_release(root, NEWER)
+        status = root/'docs/status.md'
+        self.assertEqual(status.read_bytes(), measured)
+        archive = root/'build/release-status'/f'{NEWER}.toml'
+        first = tomllib.loads(archive.read_text())['input_digests']
+
+        fixture = root/'checks/drc/fixtures.py'
+        fixture.write_bytes(fixture.read_bytes() + b'\n# Revised DRC fixture.\n')
+        self.assertEqual(self.measure(root, passes, publish=True), measured)
+        published = root/STATUS_INPUTS
+        second = tomllib.loads(published.read_text())['input_digests']
+        self.assertNotEqual(first['drc'], second['drc'])
+        self.assertEqual(first['models/grid'], second['models/grid'])
+        self.select_release(root, OLDER)
+        self.select_release(root, NEWER)
+        self.assertEqual(status.read_bytes(), measured)
+        self.assertEqual(archive.read_bytes(), published.read_bytes())
+
+    def test_older_report_with_one_shared_binding_restores_measured_rows(self):
+        from generators.klayout.set_version import publication_text
+
+        root = self.checkout()
+        self.select_release(root, OLDER)
+        self.seed_install(root)
+        measured = self.measure(root, {'drc': 1, 'models/grid': 2}, publish=True)
+        self.select_release(root, NEWER)
+        self.seed_install(root)
+        self.measure(root, {'models/grid': 2}, publish=True)
+        tracked = tomllib.loads((root/STATUS_INPUTS).read_text())
+        archive = root/'build/release-status'/f'{OLDER}.toml'
+        older = tomllib.loads(archive.read_text())
+        self.assertNotEqual(older['status_sha256'], tracked['status_sha256'])
+        # Bindings include the report hash. Inject an overlap on a pending
+        # row, leaving both of the older report's measured rows intact.
+        older['input_digests']['models'] = tracked['input_digests']['models']
+        archive.write_text(publication_text(older['status_sha256'], older['input_digests']))
+        self.select_release(root, OLDER)
+        self.assertEqual((root/'docs/status.md').read_bytes(), measured)
+
+
+class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
     def test_noise_digest_uses_the_source_pin_across_cache_locations(self):
         from checks.run_all import CHECKS, render
         from checks.models.noise.verify_source import CACHED_ARCHIVE
@@ -1298,31 +1348,8 @@ with (patch.object(Path, 'replace', interrupt),
                     self.assertFalse((root/'build').exists())
                     self.assertEqual(marker.read_bytes(), original)
 
-    def test_republication_of_identical_report_refreshes_archived_bindings(self):
-        root = self.checkout(writable=('checks/drc/fixtures.py',))
-        self.select_release(root, NEWER)
-        self.seed_install(root)
-        passes = {'drc': 1, 'models/grid': 2}
-        measured = self.measure(root, passes, publish=True)
-        self.select_release(root, OLDER)
-        self.select_release(root, NEWER)
-        status = root/'docs/status.md'
-        self.assertEqual(status.read_bytes(), measured)
-        archive = root/'build/release-status'/f'{NEWER}.toml'
-        first = tomllib.loads(archive.read_text())['input_digests']
 
-        fixture = root/'checks/drc/fixtures.py'
-        fixture.write_bytes(fixture.read_bytes() + b'\n# Revised DRC fixture.\n')
-        self.assertEqual(self.measure(root, passes, publish=True), measured)
-        published = root/STATUS_INPUTS
-        second = tomllib.loads(published.read_text())['input_digests']
-        self.assertNotEqual(first['drc'], second['drc'])
-        self.assertEqual(first['models/grid'], second['models/grid'])
-        self.select_release(root, OLDER)
-        self.select_release(root, NEWER)
-        self.assertEqual(status.read_bytes(), measured)
-        self.assertEqual(archive.read_bytes(), published.read_bytes())
-
+class ReleaseCommandCacheTests(_ReleaseCommandBase, unittest.TestCase):
     def test_complete_command_checks_its_publication_and_preserves_runner_failure(self):
         from checks.models.noise.verify_source import CACHED_ARCHIVE
         from checks.run_all import CHECKS
@@ -1533,27 +1560,6 @@ if __name__ == '__main__' and ROOT != Path(os.environ['PUBLICATION_TEST_ROOT']):
                 self.assertIn(stopped.returncode, (-sig, 128 + sig), stopped.stderr)
                 self.assertNotEqual(results.with_name('status.md').read_bytes(), pair[0])
                 self.assertEqual(tuple(path.read_bytes() for path in files), pair + pair)
-
-    def test_older_report_with_one_shared_binding_restores_measured_rows(self):
-        from generators.klayout.set_version import publication_text
-
-        root = self.checkout()
-        self.select_release(root, OLDER)
-        self.seed_install(root)
-        measured = self.measure(root, {'drc': 1, 'models/grid': 2}, publish=True)
-        self.select_release(root, NEWER)
-        self.seed_install(root)
-        self.measure(root, {'models/grid': 2}, publish=True)
-        tracked = tomllib.loads((root/STATUS_INPUTS).read_text())
-        archive = root/'build/release-status'/f'{OLDER}.toml'
-        older = tomllib.loads(archive.read_text())
-        self.assertNotEqual(older['status_sha256'], tracked['status_sha256'])
-        # Bindings include the report hash. Inject an overlap on a pending
-        # row, leaving both of the older report's measured rows intact.
-        older['input_digests']['models'] = tracked['input_digests']['models']
-        archive.write_text(publication_text(older['status_sha256'], older['input_digests']))
-        self.select_release(root, OLDER)
-        self.assertEqual((root/'docs/status.md').read_bytes(), measured)
 
 
 class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
@@ -2000,9 +2006,8 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['4.0', '4.5'])
-        self.assertIn('3.0', REFUSED_VERSIONS)
-        refused_versions = (*REFUSED_VERSIONS, '2.0', '2.2', '2.1', '1.7', '1.2')
+        self.assertEqual(pair, ['4.5', '5.0'])
+        refused_versions = (*REFUSED_VERSIONS, '4.0', '3.0', '2.0', '2.2', '2.1', '1.7', '1.2')
         self.assertIsInstance(pair, list)
         self.assertEqual(len(pair), 2)
         for tag in pair:
@@ -2033,7 +2038,9 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
                 self.make_release(root, 'pdk')
             for name in ('checks/mixed/v45_dnwell_sub.py', 'generators/mixed/__init__.py',
                          'generators/mixed/v45_sar10b.py', 'generators/sram/v45_sram_kib.py'):
-                self.assertEqual((kit/name).is_file(), tag == DEVELOPMENT, name)
+                self.assertTrue((kit/name).is_file(), name)
+            self.assertEqual(kit_select.installed_profile(kit)['profile'],
+                             kit_select.EULER_V2 if tag == NEWER else kit_select.LEGACY)
             advertised = {value for page in (root/'README.md', *root.glob('docs/**/*.md'))
                           for value in re.findall(r'kit-version\s+VERSION=([^\s`]+)', page.read_text())}
             self.assertEqual(advertised, set(pair) if tag == DEVELOPMENT else {'<version>'})
@@ -2056,6 +2063,14 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
         measured = self.measure(root, {'models/grid': 2}, publish=True)
         self.assertIn(b' | pass | 2.0 |', measured)
         original_kit = installed_digest(kit)
+        self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 763)
+        lef = kit/'libs.ref/zpdk45_std/lef/zpdk45_std.lef'
+        intact = lef.read_bytes()
+        lef.write_bytes(re.sub(rb'(?s)(MACRO INV_X1\n.*?  SIZE )\S+', rb'\g<1>0.57', intact, count=1))
+        with self.assertRaisesRegex(ValueError, 'area differs from the LEF for INV_X1'):
+            check_euler_areas(kit)
+        lef.write_bytes(intact)
+        check_euler_areas(kit)
         original_receipt = install_receipt(root, NEWER).read_bytes()
         obsolete = [archive/f'{OBSOLETE}{suffix}' for suffix in ('.md', '.toml', '.kit-sha256')]
         obsolete.append(archive/f'{NONCANONICAL_NEWER}.md')
@@ -2064,9 +2079,9 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             path.write_text(path.name)
 
         select_and_build(OLDER)
-        self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 670)
-        # The whole kit, timing files included, as shipped in 4.0.
-        self.assertEqual(installed_digest(kit), 'ac02b9849d0e57529b51de80b8dbfb790817f4e9db93f340c9fea0e7751d288c')
+        self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 716)
+        # The whole 4.5 kit, the timing files and the three moved runner sources included, as shipped.
+        self.assertEqual(installed_digest(kit), 'c86a7f8c76bc11932219d19212601df665ec1c3add4d13ca07d7e26cb6709d20')
         for group in release.later_components(older):
             for name in group['installed']:
                 self.assertFalse((kit/name).exists(), name)

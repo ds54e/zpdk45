@@ -16,40 +16,36 @@ import time
 import unittest
 from unittest.mock import patch
 
-
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+
 from checks import contract_core as core
 from tools import adversarial_probe as probe
-
 
 DIGEST = "a" * 64
 OTHER = "b" * 64
 VOCABULARY_SUITE = "de" "v.tests.test_release_vocabulary"
+VOCABULARY_PATH = Path("de" + "v", "tests", "test_release_vocabulary.py")
 
 
 class ContractCoreTests(unittest.TestCase):
     def test_every_evidence_check_precedes_semantics(self):
         events = []
-        result = core.run_two_stage(
-            [lambda: events.append("evidence-a"), lambda: events.append("evidence-b")],
-            [lambda: events.append("semantic")],
-        )
+        result = core.run_two_stage([lambda: events.append("evidence-a"), lambda: events.append("evidence-b")],
+            [lambda: events.append("semantic")])
         self.assertEqual(events, ["evidence-a", "evidence-b", "semantic"])
         self.assertEqual(result, core.ContractResult(0, "pass", (), {}))
 
     def test_evidence_preempts_semantics_and_normalizes_expected_exceptions(self):
         def semantic():
             raise core.SemanticError("semantic defect")
-
         self.assertEqual(core.run_two_stage([], [semantic]).status, 1)
         for error_class in (core.EvidenceError, core.SemanticError, TypeError, ValueError, KeyError, OverflowError):
             with self.subTest(error=error_class):
                 def bad_evidence():
                     raise error_class("evidence defect")
-
                 result = core.run_two_stage([lambda: None, bad_evidence], [lambda: self.fail("semantics ran")])
                 self.assertEqual(result.status, 2)
                 self.assertIn("evidence defect", result.diagnostics[0])
@@ -57,7 +53,6 @@ class ContractCoreTests(unittest.TestCase):
     def test_unprintable_key_error_still_preempts_semantics(self):
         def bad_evidence():
             raise KeyError(10**4400)
-
         self.addCleanup(sys.set_int_max_str_digits, sys.get_int_max_str_digits())
         sys.set_int_max_str_digits(4300)
         result = core.run_two_stage([bad_evidence], [lambda: self.fail("semantics ran")])
@@ -79,11 +74,8 @@ class ContractCoreTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.05)
 
     def test_json_scan_bounds_before_deserialization(self):
-        fixtures = (
-            ("deep nesting", b"[" * 12_000 + b"]" * 12_000),
-            ("oversized integer", b"-1" + b"0" * 4400),
-            ("unterminated escaped string", probe.HOSTILE_STRING),
-        )
+        fixtures = (("deep nesting", b"[" * 12_000 + b"]" * 12_000), ("oversized integer", b"-1" + b"0" * 4400),
+            ("unterminated escaped string", probe.HOSTILE_STRING))
         with patch.object(core.ContractDecoder, "decode", side_effect=AssertionError("decoder was called")):
             with self.assertRaisesRegex(AssertionError, "^decoder was called$"):
                 core.load_json_bounded(b"{}")
@@ -110,13 +102,11 @@ class ContractCoreTests(unittest.TestCase):
             result = core.run_two_stage([lambda: core.load_json_bounded(b"1e1000000000000000000")],
                                         [lambda: self.fail("semantics ran")])
             self.assertEqual(result.status, 2)
-            self.assertEqual(core.load_json_bounded(b"[1e4400, 0e4400]"),
-                             [Decimal("1e4400"), Decimal("0e4400")])
+            self.assertEqual(core.load_json_bounded(b"[1e4400, 0e4400]"), [Decimal("1e4400"), Decimal("0e4400")])
 
     def test_exact_numbers_and_invalid_spellings(self):
         class IntLike(int):
             pass
-
         self.assertTrue(core.is_strict_int(0))
         for invalid in (True, False, IntLike(1), 0.5, float("inf"), float("nan"), Decimal("sNaN"),
                         "\u00a01", "1\u2003", "1_000", " 1", "00", "1.", "\u0661", Fraction(1, 3)):
@@ -163,7 +153,6 @@ class ContractCoreTests(unittest.TestCase):
     def test_cdl_exact_match_and_pair_preemption(self):
         def fail_physical():
             raise core.SemanticError("physical")
-
         for definitions, calls in ((["IO_DOWN"], ["io_down"]), (["IO_DOWN"], ["MISSING"]),
                                    (["IO_DOWN", "io_down"], []), (["IO_DOWN"], [" IO_DOWN "])):
             evidence = [lambda: core.validate_cdl_calls(definitions, calls)]
@@ -189,9 +178,8 @@ class ContractCoreTests(unittest.TestCase):
         for invalid in ("/a", "a/../b", "a//b", "a/", "a\0b", "", ".", "a\\b"):
             with self.subTest(path=invalid), self.assertRaises(core.EvidenceError):
                 core.ReleaseOwnershipGuard({}, {invalid: DIGEST})
-        for pairs in ((("libs/a", DIGEST), ("libs/a/b", OTHER)),
-                      (("libs/a/b", OTHER), ("libs/a", DIGEST)),
-                      (("libs/a", DIGEST), ("./libs/a", DIGEST))):
+        for pairs in ((("libs/a", DIGEST), ("libs/a/b", OTHER)), (("libs/a/b", OTHER), ("libs/a", DIGEST)),
+                (("libs/a", DIGEST), ("./libs/a", DIGEST))):
             with self.subTest(pairs=pairs), self.assertRaises(core.EvidenceError):
                 core.ReleaseOwnershipGuard({}, dict(pairs))
 
@@ -204,9 +192,8 @@ class ContractCoreTests(unittest.TestCase):
                 with self.assertRaises(core.SemanticError):
                     core.ReleaseOwnershipGuard(current, earlier, **settings).check()
                 with self.assertRaises(core.SemanticError):
-                    core.ReleaseOwnershipGuard(
-                        current, earlier, legacy_allowlist=[(path, "c" * 64)], **settings,
-                    ).check()
+                    core.ReleaseOwnershipGuard(current, earlier, legacy_allowlist=[(path, "c" * 64)],
+                        **settings).check()
                 core.ReleaseOwnershipGuard(current, earlier, legacy_allowlist=[(path, digest)], **settings).check()
         core.ReleaseOwnershipGuard(current, {"libs-similar/a": "c" * 64}, **settings).check()
 
@@ -321,6 +308,27 @@ class ProbeTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.out = self.root / "build/probe.json"
 
+    def write_vocabulary(self, source=None):
+        """Create the checkout's vocabulary suite directory and, when given, the suite itself."""
+        vocabulary = self.root / VOCABULARY_PATH
+        vocabulary.parent.mkdir(parents=True)
+        if source is not None:
+            vocabulary.write_text(textwrap.dedent(source))
+        return vocabulary
+
+    def write_ignored(self, name=None, text=None):
+        """Ignore build/ and place one file below it."""
+        (self.root / ".gitignore").write_text("build/\n")
+        self.out.parent.mkdir()
+        if name is not None:
+            (self.out.parent / name).write_text(text)
+
+    def write_staged_inputs(self):
+        """Ignored build inputs: an ordinary file beside a directory holding an undeclared one."""
+        self.write_ignored("ordinary.txt", "ordinary data")
+        (self.out.parent / "stage").mkdir()
+        (self.out.parent / "stage/undeclared.txt").write_text("ignored data")
+
     def cli(self, *arguments, expected=0):
         command = [sys.executable, "-I", "-S", "-B", str(ROOT / "tools/adversarial_probe.py"),
                    "--root", str(self.root), "--out", str(self.out), "--jobs", "2", *arguments]
@@ -351,10 +359,8 @@ class ProbeTests(unittest.TestCase):
     def test_buggy_order_reports_the_exact_surviving_pair(self):
         self.write_target(BAD_ORDER)
         report = self.cli("--targets", "synthetic", expected=1)
-        self.assertEqual(report["reproducers"], [
-            dict(target="synthetic", name="colliding-rail + bad-timing", actual=1,
-                 expected=2, mutants=["colliding-rail", "bad-timing"]),
-        ])
+        self.assertEqual(report["reproducers"], [dict(target="synthetic", name="colliding-rail + bad-timing", actual=1,
+            expected=2, mutants=["colliding-rail", "bad-timing"]),])
         self.assertEqual(report["survived"], 1)
         self.assertEqual(self.cli("--targets", "synthetic", "--max-pairs", "0")["survived"], 0)
 
@@ -406,10 +412,8 @@ class ProbeTests(unittest.TestCase):
         """)
         after = self.cli("--targets", "synthetic", expected=1)
         self.assertEqual(after["survived"], 1)
-        self.assertEqual(after["reproducers"], [
-            dict(target="synthetic", name="schema + timing", expected=2, actual=None,
-                 mutants=["schema", "timing"], error="GeneratorExit"),
-        ])
+        self.assertEqual(after["reproducers"], [dict(target="synthetic", name="schema + timing", expected=2,
+            actual=None, mutants=["schema", "timing"], error="GeneratorExit"),])
 
     def test_target_loader_runs_hostile_corpus(self):
         self.write_target("""
@@ -444,14 +448,13 @@ class ProbeTests(unittest.TestCase):
             def probe_spec():
                 return core_probe_spec()
         """)
-        attempts = (("--targets", "synthetic", "models.fit.run"),
-                    ("--targets", "models/fit/run.py"), ("--targets", "models.targets.fake"),
-                    ("--targets", "models.fit.junction_geometry"),
-                    ("--fixture", "models/fit/junction_geometry"), ("--fixture", "models.fit.junction_geometry"),
-                    ("--fixture", "models.targets.fake"), ("--fixture", "fake-HOLDOUT.json"),
-                    ("--changed-files", "models/fit/junction_geometry"),
-                    ("--changed-files", "models/targets/no.json"), ("--changed-files", "fake-HOLDOUT.json"),
-                    ("--changed-files", "other/unseen/value.json"), ("--changed-files", "private-fit.json"))
+        attempts = (("--targets", "synthetic", "models.fit.run"), ("--targets", "models/fit/run.py"),
+            ("--targets", "models.targets.fake"), ("--targets", "models.fit.junction_geometry"),
+            ("--fixture", "models/fit/junction_geometry"), ("--fixture", "models.fit.junction_geometry"),
+            ("--fixture", "models.targets.fake"), ("--fixture", "fake-HOLDOUT.json"),
+            ("--changed-files", "models/fit/junction_geometry"), ("--changed-files", "models/targets/no.json"),
+            ("--changed-files", "fake-HOLDOUT.json"), ("--changed-files", "other/unseen/value.json"),
+            ("--changed-files", "private-fit.json"))
         for arguments in attempts:
             with self.subTest(arguments=arguments):
                 report = self.cli("--check-hygiene", *arguments, expected=2)
@@ -492,9 +495,7 @@ class ProbeTests(unittest.TestCase):
         self.assertFalse(report["hygiene"]["checked"])
 
     def test_hygiene_subprocess_propagates_a_caught_holdout_attempt(self):
-        vocabulary = self.root / Path("de" + "v", "tests", "test_release_vocabulary.py")
-        vocabulary.parent.mkdir(parents=True)
-        vocabulary.write_text(textwrap.dedent("""
+        self.write_vocabulary("""
             import unittest
             from importlib import import_module
 
@@ -502,7 +503,7 @@ class ProbeTests(unittest.TestCase):
                 def test_boundary(self):
                     with self.assertRaisesRegex(RuntimeError, "holdout_guard_triggered"):
                         import_module("models.fit.junction_geometry")
-        """))
+        """)
         report = self.cli("--check-hygiene", expected=2)
         self.assertTrue(report["holdout_guard"]["triggered"])
         self.assertTrue(report["hygiene"]["checked"])
@@ -514,9 +515,7 @@ class ProbeTests(unittest.TestCase):
         sentinel.touch()
         (self.root / "alias.txt").symlink_to(sentinel.relative_to(self.root))
         (self.root / "allowed.txt").touch()
-        vocabulary = self.root / Path("de" + "v", "tests", "test_release_vocabulary.py")
-        vocabulary.parent.mkdir(parents=True)
-        vocabulary.write_text(textwrap.dedent("""
+        self.write_vocabulary("""
             import os
             from pathlib import Path
             from posix import stat, lstat
@@ -539,7 +538,7 @@ class ProbeTests(unittest.TestCase):
                             stat("models/fit/inert.txt", dir_fd=fd)
                     finally:
                         os.close(fd)
-        """))
+        """)
         hygiene = self.cli("--check-hygiene")["hygiene"]
         self.assertTrue(hygiene["passed"])
         self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 1, "passed": True})
@@ -604,7 +603,6 @@ class ProbeTests(unittest.TestCase):
 
     def test_target_imports_restore_the_calling_process(self):
         from checks import common
-
         self.write_target("""
             import tools.adversarial_probe as probe
 
@@ -628,9 +626,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(Path.cwd(), cwd)
 
     def test_factory_can_read_an_ignored_fixture_declared_on_the_factory(self):
-        (self.root / ".gitignore").write_text("build/\n")
-        self.out.parent.mkdir()
-        (self.out.parent / "factory.txt").write_text("factory data")
+        self.write_ignored("factory.txt", "factory data")
         self.write_target("""
             fixture = Path("build/factory.txt")
 
@@ -645,9 +641,7 @@ class ProbeTests(unittest.TestCase):
         self.cli("--targets", "synthetic")
 
     def test_nominal_callback_can_read_an_ignored_fixture_declared_on_the_spec(self):
-        (self.root / ".gitignore").write_text("build/\n")
-        self.out.parent.mkdir()
-        (self.out.parent / "nominal.txt").write_text("nominal data")
+        self.write_ignored("nominal.txt", "nominal data")
         self.write_target("""
             from checks.common import ROOT
 
@@ -660,11 +654,7 @@ class ProbeTests(unittest.TestCase):
         self.cli("--targets", "synthetic")
 
     def test_factory_fixture_preserves_a_directory_traversed_before_parent(self):
-        (self.root / ".gitignore").write_text("build/\n")
-        stage = self.out.parent / "stage"
-        stage.mkdir(parents=True)
-        (stage / "undeclared.txt").write_text("ignored data")
-        (self.out.parent / "ordinary.txt").write_text("ordinary data")
+        self.write_staged_inputs()
         self.write_target("""
             fixture = Path("build/stage/../ordinary.txt")
 
@@ -678,11 +668,7 @@ class ProbeTests(unittest.TestCase):
         self.cli("--targets", "synthetic")
 
     def test_spec_fixture_preserves_a_directory_traversed_before_parent(self):
-        (self.root / ".gitignore").write_text("build/\n")
-        stage = self.out.parent / "stage"
-        stage.mkdir(parents=True)
-        (stage / "undeclared.txt").write_text("ignored data")
-        (self.out.parent / "ordinary.txt").write_text("ordinary data")
+        self.write_staged_inputs()
         self.write_target("""
             from checks.common import ROOT
 
@@ -700,11 +686,7 @@ class ProbeTests(unittest.TestCase):
         self.cli("--targets", "synthetic")
 
     def test_cli_fixture_preserves_a_directory_traversed_before_parent(self):
-        (self.root / ".gitignore").write_text("build/\n")
-        stage = self.out.parent / "stage"
-        stage.mkdir(parents=True)
-        (stage / "undeclared.txt").write_text("ignored data")
-        (self.out.parent / "ordinary.txt").write_text("ordinary data")
+        self.write_staged_inputs()
         self.write_target("""
             def probe_spec():
                 assert not Path("build/stage/undeclared.txt").exists()
@@ -714,9 +696,8 @@ class ProbeTests(unittest.TestCase):
         self.cli("--targets", "synthetic", "--fixture", "build/stage/../ordinary.txt")
 
     def test_fixture_declarations_reject_denied_symlink_and_escaping_paths(self):
-        (self.root / ".gitignore").write_text("build/\n")
-        (self.out.parent / "stage").mkdir(parents=True)
-        (self.out.parent / "ordinary.txt").write_text("ordinary data")
+        self.write_ignored("ordinary.txt", "ordinary data")
+        (self.out.parent / "stage").mkdir()
         (self.out.parent / "denied.txt").symlink_to("../models/fit/never-open.txt")
         (self.out.parent / "hop.txt").symlink_to("denied.txt")
         (self.out.parent / "noncanon_denied.txt").symlink_to("../models/stage/../fit/never-open.txt")
@@ -725,14 +706,11 @@ class ProbeTests(unittest.TestCase):
         models = self.root / "models"
         (models / "stage").mkdir(parents=True)
         (models / "alias").symlink_to("stage", target_is_directory=True)
-        attempts = {"build/denied.txt": True, "build/outside.txt": False,
-                    "build/hop.txt": True, "build/noncanon_denied.txt": True,
-                    "models/fit/../../build/ordinary.txt": True,
-                    "models/stage/../fit/../../build/ordinary.txt": True,
-                    "models/alias/../fit/never-open.txt": True,
-                    f"../{self.root.name}/models/stage/../fit/never-open.txt": True,
-                    "build/alias/../ordinary.txt": False,
-                    f"../{self.root.name}/build/ordinary.txt": False}
+        attempts = {"build/denied.txt": True, "build/outside.txt": False, "build/hop.txt": True,
+            "build/noncanon_denied.txt": True, "models/fit/../../build/ordinary.txt": True,
+            "models/stage/../fit/../../build/ordinary.txt": True, "models/alias/../fit/never-open.txt": True,
+            f"../{self.root.name}/models/stage/../fit/never-open.txt": True, "build/alias/../ordinary.txt": False,
+            f"../{self.root.name}/build/ordinary.txt": False}
         for name, denied in attempts.items():
             self.write_target(f"""
                 fixture = Path({name!r})
@@ -759,9 +737,7 @@ class ProbeTests(unittest.TestCase):
                         self.assertEqual(report["error"], "ValueError")
 
     def test_alternate_checkout_runs_vocabulary_except_generated_symbols(self):
-        vocabulary = self.root / Path("de" + "v", "tests", "test_release_vocabulary.py")
-        vocabulary.parent.mkdir(parents=True)
-        vocabulary.write_text(textwrap.dedent("""
+        self.write_vocabulary("""
             from pathlib import Path
             import unittest
 
@@ -775,7 +751,7 @@ class ProbeTests(unittest.TestCase):
             class OtherVocabularyTests(unittest.TestCase):
                 def test_other_class(self):
                     pass
-        """))
+        """)
         hygiene = self.cli("--check-hygiene")["hygiene"]
         self.assertTrue(hygiene["passed"])
         self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 2, "passed": True})
@@ -793,22 +769,19 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(hygiene["skipped"], [])
 
     def test_incomplete_checkout_fails_hygiene(self):
-        vocabulary = Path("de" + "v", "tests", "test_release_vocabulary.py")
-        (self.root / vocabulary.parent).mkdir(parents=True)
+        self.write_vocabulary()
         hygiene = self.cli("--check-hygiene", expected=1)["hygiene"]
         self.assertFalse(hygiene["passed"])
         self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 0, "passed": False})
-        self.assertIn(f"{vocabulary}: missing required vocabulary suite", hygiene["findings"])
-        (self.root / vocabulary.parent).rmdir()
-        dev = self.root / vocabulary.parents[1]
+        self.assertIn(f"{VOCABULARY_PATH}: missing required vocabulary suite", hygiene["findings"])
+        (self.root / VOCABULARY_PATH.parent).rmdir()
+        dev = self.root / VOCABULARY_PATH.parents[1]
         dev.rmdir()
         dev.symlink_to("models/fit", target_is_directory=True)
         self.assertEqual(self.cli("--check-hygiene", expected=1)["hygiene"], hygiene)
 
     def test_required_vocabulary_skip_and_unexpected_success_fail_hygiene(self):
-        vocabulary = self.root / Path("de" + "v", "tests", "test_release_vocabulary.py")
-        vocabulary.parent.mkdir(parents=True)
-        vocabulary.write_text(textwrap.dedent("""
+        vocabulary = self.write_vocabulary("""
             import unittest
 
             class ReleaseVocabularyTests(unittest.TestCase):
@@ -817,16 +790,14 @@ class ProbeTests(unittest.TestCase):
 
                 def test_required(self):
                     self.skipTest("planted skip")
-        """))
+        """)
         hygiene = self.cli("--check-hygiene", expected=1)["hygiene"]
         self.assertFalse(hygiene["passed"])
         self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 1, "passed": False})
         skipped, = hygiene["skipped"]
         self.assertEqual(skipped["test"], probe._VOCABULARY_EXCLUDED)
-        self.assertEqual(hygiene["findings"], [
-            f"{VOCABULARY_SUITE}.ReleaseVocabularyTests.test_required: "
-            "required hygiene test skipped (planted skip)",
-        ])
+        self.assertEqual(hygiene["findings"], [f"{VOCABULARY_SUITE}.ReleaseVocabularyTests.test_required: "
+            "required hygiene test skipped (planted skip)",])
         vocabulary.write_text(textwrap.dedent("""
             import unittest
 
@@ -844,8 +815,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 2, "passed": False})
         self.assertEqual(hygiene["findings"], [
             f"{VOCABULARY_SUITE}.ReleaseVocabularyTests.{name}: expected failure unexpectedly passed"
-            for name in ("test_also_required", "test_required")
-        ])
+            for name in ("test_also_required", "test_required")])
 
     def test_target_process_launches_are_refused_before_child_execution(self):
         self.write_target("""

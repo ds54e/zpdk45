@@ -61,15 +61,14 @@ installs the same base 650-file kit as in 2.1. The
 [release notes](../release-notes.md#22) describe the separate layout,
 characterization and extraction tools.
 
-If the version field reads `4.5`, the installed kit holds the files of the
-4.0 kit, labelled 4.5, plus the circuit benches with the files they import
-and `models/lib/v45_receipts/`. Use `make kit-version VERSION=4.0` or
-`make kit-version VERSION=4.5` and then `make pdk` to build that release.
-See the [4.5 release notes](../release-notes.md#45).
-
-If the version field reads `4.0`, the installed kit includes
-`models/lib/v40/`, `liberty/v40/` and `tech/variation.json`.
-See the [4.0 timing limits](../release-notes.md#40).
+If the version field reads `5.0`, the installed kit holds the 56-cell library
+and one Liberty file per corner (typical, slow and fast) under
+`libs.ref/zpdk45_std/`, along with
+`models/lib/v50_receipts/`. If it reads `4.5`, the kit holds the 53-cell library
+with minimum and maximum timing files. Use `make kit-version VERSION=4.5` or
+`make kit-version VERSION=5.0` and then `make pdk` to build that release.
+See the [5.0 release notes](../release-notes.md#50) and the
+[4.5 release notes](../release-notes.md#45).
 
 If the version field reads `3.0`, you are using Release 3.0. `make pdk`
 installs the same base 650-file kit as in 2.2, and `make check` runs the 60
@@ -79,10 +78,9 @@ metal-fill calculation for a built-in 100 µm, three-wire test structure
 using 2D slices and the bandgap simulation with an unfitted stand-alone
 vertical PNP model and a behavioral amplifier.
 
-The kit includes 53 standard cells and six Liberty files, a minimum and
-a maximum file at each of the typical, slow and fast corners. The flow
-loads the minimum file for early timing and the maximum file for late
-timing at each corner.
+The kit includes 56 standard cells and three Liberty files, one at each of
+the typical, slow and fast corners. The flow loads the same file for early
+and late timing at each corner.
 See how to [load the timing libraries in OpenSTA and OpenROAD](digital-flow.md#load-the-timing-libraries).
 
 The digital examples are a [four-bit counter](../../examples/digital/counter4/README.md),

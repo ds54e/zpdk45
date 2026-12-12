@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compile and verify diffusion-shared standard cells independently of the installed kit.
+"""Compile and audit diffusion-shared standard cells independently of the installed kit.
 
 The pMOS and nMOS rows share an ordered set of gate columns. Gate poly
 ends at a local contact pad, and metal connects the resulting terminals.
@@ -15,20 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 require_python()
 
-import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import lru_cache
 from hashlib import sha256
 from heapq import heappop, heappush
 from itertools import combinations, product
-import json
 import os
 import random
 import struct
-from tempfile import TemporaryDirectory
 
 from generators.digital.liberty.config import FINAL_CELLS, switch_value
 from generators.digital.platform.choices import STRAP_OFFSET_ROWS, STRAP_WIDTHS, TRACK_OFFSET_GRID_STEPS
@@ -42,9 +40,6 @@ from generators.digital.stdcells.lef import SITE, box, difference, intersection
 from generators.digital.stdcells.rail import profile_rail_width
 from generators.digital.stdcells.scan import scan_topology
 from generators.pcells.tapvia import Inputs, Rectangle
-from tools._receipt_io import canonical, pinned_directory, read_file
-from tools.clkbuf_handoff import _rename_noreplace
-from tools.release_closure import open_directory, safe_path
 
 RAILS = ('VDD', 'VSS')
 PIN_LAYERS = {'metal1', 'metal2'}
@@ -1392,105 +1387,96 @@ ARTIFACTS = tuple(f'{name}.{suffix}' for name in NAMES for suffix in SUFFIXES)
 ARTIFACT_LIMIT = 4 * 1024 * 1024
 
 
-def manifest_table(artifacts, seq_pad_sites):
-    if type(seq_pad_sites) is not int or seq_pad_sites < 0:
-        raise ValueError('Sequential padding must be a nonnegative site count')
+def manifest_row(name, artifacts, seq_pad_sites):
+    """Audit the four views of one cell against its source and return its manifest entry."""
     arch = architecture()
-    rows = {}
-    for name in NAMES:
-        src = source_cell(name)
-        paths = tuple(f'{name}.{suffix}' for suffix in SUFFIXES)
-        raw_gds, raw_lef, raw_cdl, raw_verilog = (artifacts[path] for path in paths)
-        columns = aligned_columns(name)
-        cell = decode_gds(name, raw_gds)
-        pins, masks, centers = audit_geometry(cell, columns)
-        audit_cdl(name, raw_cdl.decode('ascii'), columns, centers)
-        if raw_lef.decode('ascii') != lef_text(cell, pins, masks):
-            raise ValueError(f'{name}: LEF differs from GDS geometry or pins')
-        if raw_verilog.decode('ascii') != verilog_text(name):
-            raise ValueError(f'{name}: Verilog differs from source logic or interface')
-        breaks = break_sites(columns)
-        sites = cell.width // arch.pitch
-        pad = seq_pad_sites if src.sequential else 0
-        routing_sites = centers[-1] // arch.pitch - len(columns) - len(breaks)
-        geometry = [r for layer in ('active', 'contact', 'poly', 'via1', 'metal2')
-                    for r in masks[layer]]
-        geometry.extend(r for r in masks['metal1'] if r not in (pins['VDD'], pins['VSS']))
-        used_width = max(r[2] for r in geometry)
-        if sites != centers[-1] // arch.pitch + 1 + pad or used_width > cell.width - pad * arch.pitch:
-            raise ValueError(f'{name}: inconsistent site, end-cap, route or sequential padding')
-        drive = {}
-        for polarity in POLARITIES:
-            devices = [fet for fet in src.fets if fet.polarity == polarity]
-            drive[polarity] = {
-                'total_finger_width_nm': float(sum(fet.width for fet in devices)),
-                'gate_lengths_nm': sorted({float(fet.length) for fet in devices}),
-                'sum_w_over_l': float(sum(fet.width / fet.length for fet in devices)),
-            }
-        rows[name] = {
-            'v1_width_um': float(um(src.v1_width)) if src.v1_width is not None else None,
-            'v1_sites': src.v1_width // arch.pitch if src.v1_width is not None else None,
-            'width_um': float(um(cell.width)), 'sites': sites,
-            'columns': len(columns), 'end_cap_sites': 1, 'routing_sites': routing_sites,
-            'sequential_pad_sites': pad, 'diffusion_breaks': len(breaks),
-            'row_breaks': {pol: sum(not shared(a[i], b[i]) for a, b in zip(columns, columns[1:]))
-                           for i, pol in enumerate(POLARITIES)},
-            'field_poly_routes': 0, 'drive_parity': True, 'drive': drive,
-            'sha256': {path: sha256(artifacts[path]).hexdigest() for path in paths},
+    src = source_cell(name)
+    paths = tuple(f'{name}.{suffix}' for suffix in SUFFIXES)
+    raw_gds, raw_lef, raw_cdl, raw_verilog = (artifacts[path] for path in paths)
+    columns = aligned_columns(name)
+    cell = decode_gds(name, raw_gds)
+    pins, masks, centers = audit_geometry(cell, columns)
+    audit_cdl(name, raw_cdl.decode('ascii'), columns, centers)
+    if raw_lef.decode('ascii') != lef_text(cell, pins, masks):
+        raise ValueError(f'{name}: LEF differs from GDS geometry or pins')
+    if raw_verilog.decode('ascii') != verilog_text(name):
+        raise ValueError(f'{name}: Verilog differs from source logic or interface')
+    breaks = break_sites(columns)
+    sites = cell.width // arch.pitch
+    pad = seq_pad_sites if src.sequential else 0
+    routing_sites = centers[-1] // arch.pitch - len(columns) - len(breaks)
+    geometry = [r for layer in ('active', 'contact', 'poly', 'via1', 'metal2')
+                for r in masks[layer]]
+    geometry.extend(r for r in masks['metal1'] if r not in (pins['VDD'], pins['VSS']))
+    used_width = max(r[2] for r in geometry)
+    if sites != centers[-1] // arch.pitch + 1 + pad or used_width > cell.width - pad * arch.pitch:
+        raise ValueError(f'{name}: inconsistent site, end-cap, route or sequential padding')
+    drive = {}
+    for polarity in POLARITIES:
+        devices = [fet for fet in src.fets if fet.polarity == polarity]
+        drive[polarity] = {
+            'total_finger_width_nm': float(sum(fet.width for fet in devices)),
+            'gate_lengths_nm': sorted({float(fet.length) for fet in devices}),
+            'sum_w_over_l': float(sum(fet.width / fet.length for fet in devices)),
         }
+    return {
+        'v1_width_um': float(um(src.v1_width)) if src.v1_width is not None else None,
+        'v1_sites': src.v1_width // arch.pitch if src.v1_width is not None else None,
+        'width_um': float(um(cell.width)), 'sites': sites,
+        'columns': len(columns), 'end_cap_sites': 1, 'routing_sites': routing_sites,
+        'sequential_pad_sites': pad, 'diffusion_breaks': len(breaks),
+        'row_breaks': {pol: sum(not shared(a[i], b[i]) for a, b in zip(columns, columns[1:]))
+                       for i, pol in enumerate(POLARITIES)},
+        'field_poly_routes': 0, 'drive_parity': True, 'drive': drive,
+        'sha256': {path: sha256(artifacts[path]).hexdigest() for path in paths},
+    }
+
+
+def _manifest(rows, seq_pad_sites):
     return {'schema_version': 1, 'site_pitch_nm': 190, 'row_height_nm': 1400,
             'tap_distance_nm': 20000, 'rail_profile': RAIL_PROFILE,
             'seq_pad_sites': seq_pad_sites, 'cells': rows}
 
 
-def compile_library(seq_pad_sites=0):
-    artifacts = {}
+def manifest_table(artifacts, seq_pad_sites):
+    if type(seq_pad_sites) is not int or seq_pad_sites < 0:
+        raise ValueError('Sequential padding must be a nonnegative site count')
+    return _manifest({name: manifest_row(name, artifacts, seq_pad_sites) for name in NAMES}, seq_pad_sites)
+
+
+def _compile_cell(item):
+    """Compile and audit one cell; a top-level function so that a process pool can call it.
+
+    The audit stays with the placement: each needs the same column search, which dominates the run time.
+    """
+    name, seq_pad_sites = item
     arch = architecture()
-    for name in NAMES:
-        layout = place(name, seq_pad_sites)
-        masks = drawing_masks(layout.cell, arch)
-        pins = read_pins(layout.cell, source_cell(name).ports, masks, arch)
-        artifacts.update({
-            f'{name}.gds': gds.encode(layout.cell),
-            f'{name}.lef': lef_text(layout.cell, pins, masks).encode('ascii'),
-            f'{name}.cdl': cdl_text(name, layout.columns, layout.centers).encode('ascii'),
-            f'{name}.v': verilog_text(name).encode('ascii'),
-        })
-    return artifacts, manifest_table(artifacts, seq_pad_sites)
+    layout = place(name, seq_pad_sites)
+    masks = drawing_masks(layout.cell, arch)
+    pins = read_pins(layout.cell, source_cell(name).ports, masks, arch)
+    views = {
+        f'{name}.gds': gds.encode(layout.cell),
+        f'{name}.lef': lef_text(layout.cell, pins, masks).encode('ascii'),
+        f'{name}.cdl': cdl_text(name, layout.columns, layout.centers).encode('ascii'),
+        f'{name}.v': verilog_text(name).encode('ascii'),
+    }
+    return name, views, manifest_row(name, views, seq_pad_sites)
 
 
-def synthesize(out, seq_pad_sites=0):
-    """Compile all views before atomically publishing a new directory."""
-    out = safe_path(out)
-    if out.exists():
-        raise FileExistsError(f'Output already exists: {out}')
-    artifacts, manifest = compile_library(seq_pad_sites)
-    with open_directory(out.parent, create=True) as parent:
-        with TemporaryDirectory(prefix='.euler-v2-', dir=f'/proc/self/fd/{parent}') as stage:
-            for path, data in (*artifacts.items(), (MANIFEST, canonical(manifest))):
-                with (Path(stage) / path).open('xb') as stream:
-                    stream.write(data)
-            if not os.path.samestat(out.parent.stat(), os.fstat(parent)) or safe_path(out) != out:
-                raise ValueError('Output path changed during publication')
-            _rename_noreplace(parent, Path(stage).name, out.name)
-    return manifest
-
-
-def verify(out):
-    """Read published artifacts and recompute the canonical manifest from their contents."""
-    out = safe_path(out)
-    with open_directory(out.parent) as parent, pinned_directory(parent, out.name) as directory:
-        if set(os.listdir(directory)) != {*ARTIFACTS, MANIFEST}:
-            raise ValueError('Unexpected or missing Euler v2 artifact')
-        raw = read_file(directory, MANIFEST, limit=ARTIFACT_LIMIT)
-        artifacts = {path: read_file(directory, path, limit=ARTIFACT_LIMIT) for path in ARTIFACTS}
-    data = json.loads(raw)
-    if not isinstance(data, dict) or 'seq_pad_sites' not in data:
-        raise ValueError('Invalid Euler v2 manifest')
-    actual = manifest_table(artifacts, data['seq_pad_sites'])
-    if raw != canonical(actual):
-        raise ValueError('Manifest or artifact SHA-256 mismatch')
-    return actual
+def compile_library(seq_pad_sites=0):
+    jobs = os.environ.get('ZPDK45_JOBS')
+    processes = max(1, min(int(jobs) if jobs else os.cpu_count() or 1, 8))
+    items = [(name, seq_pad_sites) for name in NAMES]
+    if processes == 1:
+        compiled = list(map(_compile_cell, items))
+    else:
+        with ProcessPoolExecutor(max_workers=processes) as pool:
+            compiled = list(pool.map(_compile_cell, items))
+    artifacts, rows = {}, {}
+    for name, views, row in compiled:           # `map` keeps the order of NAMES
+        artifacts.update(views)
+        rows[name] = row
+    return artifacts, _manifest(rows, seq_pad_sites)
 
 
 def area_table(manifest):
@@ -1513,28 +1499,5 @@ def area_table(manifest):
     return '\n'.join(lines)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('synthesize', 'verify', 'area-table'):
-        command = commands.add_parser(name)
-        command.add_argument('--out', required=True, type=Path, help='Directory of Euler v2 views')
-        if name == 'synthesize':
-            command.add_argument('--seq-pad-sites', type=int, default=0,
-                                 help='Add this many sites to each sequential master')
-    args = parser.parse_args(argv)
-    try:
-        if args.command == 'synthesize':
-            result = synthesize(args.out, args.seq_pad_sites)
-        else:
-            result = verify(args.out)
-        if args.command == 'area-table':
-            print(area_table(result))
-        else:
-            print(f'{len(result["cells"])} active cells verified')
-    except (OSError, ValueError) as error:
-        parser.exit(1, f'{error}\n')
-
-
 if __name__ == '__main__':
-    main()
+    sys.exit('Run python -m generators.digital.stdcells.euler_publish to write, verify or tabulate the views')

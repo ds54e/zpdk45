@@ -18,6 +18,8 @@ import subprocess
 from env.check_tools import guarded_run, rejected_output_notes
 from env.lock import load_lock
 from checks.common import ROOT, main, CheckFailure, write_json, job_budget
+from generators.digital.library import EULER_FIRST, EULER_NAMES
+from generators.klayout import release
 from generators.digital.stdcells.generate import ALL_NAMES, abut, build, negative, topology
 from generators.digital.stdcells.gds import write_gds
 from generators.klayout import generate
@@ -29,6 +31,7 @@ from checks.cells.fixtures import row, swapped_input, three_fingers, moved_pin
 from checks.cells.oracle import check_lef
 from checks.cells.views import check_views
 from checks.cells.verilog import run as check_verilog
+from checks.cells import euler
 
 
 # OpenROAD version startup took 0.039 s.
@@ -177,23 +180,29 @@ def run(out):
                        timeout=OPENROAD_VERSION_HANG_SECONDS).stdout.strip()
     check_version(road, pins['components']['openroad']['version'])
     versions = {'klayout': version, 'openroad': road}
-    counts = dict(cells=len(ALL_NAMES), DRC_clean=0, rows_DRC_clean=0,
+    # The selected release names the expected cells; an installed tree cannot lower them.
+    compact = release.kit_version() >= EULER_FIRST
+    names = EULER_NAMES if compact else ALL_NAMES
+    view_check = euler.check_views if compact else check_views
+    counts = dict(cells=len(names), DRC_clean=0, rows_DRC_clean=0,
                   LVS_cells_with_devices_matched=0, LVS_rail_only_cells_matched=0,
                   views_matched=0, controls_detected=0, density_warnings=0)
     errors = []
     library = ROOT/'build/pdk/libs.ref/zpdk45_std'
     try:
-        verilog_counts, versions['yosys'] = check_verilog(out/'verilog', library)
+        verilog_counts, versions['yosys'] = check_verilog(out/'verilog', library, compact=compact)
         counts.update(verilog_counts)
     except (AssertionError, ValueError, subprocess.TimeoutExpired) as exc:
         errors.append(str(exc) or type(exc).__name__)
-    cells = {name:build(name) for name in ALL_NAMES}
-    check_lef((library/'lef/zpdk45_std.lef').read_text(), tuple(cells.values()))
+    cells = euler.expected_cells() if compact else {name:build(name) for name in ALL_NAMES}
+    def abutted(cell):
+        return euler.join((cell, cells['TAPCELL_X1']), cell.name) if compact else abut(cell)
+    (euler.check_lef if compact else check_lef)((library/'lef/zpdk45_std.lef').read_text(), tuple(cells.values()))
     for name, cell in cells.items():
-        check_views(library/'gds'/(name+'.gds'), (library/'lef'/(name+'.lef')).read_text(),
-                    (library/'cdl'/(name+'.cdl')).read_text(), cell)
+        view_check(library/'gds'/(name+'.gds'), (library/'lef'/(name+'.lef')).read_text(),
+                   (library/'cdl'/(name+'.cdl')).read_text(), cell)
         counts['views_matched'] += 1
-        write_gds(abut(cell) if name != 'TAPCELL_X1' else cell, out/(name+'.gds'))
+        write_gds(abutted(cell) if name != 'TAPCELL_X1' else cell, out/(name+'.gds'))
     inv = (library/'lef/INV_X1.lef').read_text()
     tiehi = (library/'lef/TIEHI.lef').read_text()
     mux = (library/'lef/MUX2_X1.lef').read_text()
@@ -213,13 +222,14 @@ def run(out):
             lambda m: str(Decimal(m[0])/2), inv), 'ANTENNADIFFAREA mismatch'),
         ('tie-high-diffusion-area', 'TIEHI', tiehi, false_diffusion, 'TIEHI.Y ANTENNADIFFAREA mismatch'),
         ('swapped-gate-areas', 'MUX2_X1', mux, swapped, 'ANTENNAGATEAREA mismatch'),
+        *(euler.abstract_faults(inv) if compact else ()),
     ):
         if broken == original:
             raise RuntimeError('LEF control did not change bytes: '+name)
         (out/(name+'.lef')).write_text(broken)
         try:
-            check_views(library/'gds'/(master+'.gds'), broken,
-                        (library/'cdl'/(master+'.cdl')).read_text(), cells[master])
+            view_check(library/'gds'/(master+'.gds'), broken,
+                       (library/'cdl'/(master+'.cdl')).read_text(), cells[master])
         except AssertionError as exc:
             if reason not in str(exc):
                 errors.append(f'Unexpected LEF control failure for {name}: {exc}')
@@ -234,8 +244,8 @@ def run(out):
         raise RuntimeError('CDL control did not find the DFF_X1 declaration')
     (out/'swapped-clock-data.cdl').write_text(swapped_clock_data)
     try:
-        check_views(library/'gds/DFF_X1.gds', (library/'lef/DFF_X1.lef').read_text(),
-                    swapped_clock_data, cells['DFF_X1'])
+        view_check(library/'gds/DFF_X1.gds', (library/'lef/DFF_X1.lef').read_text(),
+                   swapped_clock_data, cells['DFF_X1'])
     except AssertionError as exc:
         if str(exc).startswith('DFF_X1 CDL terminal order mismatch ('):
             counts['controls_detected'] += 1
@@ -244,24 +254,29 @@ def run(out):
     else:
         errors.append('DFF_X1 CDL control escaped')
     jobs = []
-    for name in ALL_NAMES:
+    for name in names:
         jobs.append(('drc',name,name,out/(name+'.gds'),None,False))
         jobs.append(('lvs',name,name,out/(name+'.gds'),library/'cdl'/(name+'.cdl'),False))
-    for orientation in ('normal','mirrored'):
-        cell = row(orientation)
+    for cell in euler.rows(cells) if compact else map(row, ('normal','mirrored')):
         path = out/(cell.name+'.gds')
         write_gds(cell,path)
         jobs.append(('drc',cell.name,cell.name,path,None,False))
-    controls = [('missing-drain',negative(abut(cells['NAND2_X1']),'missing_drain'),'NAND2_X1'),
-                ('finger-count',three_fingers(),'INV_X4')]
+    if compact:
+        controls = [('missing-via',euler.missing_via(abutted(cells['NAND2_X1'])),'NAND2_X1')]
+        faults = euler.netlist_faults(library/'cdl')
+    else:
+        controls = [('missing-drain',negative(abut(cells['NAND2_X1']),'missing_drain'),'NAND2_X1'),
+                    ('finger-count',three_fingers(),'INV_X4')]
+        faults = (('swapped-input','AOI211_X1',swapped_input()),)
     for identity, cell, master in controls:
         path = out/(identity+'.gds');write_gds(cell,path)
         jobs.append(('lvs',identity,master,path,library/'cdl'/(master+'.cdl'),True))
-    swapped = out/'swapped-input.cdl';swapped.write_text(swapped_input())
-    jobs.append(('lvs','swapped-input','AOI211_X1',out/'AOI211_X1.gds',swapped,True))
+    for identity, master, text in faults:
+        netlist = out/(identity+'.cdl');netlist.write_text(text)
+        jobs.append(('lvs',identity,master,out/(master+'.gds'),netlist,True))
     # DRC must also demonstrate failure on this library, not only clean runs.
     broken = out/'poly-spacing.gds'
-    write_gds(negative(abut(cells['NAND2_X1']),'poly_spacing'),broken)
+    write_gds(negative(abutted(cells['NAND2_X1']),'poly_spacing'),broken)
     jobs.append(('drc','poly-spacing','NAND2_X1',broken,None,True))
     doc = generate.load_tech()
     deck = ROOT/'build/pdk/libs.tech/klayout/drc/zpdk45.drc'
@@ -285,15 +300,16 @@ def run(out):
             count_completed(counts, record, cells)
     write_json(out/'cases.json',records)
     with ThreadPoolExecutor(max_workers=job_budget()) as pool:
-        names = [name for name in ALL_NAMES if len(topology(name)[0]) > 2]
-        results = dict(zip(names, pool.map(lambda name: route(name, out/'pin-access'/name), names),
-                           strict=True))
+        routed = [name for name in names if len(euler.ports(name) if compact else topology(name)[0]) > 2]
+        results = dict(zip(routed, pool.map(lambda name: route(
+            name, out/'pin-access'/name, signals=euler.signal_pins(name) if compact else None), routed),
+            strict=True))
     write_json(out/'pin-access.json', results)
     counts.update(routed_cell_fixtures=len(results),
                   routed_cell_pins=sum(len(result['pins']) for result in results.values()),
                   disconnected_route_controls=len(results))
     from checks.cells.junction import run as junction_check
-    counts.update(junction_check(cells,library/'cdl',out/'junction'))
+    counts.update(junction_check(cells,library/'cdl',out/'junction',folded=compact))
     versions['ngspice'] = '44.2'
     if errors:
         raise CheckFailure(errors,counts,versions)

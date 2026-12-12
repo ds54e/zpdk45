@@ -11,6 +11,7 @@ if __name__ == '__main__':
 import argparse
 import ast
 from dataclasses import replace
+from hashlib import sha256
 import json
 import shutil
 import xml.etree.ElementTree as ET
@@ -224,8 +225,10 @@ def install_hvt_example(pdk):
 
 def build(out, *, liberty_root=ROOT):
     out = Path(out)
-    from generators.digital.library import install as liberty_install
-    liberty_install(out, root=liberty_root)
+    selected = release.kit_version()
+    from generators.digital.library import (EULER_FIRST, LIBERTY_PATH, check_euler_areas,
+                                            install as liberty_install)
+    liberty_install(out, root=liberty_root, selected=selected)
     generate.generate(out)
     lvs.generate(out)
     install_inputs(out)
@@ -249,8 +252,13 @@ register(pya, root)
     (out/'libs.tech/klayout/lvs/library_selectors.json').write_text(
         json.dumps(library_selectors(), indent=2)+'\n')
     schematic.install(out)
-    from generators.digital.stdcells.install import install as standard_cells
-    standard_cells(out)
+    from generators.digital.stdcells import install as standard_cells
+    if selected >= EULER_FIRST:
+        timing = release.read(out/LIBERTY_PATH/'record.json')['provenance']
+        standard_cells.install_euler(out, characterized=timing['euler3cell_cdl_sha256'])
+        check_euler_areas(out)
+    else:
+        standard_cells.install(out)
     from generators.io.views import install as io_cells
     io_cells(out)
     from generators.digital.platform.generate import install as platform_install
@@ -268,7 +276,6 @@ register(pya, root)
     first_exercise_install(out)
     from generators.pex.generate import install as pex_install
     pex_install(out)
-    selected = release.kit_version()
     install_post_sim_sources(out, selected=selected)
     install_release_assets(out, selected=selected)
     for name in ('LICENSE', 'NOTICE'):
@@ -292,17 +299,78 @@ register(pya, root)
     return out
 
 
+# Release 4.5 shipped the ngspice runner inside the probe module; the sources now keep it in
+# tools/strict_io.py. A 4.5 kit gets the three shipped files back, byte for byte.
+SHIPPED_45 = {
+    'generators/mixed/v45_sar10b.py': 'aab22e340d9f65ce1c922e41e47c16c0122365d51cfe5cb40c985f199ddb9130',
+    'tools/stage0_p1_m1_probes.py': '5e3c0d1e06abd3a23ef57ff804a9e9a069f0c6ffcad0f4d796f46f57515c6b71',
+    'tools/strict_io.py': '2f4f467f7245f6621915de598ef34d0e289acfdf234b04c46a28d16cf725718e',
+}
+
+
+def shipped_45_sources(root=ROOT):
+    """Rebuild the 4.5 bytes of the moved runner; refuse any result that differs from the release."""
+    sar, probes, shared = ((root/name).read_text() for name in SHIPPED_45)
+
+    def swap(text, old, new=''):
+        if text.count(old) != 1:
+            raise ValueError(f'release 4.5 sources: expected one {old[:50]!r}')
+        return text.replace(old, new)
+
+    def span(text, start, end):
+        first = text.index(start)
+        return text[first:text.index(end, first)]
+
+    def block(start, end=None):
+        text = span(shared, start, end) if end else shared[shared.index(start):]
+        return text.rstrip('\n') + '\n\n\n'
+
+    thread = span(shared, 'THREAD_ENV = ', 'SPICE_TIMEOUT_SECONDS = ')
+    timeout = span(shared, 'SPICE_TIMEOUT_SECONDS = ', 'SIM_ERROR = ')
+    error = span(shared, 'SIM_ERROR = ', '\n)\n') + '\n)\n'
+    writer = block('@contextmanager\ndef output_parent', 'def raw_plots')
+    runner = swap(block('def raw_plots').rstrip('\n') + '\n\n\n',
+                  '    # Only the raw-file reader needs NumPy; every other user stays standard library.\n'
+                  '    import numpy as np\n\n')
+
+    sar = swap(sar, 'from tools.strict_io import Spice,', 'from tools.stage0_p1_m1_probes import Spice,')
+    probes = swap(probes, span(probes, '# The ngspice runner', 'if __name__'), thread)
+    for anchor, text in (('import argparse\n', 'from contextlib import contextmanager\n'),
+                         ('import secrets\n', 'import stat\n'),
+                         ('OP_METRICS = ("id", "vth", "gm", "gds", "cgg", "cgd")\n', error)):
+        probes = swap(probes, anchor, anchor + text)
+    for anchor, text in (('TERMINALS = ', timeout), ('def atomic_json(', writer), ('def num(', runner)):
+        probes = swap(probes, anchor, text + anchor)
+
+    shared = shared[:shared.index('@contextmanager\ndef output_parent')].rstrip('\n') + '\n'
+    for old in (thread + timeout + error, 'import subprocess\n', 'from time import perf_counter\n',
+                'ROOT = Path(__file__).resolve().parents[1]\n'):
+        shared = swap(shared, old)
+    shared = swap(shared, 'JSON, publish files through directory descriptors and run ngspice.',
+                  'JSON, and publish files through directory descriptors.')
+
+    sources = dict(zip(SHIPPED_45, (text.encode() for text in (sar, probes, shared)), strict=True))
+    changed = [name for name, data in sources.items() if sha256(data).hexdigest() != SHIPPED_45[name]]
+    if changed:
+        raise ValueError(f'release 4.5 sources differ from the shipped files: {changed}')
+    return sources
+
+
 def install_release_assets(out, *, selected):
-    """Copy the model, technology, timing, bench and receipt files added since 4.0."""
+    """Copy the model, technology, timing, bench, record and replay files added since 4.0."""
     if selected < (4, 0):
         return
     owners = release.checkout_ownership()
+    shipped = shipped_45_sources() if selected == (4, 5) else {}
     for source in ('models/lib/v40', 'tech/pvt.json', 'liberty/v40/assembly_manifest.json',
-                   'generators/mixed/v45_sar10b.py', 'models/lib/v45_receipts'):
+                   'generators/mixed/v45_sar10b.py', 'models/lib/v45_receipts', 'models/lib/v50_receipts',
+                   'examples/repro_bundles', 'tools/zpdk45_cli.py'):
         for name in sorted(owners.required_installed(selected, source=source)):
             target = out/name
             target.parent.mkdir(parents=True, exist_ok=True)
-            if name in REDUCED_MODULES:
+            if name in shipped:
+                target.write_bytes(shipped[name])
+            elif name in REDUCED_MODULES:
                 target.write_text(reduced_module(name, REDUCED_MODULES[name]))
             else:
                 shutil.copyfile(ROOT/name, target)

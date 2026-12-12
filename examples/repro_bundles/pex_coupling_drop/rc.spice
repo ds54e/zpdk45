@@ -1,0 +1,12 @@
+* Two parallel wires, two pi segments each. Capacitors in fF, resistors in ohm.
+Ra1 a0 a1 17.86
+Ra2 a1 a2 17.86
+Cga1 a1 0 0.1341f
+Cga2 a2 0 0.1341f
+Rb1 b0 b1 17.86
+Rb2 b1 b2 17.86
+Cgb1 b1 0 0.1341f
+Cgb2 b2 0 0.1341f
+Cc1 a1 b1 0.3623f
+Cc2 a2 b2 0.3623f
+.end

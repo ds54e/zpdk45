@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Check release invalidation and the ledger's checkout and CLI boundaries."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, replace
 from io import StringIO
@@ -28,10 +28,8 @@ BENCH = 'generators/digital/power/bench.py'
 PASSIVE = 'models/passive/generate.py'
 TT_TARGETS = 'checks/models/tt_targets.expected.json'
 SEAL_TABLE = 'generators/digital/liberty/characterize/shipped_inputs.py'
-RESEAL_ORDER = [
-    'stdcell_timing', 'sram_core_and_a2', 'pdk_install', 'stdcell_power', 'clkbuf_handoff',
-    'clkbuf_power', 'sram_ctrl_spef', 'routed_power_closure', 'release_status',
-]
+RESEAL_ORDER = ['stdcell_timing', 'sram_core_and_a2', 'pdk_install', 'stdcell_power', 'clkbuf_handoff',
+                'clkbuf_power', 'sram_ctrl_spef', 'routed_power_closure', 'release_status']
 
 
 def cli(*args, seed='1', direct=False, cwd=ROOT):
@@ -47,7 +45,6 @@ def synthetic_receipt(fraction):
     def sequential(cell, method, rising, slew, clock, load, setup, hold, *, probe):
         threshold = 10.5 if slew == 20 else 14.5
         return {'delay': 1e-11} if min(setup, hold) >= threshold else None
-
     measurement = dict(delay=1e-10, transition=2e-10, extended_to_full=False)
     with (patch.object(harness, 'Simulator') as simulator,
           patch.object(harness, 'measure_comb', return_value=measurement)):
@@ -81,6 +78,19 @@ def seed_checkout(root):
         (root/GIT_ATTRIBUTES).write_bytes((ROOT/GIT_ATTRIBUTES).read_bytes())
 
 
+@contextmanager
+def checkout():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        seed_checkout(root)
+        yield root
+
+
+def artifacts_without(name, pattern):
+    return tuple(replace(spec, input_globs=tuple(p for p in spec.input_globs if p != pattern))
+                 if spec.name == name else spec for spec in ledger.ARTIFACTS)
+
+
 class SavedReceiptTests(unittest.TestCase):
     bench = 'generators/digital/liberty/bench.py'
     fast = 'tools/fast_characterization.py'
@@ -104,38 +114,30 @@ class SavedReceiptTests(unittest.TestCase):
             self.assertEqual(record['negative']['ledger_omission'], current)
             self.assertEqual(record['ledger']['verify_sha256'], interop.digest(raw))
             self.assertEqual(interop.verify(out, allow_partial=True)['negative'], record['negative'])
-
             def replay(checksum, omission, **changes):
                 payload = dict(record, ledger=dict(record['ledger'], verify_sha256=checksum),
                                negative=dict(record['negative'], ledger_omission=omission), **changes)
                 sealed = dict(payload, receipt_sha256=interop.digest(interop.canonical(payload)))
                 (out/interop.RECEIPT).write_bytes(interop.canonical(sealed))
                 return interop.verify(out, allow_partial=True)
-
             saved = replay(old_digest, old)
             self.assertEqual(saved['ledger']['verify_sha256'], old_digest)
             saved['negative']['ledger_omission'] = current
             (out/interop.RECEIPT).write_bytes(interop.canonical(saved))
-            with self.assertRaisesRegex(ValueError, 'Receipt SHA-256 mismatch'):
-                interop.verify(out, allow_partial=True)
-
+            self.assertRaisesRegex(ValueError, 'Receipt SHA-256 mismatch', interop.verify, out, allow_partial=True)
             changed = bytearray.fromhex(old_digest)
             changed[0] ^= 1
             for checksum, omission, error in (
-                (changed.hex(), old, 'ledger evidence'),
-                (interop.digest(old_path), old, 'ledger evidence'),
-                (interop.digest(old_hint), old, 'ledger evidence'),
-                (old_digest, current, 'negative evidence'),
+                (changed.hex(), old, 'ledger evidence'), (interop.digest(old_path), old, 'ledger evidence'),
+                (interop.digest(old_hint), old, 'ledger evidence'), (old_digest, current, 'negative evidence'),
                 (interop.digest(raw), old, 'negative evidence'),
-                (old_digest, 'tools/v20_interop_closure.py', 'negative evidence'),
-            ):
+                (old_digest, 'tools/v20_interop_closure.py', 'negative evidence')):
                 with self.subTest(checksum=checksum, omission=omission), self.assertRaisesRegex(ValueError, error):
                     replay(checksum, omission)
             with self.assertRaisesRegex(ValueError, 'registration evidence'):
                 replay(old_digest, old, registration=dict(record['registration'], count=59))
             verified.return_value = raw.replace(b'Run make pdk', b'Rebuild with make pdk')
-            with self.assertRaisesRegex(ValueError, 'ledger evidence'):
-                replay(old_digest, old)
+            self.assertRaisesRegex(ValueError, 'ledger evidence', replay, old_digest, old)
 
     def test_characterization_cli_and_pillar_check_legacy_hashes(self):
         receipt = synthetic_receipt(0.05)
@@ -144,13 +146,10 @@ class SavedReceiptTests(unittest.TestCase):
         legacy = {self.bench: canonical[self.bench], self.old_fast: canonical[self.fast]}
         changed = bytearray.fromhex(canonical[self.fast])
         changed[0] ^= 1
-        cases = (
-            (legacy, None),
-            ({**legacy, self.old_fast: changed.hex()}, 'Source hash mismatch'),
-            ({**legacy, self.fast: canonical[self.fast]}, 'Invalid source hashes'),
-            ({**legacy, 'unknown': canonical[self.fast]}, 'Invalid source hashes'),
-            ({self.old_fast: canonical[self.fast]}, 'Invalid source hashes'),
-        )
+        cases = ((legacy, None), ({**legacy, self.old_fast: changed.hex()}, 'Source hash mismatch'),
+                 ({**legacy, self.fast: canonical[self.fast]}, 'Invalid source hashes'),
+                 ({**legacy, 'unknown': canonical[self.fast]}, 'Invalid source hashes'),
+                 ({self.old_fast: canonical[self.fast]}, 'Invalid source hashes'))
         with TemporaryDirectory() as directory:
             path = Path(directory)/'receipt.json'
             for hashes, error in cases:
@@ -169,7 +168,6 @@ class SavedReceiptTests(unittest.TestCase):
                         self.assertIn(error, stderr.getvalue())
                         with self.assertRaisesRegex(ValueError, error):
                             closure.verify_pillar('fast_characterization', bundle, path.parent)
-
             # A matching file at the retired path cannot mask a changed promoted file.
             root = path.parent
             for name in (self.bench, self.fast, self.old_fast):
@@ -184,12 +182,10 @@ class SavedReceiptTests(unittest.TestCase):
         names = ('analog_pex_ext', 'fast_characterization', 'integrated_closure', 'mirrored_block_closure',
                  'mirrored_flow_ir_em', 'multicell_fast_harness', 'openrcx_diagmodel', 'openrcx_rules',
                  'sram_tile_invariance', 'utility_cells')
-
         def block(directory):
             for name in closure.VIEWS:
                 (directory/name).write_bytes(name.encode())
             return {'transistors': 10}
-
         with (TemporaryDirectory() as directory, patch.object(closure, 'build_diagonal_abutment_block', block),
               patch.object(closure, 'job_budget', return_value=1),
               patch.object(closure, 'build_sram_members', return_value={})):
@@ -206,15 +202,12 @@ class SavedReceiptTests(unittest.TestCase):
             old_hashes = {self.bench: hashes[self.bench], self.old_fast: hashes[self.fast]}
             audit['artifact_ledger'] = old_rows
             local['source_sha256'] = old_hashes
-
             def reseal(record):
                 (out/'receipt.json').unlink()
                 closure.sram.write_receipt(out, record)
-
             reseal(captured)
             self.assertEqual(closure.verify(out, allow_partial=True), captured)
-            with self.assertRaisesRegex(ValueError, 'partial verification requires'):
-                closure.verify(out)
+            self.assertRaisesRegex(ValueError, 'partial verification requires', closure.verify, out)
             changed = bytearray.fromhex(old_hashes[self.old_fast])
             changed[-1] ^= 1
             mixed_rows = dict(old_rows)
@@ -230,11 +223,9 @@ class SavedReceiptTests(unittest.TestCase):
                     altered['audit']['artifact_ledger'] = rows
                     altered['audit']['pillars']['fast_characterization']['local']['source_sha256'] = sources
                     reseal(altered)
-                    with self.assertRaises(closure.REGRESSION):
-                        closure.verify(out, allow_partial=True)
+                    self.assertRaises(closure.REGRESSION, closure.verify, out, allow_partial=True)
             reseal(dict(captured, geometry={'transistors': 11}))
-            with self.assertRaises(closure.REGRESSION):
-                closure.verify(out, allow_partial=True)
+            self.assertRaises(closure.REGRESSION, closure.verify, out, allow_partial=True)
             for name in closure.VIEWS:
                 view = out/name
                 original = view.read_bytes()
@@ -249,11 +240,27 @@ class SavedReceiptTests(unittest.TestCase):
             sealed = parse_strict_json(path.read_bytes(), path.name)
             sealed['geometry']['transistors'] += 1
             path.write_bytes(closure.sram.canonical(sealed))
-            with self.assertRaisesRegex(ValueError, 'SHA-256 disagrees'):
-                closure.verify(out, allow_partial=True)
+            self.assertRaisesRegex(ValueError, 'SHA-256 disagrees', closure.verify, out, allow_partial=True)
 
 
 class ArtifactLedgerTests(unittest.TestCase):
+    def assert_plan(self, result, direct, transitive, order=None):
+        self.assertEqual(result['direct'], direct)
+        self.assertEqual(result['transitive'], transitive)
+        if order is not None:
+            self.assertEqual(result['reseal_order'], order)
+
+    def assert_table_refused(self, artifacts, message):
+        with patch.object(ledger, 'ARTIFACTS', artifacts):
+            self.assertRaisesRegex(ValueError, message, ledger.verify_ledger, ROOT)
+
+    def assert_verify_cli_error(self, message):
+        errors, output = StringIO(), StringIO()
+        with redirect_stderr(errors), redirect_stdout(output):
+            self.assertEqual(ledger.main(['verify']), 2)
+        self.assertIn(message, errors.getvalue())
+        self.assertEqual(output.getvalue(), '')
+
     def test_live_ledger(self):
         result = ledger.verify_ledger(ROOT)
         self.assertEqual(result['status'], 'ok')
@@ -265,9 +272,7 @@ class ArtifactLedgerTests(unittest.TestCase):
         names = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py', 'checks/pex/kelvin.py',
                  'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py', 'tools/interop_closure.py')
         self.assertTrue(set(names) <= set(ledger.PRODUCERS['release_status']))
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             (root/'unmapped_dependency.py').touch()
             ordered = ledger._topological_order(ledger.ARTIFACTS)
             for name in names:
@@ -280,20 +285,15 @@ class ArtifactLedgerTests(unittest.TestCase):
 
     def test_v21_source_changes_affect_expected_seals(self):
         status_only = ('checks/lvs/power_erc.py', 'checks/models/qualification_matrix.py',
-                       'checks/models/qualification_matrix.json', 'checks/run_all.py',
-                       'tools/interop_closure.py',
+                       'checks/models/qualification_matrix.json', 'checks/run_all.py', 'tools/interop_closure.py',
                        'tools/fast_characterization.py', 'tools/sram_tile_invariance.py')
         for path in status_only:
             with self.subTest(path=path):
-                result = ledger.affected_artifacts([path])
-                self.assertEqual(result['direct'], ['release_status'])
-                self.assertEqual(result['transitive'], [])
-                self.assertEqual(result['reseal_order'], ['release_status'])
+                self.assert_plan(ledger.affected_artifacts([path]), ['release_status'], [], ['release_status'])
         for path in ('checks/pex/kelvin.py', 'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py'):
             with self.subTest(path=path):
-                result = ledger.affected_artifacts([path])
-                self.assertEqual(result['direct'], ['sram_core_and_a2', 'pdk_install', 'release_status'])
-                self.assertEqual(result['transitive'],
+                self.assert_plan(ledger.affected_artifacts([path]),
+                                 ['sram_core_and_a2', 'pdk_install', 'release_status'],
                                  ['clkbuf_handoff', 'clkbuf_power', 'sram_ctrl_spef', 'routed_power_closure'])
         for path in (SEAL_TABLE, 'generators/sram/contract.py'):
             with self.subTest(path=path):
@@ -370,10 +370,8 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         self.assertLess(order.index('sram_core_and_a2'), order.index('pdk_install'))
 
     def test_power_bench_change_stays_on_the_power_side(self):
-        result = ledger.affected_artifacts([BENCH])
-        self.assertEqual(result['direct'], ['stdcell_power', 'clkbuf_power', 'release_status'])
-        self.assertEqual(result['transitive'], ['routed_power_closure'])
-        self.assertEqual(result['reseal_order'],
+        self.assert_plan(ledger.affected_artifacts([BENCH]), ['stdcell_power', 'clkbuf_power', 'release_status'],
+                         ['routed_power_closure'],
                          ['stdcell_power', 'clkbuf_power', 'routed_power_closure', 'release_status'])
 
     def test_shared_sources_directly_invalidate_each_consumer(self):
@@ -403,11 +401,9 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
                 self.assertEqual(ledger.affected_artifacts([path]), {**notice, 'changed_files': [path]})
 
     def test_kit_covers_static_copy_sources(self):
-        copy_anchors = {
-            'checks/pex/post_sim/check.py', 'examples/analog/ldo/bench.py',
-            'generators/pex/layout_ports.py', 'generators/pex/layout_rc.py', 'generators/pex/thkox.py',
-            'generators/mixed/v45_sar10b.py',
-        }
+        copy_anchors = {'checks/pex/post_sim/check.py', 'examples/analog/ldo/bench.py',
+                        'generators/pex/layout_ports.py', 'generators/pex/layout_rc.py', 'generators/pex/thkox.py',
+                        'generators/mixed/v45_sar10b.py'}
         components = parse_strict_json((ROOT/'tech/kit.json').read_bytes(), 'tech/kit.json')['components']
         paths = {path for group in components if group.get('required') and copy_anchors.intersection(group['files'])
                  for path in group['installed']}
@@ -430,15 +426,10 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
                 self.assertIn('release_status', ledger.affected_artifacts([path])['direct'])
 
     def test_source_only_targets_affect_release_status_only(self):
-        plan = ledger.affected_artifacts([TT_TARGETS])
-        self.assertEqual(plan['direct'], ['release_status'])
-        self.assertEqual(plan['transitive'], [])
-        self.assertEqual(plan['reseal_order'], ['release_status'])
+        self.assert_plan(ledger.affected_artifacts([TT_TARGETS]), ['release_status'], [], ['release_status'])
 
     def test_status_audit_follows_live_selectors(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             private_dir = 'contributor-notes'
             selector = f'{private_dir}/model-measurement.json'
             (root/private_dir).mkdir()
@@ -448,11 +439,8 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
             status = root/'checks/status_inputs.py'
             original = status.read_text(encoding='utf-8')
             self.assertEqual(ledger.verify_ledger(root)['status'], 'ok')
-
-            for before, after in (
-                (repr(TT_TARGETS), repr(selector)),
-                ("'models', 'sources', 'tech'", f"'models', {selector!r}, 'sources', 'tech'"),
-            ):
+            for before, after in ((repr(TT_TARGETS), repr(selector)),
+                                  ("'models', 'sources', 'tech'", f"'models', {selector!r}, 'sources', 'tech'")):
                 with self.subTest(before=before):
                     self.assertIn(before, original)
                     status.write_text(original.replace(before, after), encoding='utf-8')
@@ -468,10 +456,9 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         self.assertIn('pdk_install', ledger.affected_artifacts(['tech/rules.json'])['direct'])
 
     def test_routed_spef_reader_reaches_power_closure_and_status(self):
-        result = ledger.affected_artifacts(['checks/digital/routed_spef/reader.py'])
-        self.assertEqual(result['direct'], ['clkbuf_handoff', 'sram_ctrl_spef', 'release_status'])
-        self.assertEqual(result['transitive'], ['clkbuf_power', 'routed_power_closure'])
-        self.assertEqual(result['reseal_order'],
+        self.assert_plan(ledger.affected_artifacts(['checks/digital/routed_spef/reader.py']),
+                         ['clkbuf_handoff', 'sram_ctrl_spef', 'release_status'],
+                         ['clkbuf_power', 'routed_power_closure'],
                          ['clkbuf_handoff', 'clkbuf_power', 'sram_ctrl_spef', 'routed_power_closure', 'release_status'])
 
     def test_flow_receipt_inputs_reach_routed_power_and_release_status(self):
@@ -490,16 +477,11 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         self.assertEqual(ledger.affected_artifacts([new_nested])['reseal_order'], ['release_status'])
         new_module = 'generators/digital/power/liberty/module.py'
         self.assertEqual(ledger.affected_artifacts([new_module])['direct'], ['stdcell_power', 'release_status'])
-        self.assertEqual(
-            ledger.affected_artifacts(['generators/sram/timing/nested/module.py'])['direct'],
-            ['sram_core_and_a2', 'release_status'],
-        )
+        self.assertEqual(ledger.affected_artifacts(['generators/sram/timing/nested/module.py'])['direct'],
+                         ['sram_core_and_a2', 'release_status'])
 
     def test_seal_table_change_requires_equivalence_proof(self):
-        cases = (
-            (SEAL_TABLE, 'stdcell_timing'),
-            ('generators/sram/contract.py', 'sram_core_and_a2'),
-        )
+        cases = ((SEAL_TABLE, 'stdcell_timing'), ('generators/sram/contract.py', 'sram_core_and_a2'))
         for path, artifact in cases:
             with self.subTest(path=path):
                 result = ledger.affected_artifacts([path])
@@ -520,72 +502,47 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         install, *others = ledger.ARTIFACTS
         cyclic = replace(install, depends_on=('release_status',))
         with patch.object(ledger, 'ARTIFACTS', (cyclic, *others)):
-            with self.assertRaisesRegex(ValueError, 'dependency cycle'):
-                ledger.verify_ledger(ROOT)
-            with self.assertRaisesRegex(ValueError, 'dependency cycle'):
-                ledger.affected_artifacts([])
+            self.assertRaisesRegex(ValueError, 'dependency cycle', ledger.verify_ledger, ROOT)
+            self.assertRaisesRegex(ValueError, 'dependency cycle', ledger.affected_artifacts, [])
 
     def test_unknown_dependency_is_refused(self):
         install, *others = ledger.ARTIFACTS
-        with patch.object(ledger, 'ARTIFACTS', (replace(install, depends_on=('unknown',)), *others)):
-            with self.assertRaisesRegex(ValueError, 'pdk_install: unknown dependency unknown'):
-                ledger.verify_ledger(ROOT)
+        artifacts = (replace(install, depends_on=('unknown',)), *others)
+        self.assert_table_refused(artifacts, 'pdk_install: unknown dependency unknown')
 
     def test_missing_concrete_path_is_refused(self):
         install, *others = ledger.ARTIFACTS
         edited = replace(install, input_globs=(*install.input_globs, 'tech/missing.json'))
-        with patch.object(ledger, 'ARTIFACTS', (edited, *others)):
-            with self.assertRaisesRegex(ValueError, 'pdk_install: missing tech/missing.json'):
-                ledger.verify_ledger(ROOT)
+        self.assert_table_refused((edited, *others), 'pdk_install: missing tech/missing.json')
 
     def test_export_without_git_attributes_passes(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             (root/GIT_ATTRIBUTES).unlink(missing_ok=True)
             self.assertEqual(ledger.verify_ledger(root)['status'], 'ok')
 
     def test_export_with_dangling_git_attributes_is_refused(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             attributes = root/GIT_ATTRIBUTES
             attributes.unlink(missing_ok=True)
             attributes.symlink_to('nonexistent-target')
-            with self.assertRaisesRegex(ValueError, 'release_status: expected a regular file'):
-                ledger.verify_ledger(root)
+            self.assertRaisesRegex(ValueError, 'release_status: expected a regular file', ledger.verify_ledger, root)
 
     def test_export_without_reuse_manifest_is_refused(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             (root/GIT_ATTRIBUTES).unlink(missing_ok=True)
             (root/'REUSE.toml').unlink()
-            with self.assertRaisesRegex(ValueError, r'^release_status: missing REUSE\.toml$'):
-                ledger.verify_ledger(root)
+            self.assertRaisesRegex(ValueError, r'^release_status: missing REUSE\.toml$', ledger.verify_ledger, root)
 
     def test_sram_standard_cell_binding_must_be_covered(self):
-        artifacts = tuple(
-            replace(spec, input_globs=tuple(p for p in spec.input_globs if p != 'generators/digital/stdcells/**'))
-            if spec.name == 'sram_core_and_a2' else spec for spec in ledger.ARTIFACTS
-        )
-        with patch.object(ledger, 'ARTIFACTS', artifacts):
-            with self.assertRaisesRegex(ValueError, 'unmapped live binding input .*stdcells/generate.py'):
-                ledger.verify_ledger(ROOT)
+        artifacts = artifacts_without('sram_core_and_a2', 'generators/digital/stdcells/**')
+        self.assert_table_refused(artifacts, 'unmapped live binding input .*stdcells/generate.py')
 
     def test_ledger_must_cover_the_power_binding_files(self):
-        artifacts = tuple(
-            replace(spec, input_globs=tuple(p for p in spec.input_globs if p != ledger.POWER_SOURCES))
-            if spec.name == 'stdcell_power' else spec for spec in ledger.ARTIFACTS
-        )
-        with patch.object(ledger, 'ARTIFACTS', artifacts):
-            with self.assertRaisesRegex(ValueError, 'unmapped live binding input .*power/__init__.py'):
-                ledger.verify_ledger(ROOT)
+        artifacts = artifacts_without('stdcell_power', ledger.POWER_SOURCES)
+        self.assert_table_refused(artifacts, 'unmapped live binding input .*power/__init__.py')
 
     def test_unmapped_live_power_module_and_selector_change_are_refused(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             record = root/ledger.POWER_DIR/'record.py'
             code = record.read_text(encoding='utf-8')
             ledger.verify_ledger(root)
@@ -595,32 +552,22 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
                 ledger.verify_ledger(root)
             extra.unlink()
             record.write_text(code.replace(".glob('*.py')", ".rglob('*.py')"), encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'live source selector changed'):
-                ledger.verify_ledger(root)
+            self.assertRaisesRegex(ValueError, 'live source selector changed', ledger.verify_ledger, root)
 
     def test_transitive_import_audit_requires_own_or_ancestor_coverage(self):
         initializer = 'tools/ledger_fixture/__init__.py'
         middle = 'tools/ledger_fixture/middle.py'
         leaf = 'tools/ledger_fixture/leaf.py'
-        sources = {
-            'checks/liberty/power/clkbuf.py': 'def load():\n    from tools import ledger_fixture\n',
-            initializer: 'from . import middle\n',
-            middle: 'import tools.ledger_fixture.leaf as dependency\n',
-            leaf: 'from ..ledger_fixture import middle\nraise AssertionError("audit executed source")\n',
-        }
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        sources = {'checks/liberty/power/clkbuf.py': 'def load():\n    from tools import ledger_fixture\n',
+                   initializer: 'from . import middle\n', middle: 'import tools.ledger_fixture.leaf as dependency\n',
+                   leaf: 'from ..ledger_fixture import middle\nraise AssertionError("audit executed source")\n'}
+        with checkout() as root:
             (root/initializer).parent.mkdir()
             for path, source in sources.items():
                 (root/path).write_text(source, encoding='utf-8')
-
             # Release status is a descendant. Its coverage cannot satisfy CLKBUF power.
-            for own, ancestor, missing in (
-                ((middle,), (leaf,), initializer),
-                ((initializer, middle), (), leaf),
-                ((initializer, middle), (leaf,), None),
-            ):
+            for own, ancestor, missing in (((middle,), (leaf,), initializer), ((initializer, middle), (), leaf),
+                                           ((initializer, middle), (leaf,), None)):
                 additions = {'clkbuf_power': own, 'pdk_install': ancestor, 'release_status': (leaf,)}
                 artifacts = tuple(replace(spec, input_globs=(*spec.input_globs, *additions.get(spec.name, ())))
                                   for spec in ledger.ARTIFACTS)
@@ -637,12 +584,8 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
         result = cli('verify')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(parse_strict_json(result.stdout, 'verify output')['status'], 'ok')
-        errors, output = StringIO(), StringIO()
         with TemporaryDirectory() as directory, patch.object(ledger, 'ROOT', Path(directory)):
-            with redirect_stderr(errors), redirect_stdout(output):
-                self.assertEqual(ledger.main(['verify']), 2)
-        self.assertIn('stdcell_timing: missing', errors.getvalue())
-        self.assertEqual(output.getvalue(), '')
+            self.assert_verify_cli_error('stdcell_timing: missing')
 
     def test_live_passive_generator_import_must_be_covered(self):
         self.assertIn('pdk_install', ledger.affected_artifacts([PASSIVE])['direct'])
@@ -654,14 +597,11 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
                 globs = tuple(pattern for pattern in spec.input_globs if not ledger._matches(PASSIVE, pattern))
                 spec = replace(spec, input_globs=(*globs, *siblings))
             artifacts.append(spec)
-        with patch.object(ledger, 'ARTIFACTS', tuple(artifacts)):
-            with self.assertRaisesRegex(ValueError, f'pdk_install: unmapped producer or repository import {PASSIVE}'):
-                ledger.verify_ledger(ROOT)
+        message = f'pdk_install: unmapped producer or repository import {PASSIVE}'
+        self.assert_table_refused(tuple(artifacts), message)
 
     def test_live_a2_runtime_qualifier_must_be_covered(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             qualifier = root/'tools/sram_a2_release.py'
             original = (ROOT/qualifier.relative_to(root)).read_text(encoding='utf-8')
             qualifier.write_text(original, encoding='utf-8')
@@ -674,9 +614,7 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
                 ledger.verify_ledger(root)
 
     def test_imports_discover_new_packages_bare_env_modules_and_mapping_defaults(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            seed_checkout(root)
+        with checkout() as root:
             producer = root/'checks/liberty/power/clkbuf.py'
             (root/'extra_package').mkdir()
             imports = ('extra_package/qualifier.py', 'extra_module.py', 'env/extra_helper.py',
@@ -705,11 +643,8 @@ assert Path(verify_source.__file__).resolve() == root/'checks/models/noise/verif
 
     def test_missing_producer_reports_cli_error(self):
         producers = {name: paths for name, paths in ledger.PRODUCERS.items() if name != 'pdk_install'}
-        errors, output = StringIO(), StringIO()
-        with patch.object(ledger, 'PRODUCERS', producers), redirect_stderr(errors), redirect_stdout(output):
-            self.assertEqual(ledger.main(['verify']), 2)
-        self.assertIn('pdk_install: no registered artifact producers', errors.getvalue())
-        self.assertEqual(output.getvalue(), '')
+        with patch.object(ledger, 'PRODUCERS', producers):
+            self.assert_verify_cli_error('pdk_install: no registered artifact producers')
 
     def test_cli_json_is_identical_across_hash_seeds(self):
         args = ('affected', '--json', '--files', SEAL_TABLE, ARCHITECTURE, BENCH, BENCH)

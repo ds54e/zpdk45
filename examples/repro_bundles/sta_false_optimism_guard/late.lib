@@ -1,0 +1,17 @@
+library (path_cells_late) {
+  time_unit : "1ps";
+  capacitive_load_unit (1, ff);
+  cell (BUFX2) {
+    pin (A) { direction : input; capacitance : 3.0; }
+    pin (Z) {
+      direction : output;
+      timing () {
+        related_pin : "A";
+        cell_rise (load_template) {
+          index_1 ("0, 20, 40, 80");
+          values ("42.000, 53.088, 64.176, 86.352");
+        }
+      }
+    }
+  }
+}

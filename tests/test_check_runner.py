@@ -19,7 +19,7 @@ from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from checks import run_all as runner
 from checks import common
 from checks.status_inputs import input_digests, installed_digest, record_install
@@ -28,18 +28,15 @@ from generators.digital.librelane import install
 from generators.klayout import set_version
 from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree, fixture_processes
 
-
 INVALID_JSON_VALUES = ('{"key": 0, "key": 1}', 'NaN', 'Infinity', '-Infinity', '1e999', '-1e999')
 
 
 def cpu_limited_argv(argv):
     # Passive PCells used the most CPU after the Liberty fix (about 6 s).
     # Give each child 20 CPU seconds so waiting to be scheduled costs nothing.
-    launcher = (
-        'import os, resource, sys\n'
+    launcher = ('import os, resource, sys\n'
         'resource.setrlimit(resource.RLIMIT_CPU, (20, 20))\n'
-        'os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n'
-    )
+        'os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n')
     return [argv[0], '-B', '-S', '-c', launcher, *argv[1:]]
 
 
@@ -47,22 +44,89 @@ def run_with_cpu_limit(argv, **kwargs):
     return run_process(cpu_limited_argv(argv), **kwargs)
 
 
+def runner_fixture(root, build, checks, **replacements):
+    """Register fixture checks, each served by root/check.py, in a private checkout."""
+    return patch.multiple(runner, ROOT=root, BUILD=build, CHECKS=checks,
+                          SCRIPTS=dict.fromkeys(checks, 'check.py'), **replacements)
+
+
+def empty_audit():
+    """Registry and input audits that find nothing, for a private fixture checkout."""
+    return dict(unregistered=Mock(return_value=[]), missing_children=Mock(return_value=[]),
+                input_digests=Mock(return_value={}))
+
+
+def fixture_scheduler(directory, names, submit, grant, complete, **overrides):
+    pool = unittest.mock.MagicMock()
+    pool.return_value.__enter__.return_value.submit.side_effect = submit
+    return pool, patch.multiple(runner, BUILD=Path(directory), check_order=Mock(return_value=names),
+                                ThreadPoolExecutor=pool, _write_slot_grant=Mock(side_effect=grant),
+                                wait=Mock(side_effect=complete), **overrides)
+
+
 class ResultTests(unittest.TestCase):
-    RELEASE_14_TIMINGS = {
-        'pex/io': 61.648, 'pex/layout_ports': 62.003, 'pex/layout_rc': 281.364,
+    RELEASE_14_TIMINGS = {'pex/io': 61.648, 'pex/layout_ports': 62.003, 'pex/layout_rc': 281.364,
         'pex/post_sim': 13.788, 'examples/conditions': 2.0, 'examples/ldo/views': 20.222,
-        'examples/ldo/conditions': 1.0, 'examples/ldo/post_layout': 126.008,
-        'lvs/io_routed': 151.397,
-    }
+        'examples/ldo/conditions': 1.0, 'examples/ldo/post_layout': 126.008, 'lvs/io_routed': 151.397}
+
+    def test_converter_corner_refresh_checks_kit_before_writing(self):
+        import tomllib
+        from checks.mixed.corners import record_path
+        from examples.mixed.converter.refresh_corners import refresh
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        receipt, marker = root/'mixed.json', root/'tech/kit.json'
+        (root/'tech').mkdir()
+        records = [record_path(root, release_50=compact) for compact in (False, True)]
+        readme = records[0].with_name('README.md')
+        readme.parent.mkdir(parents=True)
+        readme.write_text('<!-- corner table -->\n<!-- end corner table -->')
+        for path in records:
+            path.write_text('original')
+        for record, selected, other in zip(records, ('4.5', '5.0'), ('5.0', '4.5'), strict=True):
+            marker.write_text(json.dumps(dict(version=selected)))
+            before = {path: path.read_bytes() for path in (*records, readme)}
+            corners = tomllib.loads((runner.ROOT/record.relative_to(root)).read_text())
+            result = dict(name='mixed', tool_versions=dict(ngspice='44.2'))
+            wrong_record = record_path(release_50=other == '5.0').name
+            for metadata in ({}, {'record': record.name}, {'kit_version': '4.0'}, {'kit_version': '6.0'},
+                             {'kit_version': other}, {'release': other}, {'record': wrong_record}):
+                result['measurements'] = dict(corners=corners, **metadata)
+                receipt.write_text(json.dumps(result))
+                self.assertRaisesRegex(ValueError, 'does not match|missing a kit release', refresh, receipt, root)
+                self.assertEqual({path: path.read_bytes() for path in before}, before)
+            result['measurements'] = dict(corners=corners, kit_version=selected)
+            receipt.write_text(json.dumps(result))
+            refresh(receipt, root)
+            self.assertEqual(tomllib.loads(record.read_text()), corners)
+
+    def test_converter_die_count_belongs_to_the_measured_release(self):
+        from checks.mixed.corners import record_path
+        from checks.mixed.layout_report import require_published_layout
+        from models.fit.limits import converter_lines
+
+        documents = (record_path().with_name('README.md').read_text(), '\n'.join(converter_lines(release_50=True)))
+        analog = dict(vin=dict(length_um={'metal1': 6.5025, 'metal5': 27.470}, wire_ff=2.563, margin_ff=1.453),
+                      vramp=dict(length_um={'metal1': 6.5025, 'metal6': 28.530}, wire_ff=2.640, margin_ff=1.376))
+        for release_50, mosfets in ((False, 672), (True, 722)):
+            result = dict(devices=dict(nfet_core=mosfets//2, pfet_core=mosfets//2, dio_np=12, dio_pn=12),
+                          layout_devices=mosfets+24, die_width_um=480, die_height_um=300,
+                          die_instances=24, pad_slots=14, drc_violations=0, density_warnings=433, analog=analog)
+            require_published_layout(result, *documents, release_50=release_50)
+            for index in range(len(documents)):
+                swapped = list(documents)
+                swapped[index] = (swapped[index].replace('672 MOSFETs', 'COUNT')
+                                  .replace('722 MOSFETs', '672 MOSFETs').replace('COUNT', '722 MOSFETs'))
+                self.assertRaisesRegex(AssertionError, 'Stale converter device count', require_published_layout,
+                                       result, *swapped, release_50=release_50)
 
     def test_status_page_matches_rendered_lock_timing_and_directory_labels(self):
         root = Path(__file__).resolve().parents[1]
         digest = sha256((root/'env/tools.lock.json').read_bytes()).hexdigest()
         titles = {'counter': 'Counter', 'divider': 'Divider', 'fracn': 'Fractional-N controller'}
         rows = [dict(name=f'digital/{name}', status='pass', wall_seconds=29.965,
-                     counts=dict(home_directory_empty_after_run=True,
-                                 temporary_directory_empty_after_run=True))
-                for name in titles]
+            counts=dict(home_directory_empty_after_run=True, temporary_directory_empty_after_run=True))
+            for name in titles]
         tracked = (root/'docs/status.md').read_text().splitlines()
         rendered = runner.render(rows, 30, 2).splitlines()
         lock_line = f'Tool lock SHA-256 ([env/tools.lock.json](../env/tools.lock.json)) is `{digest}`.'
@@ -88,9 +152,8 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(runner.TYPICAL_SECONDS.keys(), runner.CHECKS.keys())
 
     def test_section_timeout_uses_slower_measurements_and_startup_floor(self):
-        for name, seconds in (('kit/inventory', 300), ('schematic', 540),
-                              ('examples/hvt_inverter', 300), ('pex', 810), ('pex/complete', 5650),
-                              ('guide', 3600), ('techlef', 300)):
+        for name, seconds in (('kit/inventory', 480), ('schematic', 540), ('examples/hvt_inverter', 300), ('pex', 810),
+                ('pex/complete', 5650), ('guide', 3600), ('techlef', 300)):
             with self.subTest(name=name):
                 self.assertEqual(runner.section_timeout(name, 2), seconds)
                 self.assertEqual(runner.section_timeout(name, 4), seconds)
@@ -101,27 +164,21 @@ class ResultTests(unittest.TestCase):
 
     def test_loaded_sections_have_three_times_the_observed_run_time(self):
         # Retain loaded release measurements even after a new status is published.
-        loaded_seconds = {
-            'sram/timing': 7767, 'full-tests': 2882, 'liberty': 3698, 'lvs': 2558,
-            'pcells': 2493, 'models/libraries': 1826, 'mixed': 3255, 'sram/pilot': 3268,
-            'digital/librelane': 1299, 'drc': 1035, 'digital/fracn': 960, 'guide': 488,
-            'sram/core': 1165, 'cells': 554, 'models/grid': 546, 'examples': 364,
-            'pex/complete': 188, 'fill': 461, 'io': 389, 'pcells/passive': 367,
-            'models': 306, 'top': 300, 'pex/field': 126, 'digital/divider': 197,
-            'pex': 98, 'models/inductor': 164, 'digital/platform': 120, 'models/noise': 75,
-            'schematic': 115, 'models/junction': 75, 'sram/tile': 85, 'digital/ramp': 33,
-            'digital/counter': 34, 'models/varactor': 33, 'examples/hvt_inverter': 21,
-            'models/hvt/nominal': 28, 'examples/tank': 33, 'kit/inventory': 16,
-            'sram/abstract': 24, 'models/thkox/installed': 395, 'sram/array': 14,
-            'sram/column': 6, 'models/thkox': 164, 'pcells/technology': 3, 'digital/tools': 4, 'sram/bit': 4,
-            'sram/functional': 3, 'io/openroad': 1, 'sram/timing/samples': 1, 'sram/assembled': 1,
-        }
+        loaded_seconds = {'sram/timing': 7767, 'full-tests': 2882, 'liberty': 3698, 'lvs': 2558, 'pcells': 2493,
+            'models/libraries': 1826, 'mixed': 3255, 'sram/pilot': 3268, 'digital/librelane': 1299, 'drc': 1035,
+            'digital/fracn': 960, 'guide': 488, 'sram/core': 1165, 'cells': 554, 'models/grid': 546, 'examples': 364,
+            'pex/complete': 188, 'fill': 461, 'io': 389, 'pcells/passive': 367, 'models': 306, 'top': 300,
+            'pex/field': 126, 'digital/divider': 197, 'pex': 98, 'models/inductor': 164, 'digital/platform': 120,
+            'models/noise': 75, 'schematic': 115, 'models/junction': 75, 'sram/tile': 85, 'digital/ramp': 33,
+            'digital/counter': 34, 'models/varactor': 33, 'examples/hvt_inverter': 21, 'models/hvt/nominal': 28,
+            'examples/tank': 33, 'kit/inventory': 16, 'sram/abstract': 24, 'models/thkox/installed': 395,
+            'sram/array': 14, 'sram/column': 6, 'models/thkox': 164, 'pcells/technology': 3, 'digital/tools': 4,
+            'sram/bit': 4, 'sram/functional': 3, 'io/openroad': 1, 'sram/timing/samples': 1, 'sram/assembled': 1}
         self.assertLessEqual(loaded_seconds.keys(), runner.ALL_CHECKS.keys())
         self.assertEqual(runner.SECTION_SECONDS.keys(), runner.ALL_CHECKS.keys())
         for name in runner.ALL_CHECKS:
             with self.subTest(name=name):
-                self.assertGreaterEqual(runner.section_timeout(name, 8),
-                                        max(300, 3 * loaded_seconds.get(name, 0)))
+                self.assertGreaterEqual(runner.section_timeout(name, 8), max(300, 3 * loaded_seconds.get(name, 0)))
 
     def test_release_14_checks_have_watchdog_headroom(self):
         from generators.klayout import release
@@ -145,8 +202,8 @@ class ResultTests(unittest.TestCase):
                 self.assertLessEqual(share, max(1, budget // 2))
 
     def test_slot_cap_flag_selects_initial_process_shares_at_each_tier(self):
-        for flag, full, liberty, layout in ((None, (4, 8, 12), (2, 4, 6), (2, 3, 4)),
-                                           ('1', (2, 4, 6), (1, 2, 3), (2, 2, 2))):
+        for flag, full, liberty, layout, timing, complete in ((None, (4, 8, 12), (2, 4, 10), (2, 3, 4), (3, 5, 12),
+                (2, 6, 10)), ('1', (2, 4, 6), (1, 2, 3), (2, 2, 2), (3, 5, 8), (2, 6, 6))):
             with patch.dict(os.environ), patch.object(sys, 'path', sys.path.copy()):
                 if flag is None:
                     os.environ.pop('ZPDK45_LEGACY_SLOT_CAPS', None)
@@ -154,15 +211,16 @@ class ResultTests(unittest.TestCase):
                     os.environ['ZPDK45_LEGACY_SLOT_CAPS'] = flag
                 policy = SimpleNamespace(**run_path(runner.__file__))
             self.assertEqual(policy.ELASTIC_CHECKS, ('full-tests', 'sram/timing'), flag)
-            for name, limits in (('sram/timing', (3, 5, 8)), ('full-tests', full), ('liberty', liberty),
-                                 ('lvs', layout), ('pcells', layout)):
+            for name, limits in (('sram/timing', timing), ('full-tests', full), ('liberty', liberty),
+                                 ('pex/complete', complete), ('lvs', layout), ('pcells', layout)):
                 with self.subTest(flag=flag, name=name):
                     fixed = flag == '1' and name in ('lvs', 'pcells')
                     self.assertEqual(name in policy.TWO_PROCESS_CHECKS, fixed)
                     self.assertEqual(policy.CHECK_PROCESS_LIMITS.get(name), None if fixed else limits)
-                    for budget, limit in zip((8, 12, 16), limits):
+                    for budget, limit in zip((8, 12, 16, 24), (*limits, limits[2])):
                         self.assertEqual(policy.check_share(name, budget), min(budget // 2, limit))
-        self.assertEqual(runner.check_share('sram/timing', 20), 8)
+        legacy = os.environ.get('ZPDK45_LEGACY_SLOT_CAPS') == '1'
+        self.assertEqual(runner.check_share('sram/timing', 20), 8 if legacy else 10)
         for budget in range(1, 65):
             with self.subTest(budget=budget):
                 self.assertLessEqual(runner.check_share('sram/timing', budget), max(1, budget // 2))
@@ -212,18 +270,13 @@ class ResultTests(unittest.TestCase):
             available += allocations.pop(name)
             future.set_result(name)
             return {future}, active.keys() - {future}
-
-        with (tempfile.TemporaryDirectory() as directory,
-              patch.object(runner, 'BUILD', Path(directory)),
-              patch.object(runner, 'check_order', return_value=names),
-              patch.object(runner, 'ThreadPoolExecutor') as pool,
-              patch.object(runner, '_write_slot_grant', side_effect=grant_slots),
-              patch.object(runner, 'wait', side_effect=complete_one)):
-            pool.return_value.__enter__.return_value.submit.side_effect = submit
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        pool, scheduler = fixture_scheduler(directory, names, submit, grant_slots, complete_one)
+        with scheduler:
             self.assertEqual(runner.run_checks(budget), list(names))
             pool.assert_called_once_with(max_workers=concurrent)
-        reserve = shares[large]
-        self.assertEqual(timeline[0], (18, reserve, 9, 0))
+        reserve, legacy = shares[large], os.environ.get('ZPDK45_LEGACY_SLOT_CAPS') == '1'
+        self.assertEqual(timeline[0], (18, reserve, 9, 0) if legacy else (19, reserve, 10, 0))
         self.assertIn((1, reserve, budget - reserve, 0), timeline)
         self.assertIn((0, 0, budget - reserve, 0), timeline)
         self.assertEqual(timeline[-1], (0, 0, 20, 0))
@@ -309,14 +362,9 @@ class ResultTests(unittest.TestCase):
                     finished_checks.append(finished)
                     future.set_result(finished)
                     return {future}, active.keys() - {future}
-
-                with (patch.object(runner, 'BUILD', Path(directory)),
-                      patch.object(runner, 'check_share', side_effect=lambda name, _: shares[name]),
-                      patch.object(runner, 'check_order', return_value=names),
-                      patch.object(runner, 'ThreadPoolExecutor') as pool,
-                      patch.object(runner, '_write_slot_grant', side_effect=write),
-                      patch.object(runner, 'wait', side_effect=complete_one)):
-                    pool.return_value.__enter__.return_value.submit.side_effect = submit
+                _, scheduler = fixture_scheduler(directory, names, submit, write, complete_one,
+                                                 check_share=Mock(side_effect=lambda name, _: shares[name]))
+                with scheduler:
                     self.assertEqual(runner.run_checks(budget), list(names))
                 self.assertIn(6, headrooms)
                 self.assertEqual(tuple(started[name] for name in elastic), (0,) * len(elastic))
@@ -350,52 +398,27 @@ class ResultTests(unittest.TestCase):
             self.assert_published_section_allowances(f'| {label} | pass | {seconds} | |\n'.encode())
 
     def test_sections_cover_loaded_estimates_from_standalone_runs(self):
-        for name, seconds, minimum in (
-                ('sram/pilot', 257.125, 3750),
-                ('models/noise', 64.754, 975),
+        for name, seconds, minimum in (('sram/pilot', 257.125, 3750), ('models/noise', 64.754, 975),
                 ('pex/complete', 376.216, 0)):
             with self.subTest(name=name):
                 self.assertGreaterEqual(runner.section_timeout(name, 8), max(15 * seconds, minimum))
 
     def test_standalone_checks_are_registered_without_kit_status_rows(self):
-        paths = {
-            'checks/digital/routed_power/check.py',
-            'checks/digital/routed_rc/check.py',
-            'checks/digital/routed_spef/check.py',
-            'checks/digital/sram_ctrl/functional.py',
-            'checks/digital/sram_ctrl/physical.py',
-            'checks/digital/sram_ctrl/routed_power.py',
-            'checks/digital/sram_ctrl/routed_spef.py',
-            'checks/digital/sram_ctrl/score.py',
-            'checks/io/banked_verilog.py',
-            'checks/io/dual_domain_switching.py',
-            'checks/io/liberty_v16_check.py',
-            'checks/io/openroad/banked_active_ring.py',
-            'checks/io/pvt_matrix_contract.py',
-            'checks/io/routed_prototype.py',
-            'checks/io/v16_pex_closure.py',
-            'checks/liberty/power/check.py',
-            'checks/liberty/power/clkbuf.py',
-            'checks/liberty/power/production.py',
-        'checks/lvs/power_erc.py',
-        'checks/models/qualification_matrix.py',
-        'checks/pex/kelvin.py',
-            'checks/mixed/comparator_compact_pex_check.py',
-            'checks/mixed/comparator_package.py',
-            'checks/mixed/comparator_pex_check.py',
-            'checks/mixed/comparator_route.py',
-            'checks/mixed/dual_domain_conversion_check.py',
-            'checks/mixed/dual_domain_die_lvs.py',
-            'checks/sram/pilot/family.py',
-            'checks/sram/power/coupon.py',
-            'checks/top/banked_ring_check.py',
-            'checks/top/v20_floorplan_check.py',
-            'checks/top/v20_power_ir_check.py',
-            'checks/top/v20_preflight.py',
-            'checks/top/v20_single_die_physical.py',
-        }
+        paths = {'checks/digital/routed_power/check.py', 'checks/digital/routed_rc/check.py',
+            'checks/digital/routed_spef/check.py', 'checks/digital/sram_ctrl/functional.py',
+            'checks/digital/sram_ctrl/physical.py', 'checks/digital/sram_ctrl/routed_power.py',
+            'checks/digital/sram_ctrl/routed_spef.py', 'checks/digital/sram_ctrl/score.py',
+            'checks/io/banked_verilog.py', 'checks/io/dual_domain_switching.py', 'checks/io/liberty_v16_check.py',
+            'checks/io/openroad/banked_active_ring.py', 'checks/io/routed_prototype.py',
+            'checks/liberty/power/check.py', 'checks/liberty/power/clkbuf.py', 'checks/lvs/power_erc.py',
+            'checks/models/qualification_matrix.py', 'checks/pex/kelvin.py',
+            'checks/mixed/comparator_compact_pex_check.py', 'checks/mixed/comparator_package.py',
+            'checks/mixed/comparator_pex_check.py', 'checks/mixed/comparator_route.py',
+            'checks/mixed/dual_domain_conversion_check.py', 'checks/mixed/dual_domain_die_lvs.py',
+            'checks/sram/pilot/family.py', 'checks/top/banked_ring_check.py', 'checks/top/v20_floorplan_check.py',
+            'checks/top/v20_power_ir_check.py', 'checks/top/v20_single_die_physical.py'}
         self.assertEqual(paths, runner.STANDALONE_SCRIPTS)
-        self.assertEqual(len(paths), 34)
+        self.assertEqual(len(paths), 29)
         self.assertEqual(len(runner.CHECKS), 60)
         self.assertFalse(paths.intersection(runner.SCRIPTS.values()))
         with patch.object(runner, 'STANDALONE_SCRIPTS', runner.STANDALONE_SCRIPTS - paths):
@@ -451,7 +474,6 @@ class ResultTests(unittest.TestCase):
                 environment = {**os.environ, 'PATH': '', 'ZPDK45_JOBS': '1',
                                'TOOLS_PREFIX': str(Path(directory)/'missing-tools')}
                 codes = []
-
                 launch = runner.launch_check
 
                 def invoke(argv, **kwargs):
@@ -459,12 +481,9 @@ class ResultTests(unittest.TestCase):
                     code = launch(cpu_limited_argv([argv[0], '-B', '-E', '-S', *argv[1:]]), **kwargs)
                     codes.append(code)
                     return code
-
-                with patch.dict(os.environ, environment, clear=True), \
-                        patch.object(runner, 'ROOT', root), \
-                        patch.object(runner, 'BUILD', Path(directory)), \
-                        patch.object(runner, 'launch_check', side_effect=invoke), \
-                        redirect_stdout(output):
+                with (patch.dict(os.environ, environment, clear=True), patch.object(runner, 'ROOT', root),
+                        patch.object(runner, 'BUILD', Path(directory)),
+                        patch.object(runner, 'launch_check', side_effect=invoke), redirect_stdout(output)):
                     row = runner.run_one(name, 1)
                 self.assertEqual(codes, [2], output.getvalue())
                 self.assertEqual(row['status'], 'could not run')
@@ -478,7 +497,6 @@ class ResultTests(unittest.TestCase):
 
     def test_liberty_requires_all_tools_before_reading_the_release(self):
         from checks.liberty import check
-
         tools = ('sta', 'ngspice')
         for missing in tools:
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
@@ -524,14 +542,12 @@ class ResultTests(unittest.TestCase):
         good=dict(name='drc',status='pass',counts={'rules':158},tool_versions={},wall_seconds=1.2)
         reason='simulator timeout in named-case'
         cases=[(0, good, 'pass'), (1, dict(good,status='fail'), 'fail'),
-               (2, dict(good,status='fail',error=reason), 'could not run'),
-               (2, dict(good,status='could not run',error=reason), 'could not run'),
-               (3, good, 'could not run'), (-9, good, 'could not run'),
-               (0, None, 'could not run'), (1, None, 'could not run'),
-               (2, None, 'could not run'), (0, '{bad json', 'could not run'),
-               (0, dict(good,status='fail'), 'could not run'),
-               (1, good, 'could not run'), (2, good, 'could not run'),
-               (0, dict(good,counts=[]), 'could not run')]
+            (2, dict(good,status='fail',error=reason), 'could not run'),
+            (2, dict(good,status='could not run',error=reason), 'could not run'), (3, good, 'could not run'),
+            (-9, good, 'could not run'), (0, None, 'could not run'), (1, None, 'could not run'),
+            (2, None, 'could not run'), (0, '{bad json', 'could not run'),
+            (0, dict(good,status='fail'), 'could not run'), (1, good, 'could not run'), (2, good, 'could not run'),
+            (0, dict(good,counts=[]), 'could not run')]
         cases.extend((0, json.dumps(good)[:-1] + ', "probe": ' + value + '}', 'could not run')
                      for value in INVALID_JSON_VALUES)
         for code,payload,status in cases:
@@ -558,10 +574,9 @@ class ResultTests(unittest.TestCase):
 
     def test_missing_script_is_could_not_run(self):
         output = io.StringIO()
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(runner,'ROOT',Path(directory)), \
-             patch.object(runner,'BUILD',Path(directory)), \
-             patch.object(runner, 'launch_check') as process, redirect_stdout(output):
+        with (tempfile.TemporaryDirectory() as directory, patch.object(runner,'ROOT',Path(directory)),
+                patch.object(runner,'BUILD',Path(directory)), patch.object(runner, 'launch_check') as process,
+                redirect_stdout(output)):
             row=runner.run_one('drc')
         self.assertEqual(row['status'],'could not run')
         self.assertIn('script is missing',row['error'])
@@ -569,21 +584,17 @@ class ResultTests(unittest.TestCase):
         self.assertIn('drc: could not run', output.getvalue())
 
     def test_unstarted_checks_are_not_run_and_fail_aggregate(self):
-        for unregistered, missing, reason in (
-            (['checks/new/check.py'], [], 'Check script is unregistered'),
-            ([], ['checks/models/tt_targets.py'], 'Registered child script is missing'),
-        ):
+        for unregistered, missing, reason in ((['checks/new/check.py'], [], 'Check script is unregistered'),
+                ([], ['checks/models/tt_targets.py'], 'Registered child script is missing')):
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 (root / 'docs').mkdir()
                 output = io.StringIO()
-                with patch.object(runner, 'ROOT', root), \
-                     patch.object(runner, 'BUILD', root / 'build/checks'), \
-                     patch.object(runner, 'CHECKS', {}), \
-                     patch.object(runner, 'unregistered', return_value=unregistered), \
-                     patch.object(runner, 'missing_children', return_value=missing), \
-                     patch.object(runner.os, 'environ', dict(runner.os.environ)), \
-                     patch.object(runner, 'run_one') as process, redirect_stdout(output):
+                with (patch.multiple(runner, ROOT=root, BUILD=root/'build/checks', CHECKS={},
+                                     unregistered=Mock(return_value=unregistered),
+                                     missing_children=Mock(return_value=missing)),
+                        patch.object(runner.os, 'environ', dict(runner.os.environ)),
+                        patch.object(runner, 'run_one') as process, redirect_stdout(output)):
                     self.assertEqual(runner.run([]), 1)
                 process.assert_not_called()
                 row, = json.loads((root / 'build/checks/results.json').read_text())['results']
@@ -644,9 +655,8 @@ class ResultTests(unittest.TestCase):
         name = 'models/noise'
         label = runner.ALL_CHECKS[name]
         row = dict(name=name, status='fail', wall_seconds=60, counts={})
-        with (patch.object(runner, 'CHECKS', {name: label}),
-              tempfile.TemporaryDirectory() as directory,
-              patch.object(set_version, 'ROOT', Path(directory))):
+        with (patch.object(runner, 'CHECKS', {name: label}), tempfile.TemporaryDirectory() as directory,
+                patch.object(set_version, 'ROOT', Path(directory))):
             historical = runner.render_legacy([row], 60, 8, 3600).encode()
             empty_row = f'| {label} | fail | 60.0 |  |'.encode()
             original_row = (f"| {label} | fail | 60.0 | Command 'ngspice benches/nominal.cir'"
@@ -655,11 +665,9 @@ class ResultTests(unittest.TestCase):
             historical = historical.replace(empty_row, original_row)
             row['error'] = str(TimeoutExpired('ngspice benches/nominal.cir', 60))
             inputs = {name: 'a' * 64}
-            common.write_json(Path(directory)/'build/checks/results.json', {
-                'results': [row], 'input_digests': inputs, 'exit_code': 1,
-                'wall_seconds': 60, 'process_budget': 8, 'budget_seconds': 3600,
-                'over_budget': False, 'status_sha256': sha256(historical).hexdigest(),
-            })
+            common.write_json(Path(directory)/'build/checks/results.json',
+                {'results': [row], 'input_digests': inputs, 'exit_code': 1, 'wall_seconds': 60, 'process_budget': 8,
+                'budget_seconds': 3600, 'over_budget': False, 'status_sha256': sha256(historical).hexdigest()})
             self.assertEqual(runner.render_legacy([row], 60, 8, 3600).encode(), historical)
             self.assertEqual(set_version.result_inputs(historical, runner),
                              set_version.bind_inputs(historical, inputs))
@@ -673,10 +681,8 @@ class ResultTests(unittest.TestCase):
             relative = Path(os.path.relpath(root/'build/tool.log'))
             for command in (common.command, check_tools.guarded_command):
                 for log, expected in ((relative, 'build/tool.log'), (external, 'tool.log')):
-                    with (self.subTest(command=command.__name__, log=log),
-                          patch.object(common, 'ROOT', root),
-                          patch.object(check_tools, 'ROOT', root),
-                          self.assertRaises(RuntimeError) as caught):
+                    with (self.subTest(command=command.__name__, log=log), patch.object(common, 'ROOT', root),
+                            patch.object(check_tools, 'ROOT', root), self.assertRaises(RuntimeError) as caught):
                         command(argv, log, timeout=10)
                     self.assertEqual(str(caught.exception), f'Native command failed; see {expected}')
 
@@ -692,8 +698,7 @@ class ResultTests(unittest.TestCase):
                      redirect_stdout(output := io.StringIO()):
                     self.assertEqual(runner.run_one(name)['status'],'pass')
                 self.assertEqual(run.call_args.args[0][0],runner.sys.executable)
-                self.assertEqual(run.call_args.kwargs['timeout'],
-                                 runner.section_timeout(name, common.job_budget()))
+                self.assertEqual(run.call_args.kwargs['timeout'], runner.section_timeout(name, common.job_budget()))
                 self.assertIn(name+': pass', output.getvalue())
 
     def test_child_log_replaces_aliases_without_touching_public_file(self):
@@ -748,12 +753,7 @@ sys.exit(int(status == 'fail'))
             root = Path(directory)
             script = root/'check.py'
             script.write_text(program)
-            with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', root/'build'),
-                  patch.object(runner, 'CHECKS', {'fixture': 'Fixture check'}),
-                  patch.object(runner, 'SCRIPTS', {'fixture': script.name}),
-                  patch.object(runner, 'unregistered', return_value=[]),
-                  patch.object(runner, 'missing_children', return_value=[]),
-                  patch.object(runner, 'input_digests', return_value={}),
+            with (runner_fixture(root, root/'build', {'fixture': 'Fixture check'}, **empty_audit()),
                   patch.dict(os.environ, ZPDK45_JOBS='2'), redirect_stdout(io.StringIO()) as output):
                 for status in ('pass', 'fail'):
                     with patch.dict(os.environ, FIXTURE_VERDICT=status):
@@ -797,12 +797,7 @@ if out.stem == 'drc':
             for path in (docs/'status.md', docs/'status.inputs.toml'):
                 path.write_text('previous publication\n')
             launch = runner.launch_check
-            with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', build),
-                  patch.object(runner, 'CHECKS', dict(zip(names, names))),
-                  patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
-                  patch.object(runner, 'unregistered', return_value=[]),
-                  patch.object(runner, 'missing_children', return_value=[]),
-                  patch.object(runner, 'input_digests', return_value={}),
+            with (runner_fixture(root, build, dict(zip(names, names)), **empty_audit()),
                   patch.object(runner, 'division', return_value=1),
                   patch.object(runner, 'launch_check', wraps=launch) as watched,
                   patch.object(runner, 'section_timeout', side_effect=(1.0, runner.section_timeout('techlef', 2))),
@@ -861,9 +856,7 @@ else:
     out.write_text(json.dumps(dict(name=name, status='pass', counts=counts, tool_versions={{}}, wall_seconds=0)))
 ''')
             names = ('sram/timing', 'drc')
-            with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', build),
-                  patch.object(runner, 'CHECKS', dict.fromkeys(names)),
-                  patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
+            with (runner_fixture(root, build, dict.fromkeys(names)),
                   patch.object(runner, 'check_order', return_value=names), redirect_stdout(io.StringIO())):
                 timing, drc = runner.run_checks(1)
             self.assertEqual((timing['status'], drc['status']), (expected_status, 'pass'))
@@ -875,8 +868,7 @@ else:
     def test_invalid_watchdog_receipt_blocks_reuse_of_the_slot(self):
         invalid = (b'', b'{', b'\xff', b'null', b'{}', b'{"returncode": false}', b'{"hang": 1}',
                    b'{"returncode": 2, "returncode": 0}')
-        invalid += tuple(b'{"hang": ' + value.encode() + b', "cleanup_error": ""}'
-                         for value in INVALID_JSON_VALUES)
+        invalid += tuple(b'{"hang": ' + value.encode() + b', "cleanup_error": ""}' for value in INVALID_JSON_VALUES)
         for payload in invalid:
             watchdog = f"""
 import os, sys
@@ -887,11 +879,9 @@ os.write(int(sys.argv[2]), b'123\\n' + {payload!r})
                 script = root/'check.py'
                 script.touch()
                 names = ('sram/timing', 'drc')
-                with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', root),
-                      patch.object(runner, 'CHECKS', dict.fromkeys(names)),
-                      patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
-                      patch.object(runner, 'check_order', return_value=names),
-                      patch.object(runner, 'CHECK_WATCHDOG', watchdog), redirect_stdout(io.StringIO()) as output):
+                with (runner_fixture(root, root, dict.fromkeys(names)),
+                        patch.object(runner, 'check_order', return_value=names),
+                        patch.object(runner, 'CHECK_WATCHDOG', watchdog), redirect_stdout(io.StringIO()) as output):
                     with self.assertRaisesRegex(RuntimeError, 'sram/timing watchdog exited without confirming'):
                         runner.run_checks(1)
                 self.assertNotIn('Running drc', output.getvalue())
@@ -906,23 +896,20 @@ os.write(int(sys.argv[2]), b'123\\n' + {payload!r})
                 if blocked_log:
                     (root/f'{timing}.log').mkdir(parents=True)
                 names = (timing, 'drc') if error else (timing,)
-                receipt = json.dumps(dict(hang=1, cleanup_error=error)).encode()
-                watchdog = f'import os, sys; os.write(int(sys.argv[2]), {b"123\n" + receipt!r})'
+                receipt = b'123\n' + json.dumps(dict(hang=1, cleanup_error=error)).encode()
+                watchdog = f'import os, sys; os.write(int(sys.argv[2]), {receipt!r})'
                 active_reservations = []
 
                 def observe_wait(active, **kwargs):
                     self.assertEqual(list(active.values()), [20 - (runner.check_share('drc', 20) if error else 0)])
                     active_reservations.append(active)
                     return wait_for_checks(active, **kwargs)
-
                 wait_for_checks = runner.wait
-                with (patch.object(runner, 'ROOT', root), patch.object(runner, 'BUILD', root),
-                      patch.object(runner, 'CHECKS', dict.fromkeys(names)),
-                      patch.object(runner, 'SCRIPTS', dict.fromkeys(names, script.name)),
-                      patch.object(runner, 'check_order', return_value=names),
-                      patch.object(runner, 'division', return_value=1),
-                      patch.object(runner, 'wait', side_effect=observe_wait),
-                      patch.object(runner, 'CHECK_WATCHDOG', watchdog), redirect_stdout(io.StringIO()) as output):
+                with (runner_fixture(root, root, dict.fromkeys(names)),
+                        patch.object(runner, 'check_order', return_value=names),
+                        patch.object(runner, 'division', return_value=1),
+                        patch.object(runner, 'wait', side_effect=observe_wait),
+                        patch.object(runner, 'CHECK_WATCHDOG', watchdog), redirect_stdout(io.StringIO()) as output):
                     if error:
                         with self.assertRaisesRegex(runner.WatchdogCleanupError, error):
                             runner.run_checks(20)
@@ -1023,13 +1010,10 @@ else:
                 else:
                     independent_started.set()
                 return name
-
             with (self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory,
-                  patch.object(runner, 'BUILD', Path(directory)),
-                  patch.object(runner, 'CHECKS', dict.fromkeys(names)),
-                  patch.object(runner, 'check_order', return_value=names),
-                  patch.object(runner, 'run_core_with_export', side_effect=core),
-                  patch.object(runner, 'run_one', side_effect=check)):
+                  patch.multiple(runner, BUILD=Path(directory), CHECKS=dict.fromkeys(names),
+                                 check_order=Mock(return_value=names), run_core_with_export=Mock(side_effect=core),
+                                 run_one=Mock(side_effect=check))):
                 self.assertEqual(runner.run_checks(budget), list(names))
 
     def test_pending_check_that_cannot_fit_raises(self):
@@ -1038,22 +1022,19 @@ else:
         class OversizedShare(int):
             def __gt__(self, other):
                 return fits_comparison(other)
-
-        with (tempfile.TemporaryDirectory() as directory,
-              patch.object(runner, 'BUILD', Path(directory)),
-              patch.object(runner, 'check_order', return_value=['drc']),
-              patch.object(runner, 'check_share', return_value=OversizedShare(3))):
+        with (tempfile.TemporaryDirectory() as directory, patch.object(runner, 'BUILD', Path(directory)),
+                patch.object(runner, 'check_order', return_value=['drc']),
+                patch.object(runner, 'check_share', return_value=OversizedShare(3))):
             with self.assertRaisesRegex(RuntimeError, "No pending check fits.*'drc': 3"):
                 runner.run_checks(2)
         fits_comparison.assert_called_once_with(2)
 
     def test_common_check_outcomes_preserve_reason_and_counts(self):
         cases=[(None,0,'pass'), (AssertionError('kit defect'),1,'fail'),
-               (common.CheckFailure(['matrix defect'], {'completed': 2}, {'tool': 'pinned'},
-                                    measurements={'peak_process_rss_kib': 3}), 1, 'fail'),
-               (FileNotFoundError('missing tool'),2,'could not run'),
-               (TimeoutError('time limit'),2,'could not run'),
-               (ValueError('checker defect'),2,'could not run')]
+            (common.CheckFailure(['matrix defect'], {'completed': 2}, {'tool': 'pinned'},
+            measurements={'peak_process_rss_kib': 3}), 1, 'fail'),
+            (FileNotFoundError('missing tool'),2,'could not run'), (TimeoutError('time limit'),2,'could not run'),
+            (ValueError('checker defect'),2,'could not run')]
         for error,code,status in cases:
             with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
                 out=Path(directory)/'out.json'
@@ -1075,23 +1056,18 @@ else:
     def test_table_key_numbers_ignore_digital_check_measurements(self):
         for name in ('digital/counter', 'digital/divider', 'digital/fracn'):
             row = dict(name=name, status='pass', counts={'routing_violations': 0})
-            first = dict(row, measurements={'check_stage_wall_seconds': {'lvs': 70},
-                                            'peak_process_rss_kib': 577332})
-            second = dict(row, measurements={'check_stage_wall_seconds': {'lvs': 73},
-                                             'peak_process_rss_kib': 578122})
+            first = dict(row, measurements={'check_stage_wall_seconds': {'lvs': 70}, 'peak_process_rss_kib': 577332})
+            second = dict(row, measurements={'check_stage_wall_seconds': {'lvs': 73}, 'peak_process_rss_kib': 578122})
             self.assertEqual(runner.render([first], 100, 2), runner.render([second], 100, 2))
             self.assertEqual(runner.display_counts(first), {'routing violations': 0})
 
     def test_table_labels_passes_with_nonzero_known_counts(self):
-        cases = (
-            ('target misses', 'pass', {'targets_met': 52, 'known_target_misses': 4},
-             'pass (known failures listed)', 'targets met: 52; known target misses: 4'),
-            ('known failures', 'pass', {'known_failures': 11},
-             'pass (known failures listed)', 'known failures: 11'),
+        cases = (('target misses', 'pass', {'targets_met': 52, 'known_target_misses': 4},
+            'pass (known failures listed)', 'targets met: 52; known target misses: 4'),
+            ('known failures', 'pass', {'known_failures': 11}, 'pass (known failures listed)', 'known failures: 11'),
             ('zero count', 'pass', {'known_failures': 0}, 'pass', 'known failures: 0'),
             ('other count', 'pass', {'unknown_failures': 2}, 'pass', 'unknown failures: 2'),
-            ('failed check', 'fail', {'known_failures': 11}, 'fail', 'known failures: 11'),
-        )
+            ('failed check', 'fail', {'known_failures': 11}, 'fail', 'known failures: 11'))
         rows = [dict(name=name, status=status, counts=counts, wall_seconds=1.2)
                 for name, status, counts, _, _ in cases]
         table = runner.render(rows, 10, 6)
@@ -1106,12 +1082,8 @@ class ReuseTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.build = self.root/'build/checks'
         self.results = self.build/'results.json'
-        self.enterContext(patch.object(runner, 'ROOT', self.root))
-        self.enterContext(patch.object(runner, 'BUILD', self.build))
-        self.enterContext(patch.object(runner, 'unregistered', return_value=[]))
-        self.enterContext(patch.object(runner, 'missing_children', return_value=[]))
-        self.enterContext(patch.object(runner, 'input_digests', side_effect=lambda root, names: dict.fromkeys(
-            names, 'a' * 64)))
+        audit = empty_audit() | dict(input_digests=Mock(side_effect=lambda root, names: dict.fromkeys(names, 'a' * 64)))
+        self.enterContext(patch.multiple(runner, ROOT=self.root, BUILD=self.build, **audit))
         # Keep the installed launcher symlinks outside the repository input snapshot.
         self.prefix = self.root/'tool-prefix'
         self.enterContext(patch.dict(os.environ, {'ZPDK45_JOBS': '2', 'TOOLS_PREFIX': str(self.prefix)}))
@@ -1169,7 +1141,6 @@ class ReuseTests(unittest.TestCase):
                 before_result(name)
             common.write_json(argv[-1], self.pass_row(name))
             return 0
-
         with patch.object(runner, 'launch_check', side_effect=finish) as launch:
             self.assertEqual(runner.run(args), expected_exit)
         return json.loads(self.results.read_bytes()), [call.kwargs['name'] for call in launch.call_args_list]
@@ -1189,6 +1160,16 @@ class ReuseTests(unittest.TestCase):
         self.assertTrue(all(row['wall_seconds'] == 0.0 for row in record['results'] if row.get('reused')))
         return record
 
+    def reuse_record(self, record, expected_reruns):
+        """Publish `record` as the prior results, then reuse from it."""
+        common.write_json(self.results, record)
+        return self.reuse(self.results, expected_reruns)
+
+    def prime_reuse(self):
+        cold, _ = self.measure([])
+        self.reuse(self.results, ())
+        return cold
+
     def test_cli_reuses_identical_inputs_and_reruns_the_affected_check(self):
         grid, assembled = 'models/grid', 'sram/assembled'
         self.select_checks(grid, assembled)
@@ -1206,7 +1187,6 @@ class ReuseTests(unittest.TestCase):
         cold, ran = self.measure([])
         self.assertCountEqual(ran, (grid, assembled))
         self.assertIs(cold['cold'], True)
-
         fixture.write_bytes(b'b')
         self.reuse(self.results, (grid,))
         fixture.unlink()
@@ -1224,9 +1204,8 @@ class ReuseTests(unittest.TestCase):
         digests = {}
         script.chmod(0o644)
         self.measure([])
-        for mode, reruns in ((0o644, ()), (0o664, ()), (0o640, ()), (0o600, ()),
-                             (0o700, (grid,)), (0o750, ()), (0o775, ()), (0o755, ()),
-                             (0o655, (grid,))):
+        for mode, reruns in ((0o644, ()), (0o664, ()), (0o640, ()), (0o600, ()), (0o700, (grid,)), (0o750, ()),
+                (0o775, ()), (0o755, ()), (0o655, (grid,))):
             with self.subTest(mode=oct(mode)):
                 script.chmod(mode)
                 self.reuse(self.results, reruns)
@@ -1261,23 +1240,18 @@ class ReuseTests(unittest.TestCase):
                 marker.write_text('{"version": "2.1", "probe": ' + value + '}')
                 self.assertEqual(input_digests(self.root, names), {})
 
-    def test_io_reruns_when_the_thick_oxide_bench_changes(self):
-        self.select_checks('io', 'io/openroad')
-        bench = self.write_file('checks/models/thkox/bench.py')
-        self.measure([])
-        self.reuse(self.results, ())
-
-        bench.write_bytes(b'changed bench')
-        self.reuse(self.results, ('io',))
-
-    def test_io_reruns_when_a_sibling_thick_oxide_module_is_added(self):
+    def check_thick_oxide_dependency(self, changed_path, contents):
         self.select_checks('io', 'io/openroad')
         self.write_file('checks/models/thkox/bench.py')
-        self.measure([])
-        self.reuse(self.results, ())
-
-        self.write_file('checks/models/thkox.py', b'# Sibling module fixture\n')
+        self.prime_reuse()
+        self.write_file(changed_path, contents)
         self.reuse(self.results, ('io',))
+
+    def test_io_reruns_when_the_thick_oxide_bench_changes(self):
+        self.check_thick_oxide_dependency('checks/models/thkox/bench.py', b'changed bench')
+
+    def test_io_reruns_when_a_sibling_thick_oxide_module_is_added(self):
+        self.check_thick_oxide_dependency('checks/models/thkox.py', b'# Sibling module fixture\n')
 
     def test_missing_prior_global_changes_and_invalid_digests_rerun_all(self):
         names = ('models/grid', 'sram/assembled')
@@ -1290,14 +1264,11 @@ class ReuseTests(unittest.TestCase):
                 self.write_file(path, b'b')
                 self.reuse(self.results, names)
         baseline = json.loads(self.results.read_bytes())
-        for invalid in (
-                dict(schema_version=runner.RESULTS_SCHEMA_VERSION + 1),
-                dict(input_digests={}),
+        for invalid in (dict(schema_version=runner.RESULTS_SCHEMA_VERSION + 1), dict(input_digests={}),
                 dict(input_digests=dict(baseline['input_digests'], invalid='broken')),
                 dict(results=[self.pass_row(names[0])] * 2)):
             with self.subTest(fields=invalid.keys()):
-                common.write_json(self.results, dict(baseline, **invalid))
-                self.reuse(self.results, names)
+                self.reuse_record(dict(baseline, **invalid), names)
 
     def test_incomplete_or_corrupt_cold_report_cannot_seed_reuse(self):
         names = ('models/grid', 'sram/bit')
@@ -1307,20 +1278,17 @@ class ReuseTests(unittest.TestCase):
         del missing['input_digests']
         for record in (missing, dict(cold, status_sha256='0' * 64)):
             with self.subTest(fields=record.keys()):
-                common.write_json(self.results, record)
-                self.reuse(self.results, names)
+                self.reuse_record(record, names)
 
     def test_one_hex_digit_change_in_cold_inputs_or_reuse_snapshot_forces_fresh_run(self):
         name = 'models/grid'
         self.select_checks(name)
-        cold, _ = self.measure([])
-        self.reuse(self.results, ())
+        cold = self.prime_reuse()
         for field, key in (('input_digests', name), ('reuse_input_digests', runner.SCRIPTS[name])):
             with self.subTest(field=field):
                 original = cold[field][key]
                 changed = ('0' if original[0] != '0' else '1') + original[1:]
-                common.write_json(self.results, dict(cold, **{field: dict(cold[field], **{key: changed})}))
-                self.reuse(self.results, (name,))
+                self.reuse_record(dict(cold, **{field: dict(cold[field], **{key: changed})}), (name,))
 
     def test_grid_bit_and_column_track_execution_and_its_watchdog(self):
         names = ('models/grid', 'sram/bit', 'sram/column')
@@ -1331,8 +1299,7 @@ class ReuseTests(unittest.TestCase):
         paths = ('checks/mixed/execution.py', 'checks/mixed/process_watchdog.py')
         for path in paths:
             self.write_file(path)
-        self.measure([])
-        self.reuse(self.results, ())
+        self.prime_reuse()
         for path in paths:
             with self.subTest(path=path):
                 self.write_file(path, b'b')
@@ -1342,20 +1309,14 @@ class ReuseTests(unittest.TestCase):
         complete, field, grid, digital, integrated = (
             'pex/complete', 'pex/field', 'models/grid', 'digital/platform', 'kit/inventory')
         self.select_checks(complete, field, grid, digital, integrated)
-        cases = {
-            'examples/analog/fixture.json': (complete, field, integrated),
-            'LICENSE': (integrated,),
-            'LICENSES/fixture.txt': (integrated,),
-            'NOTICE': (integrated,),
-            'tests/__init__.py': (integrated,),
+        cases = {'examples/analog/fixture.json': (complete, field, integrated), 'LICENSE': (integrated,),
+            'LICENSES/fixture.txt': (integrated,), 'NOTICE': (integrated,), 'tests/__init__.py': (integrated,),
             'sources/fixture.json': (complete, field, grid, digital, integrated),
             'devices/cap_mom.json': (complete, field, grid, digital, integrated),
-            'devices/var_nmos.json': (complete, field, grid, digital, integrated),
-        }
+            'devices/var_nmos.json': (complete, field, grid, digital, integrated)}
         for path in cases:
             self.write_file(path)
-        self.measure([])
-        self.reuse(self.results, ())
+        self.prime_reuse()
         for path, checks in cases.items():
             with self.subTest(path=path):
                 self.write_file(path, b'changed')
@@ -1364,29 +1325,29 @@ class ReuseTests(unittest.TestCase):
     def test_klayout_python_distribution_and_binary_changes_prevent_reuse(self):
         name = 'models/grid'
         self.select_checks(name)
-        cold, _ = self.measure([])
-        self.reuse(self.results, ())
-        self.klayout_metadata.write_bytes(b'Name: klayout\nVersion: 0.30.8\n')
-        changed_version = self.reuse(self.results, (name,))
-        self.assertRegex(changed_version['tool_fingerprint'], r'^[0-9a-f]{64}$')
-        self.assertNotEqual(changed_version['tool_fingerprint'], cold['tool_fingerprint'])
-        self.klayout_binary.write_bytes(b'changed KLayout binary')
-        changed_binary = self.reuse(self.results, (name,))
-        self.assertRegex(changed_binary['tool_fingerprint'], r'^[0-9a-f]{64}$')
-        self.assertNotEqual(changed_binary['tool_fingerprint'], changed_version['tool_fingerprint'])
+        previous = self.prime_reuse()
         # Without a distribution file list, the imported package tree still binds helper files.
-        self.klayout_helper.write_bytes(b'b')
-        changed_helper = self.reuse(self.results, (name,))
-        self.assertRegex(changed_helper['tool_fingerprint'], r'^[0-9a-f]{64}$')
-        self.assertNotEqual(changed_helper['tool_fingerprint'], changed_binary['tool_fingerprint'])
+        for path, contents in ((self.klayout_metadata, b'Name: klayout\nVersion: 0.30.8\n'),
+                               (self.klayout_binary, b'changed KLayout binary'), (self.klayout_helper, b'b')):
+            with self.subTest(path=path.name):
+                path.write_bytes(contents)
+                changed = self.reuse(self.results, (name,))
+                self.assertRegex(changed['tool_fingerprint'], r'^[0-9a-f]{64}$')
+                self.assertNotEqual(changed['tool_fingerprint'], previous['tool_fingerprint'])
+                previous = changed
         for error in (runner.metadata.PackageNotFoundError('klayout'), PermissionError()):
             with self.subTest(error=type(error).__name__), patch.object(runner.metadata, 'distribution',
                                                                        side_effect=error):
-                common.write_json(self.results, changed_helper)
-                self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+                self.assertIsNone(self.reuse_record(previous, (name,))['tool_fingerprint'])
         self.klayout_metadata.unlink()
-        common.write_json(self.results, changed_helper)
-        self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+        self.assertIsNone(self.reuse_record(previous, (name,))['tool_fingerprint'])
+
+    def assert_inputs_changed(self, record):
+        self.assertIs(record['cold'], False)
+        self.assertIs(record['inputs_changed_during_run'], True)
+        self.assertEqual(record['exit_code'], 1)
+        self.assertEqual(record['input_digests'], {})
+        self.assertNotIn('reuse_input_digests', record)
 
     def test_klayout_runtime_payload_invalidates_reuse_and_cold_run(self):
         names = ('models/grid', 'sram/bit')
@@ -1394,9 +1355,8 @@ class ReuseTests(unittest.TestCase):
         site_packages = self.klayout_metadata.parent.parent
         library = self.write_file(site_packages/'klayout.libs/libdependency.so.1')
         paths = (library, self.klayout_binary, self.klayout_helper, self.klayout_helper.with_name('__init__.py'))
-        self.klayout_metadata.with_name('RECORD').write_text(
-            ''.join(f'{path.relative_to(site_packages)},,\n' for path in paths)
-            + 'klayout/db/__pycache__/pcell_declaration_helper.pyc,,\n')
+        self.klayout_metadata.with_name('RECORD').write_text(''.join(f'{path.relative_to(site_packages)},,\n'
+            for path in paths) + 'klayout/db/__pycache__/pcell_declaration_helper.pyc,,\n')
         for path in (self.klayout_helper, library):
             with self.subTest(path=path.name):
                 cold, ran = self.measure([])
@@ -1405,7 +1365,6 @@ class ReuseTests(unittest.TestCase):
                 self.assertRegex(original, r'^[0-9a-f]{64}$')
                 self.assertEqual(original, cold['tool_fingerprint'])
                 self.reuse(self.results, ())
-
                 path.write_bytes(b'b')
                 changed = runner.selected_tool_fingerprint()
                 self.assertRegex(changed, r'^[0-9a-f]{64}$')
@@ -1415,55 +1374,43 @@ class ReuseTests(unittest.TestCase):
                 def mutate(name):
                     if name == names[0]:
                         path.write_bytes(b'c')
-
                 record, ran = self.measure([], before_result=mutate, expected_exit=1)
                 self.assertCountEqual(ran, names)
                 self.assertTrue(all(row['status'] == 'pass' for row in record['results']))
-                self.assertIs(record['cold'], False)
-                self.assertIs(record['inputs_changed_during_run'], True)
-                self.assertEqual(record['exit_code'], 1)
-                self.assertEqual(record['input_digests'], {})
-                self.assertNotIn('reuse_input_digests', record)
+                self.assert_inputs_changed(record)
         library.unlink()
         self.assertIsNone(runner.selected_tool_fingerprint())
 
     def test_absent_incomplete_or_changed_tool_installation_prevents_reuse(self):
         names = ('models/grid', 'sram/bit')
         self.select_checks(*names)
-        cold, _ = self.measure([])
+        cold = self.prime_reuse()
         self.assertRegex(cold['tool_fingerprint'], r'^[0-9a-f]{64}$')
-        self.reuse(self.results, ())
         common.write_json(self.results, cold)
         with patch.dict(os.environ, TOOLS_PREFIX=str(self.root/'absent')):
             result = self.reuse(self.results, names)
             self.assertIsNone(result['tool_fingerprint'])
         executable = self.prefix/'bin/ngspice'
         executable.unlink()
-        common.write_json(self.results, cold)
-        self.assertIsNone(self.reuse(self.results, names)['tool_fingerprint'])
+        self.assertIsNone(self.reuse_record(cold, names)['tool_fingerprint'])
         self.write_file(executable, b'changed simulator').chmod(0o755)
-        common.write_json(self.results, cold)
-        self.assertNotEqual(self.reuse(self.results, names)['tool_fingerprint'], cold['tool_fingerprint'])
+        self.assertNotEqual(self.reuse_record(cold, names)['tool_fingerprint'], cold['tool_fingerprint'])
 
     def test_missing_openroad_program_or_changed_loader_forces_counter_to_run_fresh(self):
         name = 'digital/counter'
         self.select_checks(name)
-        cold, _ = self.measure([])
-        self.reuse(self.results, ())
+        cold = self.prime_reuse()
         launcher = self.prefix/'bin/openroad'
         original_launcher = launcher.read_bytes()
         program = launcher.resolve().with_suffix('.bin')
         program_bytes = program.read_bytes()
         program.unlink()
         self.assertEqual(launcher.read_bytes(), original_launcher)
-        common.write_json(self.results, cold)
-        self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+        self.assertIsNone(self.reuse_record(cold, (name,))['tool_fingerprint'])
         self.write_file(program, program_bytes).chmod(0o755)
-        cold, _ = self.measure([])
-        self.reuse(self.results, ())
+        cold = self.prime_reuse()
         self.write_file(launcher.resolve().parent/'.image-loader', b'changed loader')
-        common.write_json(self.results, cold)
-        self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+        self.assertIsNone(self.reuse_record(cold, (name,))['tool_fingerprint'])
 
     def test_absent_wheel_directory_or_missing_or_changed_wheel_forces_librelane_to_run_fresh(self):
         name = 'digital/librelane'
@@ -1475,15 +1422,13 @@ class ReuseTests(unittest.TestCase):
         common.write_json(source, {'packages': [package]})
         self.enterContext(patch.object(install, 'SOURCE', source))
         self.enterContext(patch.dict(os.environ, ZPDK45_LIBRELANE_WHEELS=''))
-        cold, _ = self.measure([])
-        self.reuse(self.results, ())
+        cold = self.prime_reuse()
         alternate = self.root/'other-wheels'
         common.write_json(self.results, cold)
         with patch.dict(os.environ, ZPDK45_LIBRELANE_WHEELS=str(alternate)):
             self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
             self.write_file(alternate/wheel.name, wheel.read_bytes())
-            common.write_json(self.results, cold)
-            result = self.reuse(self.results, (name,))
+            result = self.reuse_record(cold, (name,))
             self.assertIsNotNone(result['tool_fingerprint'])
             self.assertNotEqual(result['tool_fingerprint'], cold['tool_fingerprint'])
         for contents in (None, b'changed wheel'):
@@ -1492,8 +1437,7 @@ class ReuseTests(unittest.TestCase):
                     wheel.unlink()
                 else:
                     wheel.write_bytes(contents)
-                common.write_json(self.results, cold)
-                self.assertIsNone(self.reuse(self.results, (name,))['tool_fingerprint'])
+                self.assertIsNone(self.reuse_record(cold, (name,))['tool_fingerprint'])
 
     def test_mid_run_edit_marks_cached_check_inconclusive(self):
         cached, fresh = 'models/grid', 'full-tests'
@@ -1507,10 +1451,7 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(row['status'], 'could not run')
         self.assertIn('Cached results are inconclusive', row['error'])
         self.assertIn('changed during the run', self.output.getvalue())
-        self.assertEqual(record['exit_code'], 1)
-        self.assertEqual(record['input_digests'], {})
-        self.assertIs(record['inputs_changed_during_run'], True)
-        self.assertNotIn('reuse_input_digests', record)
+        self.assert_inputs_changed(record)
 
     def test_cold_mutation_fails_even_when_all_rows_pass(self):
         name = 'models/grid'
@@ -1520,14 +1461,12 @@ class ReuseTests(unittest.TestCase):
         publication = dict.fromkeys((name,), 'a' * 64)
         changed = dict.fromkeys((name,), 'b' * 64)
         snapshot = runner.reuse_input_digests(self.root)
-        cases = (
-            ('checkout', lambda _: fixture.write_bytes(b'changed'), (publication, publication), None),
+        cases = (('checkout', lambda _: fixture.write_bytes(b'changed'), (publication, publication), None),
             ('tool', lambda _: executable.write_bytes(b'changed'), (publication, publication), None),
             ('publication digest', None, (publication, changed), None),
             ('unreadable publication inputs', None, (publication, OSError()), None),
             ('unavailable reuse snapshot', None, (publication, publication), (snapshot, {})),
-            ('available reuse snapshot', None, (publication, publication), ({}, snapshot)),
-        )
+            ('available reuse snapshot', None, (publication, publication), ({}, snapshot)))
         for source, mutate, inputs, reuse_snapshots in cases:
             with self.subTest(source=source), patch.object(runner, 'input_digests', side_effect=inputs):
                 with patch.object(runner, 'reuse_input_digests', wraps=runner.reuse_input_digests,
@@ -1535,11 +1474,7 @@ class ReuseTests(unittest.TestCase):
                     record, ran = self.measure([], before_result=mutate, expected_exit=1)
                 self.assertEqual(ran, [name])
                 self.assertEqual(runner.exit_code(record['results']), 0)
-                self.assertEqual(record['exit_code'], 1)
-                self.assertIs(record['cold'], False)
-                self.assertIs(record['inputs_changed_during_run'], True)
-                self.assertEqual(record['input_digests'], {})
-                self.assertNotIn('reuse_input_digests', record)
+                self.assert_inputs_changed(record)
                 self.assertEqual(runner.reusable_rows(self.results, snapshot, record['tool_fingerprint']), {})
 
     def test_bad_rows_unmapped_check_and_sram_pair_rerun(self):
@@ -1548,8 +1483,7 @@ class ReuseTests(unittest.TestCase):
         self.enterContext(patch.object(runner, 'run_core_with_export', side_effect=runner.run_one))
         baseline = self.reuse(self.results, (grid, unmapped, core, functional))
         self.reuse(self.results, (unmapped,))
-        for invalid in (
-                dict(status='fail'), dict(counts={'known_failures': 1}),
+        for invalid in (dict(status='fail'), dict(counts={'known_failures': 1}),
                 dict(counts={'section': {'known_target_misses': 1}}), dict(error='failed measurement'),
                 dict(counts={'sections': [{'cases': [{'known_target_misses': 1}]}]})):
             with self.subTest(fields=invalid):
@@ -1571,10 +1505,8 @@ class ReuseTests(unittest.TestCase):
     def test_developer_replaces_aliased_staging_entries_without_writing_public_files(self):
         self.select_checks('models/grid')
         self.measure([])
-        previous = {
-            'status.md': self.write_file('docs/status.md', b'previous public page'),
-            'results.json': self.write_file('docs/public-results.json', b'previous public results'),
-        }
+        previous = {'status.md': self.write_file('docs/status.md', b'previous public page'),
+            'results.json': self.write_file('docs/public-results.json', b'previous public results')}
         for name, public in previous.items():
             path = self.build/name
             path.unlink()
@@ -1605,13 +1537,11 @@ class ReuseTests(unittest.TestCase):
         self.write_file('build/checks/status.md', table)
         page = self.write_file('docs/status.md', b'previous report')
         inputs = {'models/grid': 'a' * 64}
-        record = dict(schema_version=runner.RESULTS_SCHEMA_VERSION, results=[row],
-                      wall_seconds=1, process_budget=2, exit_code=0, input_digests=inputs,
-                      status_sha256=sha256(table).hexdigest())
-        for changed in (
-                {}, dict(cold=1), dict(cold=False, results=[dict(row, reused=True)]),
-                dict(cold=False), dict(cold=True, reused_checks=['models/grid']),
-                dict(cold=True), dict(cold=True, reused_checks=[], results=[dict(row, reused=True)])):
+        record = dict(schema_version=runner.RESULTS_SCHEMA_VERSION, results=[row], wall_seconds=1, process_budget=2,
+            exit_code=0, input_digests=inputs, status_sha256=sha256(table).hexdigest())
+        for changed in ({}, dict(cold=1), dict(cold=False, results=[dict(row, reused=True)]), dict(cold=False),
+                dict(cold=True, reused_checks=['models/grid']), dict(cold=True),
+                dict(cold=True, reused_checks=[], results=[dict(row, reused=True)])):
             with self.subTest(changed=changed):
                 common.write_json(self.results, dict(record, **changed))
                 for require_staged in (True, False):

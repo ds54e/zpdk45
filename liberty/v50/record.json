@@ -1,0 +1,177 @@
+{
+  "schema": 4,
+  "simulator": "ngspice-44.2",
+  "grid": {
+    "name": "v50_euler_v2_7x7",
+    "slews_ps": [
+      2,
+      5,
+      10,
+      20,
+      40,
+      80,
+      120
+    ],
+    "loads_ff": [
+      0.5,
+      2,
+      4,
+      8,
+      16,
+      48,
+      128
+    ]
+  },
+  "cell_set": {
+    "name": "v50_euler_v2",
+    "cells": [
+      "INV_X1",
+      "NAND2_X1",
+      "DFF_X1",
+      "TAPCELL_X1",
+      "NOR2_X1",
+      "AOI21_X1",
+      "OAI21_X1",
+      "TIEHI",
+      "TIELO",
+      "FILL_X1",
+      "FILL_X2",
+      "FILL_X4",
+      "BUF_X1",
+      "AND2_X1",
+      "OR2_X1",
+      "XOR2_X1",
+      "MUX2_X1",
+      "NAND3_X1",
+      "NOR3_X1",
+      "AOI22_X1",
+      "OAI22_X1",
+      "INV_X2",
+      "INV_X4",
+      "BUF_X2",
+      "BUF_X4",
+      "NAND2_X2",
+      "NOR2_X2",
+      "DFFR_X1",
+      "DLH_X1",
+      "CLKBUF_X1",
+      "CLKBUF_X2",
+      "NAND4_X1",
+      "NOR4_X1",
+      "AND3_X1",
+      "OR3_X1",
+      "XNOR2_X1",
+      "AOI211_X1",
+      "OAI211_X1",
+      "NAND2B_X1",
+      "NOR2B_X1",
+      "AOI31_X1",
+      "OAI31_X1",
+      "OAI221_X1",
+      "AOI221_X1",
+      "NOR4_X2",
+      "DFFR_X2",
+      "DFF_X2",
+      "DFF_X4",
+      "INV_X8",
+      "BUF_X8",
+      "NAND2_X4",
+      "NOR2_X4",
+      "SDFF_X1",
+      "CLKBUF_X4",
+      "FA_X1",
+      "SDFFR_X1"
+    ]
+  },
+  "views": [
+    "default"
+  ],
+  "files": {
+    "zpdk45_v50_tt_1p00V_27C.lib": {
+      "corner": "tt",
+      "view": "default",
+      "sha256": "de0d3211ddf6cdf1e3a0d1693c4b4513ab2c8b440c1e15b5d5f793d3e821eb87"
+    },
+    "zpdk45_v50_ss_0p90V_125C.lib": {
+      "corner": "ss",
+      "view": "default",
+      "sha256": "a69752f694e624401ae0ec79a4324b2bb9de76d1b7e592b020a3c83cbb04b76f"
+    },
+    "zpdk45_v50_ff_1p10V_m40C.lib": {
+      "corner": "ff",
+      "view": "default",
+      "sha256": "beb7bdf1f7c199519cbea5cfa129f3564b165d1802017433495036f8dcab5bbf"
+    }
+  },
+  "provenance": {
+    "base_release": "liberty/v40",
+    "added_cells": [
+      "CLKBUF_X4",
+      "FA_X1",
+      "SDFFR_X1"
+    ],
+    "include_fillers": true,
+    "expected_archive_sha": "9e5d02a2308bfb4d7057b856e112b68572273042",
+    "units": {
+      "time": "1ns",
+      "capacitance": "1pf",
+      "voltage": "1V",
+      "current": "1mA",
+      "pulling_resistance": "1kohm",
+      "leakage_power": "1nW",
+      "internal_energy": "1pJ",
+      "converted_from": "1ps/1ff/1fJ"
+    },
+    "lef_area_verification": {
+      "checked_cells": 56,
+      "max_abs_err_um2": 0.0,
+      "source": "euler_v2.place(seq_pad_sites=0)+utility_cell",
+      "euler3_areas_um2": {
+        "CLKBUF_X4": "1.596",
+        "FA_X1": "6.118",
+        "SDFFR_X1": "12.236"
+      }
+    },
+    "unit_conversion_verified_counts": {
+      "tt": {
+        "scaled_scalars": 438,
+        "unscaled_scalars": 549,
+        "axes": 49,
+        "tables": 72702
+      },
+      "ss": {
+        "scaled_scalars": 438,
+        "unscaled_scalars": 549,
+        "axes": 49,
+        "tables": 72702
+      },
+      "ff": {
+        "scaled_scalars": 438,
+        "unscaled_scalars": 549,
+        "axes": 49,
+        "tables": 72702
+      }
+    },
+    "v40_source_sha256": {
+      "zpdk45_v40_tt_1p00V_27C.lib": "16ba894ab4ea9570a6db65ec24819e569a3b257e55baff1518ecf5b0bf50de8f",
+      "zpdk45_v40_ss_0p90V_125C.lib": "7dd5111c8f6b0f34db8c17afabe831b905887d864eba5343bf0b3be742b975f4",
+      "zpdk45_v40_ff_1p10V_m40C.lib": "32db3cc230b4b2d79ba93cdcd365c007dfb2d06475fea34fdd33d0f96a78a71b"
+    },
+    "euler3cell_receipt_sha256": {
+      "CLKBUF_X4:tt": "dde163ae92d72f29235596285f00584ca216bafa14e77cae97b68095a39615b8",
+      "FA_X1:tt": "1145444c7424db82d7b7d82c99973fcf33a11df5e6fc81c66dedb45612e7f7be",
+      "SDFFR_X1:tt": "891a28437ba86e584fc97f416b86589137383e35025ba919c003c28fda0d4cc4",
+      "CLKBUF_X4:ss": "a7ef557737ba299611f3fd128d9a2ae729f1566957fadfaaf88a53f8239721c0",
+      "FA_X1:ss": "3a950716d53d8b8e8586be7b70ace59c58d42cb3a0c767cef70977e5ff422544",
+      "SDFFR_X1:ss": "fa2d9e41fa75bd586e5834c79902a0dd4c1df3d45462e3874e0ff1b73e030ba7",
+      "CLKBUF_X4:ff": "3cbcd50b28982c23af5905a560a40bd62128fe8bdf69dc88785b19e04af17bd1",
+      "FA_X1:ff": "07e4cf38005db271ed5bbefd197da99bec6872f806d2192ee25a9cb9e04f7a47",
+      "SDFFR_X1:ff": "1e5dd9f89262a9a8572e20f6dfd7ad38552651bcf1249c0160b55009dbff343f"
+    },
+    "euler3cell_cdl_sha256": {
+      "CLKBUF_X4": "57b1d0a60febfbaba2c687efa95c436d941813bfc74a43ac9284894bb3f63a62",
+      "FA_X1": "689097a51b83a0b17322c895bd4c74c7db4181d48913e2b42e0404ac9aa60396",
+      "SDFFR_X1": "e244d906f7fa9ebf335245e46d96d3314eb3c773faf177c686af7b6d74fb2a39"
+    }
+  }
+}

@@ -22,7 +22,9 @@ from checks.mixed import converter, corners, layout_check
 from checks.mixed.execution import child_process, pinned_versions, timed_command
 from checks.mixed.measurement import assess
 from env.lock import load_lock
+from generators.digital.library import EULER_FIRST
 from generators.klayout.manifest import check_version, executable
+from generators.klayout.release import kit_version
 
 
 NGSPICE_TIMEOUT_S = 600
@@ -91,13 +93,15 @@ def run(out):
     work = Path(tempfile.mkdtemp(prefix='run-', dir=out))
     version = ngspice_version(work)
     pdk = ROOT/'build/pdk'
+    selected = kit_version(pdk/'tech')
     rtl = ROOT/'examples/digital/ramp_ctrl'
     hold_args = [arg for net in HOLD_NETS for arg in ('--hold-dont-touch', net)]
     command([sys.executable, ROOT/'tools/zpdk45_flow.py', '--top', 'ramp_ctrl',
              '--verilog', rtl/'ramp_ctrl.v', '--sdc', rtl/'ramp_ctrl.sdc',
              *hold_args, '--out', work/'flow'], work/'flow.log')
     module = json.loads((work/'flow/synth.json').read_text())['modules']['ramp_ctrl']
-    summary = dict(max_step_ps=converter.STEP_PS, conversions=[], controls={})
+    summary = dict(kit_version='.'.join(map(str, selected)), max_step_ps=converter.STEP_PS,
+                   conversions=[], controls={})
     result = work/'measurements.json'
     run_deck = partial(simulate, timeout=CONVERTER_HANG_GUARD_S, mode='converter')
 
@@ -168,7 +172,8 @@ def run(out):
             or control['delay_ps'] is None):
         errors.append(f'Held-low done pad did not produce the expected incomplete conversion: {control}')
     write_json(work/'measurements.json', summary)
-    errors.extend(corners.record_errors(summary['corners']))
+    record = corners.record_path(release_50=selected >= EULER_FIRST)
+    errors.extend(corners.record_errors(summary['corners'], record))
     if errors:
         raise CheckFailure(errors, result['counts'], result['tool_versions'], measurements=summary)
     return result

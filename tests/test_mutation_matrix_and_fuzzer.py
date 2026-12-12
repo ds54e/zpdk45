@@ -30,27 +30,16 @@ from tools import mutation_kill_matrix as matrix
 from tools._receipt_io import canonical
 
 ROOT = Path(__file__).resolve().parents[1]
-COUNTS = {
-    'strict_io': 70, 'release_hygiene': 50, 'compact_models': 60,
-    'passives_inductor': 55, 'pex_rcx': 60, 'drc_lvs_erc': 55,
-    'stdcells_liberty': 50, 'sram_reduced': 50, 'mixed_converter_die': 40,
-}
-REFUSALS = {
-    'duplicate_json_key': '^duplicate key$',
-    'json_nan_constant': '^NaN constant$',
-    'json_infinity_constant': '^Infinity constant$',
-    'json_float_overflow_1e999': '^floating-point overflow$',
-    'bool_for_int_field': '^expected exact integer$',
-    'missing_required_field': '^missing required member$',
-    'unexpected_extra_field': '^unexpected member$',
-    'stale_sha256_digest': '^stale digest$',
-    'symlink_input_leaf': '^input leaf is a link$',
-    'symlink_input_parent': '^input parent is a link$',
-    'dangling_symlink_output': '^output is a link$',
-    'existing_output_clobber': '^output already exists$',
-    'world_writable_parent_0777': '^other users can write to output parent$',
-    'non_canonical_receipt_bytes': '^noncanonical input$',
-}
+COUNTS = {'strict_io': 70, 'release_hygiene': 50, 'compact_models': 60, 'passives_inductor': 55, 'pex_rcx': 60,
+          'drc_lvs_erc': 55, 'stdcells_liberty': 50, 'sram_reduced': 50, 'mixed_converter_die': 40}
+REFUSALS = {'duplicate_json_key': '^duplicate key$', 'json_nan_constant': '^NaN constant$',
+            'json_infinity_constant': '^Infinity constant$', 'json_float_overflow_1e999': '^floating-point overflow$',
+            'bool_for_int_field': '^expected exact integer$', 'missing_required_field': '^missing required member$',
+            'unexpected_extra_field': '^unexpected member$', 'stale_sha256_digest': '^stale digest$',
+            'symlink_input_leaf': '^input leaf is a link$', 'symlink_input_parent': '^input parent is a link$',
+            'dangling_symlink_output': '^output is a link$', 'existing_output_clobber': '^output already exists$',
+            'world_writable_parent_0777': '^other users can write to output parent$',
+            'non_canonical_receipt_bytes': '^noncanonical input$'}
 
 
 def _digest(payload):
@@ -79,10 +68,9 @@ def _refusal(diagnostic):
     return ContractResult(2, 'invalid_fixture', (diagnostic,), {})
 
 
-def strict_verifier(fixture, *, accept_boolean=False, follow_parent=False, follow_leaf=False,
-                    array_root=False, accept_number=None, encode_record=canonical,
-                    accept_duplicate=False, check_count=False, require_member=False,
-                    accept_extra=False, package_members=None, hash_payload_bytes=False,
+def strict_verifier(fixture, *, accept_boolean=False, follow_parent=False, follow_leaf=False, array_root=False,
+                    accept_number=None, encode_record=canonical, accept_duplicate=False, check_count=False,
+                    require_member=False, accept_extra=False, package_members=None, hash_payload_bytes=False,
                     replace_output=False, write_bits=stat.S_IWOTH):
     """Check independent dimensions in a small manifest/receipt contract."""
     source, output = fixture.input, fixture.output
@@ -168,9 +156,8 @@ def strict_verifier(fixture, *, accept_boolean=False, follow_parent=False, follo
 
 
 def boundary_spec():
-    return fuzzer.ContractSpec(build_fixture, strict_verifier, REFUSALS,
-                               ('payload', 'count'), ('payload', 'member'), ('sha256',),
-                               ('payload', 'voltage'), refresh=refresh, refresh_numeric=refresh)
+    return fuzzer.ContractSpec(build_fixture, strict_verifier, REFUSALS, ('payload', 'count'), ('payload', 'member'),
+                               ('sha256',), ('payload', 'voltage'), refresh=refresh, refresh_numeric=refresh)
 
 
 def _tree_bytes(root, *, entire_tree=False):
@@ -205,8 +192,7 @@ class MutationCatalogTests(unittest.TestCase):
         self.assertEqual({row['mutant_id'] for row in listing['mutants']}, expected_ids)
         self.assertEqual(Counter(row['domain'] for row in listing['mutants']), COUNTS)
         self.assertEqual(_digest(listing['mutants']), listing['catalog_sha256'])
-        self.assertEqual(listing['catalog_sha256'],
-                         'cc3e96a0911f1b9043afe0b96b4064e172d6510d8d6524ea9fac3b22e96a426b')
+        self.assertEqual(listing['catalog_sha256'], 'cc3e96a0911f1b9043afe0b96b4064e172d6510d8d6524ea9fac3b22e96a426b')
 
     def test_all_patches_change_one_anchor_and_compile(self):
         sources = {path: (ROOT / path).read_text(encoding='utf-8')
@@ -236,7 +222,7 @@ class MutationCatalogTests(unittest.TestCase):
         if unsharded and index != 0:
             return
         verifications = sorted({mutant.verification for mutant in matrix.CATALOG})
-        self._check_catalog_selectors(verifications if unsharded else verifications[index::8])
+        self._check_catalog_selectors(verifications if unsharded else verifications[index::16])
 
     def _check_catalog_selectors(self, verifications):
         with TemporaryDirectory() as directory:
@@ -249,14 +235,9 @@ class MutationCatalogTests(unittest.TestCase):
         failures = {name: result for name, result in results.items() if result[0] != 'survived'}
         self.assertEqual(failures, {})
 
-    test_catalog_selectors_shard_0 = partialmethod(_check_catalog_shard, 0)
-    test_catalog_selectors_shard_1 = partialmethod(_check_catalog_shard, 1)
-    test_catalog_selectors_shard_2 = partialmethod(_check_catalog_shard, 2)
-    test_catalog_selectors_shard_3 = partialmethod(_check_catalog_shard, 3)
-    test_catalog_selectors_shard_4 = partialmethod(_check_catalog_shard, 4)
-    test_catalog_selectors_shard_5 = partialmethod(_check_catalog_shard, 5)
-    test_catalog_selectors_shard_6 = partialmethod(_check_catalog_shard, 6)
-    test_catalog_selectors_shard_7 = partialmethod(_check_catalog_shard, 7)
+    for _shard in range(16):
+        locals()[f'test_catalog_selectors_shard_{_shard}'] = partialmethod(_check_catalog_shard, _shard)
+    del _shard
 
     def test_catalog_selector_shards_cover_all_unique_verifications(self):
         expected = sorted({m.verification for m in matrix.CATALOG})
@@ -264,9 +245,9 @@ class MutationCatalogTests(unittest.TestCase):
             shards = []
             with (self.subTest(flag=flag), patch.dict(os.environ, ZPDK45_NO_MUTATION_SHARD=flag),
                   patch.object(self, '_check_catalog_selectors', shards.append)):
-                for index in range(8):
+                for index in range(16):
                     getattr(self, f'test_catalog_selectors_shard_{index}')()
-                    layout = [expected] if flag == '1' else [expected[i::8] for i in range(index + 1)]
+                    layout = [expected] if flag == '1' else [expected[i::16] for i in range(index + 1)]
                     self.assertEqual(shards, layout)
                 self.assertCountEqual([v for shard in shards for v in shard], expected)
 
@@ -365,17 +346,15 @@ class MutationCatalogTests(unittest.TestCase):
             mutant = replace(matrix.CATALOG[0], target_file='tests/value.py', verification='probe.Good',
                              patch_spec=matrix.PatchSpec('True', 'False'))
             row = matrix._run_mutant(root, checkout, mutant, nominal)
-            self.assertEqual((row['status'], row['killed_by'], row['rc']),
-                             ('killed', 'probe.Good.test_value', 1))
+            self.assertEqual((row['status'], row['killed_by'], row['rc']), ('killed', 'probe.Good.test_value', 1))
             for invalid in (matrix.PatchSpec('absent', 'False'), matrix.PatchSpec('True', 'if')):
                 row = matrix._run_mutant(root, checkout, replace(mutant, patch_spec=invalid), nominal)
                 self.assertEqual(row['status'], 'error')
                 self.assertIsNone(row['killed_by'])
                 self.assertIsNone(row['rc'])
             self.assertEqual(matrix._run(root, checkout, 'probe.Missing')[:2], ('error', None))
-            for name, status in (('GoodSubTest', 'killed'), ('Aborted', 'error'),
-                                 ('Signaled', 'error'), ('MissingTool', 'error'),
-                                 ('BrokenSetup', 'error'), ('BrokenCommand', 'error'),
+            for name, status in (('GoodSubTest', 'killed'), ('Aborted', 'error'), ('Signaled', 'error'),
+                                 ('MissingTool', 'error'), ('BrokenSetup', 'error'), ('BrokenCommand', 'error'),
                                  ('Refusal', 'killed'), ('Skipped', 'error'), ('SkippedSubTest', 'error')):
                 with self.subTest(name=name):
                     verification = f'probe.{name}'
@@ -389,22 +368,19 @@ class MutationCatalogTests(unittest.TestCase):
                         'RESULT = True', f'raise {exception}("import fault")',
                     ))
                     nominal = matrix._run(root, checkout, 'probe.Good')
-                    self.assertEqual(matrix._run_mutant(root, checkout, import_fault, nominal)['status'],
-                                     'killed')
+                    self.assertEqual(matrix._run_mutant(root, checkout, import_fault, nominal)['status'], 'killed')
             setup_fault = replace(mutant, patch_spec=matrix.PatchSpec(
                 'RESULT = True', 'RESULT = False\ndef check():\n    raise IndexError("product error")',
             ))
             with (checkout / 'probe.py').open('a') as source:
-                source.write(
-                    'class ProductSetup(unittest.TestCase):\n'
-                    '    @classmethod\n'
-                    '    def setUpClass(cls):\n'
-                    '        if not RESULT:\n'
-                    '            from value import check\n'
-                    '            check()\n'
-                    '    def test_value(self):\n'
-                    '        pass\n'
-                )
+                source.write('class ProductSetup(unittest.TestCase):\n'
+                             '    @classmethod\n'
+                             '    def setUpClass(cls):\n'
+                             '        if not RESULT:\n'
+                             '            from value import check\n'
+                             '            check()\n'
+                             '    def test_value(self):\n'
+                             '        pass\n')
             nominal = matrix._run(root, checkout, 'probe.ProductSetup')
             self.assertEqual(matrix._run_mutant(root, checkout, setup_fault, nominal,
                                                 'probe.ProductSetup')['status'], 'killed')
@@ -422,12 +398,9 @@ class MutationCatalogTests(unittest.TestCase):
             '            subprocess.run([sys.executable, "-c", "raise SystemExit(1)"], check=True)\n',
             'killed',
         )
-        self._assert_mutant_verdict(
-            '    def test_check(self):\n'
-            '        if not RESULT:\n'
-            '            raise subprocess.CalledProcessError(-9, ["probe-command"])\n',
-            'error',
-        )
+        self._assert_mutant_verdict('    def test_check(self):\n'
+                                    '        if not RESULT:\n'
+                                    '            raise subprocess.CalledProcessError(-9, ["probe-command"])\n', 'error')
 
     def test_translated_command_failure_keeps_infrastructure_errors(self):
         for translation in ('from None', 'from ValueError("tool unavailable")'):
@@ -462,32 +435,28 @@ class MutationCatalogTests(unittest.TestCase):
         )
 
     def test_fork_worker_launch_failure_is_an_infrastructure_error(self):
-        process_code = (
-            '        import errno\n'
-            '        import resource\n'
-            '        process = multiprocessing.get_context("fork").Process(target=int)\n'
-            '        limit = resource.getrlimit(resource.RLIMIT_NOFILE)\n'
-            '        try:\n'
-            '            if not RESULT:\n'
-            '                resource.setrlimit(resource.RLIMIT_NOFILE, (0, limit[1]))\n'
-            '            process.start()\n'
-            '        except OSError as error:\n'
-            '            self.assertEqual(error.errno, errno.EMFILE)\n'
-            '            self.assertEqual("multiprocessing.popen_fork" in sys.modules, preload)\n'
-            '            self.assertIsNone(process.pid)\n'
-        )
-        cleanup = (
-            '        finally:\n'
-            '            resource.setrlimit(resource.RLIMIT_NOFILE, limit)\n'
-            '            if process.pid is not None:\n'
-            '                process.join(timeout=5)\n'
-            '                status = process.exitcode\n'
-            '                if status is None:\n'
-            '                    process.kill()\n'
-            '                    process.join()\n'
-            '                process.close()\n'
-            '                self.assertEqual(status, 0)\n'
-        )
+        process_code = ('        import errno\n'
+                        '        import resource\n'
+                        '        process = multiprocessing.get_context("fork").Process(target=int)\n'
+                        '        limit = resource.getrlimit(resource.RLIMIT_NOFILE)\n'
+                        '        try:\n'
+                        '            if not RESULT:\n'
+                        '                resource.setrlimit(resource.RLIMIT_NOFILE, (0, limit[1]))\n'
+                        '            process.start()\n'
+                        '        except OSError as error:\n'
+                        '            self.assertEqual(error.errno, errno.EMFILE)\n'
+                        '            self.assertEqual("multiprocessing.popen_fork" in sys.modules, preload)\n'
+                        '            self.assertIsNone(process.pid)\n')
+        cleanup = ('        finally:\n'
+                   '            resource.setrlimit(resource.RLIMIT_NOFILE, limit)\n'
+                   '            if process.pid is not None:\n'
+                   '                process.join(timeout=5)\n'
+                   '                status = process.exitcode\n'
+                   '                if status is None:\n'
+                   '                    process.kill()\n'
+                   '                    process.join()\n'
+                   '                process.close()\n'
+                   '                self.assertEqual(status, 0)\n')
         for phase, translation in (
             ('test_check', 'raise'),
             ('test_check', 'raise subprocess.CalledProcessError(1, "fork process") from None'),
@@ -496,15 +465,13 @@ class MutationCatalogTests(unittest.TestCase):
         ):
             for preload in (True, False):
                 with self.subTest(phase=phase, translation=translation, preload=preload):
-                    methods = (
-                        f'    def {phase}(self):\n'
-                        '        import multiprocessing\n'
-                        f'        preload = {preload!r}\n'
-                        '        if preload:\n'
-                        '            import multiprocessing.popen_fork\n'
-                        '        self.assertEqual("multiprocessing.popen_fork" in sys.modules, preload)\n'
-                        + process_code + f'            {translation}\n' + cleanup
-                    )
+                    methods = (f'    def {phase}(self):\n'
+                               '        import multiprocessing\n'
+                               f'        preload = {preload!r}\n'
+                               '        if preload:\n'
+                               '            import multiprocessing.popen_fork\n'
+                               '        self.assertEqual("multiprocessing.popen_fork" in sys.modules, preload)\n'
+                               + process_code + f'            {translation}\n' + cleanup)
                     if phase != 'test_check':
                         methods += '    def test_check(self):\n        pass\n'
                     self._assert_mutant_verdict(methods, 'error')
@@ -529,8 +496,7 @@ class MutationCatalogTests(unittest.TestCase):
                             invocation = (
                                 '            with self.assertRaises(subprocess.CalledProcessError) as caught:\n'
                                 f'                {call}\n'
-                                '            self.assertEqual(caught.exception.returncode, 7)\n'
-                            )
+                                '            self.assertEqual(caught.exception.returncode, 7)\n')
                         methods = (
                             f'    def {phase}(self):\n'
                             f'        from {module} import guarded_run\n'
@@ -562,23 +528,21 @@ class MutationCatalogTests(unittest.TestCase):
                 ('tearDown', 'raise AssertionError("command unavailable") from error'),
             ):
                 with self.subTest(supervisor=module, phase=phase, translation=translation):
-                    methods = (
-                        f'    def {phase}(self):\n'
-                        '        import errno\n'
-                        '        import resource\n'
-                        f'        from {module} import guarded_run\n'
-                        '        argv = [sys.executable, "-c", "pass"]\n'
-                        '        limit = resource.getrlimit(resource.RLIMIT_NOFILE)\n'
-                        '        try:\n'
-                        '            if not RESULT:\n'
-                        '                resource.setrlimit(resource.RLIMIT_NOFILE, (0, limit[1]))\n'
-                        '            guarded_run(argv, operation="probe command", timeout=5, check=True)\n'
-                        '        except OSError as error:\n'
-                        '            self.assertEqual(error.errno, errno.EMFILE)\n'
-                        f'            {translation}\n'
-                        '        finally:\n'
-                        '            resource.setrlimit(resource.RLIMIT_NOFILE, limit)\n'
-                    )
+                    methods = (f'    def {phase}(self):\n'
+                               '        import errno\n'
+                               '        import resource\n'
+                               f'        from {module} import guarded_run\n'
+                               '        argv = [sys.executable, "-c", "pass"]\n'
+                               '        limit = resource.getrlimit(resource.RLIMIT_NOFILE)\n'
+                               '        try:\n'
+                               '            if not RESULT:\n'
+                               '                resource.setrlimit(resource.RLIMIT_NOFILE, (0, limit[1]))\n'
+                               '            guarded_run(argv, operation="probe command", timeout=5, check=True)\n'
+                               '        except OSError as error:\n'
+                               '            self.assertEqual(error.errno, errno.EMFILE)\n'
+                               f'            {translation}\n'
+                               '        finally:\n'
+                               '            resource.setrlimit(resource.RLIMIT_NOFILE, limit)\n')
                     if phase != 'test_check':
                         methods += '    def test_check(self):\n        pass\n'
                     self._assert_mutant_verdict(methods, 'error', support_files=support_files)
@@ -598,31 +562,29 @@ class MutationCatalogTests(unittest.TestCase):
                 ('tearDown', 'raise AssertionError("command unavailable") from error'),
             ):
                 with self.subTest(supervisor=module, phase=phase, translation=translation):
-                    methods = (
-                        f'    def {phase}(self):\n'
-                        '        import errno\n'
-                        '        import resource\n'
-                        '        from traceback import walk_tb\n'
-                        f'        from {module} import guarded_run\n'
-                        '        argv = [sys.executable, "-c", "pass"]\n'
-                        '        limit = resource.getrlimit(resource.RLIMIT_NOFILE)\n'
-                        '        try:\n'
-                        '            if not RESULT:\n'
-                        f'                resource.setrlimit(resource.RLIMIT_NOFILE, ({soft_limit}, limit[1]))\n'
-                        '            guarded_run(argv, operation="probe command", timeout=5,\n'
-                        '                        check=True, capture_output=True)\n'
-                        '        except OSError as error:\n'
-                        '            frames = {f.f_code.co_name for f, _ in walk_tb(error.__traceback__)}\n'
-                        f'            if error.errno != errno.EMFILE or {outer_frame!r} not in frames:\n'
-                        '                return\n'
-                        f'            allocation = {allocation_error}\n'
-                        '            if (isinstance(allocation, OSError) and allocation.errno == errno.EMFILE\n'
-                        '                    and any(f.f_code.co_name == "TemporaryFile"\n'
-                        '                            for f, _ in walk_tb(allocation.__traceback__))):\n'
-                        f'                {translation}\n'
-                        '        finally:\n'
-                        '            resource.setrlimit(resource.RLIMIT_NOFILE, limit)\n'
-                    )
+                    methods = (f'    def {phase}(self):\n'
+                               '        import errno\n'
+                               '        import resource\n'
+                               '        from traceback import walk_tb\n'
+                               f'        from {module} import guarded_run\n'
+                               '        argv = [sys.executable, "-c", "pass"]\n'
+                               '        limit = resource.getrlimit(resource.RLIMIT_NOFILE)\n'
+                               '        try:\n'
+                               '            if not RESULT:\n'
+                               f'                resource.setrlimit(resource.RLIMIT_NOFILE, ({soft_limit}, limit[1]))\n'
+                               '            guarded_run(argv, operation="probe command", timeout=5,\n'
+                               '                        check=True, capture_output=True)\n'
+                               '        except OSError as error:\n'
+                               '            frames = {f.f_code.co_name for f, _ in walk_tb(error.__traceback__)}\n'
+                               f'            if error.errno != errno.EMFILE or {outer_frame!r} not in frames:\n'
+                               '                return\n'
+                               f'            allocation = {allocation_error}\n'
+                               '            if (isinstance(allocation, OSError) and allocation.errno == errno.EMFILE\n'
+                               '                    and any(f.f_code.co_name == "TemporaryFile"\n'
+                               '                            for f, _ in walk_tb(allocation.__traceback__))):\n'
+                               f'                {translation}\n'
+                               '        finally:\n'
+                               '            resource.setrlimit(resource.RLIMIT_NOFILE, limit)\n')
                     if phase != 'test_check':
                         methods += '    def test_check(self):\n        pass\n'
                     self._assert_mutant_verdict(methods, 'error', support_files=support_files)
@@ -660,26 +622,21 @@ class MutationCatalogTests(unittest.TestCase):
                             invocation = (
                                 '            with self.assertRaises(subprocess.CalledProcessError) as caught:\n'
                                 f'                {call}\n'
-                                '            self.assertEqual(caught.exception.returncode, 7)\n'
-                            )
-                        methods = (
-                            f'    def {phase}(self):\n'
-                            '        from pickle import UnpicklingError\n'
-                            '        import tests.hvt_fit_fixture as supervisor\n'
-                            f'        argv = [sys.executable, "-c", {program!r}]\n'
-                            '        if not RESULT:\n'
-                            '            script = Path("startup-probe.py").absolute()\n'
-                            f'            script.write_text({startup!r})\n'
-                            '            supervisor.__file__ = str(script)\n'
-                            f'            {fault_setup}\n'
-                            '        try:\n'
-                            + invocation +
-                            '        except Exception as error:\n'
-                            f'            if type(error) is {error_type} and {message!r} in str(error):\n'
-                            f'                {translation}\n'
-                            '            if RESULT:\n'
-                            '                raise\n'
-                        )
+                                '            self.assertEqual(caught.exception.returncode, 7)\n')
+                        methods = (f'    def {phase}(self):\n'
+                                   '        from pickle import UnpicklingError\n'
+                                   '        import tests.hvt_fit_fixture as supervisor\n'
+                                   f'        argv = [sys.executable, "-c", {program!r}]\n'
+                                   '        if not RESULT:\n'
+                                   '            script = Path("startup-probe.py").absolute()\n'
+                                   f'            script.write_text({startup!r})\n'
+                                   '            supervisor.__file__ = str(script)\n'
+                                   f'            {fault_setup}\n'
+                                   '        try:\n' + invocation + '        except Exception as error:\n'
+                                   f'            if type(error) is {error_type} and {message!r} in str(error):\n'
+                                   f'                {translation}\n'
+                                   '            if RESULT:\n'
+                                   '                raise\n')
                         if phase != 'test_check':
                             methods += '    def test_check(self):\n        pass\n'
                         self._assert_mutant_verdict(methods, 'error', support_files=support_files)
@@ -693,22 +650,18 @@ class MutationCatalogTests(unittest.TestCase):
         invalid_completion = 'invalid tool completion record (supervisor status 0)'
         # communicate() closes stdin, so the late report cannot arrive during
         # the initial read for a launch exception.
-        for acknowledged, output, message in (
-            (False, 'os.write(2, b"\\xff")', 'supervisor exited with status 0 without acknowledging launch'),
-            (False, 'os.write(report, b"\\x80")', invalid_completion),
-            (True, 'os.write(report, b"\\x80\\x04")', invalid_completion),
-            (False, corrupt_frame, invalid_completion),
-            (True, corrupt_frame, invalid_completion),
-        ):
-            startup = (
-                'import os, subprocess, sys\n'
-                'report, ready = map(int, sys.argv[1:3])\n'
-                + ('subprocess.run(sys.argv[3:], check=True, stdin=subprocess.DEVNULL)\n'
-                   'os.write(ready, b"1")\n' if acknowledged else '') +
-                'os.close(ready)\n'
-                'sys.stdin.buffer.read()\n'
-                f'{output}\n'
-            )
+        for acknowledged, output, message in ((False, 'os.write(2, b"\\xff")',
+                                               'supervisor exited with status 0 without acknowledging launch'),
+                                              (False, 'os.write(report, b"\\x80")', invalid_completion),
+                                              (True, 'os.write(report, b"\\x80\\x04")', invalid_completion),
+                                              (False, corrupt_frame, invalid_completion),
+                                              (True, corrupt_frame, invalid_completion)):
+            startup = ('import os, subprocess, sys\n'
+                       'report, ready = map(int, sys.argv[1:3])\n' + (
+                           'subprocess.run(sys.argv[3:], check=True, stdin=subprocess.DEVNULL)\n'
+                           'os.write(ready, b"1")\n' if acknowledged else '') + 'os.close(ready)\n'
+                       'sys.stdin.buffer.read()\n'
+                       f'{output}\n')
             for phase, translation in (
                 ('test_check', 'raise'),
                 ('test_check', 'raise subprocess.CalledProcessError(127, argv) from None'),
@@ -726,8 +679,7 @@ class MutationCatalogTests(unittest.TestCase):
                             invocation = (
                                 '            with self.assertRaises(subprocess.CalledProcessError) as caught:\n'
                                 f'                {call}\n'
-                                '            self.assertEqual(caught.exception.returncode, 7)\n'
-                            )
+                                '            self.assertEqual(caught.exception.returncode, 7)\n')
                         program = 'raise SystemExit(7)' if clear_frames else 'pass'
                         methods = (
                             f'    def {phase}(self):\n'
@@ -768,17 +720,13 @@ class MutationCatalogTests(unittest.TestCase):
         for module, support_files in self.SUPERVISORS:
             with self.subTest(supervisor=module):
                 if module == 'tests.hvt_fit_fixture':
-                    setup = (
-                        '        if not RESULT:\n'
-                        '            failed = Path("failed-supervisor.py").absolute()\n'
-                        '            failed.write_text("open(\'missing-supervisor-input\')\\n")\n'
-                        '            supervisor.__file__ = str(failed)\n'
-                        '        options = {}\n'
-                    )
+                    setup = ('        if not RESULT:\n'
+                             '            failed = Path("failed-supervisor.py").absolute()\n'
+                             '            failed.write_text("open(\'missing-supervisor-input\')\\n")\n'
+                             '            supervisor.__file__ = str(failed)\n'
+                             '        options = {}\n')
                 else:
-                    setup = (
-                        '        options = {} if RESULT else {"fresh": ("missing-directory/output",)}\n'
-                    )
+                    setup = ('        options = {} if RESULT else {"fresh": ("missing-directory/output",)}\n')
                 self._assert_mutant_verdict(
                     '    def test_check(self):\n'
                     f'        import {module} as supervisor\n'
@@ -790,40 +738,32 @@ class MutationCatalogTests(unittest.TestCase):
                 )
 
     def test_native_supervisor_validation_failure_is_a_kill(self):
-        self._assert_mutant_verdict(
-            '    def test_check(self):\n'
-            '        from env.check_tools import guarded_run\n'
-            '        def validate(result):\n'
-            '            self.assertEqual(result.returncode, 0)\n'
-            '            if not RESULT:\n'
-            '                Path("missing-probe-output").read_bytes()\n'
-            '        guarded_run([sys.executable, "-c", "pass"], operation="probe command",\n'
-            '                    timeout=5, check=True, validate=validate)\n',
-            'killed',
-            support_files=('env/check_tools.py', 'env/lock.py'),
-        )
+        self._assert_mutant_verdict('    def test_check(self):\n'
+                                    '        from env.check_tools import guarded_run\n'
+                                    '        def validate(result):\n'
+                                    '            self.assertEqual(result.returncode, 0)\n'
+                                    '            if not RESULT:\n'
+                                    '                Path("missing-probe-output").read_bytes()\n'
+                                    '        guarded_run([sys.executable, "-c", "pass"], operation="probe command",\n'
+                                    '                    timeout=5, check=True, validate=validate)\n', 'killed',
+                                    support_files=('env/check_tools.py', 'env/lock.py'))
 
     def test_fixture_failure_requires_an_assertion_or_product_origin(self):
         for method in ('setUp', 'tearDown'):
-            for fixture_code, status in (
-                ('        self.assertTrue(RESULT)\n', 'killed'),
-                ('        with self.subTest("fixture"):\n'
-                 '            self.assertTrue(RESULT)\n', 'killed'),
-                ('        if not RESULT:\n'
-                 '            Path("missing-fixture").read_bytes()\n', 'error'),
-                ('        with self.subTest("fixture"):\n'
-                 '            if not RESULT:\n'
-                 '                Path("missing-fixture").read_bytes()\n', 'error'),
-                ('        from value import check\n'
-                 '        check()\n', 'killed'),
-            ):
+            for fixture_code, status in (('        self.assertTrue(RESULT)\n', 'killed'),
+                                         ('        with self.subTest("fixture"):\n'
+                                          '            self.assertTrue(RESULT)\n', 'killed'),
+                                         ('        if not RESULT:\n'
+                                          '            Path("missing-fixture").read_bytes()\n', 'error'),
+                                         ('        with self.subTest("fixture"):\n'
+                                          '            if not RESULT:\n'
+                                          '                Path("missing-fixture").read_bytes()\n', 'error'),
+                                         ('        from value import check\n'
+                                          '        check()\n', 'killed')):
                 with self.subTest(method=method, fixture_code=fixture_code):
-                    self._assert_mutant_verdict(
-                        f'    def {method}(self):\n' + fixture_code +
-                        '    def test_check(self):\n'
-                        '        pass\n',
-                        status,
-                    )
+                    self._assert_mutant_verdict(f'    def {method}(self):\n' + fixture_code +
+                                                '    def test_check(self):\n'
+                                                '        pass\n', status)
 
     def _assert_mutant_verdict(self, methods, status, *, support_files=()):
         with TemporaryDirectory() as directory:
@@ -834,20 +774,16 @@ class MutationCatalogTests(unittest.TestCase):
                 path = snapshot / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes((ROOT / name).read_bytes())
-            (snapshot / 'tests' / 'value.py').write_text(
-                'RESULT = True\n'
-                'def check():\n'
-                '    if not RESULT:\n'
-                '        raise ValueError("product error")\n',
-            )
-            (snapshot / 'probe.py').write_text(
-                'from pathlib import Path\n'
-                'import subprocess\n'
-                'import sys\n'
-                'import unittest\n'
-                'from value import RESULT\n'
-                'class Probe(unittest.TestCase):\n' + methods,
-            )
+            (snapshot / 'tests' / 'value.py').write_text('RESULT = True\n'
+                                                         'def check():\n'
+                                                         '    if not RESULT:\n'
+                                                         '        raise ValueError("product error")\n')
+            (snapshot / 'probe.py').write_text('from pathlib import Path\n'
+                                               'import subprocess\n'
+                                               'import sys\n'
+                                               'import unittest\n'
+                                               'from value import RESULT\n'
+                                               'class Probe(unittest.TestCase):\n' + methods)
             verification = 'probe.Probe.test_check'
             mutant = replace(matrix.CATALOG[0], target_file='tests/value.py', verification=verification,
                              patch_spec=matrix.PatchSpec('True', 'False'))
@@ -859,17 +795,14 @@ class MutationCatalogTests(unittest.TestCase):
 
     @staticmethod
     def cli(*args, extra_env=None):
-        return subprocess.run(
-            [sys.executable, '-B', '-m', 'tools.mutation_kill_matrix', *map(str, args)],
-            cwd=ROOT, env={**os.environ, **(extra_env or {}), 'PYTHONDONTWRITEBYTECODE': '1'},
-            capture_output=True, text=True, timeout=90,
-        )
+        return subprocess.run([sys.executable, '-B', '-m', 'tools.mutation_kill_matrix', *map(str, args)], cwd=ROOT,
+                              env={**os.environ, **(extra_env or {}), 'PYTHONDONTWRITEBYTECODE': '1'},
+                              capture_output=True, text=True, timeout=90)
 
 
 class BoundaryCatalogProbes(unittest.TestCase):
     def test_binary_float_limit(self):
         from tools import converter_closure as closure
-
         edge = Decimal(str(sys.float_info.max))
         for value in (edge, edge.copy_negate()):
             self.assertEqual(closure.number(value), value)
@@ -878,7 +811,6 @@ class BoundaryCatalogProbes(unittest.TestCase):
 
     def test_private_group_accepts_its_owner_as_a_member(self):
         from tools import converter_closure as closure
-
         caller = SimpleNamespace(pw_name='owner', pw_uid=100, pw_gid=101)
         group = SimpleNamespace(gr_name='owner', gr_mem=['owner'])
         with (patch.object(closure.pwd, 'getpwuid', return_value=caller),
@@ -890,18 +822,15 @@ class BoundaryCatalogProbes(unittest.TestCase):
 
     def test_installed_release_path_must_be_a_child(self):
         from generators.klayout import release
-
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            self.assertEqual(release._release_path(root / 'tech/kit.json', root=root),
-                             Path('tech/kit.json'))
+            self.assertEqual(release._release_path(root / 'tech/kit.json', root=root), Path('tech/kit.json'))
             for path in (root, root.with_name('outside')):
                 with self.assertRaisesRegex(ValueError, 'inside the kit root'):
                     release._release_path(path, root=root)
 
     def test_public_input_inventory_keeps_dotfiles(self):
         from checks import status_inputs
-
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for name in (matrix.GIT_ATTRIBUTES, '.gitignore', 'Makefile'):
@@ -912,25 +841,20 @@ class BoundaryCatalogProbes(unittest.TestCase):
 
     def test_release_fragments_keep_the_declared_replacement(self):
         from generators.klayout import release
-
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'fixture.txt').write_text('before\nnew option\nafter\n')
-            groups = [{'fragments': [{'path': 'fixture.txt', 'start': 'new option',
-                                      'replacement': 'released option'}]}]
+            groups = [{'fragments': [{'path': 'fixture.txt', 'start': 'new option', 'replacement': 'released option'}]}]
             with patch.object(release, 'ROOT', root):
                 projected = release.installed_text('fixture.txt', omitted=groups)
             self.assertEqual(projected, 'before\nreleased option\nafter\n')
 
     def test_status_binding_changes_with_check_inputs(self):
         from generators.klayout.set_version import bind_inputs
-
-        self.assertNotEqual(bind_inputs(b'page', {'check': 'a' * 64}),
-                            bind_inputs(b'page', {'check': 'b' * 64}))
+        self.assertNotEqual(bind_inputs(b'page', {'check': 'a' * 64}), bind_inputs(b'page', {'check': 'b' * 64}))
 
     def test_status_verifier_checks_restored_publication(self):
         from generators.klayout import set_version
-
         page, companion = b'restored page', b'companion'
         config = (ROOT / 'tech/kit.json').read_bytes()
         version = json.loads(config)['version']
@@ -938,8 +862,7 @@ class BoundaryCatalogProbes(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for fault, message in ((None, ''), ('page', 'Restored docs/status.md differs'),
-                                   ('companion', 'Status companion changed'),
-                                   ('inputs', 'rebuilt inputs')):
+                                   ('companion', 'Status companion changed'), ('inputs', 'rebuilt inputs')):
                 with self.subTest(fault=fault):
                     commands = []
 
@@ -972,15 +895,13 @@ class BoundaryCatalogProbes(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, message):
                                 set_version.verify_status(page, companion, run=run)
-                    self.assertEqual(commands, [['generators.klayout.pdk'],
-                                                ['generators.klayout.set_version', other],
+                    self.assertEqual(commands, [['generators.klayout.pdk'], ['generators.klayout.set_version', other],
                                                 ['generators.klayout.set_version', version]])
 
 
 class CompactModelCatalogProbes(unittest.TestCase):
     def test_invalid_audit_length_and_drift_anchor(self):
         from tools import temp_qualification_diag as diag
-
         fixture = ROOT / 'models/lib/zpdk45.lib'
         with self.assertRaisesRegex(ValueError, 'model length must be finite and positive'):
             diag.audit_model_temperature_params(fixture, 'nfet_core', length_nm=0)
@@ -996,7 +917,6 @@ class CompactModelCatalogProbes(unittest.TestCase):
 
     def test_temperature_target_requirements(self):
         from tools import temp_autofit as autofit
-
         row = dict(ioff_ratio_range=[0.5, 1.5], ion_monotonic_tt=True, vsat_zero_min_c=150)
         self.assertIn(27, autofit._target_rows({'27': row}, [27], 'targets'))
         with self.assertRaisesRegex(ValueError, 'missing or unknown thresholds'):
@@ -1004,12 +924,10 @@ class CompactModelCatalogProbes(unittest.TestCase):
 
     def test_zero_value_is_outside_a_log_band(self):
         from tools import temp_autofit as autofit
-
         self.assertEqual(autofit._band_errors(0, (1, 2), logarithmic=True), (2.0, 2.0))
 
     def test_temperature_screen_checks_the_preceding_sample(self):
         from tools import temp_autofit as autofit
-
         nominal = dict(ion_a=2.0, ioff_a=1.0, vth_v=.3, converged=True, returncode=0, error_summary='')
         samples = {25: nominal | {'ion_a': 1.0}, 27: nominal}
         target = dict(ioff_ratio_range=(.5, 1.5), ion_monotonic_tt=True, vsat_zero_min_c=150)
@@ -1019,7 +937,6 @@ class CompactModelCatalogProbes(unittest.TestCase):
 
     def test_fit_gate_keeps_static_and_nominal_checks(self):
         from tools import temp_autofit as autofit
-
         nominal = dict.fromkeys(autofit.diagnostics.DC_FIELDS, 1.0)
         sample = dict(nominal, converged=True, returncode=0, error_summary='')
         probe = SimpleNamespace(device='nfet_core', supply_v=1.0)
@@ -1032,7 +949,6 @@ class CompactModelCatalogProbes(unittest.TestCase):
 
     def test_exchange_equal_magnitude_currents(self):
         from checks.models.grid import readers
-
         row = [0, .002, .25, -11e-9, 9e-9, 2e-9, 11e-9, -9e-9, -2e-9]
         self.assertEqual(readers.exchange_details([row]), [])
 
@@ -1044,8 +960,7 @@ class CompactModelCatalogProbes(unittest.TestCase):
             (work / 'ngspice.log').touch()
             return {'exit_status': 0}
 
-        readings = dict(d={'g': 2e-15, 'd': -3e-15, 'b': 1e-15},
-                        s={'g': 4e-15, 's': -3e-15, 'b': 1e-15},
+        readings = dict(d={'g': 2e-15, 'd': -3e-15, 'b': 1e-15}, s={'g': 4e-15, 's': -3e-15, 'b': 1e-15},
                         b={'d': 1e-15, 's': 1e-15})
 
         def read(path):
@@ -1063,14 +978,11 @@ class CompactModelCatalogProbes(unittest.TestCase):
 
     def test_ac_symmetry_coverage_and_values(self):
         from checks.models.grid import capacitance as cap
-
         values = dict.fromkeys(('cgd_f', 'cgs_f', 'cdb_f', 'csb_f'), 1e-15)
         point = cap.points()[0]
         rows = [dict(point=point, gate_magnitude_v=gate, drain_normalized_v=drain,
-                     capacitances={'normal': values, 'swapped': values})
-                for gate, drain in ((0, 0), (0, 1), (1, 1))]
-        with (patch.object(cap, 'symmetry_points', return_value=[point]),
-              patch.object(cap, 'DRAIN_BIASES', (1,))):
+                     capacitances={'normal': values, 'swapped': values}) for gate, drain in ((0, 0), (0, 1), (1, 1))]
+        with (patch.object(cap, 'symmetry_points', return_value=[point]), patch.object(cap, 'DRAIN_BIASES', (1,))):
             report = cap.symmetry(rows)
             self.assertTrue(report['passed'])
             self.assertEqual(report['worst']['relative'], 0)
@@ -1081,7 +993,6 @@ class CompactModelCatalogProbes(unittest.TestCase):
 
     def test_ac_bank_requires_positive_budget(self):
         from checks.models.thkox import ac_grid
-
         with self.assertRaisesRegex(ValueError, 'positive per-unit drive budget'):
             list(ac_grid._bank({'budget_uA': 0}, [1]))
 
@@ -1089,9 +1000,7 @@ class CompactModelCatalogProbes(unittest.TestCase):
 class GeometryCatalogProbes(unittest.TestCase):
     def test_filament_offsets_match_ordered_cell_pairs(self):
         from generators.inductor.filaments import _offsets
-
-        for width, expected in ((2, {-1: .25, 0: .5, 1: .25}),
-                                (4, {-1.5: .25, -.5: .25, .5: .25, 1.5: .25})):
+        for width, expected in ((2, {-1: .25, 0: .5, 1: .25}), (4, {-1.5: .25, -.5: .25, .5: .25, 1.5: .25})):
             with self.subTest(width=width):
                 offsets, weights = _offsets(0, 2, width, 2)
                 totals = Counter()
@@ -1101,14 +1010,12 @@ class GeometryCatalogProbes(unittest.TestCase):
 
     def test_inductor_refuses_overflowing_aspect_ratio(self):
         from generators.inductor import segments
-
         wire = segments.Segment((0, 0), (1e150, 0), 0, 1e-200, 1e-200)
         with self.assertRaisesRegex(ValueError, 'aspect ratio'):
             segments.self_inductance_h(wire)
 
     def test_kelvin_wire_width_includes_cut_enclosures(self):
         from checks.pex import kelvin
-
         rules = {'cut_size': 20, 'enclosure_two_opposite_sides': 3, 'width': 8}
         inputs = SimpleNamespace(grid=2, value=lambda name, *_: rules[name])
         coupon = kelvin.via_chain(inputs)
@@ -1118,7 +1025,6 @@ class GeometryCatalogProbes(unittest.TestCase):
     def test_device_region_validation_and_substrate_exclusion(self):
         from generators.pex import capacitance as cap
         from tests.test_pex_capacitance import FakeTables
-
         shape = cap.Shape('wire', 'poly', (2, 1, 6, 12))
         tables = FakeTables()
         plain, _ = cap.extract([shape], tables, 'g', ['poly'])
@@ -1130,21 +1036,17 @@ class GeometryCatalogProbes(unittest.TestCase):
 
     def test_manhattan_polygon_requires_four_vertices(self):
         from generators.pex.capacitance import polygon_rectangles
-
         self.assertEqual(polygon_rectangles([[(0, 0), (2, 0), (2, 1), (0, 1)]]), [(0, 0, 2, 1)])
         with self.assertRaisesRegex(ValueError, 'requires Manhattan polygons'):
             polygon_rectangles([[(0, 0), (2, 0), (2, 1)]])
 
     def test_spef_reports_the_missing_terminal(self):
         from generators.digital.rcx import spef
-
         with self.assertRaisesRegex(ValueError, r"missing \['pin_b'\], extra \['pin_c'\]"):
-            spef._wire('net', SimpleNamespace(landings={'pin_a': 1, 'pin_c': 2}),
-                       {'pin_a': 1, 'pin_b': 2}, set())
+            spef._wire('net', SimpleNamespace(landings={'pin_a': 1, 'pin_c': 2}), {'pin_a': 1, 'pin_b': 2}, set())
 
     def test_section_components_follow_connected_neighbors(self):
         from generators.pex.complete_sections import components
-
         groups = components(((0, 1), (0, 1), (2,)))
         self.assertEqual(next(groups), [0, 1])
         self.assertEqual(next(groups), [2])
@@ -1154,7 +1056,6 @@ class GeometryCatalogProbes(unittest.TestCase):
     def test_complete_edge_ownership_requires_the_same_axis(self):
         from generators.pex.capacitance import Edge
         from generators.pex.complete_sections import Ownership, Run, Stretch
-
         owner = Ownership()
         owner.add(Stretch(0, 0, 10, Run('metal1', 0, 2, 'wire')))
         edge = Edge('wire', 'metal1', 0, 0, 0, 10, -1)
@@ -1164,27 +1065,21 @@ class GeometryCatalogProbes(unittest.TestCase):
     def test_global_formal_port_binds_the_actual_net(self):
         from checks.lvs import power_erc
         from tests.test_power_erc import CORE
-
         source = ('.global VSS\n.subckt xtop VDD VSS\nXchild VDD leaf\n.ends\n'
                   '.subckt leaf VSS\n.ends\n')
         manifest = power_erc.parse_manifest(json.dumps({'domains': {'core': CORE}}))
         circuit = power_erc.flatten(source, 'xtop', manifest)
-        self.assertEqual([(link.a.name, link.b.name, link.ohms) for link in circuit.links],
-                         [('VDD', 'VSS', 0)])
+        self.assertEqual([(link.a.name, link.b.name, link.ohms) for link in circuit.links], [('VDD', 'VSS', 0)])
 
     def test_well_spacing_distinguishes_potential(self):
         from generators.klayout.generate import check_expression
-
-        for kind, property_check in (('space_same_potential', 'props_eq'),
-                                     ('space_different_potential', 'props_ne')):
+        for kind, property_check in (('space_same_potential', 'props_eq'), ('space_different_potential', 'props_ne')):
             rule = dict(kind=kind, id='fixture', unit='nm', value=20)
             self.assertIn(f', {property_check})', check_expression(rule, 'well', 1))
 
     def test_cut_enclosure_allows_either_axis(self):
         from generators.klayout.generate import check_expression
-
-        rule = dict(kind='enclosure_two_opposite_sides', id='fixture', unit='nm', value=20,
-                    relative_to=['via1'])
+        rule = dict(kind='enclosure_two_opposite_sides', id='fixture', unit='nm', value=20, relative_to=['via1'])
         expression = check_expression(rule, 'metal1', 1)
         self.assertEqual(expression.count('.not_inside(metal1)'), 2)
         self.assertEqual(expression.count(' | '), 1)
@@ -1198,35 +1093,29 @@ class OpenRcxCatalogProbes(unittest.TestCase):
 
     def test_signed_mutual_error_uses_reference_difference(self):
         from tools import openrcx_diagmodel as diag
-
         sample = diag._comparison((10, diag.base.Capacitance(3e-15, 2e-15)),
                                   {'fvm': dict(r_ohm=10, c_gnd_F=3e-15, c_c_F=3e-15, c_total_F=6e-15)})
         self.assertAlmostEqual(sample['c_c_error_F']['fvm'] / 1e-15, -1)
 
     def test_total_gate_requires_inclusive_limit_and_real_improvement(self):
         from tools import openrcx_diagmodel as diag
-
         self.assertTrue(diag._total_gate(self.sample(diag.CORRELATION_LIMIT), self.sample(40)))
         self.assertFalse(diag._total_gate(self.sample(1), self.sample(1)))
 
     def test_mutual_gate_accepts_exact_limit(self):
         from tools import openrcx_diagmodel as diag
-
         for error in (diag.MUTUAL_LIMIT, -diag.MUTUAL_LIMIT):
             self.assertTrue(diag._mutual_gate(self.sample(0, error)))
         self.assertFalse(diag._mutual_gate(self.sample(0, None)))
 
     def test_overlapping_total_windows_are_compatible(self):
         from tools import openrcx_diagmodel as diag
-
-        net = dict(on=self.sample(0), off=self.sample(30),
-                   fvm={'c_total_F': 10e-15}, native={'c_total_F': 11e-15})
+        net = dict(on=self.sample(0), off=self.sample(30), fvm={'c_total_F': 10e-15}, native={'c_total_F': 11e-15})
         report = diag._interlayer_gates({'coupon': {'nets': {'n0': net}}}, ['coupon'])
         self.assertEqual(report['native_fvm_disjoint_total_windows'], [])
 
     def test_diagnostic_scope_selects_only_interlayer_cases(self):
         from tools import openrcx_diagmodel as diag
-
         sample = dict(context='inter_layer', layer_delta=1, pitch_multiple=2, diagunder_sensitive=True,
                       nets={'n0': {'on': {'c_c_F': 1e-15}, 'triple': {'c_c_F': 3e-15}}})
         scope = diag._coverage({'coupon': sample, 'via': {'context': 'via'}})
@@ -1234,18 +1123,14 @@ class OpenRcxCatalogProbes(unittest.TestCase):
 
     def test_total_failure_distinguishes_additive_ground(self):
         from tools import openrcx_diagmodel as diag
-
         report = dict(total_cap_gate_status=1, mutual_cap_gate_status=0, baseline_failures=[],
                       live_controls={}, total_cap_failures=['coupon_n0'], additive_ground_nets=['coupon_n0'])
-        self.assertEqual(diag._verdict({'typ': report})['qualification_outcome'],
-                         'negative_binary_additive_cgnd')
+        self.assertEqual(diag._verdict({'typ': report})['qualification_outcome'], 'negative_binary_additive_cgnd')
         report['additive_ground_nets'] = []
-        self.assertEqual(diag._verdict({'typ': report})['qualification_outcome'],
-                         'failed_fvm_total_capacitance')
+        self.assertEqual(diag._verdict({'typ': report})['qualification_outcome'], 'failed_fvm_total_capacitance')
 
     def test_samples_require_positive_resistance(self):
         from tools import openrcx_diagmodel as diag
-
         sample = dict(r_ohm=0, c_gnd_F=1e-15, c_c_F=1e-15, c_total_F=2e-15)
         with self.assertRaisesRegex(ValueError, 'resistance or capacitance'):
             diag._sample_result(sample, 'coupon')
@@ -1254,14 +1139,11 @@ class OpenRcxCatalogProbes(unittest.TestCase):
 class ConverterCatalogProbes(unittest.TestCase):
     def test_pex_timeout_scales_with_the_section_limit(self):
         from examples.mixed.converter import dual_domain_pex as pex
-
         self.assertEqual(pex.native_timeout(5), 110)
 
     def test_canonical_pex_keeps_device_calls_and_rc(self):
         from examples.mixed.converter import dual_domain_pex as pex
-
-        body = [['Xdevice', 'px_1_10', 'p', 'device'],
-                ['Rstitch', 'px_1_10', 'px_1_20', '5'],
+        body = [['Xdevice', 'px_1_10', 'p', 'device'], ['Rstitch', 'px_1_10', 'px_1_20', '5'],
                 ['Cshunt', 'px_1_20', '0', '1p']]
         text = pex.canonical_block('coupon', ['p'], body)
         self.assertIn('Xdevice ', text)
@@ -1269,7 +1151,6 @@ class ConverterCatalogProbes(unittest.TestCase):
 
     def test_standalone_shifter_direction_and_bypass(self):
         from examples.mixed.converter import dual_domain_bench as bench
-
         controller = '.subckt ramp_ctrl VDD VSS start\n.ends ramp_ctrl\n'
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1278,8 +1159,7 @@ class ConverterCatalogProbes(unittest.TestCase):
             comparator.touch()
             with patch.object(bench.converter, 'controller_cdl', return_value=(controller, None)):
                 nominal = bench.standalone(root, root, bench.Conditions(), {}, ('', {}))
-                bypassed = bench.standalone(root, root, bench.Conditions(), {}, ('', {}),
-                                            fault='bypassed-shifter')
+                bypassed = bench.standalone(root, root, bench.Conditions(), {}, ('', {}), fault='bypassed-shifter')
         self.assertIn('Xup_done VSSC VDDC VSSIO VDDIO core_done io_done IO_UP', nominal.spice)
         self.assertIn('Xdown_start VSSC VDDC VSSIO VDDIO io_start core_start IO_DOWN', nominal.spice)
         self.assertEqual(nominal.probes['core_start'], 'xdut.core_start')
@@ -1288,7 +1168,6 @@ class ConverterCatalogProbes(unittest.TestCase):
 
     def test_mapped_controller_uses_typical_liberty(self):
         from examples.mixed.converter import dual_domain_bench as bench
-
         library = Mock()
         with (TemporaryDirectory() as directory, patch.object(bench, 'read', return_value=library),
               patch.object(bench, 'synthesis', return_value='fixture'),
@@ -1303,7 +1182,6 @@ class ConverterCatalogProbes(unittest.TestCase):
 class LibertyCatalogProbes(unittest.TestCase):
     def test_switch_inverter_resolves_both_inputs(self):
         from checks.liberty.validation import switch_function
-
         for state in (0, 1):
             self.assertEqual(switch_function('INV_X1', {'A': state}), 1 - state)
 
@@ -1311,7 +1189,6 @@ class LibertyCatalogProbes(unittest.TestCase):
         from checks.liberty import check, interpolation
         from generators.digital.liberty import writer
         from tests.test_liberty import fixture
-
         observed = 0.125
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1328,7 +1205,6 @@ class SramCatalogProbes(unittest.TestCase):
     def test_unretained_trial_requires_six_cells(self):
         from tests.test_v30_sram_reduction_equivalence import comparison
         from tools import sram_reduction_equivalence as harness
-
         record = comparison(harness.Probe('8x4', 'tt', 0, 0, 1))
         record.update(active_row_retained=False, retained_cell_count=5)
         with self.assertRaisesRegex(ValueError, 'Invalid retained bitcell evidence'):
@@ -1336,7 +1212,6 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_p99_uses_nearest_rank(self):
         from tools import sram_reduction_equivalence as harness
-
         rows = [harness.residual('delay_ps', str(index), 100, measured)
                 for index, measured in enumerate((99.5, 100.25, 100.75))]
         self.assertEqual(harness.distributions(rows, [], [])['distributions']['delay_ps']['p99_abs'], .75)
@@ -1344,13 +1219,11 @@ class SramCatalogProbes(unittest.TestCase):
     def test_disturb_control_requires_a_readback_failure(self):
         from tests.test_v30_sram_reduction_equivalence import comparison
         from tools import sram_reduction_equivalence as harness
-
         self.assertTrue(harness.control_detected('disturb', [comparison(failed=True)]))
         self.assertFalse(harness.control_detected('disturb', [comparison(bad_timing=True)]))
 
     def test_receipt_dispatches_a2_to_its_verifier(self):
         from tools import sram_reduction_equivalence as harness
-
         record = {'kind': 'a2-equivalence'}
         with patch.object(harness, 'verify_a2_payload', return_value='verified') as verify:
             self.assertEqual(harness.verify_payload(record), 'verified')
@@ -1358,10 +1231,8 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_spot_receipt_checks_schema_and_selection(self):
         from tools import sram_reduction_equivalence as harness
-
-        payload = dict(schema=2, band_policy=harness.BAND_POLICY, sffs_matrix=True,
-                       members=list(harness.MEMBERS), corners=list(harness.SFFS_CORNERS),
-                       ran_controls=False, tool={}, inputs={}, stamps=[], slices={},
+        payload = dict(schema=2, band_policy=harness.BAND_POLICY, sffs_matrix=True, members=list(harness.MEMBERS),
+                       corners=list(harness.SFFS_CORNERS), ran_controls=False, tool={}, inputs={}, stamps=[], slices={},
                        comparisons={}, slice_control=None, a2=None, summary={})
         # Stop after the receipt header so these checks need no measured data.
         with patch.object(harness, 'validate_tool', side_effect=ValueError('tool validation reached')):
@@ -1373,10 +1244,8 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_retained_sites_keep_the_active_row(self):
         from generators.sram.timing.reduce_path import retained_cells
-
         bundle = SimpleNamespace(words=8, bits=4, cards=[], cells={})
-        self.assertEqual(retained_cells(bundle, 2, 0),
-                         {(2, 0), (2, 1), (3, 0), (3, 1), (7, 0), (7, 1)})
+        self.assertEqual(retained_cells(bundle, 2, 0), {(2, 0), (2, 1), (3, 0), (3, 1), (7, 0), (7, 1)})
 
     def test_template_normalizes_extracted_storage_wire_names(self):
         from generators.sram.timing.reduce_path import cell_template
@@ -1392,7 +1261,6 @@ class SramCatalogProbes(unittest.TestCase):
     def test_slice_digest_binds_mos_parameters(self):
         from generators.sram.timing import reduce_path
         from tests.test_v30_sram_reduction_equivalence import bind, fixture
-
         bundle = fixture()
         initial = reduce_path.slice_digests(bundle)
         self.assertEqual(reduce_path.verify_slice_isomorphism(bundle, expected=initial), initial)
@@ -1405,7 +1273,6 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_family_loader_identifies_the_member_records(self):
         from generators.sram import install
-
         master = tuple(install._FAMILY_LIBRARIES)[-1]
         library = install._FAMILY_LIBRARIES[master]
         records = (install._VIEW_RECORD, 'liberty/record.json')
@@ -1421,7 +1288,6 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_qualifier_propagates_missing_dependencies(self):
         from tools import sram_a2_release
-
         absent = ModuleNotFoundError(name='checks.sram.timing.check')
         broken = ModuleNotFoundError(name='unavailable_dependency')
         with patch.object(sram_a2_release, 'import_module', side_effect=[absent, broken]):
@@ -1432,7 +1298,6 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_install_checks_partially_present_legacy_views(self):
         from tools import sram_a2_release
-
         install = sram_a2_release.install
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1447,7 +1312,6 @@ class SramCatalogProbes(unittest.TestCase):
 
     def test_pipeline_receipt_keeps_canonical_bytes(self):
         from tools import sram_a2_release
-
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'receipt.json'
             sram_a2_release._atomic_json(path, {'ready': True})
@@ -1463,15 +1327,10 @@ class RetirementTests(unittest.TestCase):
         self.write(self.baseline, self.report)
 
     def payload(self, *, domain=None, shard=None):
-        return {
-            'schema_version': 1,
-            'catalog_sha256': matrix.CATALOG_SHA256,
-            'source_sha256': 'c' * 64,
-            'domain': domain,
-            'slice': shard,
-            'results': [{'mutant_id': item.mutant_id, 'status': 'killed', 'killed_by': item.verification,
-                         'rc': 1, 'wall_s': 0.1} for item in matrix.select(domain, shard)],
-        }
+        return {'schema_version': 1, 'catalog_sha256': matrix.CATALOG_SHA256, 'source_sha256': 'c' * 64,
+                'domain': domain, 'slice': shard, 'results': [{'mutant_id': item.mutant_id, 'status': 'killed',
+                                                               'killed_by': item.verification, 'rc': 1, 'wall_s': 0.1}
+                                                              for item in matrix.select(domain, shard)]}
 
     def write(self, path, report):
         path.write_bytes(canonical(matrix.seal(report)))
@@ -1520,22 +1379,19 @@ class RetirementTests(unittest.TestCase):
         target = checkout / matrix.CATALOG[0].target_file
         stamp = 1_600_000_000_123_456_789
         os.utime(target, ns=(stamp, stamp))
-        code = (
-            'from pathlib import Path\n'
-            'import unittest\n'
-            'from checks.contract_core import is_strict_int\n'
-            'class Control(unittest.TestCase):\n'
-            '    def test_fixture(self):\n'
-            '        self.assertEqual(Path("fixture").read_bytes(), b"")\n'
-            '        Path("fixture").write_bytes(b"changed")\n'
-            '    def test_control(self):\n'
-            f'        self.assertEqual(Path({matrix.CATALOG[0].target_file!r}).stat().st_mtime_ns, {stamp})\n'
-        )
+        code = ('from pathlib import Path\n'
+                'import unittest\n'
+                'from checks.contract_core import is_strict_int\n'
+                'class Control(unittest.TestCase):\n'
+                '    def test_fixture(self):\n'
+                '        self.assertEqual(Path("fixture").read_bytes(), b"")\n'
+                '        Path("fixture").write_bytes(b"changed")\n'
+                '    def test_control(self):\n'
+                f'        self.assertEqual(Path({matrix.CATALOG[0].target_file!r}).stat().st_mtime_ns, {stamp})\n')
         with patch.object(matrix, 'ROOT', checkout), redirect_stdout(StringIO()):
-            for assertion, expected in (
-                ('        self.assertTrue(is_strict_int(1))\n', ('survived', None, 0)),
-                ('        self.assertFalse(is_strict_int(True))\n', ('killed', 'tests.control.Control.test_control', 1)),
-            ):
+            for assertion, expected in (('        self.assertTrue(is_strict_int(1))\n', ('survived', None, 0)),
+                                        ('        self.assertFalse(is_strict_int(True))\n',
+                                         ('killed', 'tests.control.Control.test_control', 1))):
                 with self.subTest(status=expected[0]):
                     test.write_text(code + assertion)
                     self.assertEqual(matrix.main(args), 0)
@@ -1546,13 +1402,11 @@ class RetirementTests(unittest.TestCase):
 
     def test_freeze_and_retirement_reject_discovery_failure_and_skipped_assertion(self):
         checkout, mutant_id, test, report_path, args = self.freeze_fixture()
-        code = (
-            'import subprocess, sys, unittest\n'
-            'from checks.contract_core import is_strict_int\n'
-            'class Control(unittest.TestCase):\n'
-            '    def test_assertion(self):\n'
-            '        self.assertFalse(is_strict_int(True))\n'
-        )
+        code = ('import subprocess, sys, unittest\n'
+                'from checks.contract_core import is_strict_int\n'
+                'class Control(unittest.TestCase):\n'
+                '    def test_assertion(self):\n'
+                '        self.assertFalse(is_strict_int(True))\n')
         with patch.object(matrix, 'ROOT', checkout):
             test.write_text(code)
             with redirect_stdout(StringIO()):
@@ -1562,7 +1416,6 @@ class RetirementTests(unittest.TestCase):
             self.assertEqual(baseline['status'], 'killed')
             self.report['results'][0] = baseline
             self.write(self.baseline, self.report)
-
             for altered, reason in (
                 (code + 'if is_strict_int(True):\n'
                  '    subprocess.run([sys.executable, "-c", "raise SystemExit(7)"], check=True)\n',
@@ -1579,28 +1432,24 @@ class RetirementTests(unittest.TestCase):
                     self.assertIn(reason, diagnostic.getvalue())
                     _, rows = matrix._read_report(report_path)
                     candidate = rows[mutant_id]
-                    self.assertEqual((candidate['status'], candidate['killed_by'], candidate['rc']),
-                                     ('error', None, 1))
+                    self.assertEqual((candidate['status'], candidate['killed_by'], candidate['rc']), ('error', None, 1))
                     self.report['results'][0] = candidate
                     self.write(self.candidate, self.report)
                     rejected = self.check()
                     self.assertEqual(rejected.returncode, 1)
-                    self.assertEqual(json.loads(rejected.stdout),
-                                     {'regressions': [mutant_id], 'errors': [mutant_id]})
+                    self.assertEqual(json.loads(rejected.stdout), {'regressions': [mutant_id], 'errors': [mutant_id]})
 
     def test_freeze_and_retirement_require_clean_replay_for_exceptions(self):
         checkout, mutant_id, test, report_path, args = self.freeze_fixture()
         fixture = self.root / 'independent.json'
         events = self.root / 'events.log'
         raw = b'{}\n'
-        common = (
-            'from pathlib import Path\n'
-            'import unittest\n'
-            f'fixture = Path({str(fixture)!r})\n'
-            'def note(event):\n'
-            f'    with Path({str(events)!r}).open("a") as log:\n'
-            '        print(event, file=log)\n'
-        )
+        common = ('from pathlib import Path\n'
+                  'import unittest\n'
+                  f'fixture = Path({str(fixture)!r})\n'
+                  'def note(event):\n'
+                  f'    with Path({str(events)!r}).open("a") as log:\n'
+                  '        print(event, file=log)\n')
         controls = (
             (
                 'independent receipt at discovery',
@@ -1626,18 +1475,16 @@ class RetirementTests(unittest.TestCase):
             ),
         )
         with patch.object(matrix, 'ROOT', checkout):
-            test.write_text(
-                'from checks.contract_core import EvidenceError, load_json_bounded\n'
-                'import unittest\n'
-                'try:\n'
-                '    load_json_bounded(b"{}", max_bytes=True)\n'
-                'except EvidenceError as error:\n'
-                '    if str(error) != "invalid JSON limits":\n'
-                '        raise\n'
-                'class Control(unittest.TestCase):\n'
-                '    def test_control(self):\n'
-                '        pass\n'
-            )
+            test.write_text('from checks.contract_core import EvidenceError, load_json_bounded\n'
+                            'import unittest\n'
+                            'try:\n'
+                            '    load_json_bounded(b"{}", max_bytes=True)\n'
+                            'except EvidenceError as error:\n'
+                            '    if str(error) != "invalid JSON limits":\n'
+                            '        raise\n'
+                            'class Control(unittest.TestCase):\n'
+                            '    def test_control(self):\n'
+                            '        pass\n')
             with redirect_stdout(StringIO()):
                 self.assertEqual(matrix.main(args), 0)
             _, rows = matrix._read_report(report_path)
@@ -1646,7 +1493,6 @@ class RetirementTests(unittest.TestCase):
                              ('killed', 'tests.control.Control', 1))
             self.report['results'][0] = baseline
             self.write(self.baseline, self.report)
-
             for name, code, expected_events, reason in controls:
                 with self.subTest(control=name):
                     fixture.write_bytes(raw)
@@ -1660,14 +1506,12 @@ class RetirementTests(unittest.TestCase):
                     self.assertEqual(events.read_text().splitlines(), expected_events)
                     _, rows = matrix._read_report(report_path)
                     candidate = rows[mutant_id]
-                    self.assertEqual((candidate['status'], candidate['killed_by'], candidate['rc']),
-                                     ('error', None, 1))
+                    self.assertEqual((candidate['status'], candidate['killed_by'], candidate['rc']), ('error', None, 1))
                     self.report['results'][0] = candidate
                     self.write(self.candidate, self.report)
                     rejected = self.check()
                     self.assertEqual(rejected.returncode, 1, rejected.stderr)
-                    self.assertEqual(json.loads(rejected.stdout),
-                                     {'regressions': [mutant_id], 'errors': [mutant_id]})
+                    self.assertEqual(json.loads(rejected.stdout), {'regressions': [mutant_id], 'errors': [mutant_id]})
 
     def test_freeze_replays_an_assertion_about_an_unavailable_verifier(self):
         checkout, mutant_id, test, report_path, args = self.freeze_fixture()
@@ -1677,30 +1521,25 @@ class RetirementTests(unittest.TestCase):
                           f'with Path({str(events)!r}).open("a") as log:\n'
                           '    print("helper ran", file=log)\n')
         with patch.object(matrix, 'ROOT', checkout), redirect_stdout(StringIO()):
-            test.write_text(
-                'import unittest\n'
-                'from checks.contract_core import is_strict_int\n'
-                'class Control(unittest.TestCase):\n'
-                '    def test_control(self):\n'
-                '        self.assertFalse(is_strict_int(True))\n'
-            )
+            test.write_text('import unittest\n'
+                            'from checks.contract_core import is_strict_int\n'
+                            'class Control(unittest.TestCase):\n'
+                            '    def test_control(self):\n'
+                            '        self.assertFalse(is_strict_int(True))\n')
             self.assertEqual(matrix.main(args), 0)
             _, rows = matrix._read_report(report_path)
             baseline = rows[mutant_id]
             self.assertEqual(baseline['status'], 'killed')
             self.report['results'][0] = baseline
             self.write(self.baseline, self.report)
-
-            test.write_text(
-                'from pathlib import Path\n'
-                'import subprocess, sys, unittest\n'
-                f'helper = Path({str(helper)!r})\n'
-                'class Control(unittest.TestCase):\n'
-                '    def test_control(self):\n'
-                '        rc = subprocess.run([sys.executable, str(helper)]).returncode\n'
-                '        self.assertEqual(rc, 0)\n'
-                '        helper.unlink()\n'
-            )
+            test.write_text('from pathlib import Path\n'
+                            'import subprocess, sys, unittest\n'
+                            f'helper = Path({str(helper)!r})\n'
+                            'class Control(unittest.TestCase):\n'
+                            '    def test_control(self):\n'
+                            '        rc = subprocess.run([sys.executable, str(helper)]).returncode\n'
+                            '        self.assertEqual(rc, 0)\n'
+                            '        helper.unlink()\n')
             diagnostic = StringIO()
             with redirect_stderr(diagnostic):
                 self.assertEqual(matrix.main(args), 1)
@@ -1709,8 +1548,7 @@ class RetirementTests(unittest.TestCase):
         self.assertEqual(events.read_text().splitlines(), ['helper ran'])
         _, rows = matrix._read_report(report_path)
         candidate = rows[mutant_id]
-        self.assertEqual((candidate['status'], candidate['killed_by'], candidate['rc']),
-                         ('error', None, 1))
+        self.assertEqual((candidate['status'], candidate['killed_by'], candidate['rc']), ('error', None, 1))
         self.report['results'][0] = candidate
         self.write(self.candidate, self.report)
         rejected = self.check()
@@ -1721,15 +1559,13 @@ class RetirementTests(unittest.TestCase):
         checkout, mutant_id, test, report_path, args = self.freeze_fixture()
         helper = self.root / 'verify.py'
         events = self.root / 'events.log'
-        helper.write_text(
-            'from pathlib import Path\n'
-            'import sys\n'
-            f'events = Path({str(events)!r})\n'
-            'outage = events.exists() and len(events.read_text().splitlines()) == 1\n'
-            'with events.open("a") as log:\n'
-            '    print(sys.argv[1], "outage" if outage else "pass", Path.cwd(), sep="\\t", file=log)\n'
-            'sys.exit(7 if outage else 0)\n'
-        )
+        helper.write_text('from pathlib import Path\n'
+                          'import sys\n'
+                          f'events = Path({str(events)!r})\n'
+                          'outage = events.exists() and len(events.read_text().splitlines()) == 1\n'
+                          'with events.open("a") as log:\n'
+                          '    print(sys.argv[1], "outage" if outage else "pass", Path.cwd(), sep="\\t", file=log)\n'
+                          'sys.exit(7 if outage else 0)\n')
         test.write_text(
             'import subprocess, sys, unittest\n'
             'from checks.contract_core import is_strict_int\n'
@@ -2450,29 +2286,25 @@ class BoundaryFuzzerTests(unittest.TestCase):
         self.assertEqual(fuzzer.run(spec), 14)
 
     def test_command_verifier_receives_sandbox_paths_and_diagnostics(self):
-        code = (
-            'import os, sys\n'
-            'sys.path.insert(0, sys.argv[1])\n'
-            'from pathlib import Path\n'
-            'from tests.test_mutation_matrix_and_fuzzer import strict_verifier, fuzzer\n'
-            'assert Path.cwd() == Path(sys.argv[2]) == Path(os.environ["TMPDIR"])\n'
-            'assert os.environ["OMP_THREAD_LIMIT"] == "1"\n'
-            'result = strict_verifier(fuzzer.BoundaryFixture(Path(sys.argv[3]), Path(sys.argv[4])))\n'
-            'for diagnostic in result.diagnostics:\n'
-            '    print(diagnostic, file=sys.stderr)\n'
-            'sys.exit(result.status)\n'
-        )
+        code = ('import os, sys\n'
+                'sys.path.insert(0, sys.argv[1])\n'
+                'from pathlib import Path\n'
+                'from tests.test_mutation_matrix_and_fuzzer import strict_verifier, fuzzer\n'
+                'assert Path.cwd() == Path(sys.argv[2]) == Path(os.environ["TMPDIR"])\n'
+                'assert os.environ["OMP_THREAD_LIMIT"] == "1"\n'
+                'result = strict_verifier(fuzzer.BoundaryFixture(Path(sys.argv[3]), Path(sys.argv[4])))\n'
+                'for diagnostic in result.diagnostics:\n'
+                '    print(diagnostic, file=sys.stderr)\n'
+                'sys.exit(result.status)\n')
         command = (sys.executable, '-B', '-c', code, str(ROOT), '{root}', '{input}', '{output}')
         self.assertEqual(fuzzer.run(replace(boundary_spec(), verify=command)), 14)
 
     def test_command_timeout_reaps_a_detached_child(self):
-        code = (
-            'from pathlib import Path\n'
-            'import subprocess, sys\n'
-            'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],'
-            ' start_new_session=True)\n'
-            'Path(sys.argv[1]).write_text(str(child.pid))\n'
-        )
+        code = ('from pathlib import Path\n'
+                'import subprocess, sys\n'
+                'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],'
+                ' start_new_session=True)\n'
+                'Path(sys.argv[1]).write_text(str(child.pid))\n')
         with TemporaryDirectory() as directory:
             pid_file = Path(directory) / 'child.pid'
             spec = replace(boundary_spec(), timeout=3, verify=(sys.executable, '-B', '-c', code, str(pid_file)))

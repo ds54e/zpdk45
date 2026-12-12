@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 #
-"""Validate paths and JSON, and publish files through directory descriptors."""
+"""Validate paths and JSON, publish files through directory descriptors and run ngspice."""
 import sys
 
 sys.dont_write_bytecode = True
@@ -25,6 +25,8 @@ import pwd
 import re
 import stat
 import struct
+import subprocess
+from time import perf_counter
 from uuid import uuid4
 
 
@@ -37,6 +39,14 @@ ACL_HEADER = struct.Struct('<I')
 ACL_ENTRY = struct.Struct('<HHI')
 SENSITIVE_JSON = re.compile(r'receipt|manifest|(?<![a-z])kit(?![a-z])', re.IGNORECASE)
 COMPREHENSIONS = (ast.ListComp, ast.DictComp, ast.SetComp, ast.GeneratorExp)
+ROOT = Path(__file__).resolve().parents[1]
+THREAD_ENV = {"OMP_NUM_THREADS": "1", "OMP_THREAD_LIMIT": "1", "OPENBLAS_NUM_THREADS": "1"}
+SPICE_TIMEOUT_SECONDS = 120
+SIM_ERROR = re.compile(
+    r"^\s*(?:error\b|fatal\b)|unrecognized parameter|no such (?:parameter|vector)"
+    r"|timestep too small|simulation interrupted|singular matrix|iteration limit",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def safe_path(path, *, allow_missing=False):
@@ -842,3 +852,133 @@ def strict_io_ast_audit(paths):
             if message:
                 diagnostics.append(f'{path}:{node.lineno}:{node.col_offset + 1}: {message}')
     return diagnostics
+
+
+@contextmanager
+def output_parent(path):
+    """Anchor the destination in a directory opened without following symlinks."""
+    path = path.absolute()
+    if ".." in path.parts or path == path.parent:
+        raise ValueError("invalid output path")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor, flags)
+    try:
+        for component in path.parent.parts[1:]:
+            next_directory = os.open(component, flags, dir_fd=directory)
+            os.close(directory)
+            directory = next_directory
+        if os.fstat(directory).st_mode & stat.S_IWOTH:
+            raise ValueError("output parent is world-writable")
+        try:
+            os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("output already exists")
+        yield directory, path.name
+    finally:
+        os.close(directory)
+
+
+def raw_plots(path):
+    """Decode concatenated native-endian, point-major ngspice binary plots."""
+    # Only the raw-file reader needs NumPy; every other user stays standard library.
+    import numpy as np
+
+    plots = []
+    with path.open("rb") as stream:
+        while title := stream.readline():
+            if not title.startswith(b"Title: "):
+                raise ValueError("invalid ngspice raw title")
+
+            def line():
+                row = stream.readline()
+                if not row.endswith(b"\n"):
+                    raise ValueError("truncated ngspice raw header")
+                return row.decode("ascii").strip()
+
+            header = {}
+            while (row := line()) != "Variables:":
+                match = re.fullmatch(r"([\w. ]+): (.+)", row)
+                if not match or match[1] in header:
+                    raise ValueError("invalid ngspice raw header")
+                header[match[1]] = match[2]
+            count = header.get("No. Variables", "")
+            points = header.get("No. Points", "")
+            flags = header.get("Flags")
+            if (not count.isdecimal() or not points.isdecimal()
+                    or flags not in ("real", "complex") or not header.get("Plotname")):
+                raise ValueError("invalid ngspice raw dimensions or encoding")
+            count, points = int(count), int(points)
+            dtype = np.dtype("=f8" if flags == "real" else "=c16")
+            byte_count = count * points * dtype.itemsize
+            if count == 0 or points == 0 or byte_count > os.fstat(stream.fileno()).st_size:
+                raise ValueError("invalid ngspice raw payload length")
+            names = []
+            for index in range(count):
+                fields = line().split()
+                if len(fields) != 3 or fields[0] != str(index):
+                    raise ValueError("invalid ngspice raw variable table")
+                names.append(fields[1].lower())
+            if line() != "Binary:" or len(set(names)) != count:
+                raise ValueError("invalid ngspice raw encoding or duplicate variables")
+            data = stream.read(byte_count)
+            if len(data) != byte_count:
+                raise ValueError("truncated ngspice raw payload")
+            array = np.frombuffer(data, dtype=dtype).reshape(points, count)
+            if not np.isfinite(array).all():
+                raise ValueError("nonfinite ngspice raw data")
+            plots.append((names, array))
+    if not plots:
+        raise ValueError("empty ngspice raw file")
+    return plots
+
+
+def parse_raw(path):
+    """Read exactly one binary plot and return named vector views."""
+    plots = raw_plots(path)
+    if len(plots) != 1:
+        raise ValueError("expected exactly one ngspice raw plot")
+    names, array = plots[0]
+    return dict(zip(names, array.T, strict=True))
+
+
+class Spice:
+    def __init__(self, work):
+        self.work = work
+        prefix = os.environ.get("TOOLS_PREFIX")
+        self.binary = str((Path(prefix) / "bin/ngspice").absolute()) if prefix else "ngspice"
+        lock = json.loads((ROOT / "env/tools.lock.json").read_text())
+        self.version = next(item["version"] for item in lock["inputs"] if item["name"] == "ngspice")
+        self.env = dict(os.environ, **THREAD_ENV, LC_ALL="C")
+        version = subprocess.run(
+            [self.binary, "--version"], env=self.env, cwd=work, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, check=True, timeout=SPICE_TIMEOUT_SECONDS,
+        ).stdout
+        if not re.search(rf"(?m)^\*\* ngspice-{re.escape(self.version)}\s+:", version):
+            raise ValueError(f"expected locked ngspice-{self.version}")
+
+    def run(self, deck):
+        for raw in self.work.glob("*.raw"):
+            raw.unlink()
+        circuit = self.work / "probe.cir"
+        circuit.write_text(deck, encoding="ascii")
+        with (self.work / "probe.log").open("w+b") as output:
+            start = perf_counter()
+            child = subprocess.run(
+                [self.binary, "-n", "-Dno_spinit", "-b", circuit.name],
+                cwd=self.work, env={**self.env, "OMP_THREAD_LIMIT": "1"},
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                timeout=SPICE_TIMEOUT_SECONDS,
+            )
+            elapsed = perf_counter() - start
+            output.seek(0)
+            log = output.read().decode("utf-8", errors="replace")
+        failure = SIM_ERROR.search(log)
+        if child.returncode or failure:
+            detail = log[failure.start():].strip().splitlines()[0] if failure else log[-600:].strip()
+            raise ValueError(f"ngspice simulation failed ({child.returncode}): {detail}")
+        return log, elapsed
+
+    def raw(self, name):
+        return parse_raw(self.work / name)

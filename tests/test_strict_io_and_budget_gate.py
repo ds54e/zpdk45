@@ -287,10 +287,11 @@ class BudgetTests(ScratchTest):
             self.write('tools/budgeted.py', b'\n' * prod)
             self.write('tests/contract.py', b'\n' * verif)
             with self.subTest(prod=prod, verif=verif):
-                self.assertEqual(code_budget_gate.budget_report(self.root)['status'], {'stage0': stage0, 'v40': v40})
+                self.assertEqual(code_budget_gate.budget_report(self.root)['status'],
+                                 {'stage0': stage0, 'v40': v40, 'v50': 'fail'})
         self.write('tools/v3.py', b'')
         too_many_tools = code_budget_gate.budget_report(self.root)
-        self.assertEqual(too_many_tools['status'], {'stage0': 'pass', 'v40': 'fail'})
+        self.assertEqual(too_many_tools['status'], {'stage0': 'pass', 'v40': 'fail', 'v50': 'fail'})
         stage0, v40 = ['--enforce', '--stage', 'stage0'], ['--enforce', '--stage', 'v40']
         for args, result in ((['--report'], 0), (stage0, 0), (v40, 1)):
             output = io.BytesIO()

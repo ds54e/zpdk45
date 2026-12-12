@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """CLI and connectivity tests for the standalone multi-domain power ERC."""
-from contextlib import redirect_stderr
+from contextlib import contextmanager, redirect_stderr
 from copy import deepcopy
 from io import StringIO
 import json
@@ -23,12 +23,9 @@ SCRIPT = ROOT / 'checks/lvs/power_erc.py'
 CORE = {'power': 'VDD', 'ground': 'VSS', 'nominal_v': 1.0, 'max_v': 1.1}
 IO = {'power': 'VDDIO', 'ground': 'VSSIO', 'nominal_v': 1.8, 'max_v': 1.80}
 ANALOG = {'power': 'VDDA', 'ground': 'VSSA', 'nominal_v': 1.2, 'max_v': 1.32}
-DOMAINS = {
-    'domains': {'core': CORE, 'io': IO},
-    'boundary_cells': {'LEVEL_SHIFTER': {
-        'A': 'core', 'AB': 'core', 'Y': 'io', 'VDD': 'core', 'VSS': 'core', 'VDDIO': 'io', 'VSSIO': 'io',
-    }},
-}
+DOMAINS = {'domains': {'core': CORE, 'io': IO},
+           'boundary_cells': {'LEVEL_SHIFTER': {
+               'A': 'core', 'AB': 'core', 'Y': 'io', 'VDD': 'core', 'VSS': 'core', 'VDDIO': 'io', 'VSSIO': 'io'}}}
 VOLTAGE = 'ERC_THIN_OXIDE_OVERVOLTAGE'
 BULK = 'ERC_BULK_WELL_BIAS'
 CROSSING = 'ERC_UNSHIFTED_CROSSING'
@@ -84,6 +81,27 @@ def cli_args(netlist, domains, out, top):
     return ['--netlist', str(netlist), '--top', top, '--domains', str(domains), '--out', str(out)]
 
 
+def scratch(**options):
+    build_dir = ROOT / 'build'
+    build_dir.mkdir(exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=build_dir, **options)
+
+
+@contextmanager
+def cli_inputs(out='report.json'):
+    with scratch() as directory:
+        root = Path(directory)
+        netlist, domains = root / 'input.cdl', root / 'domains.json'
+        netlist.write_text(DUAL, encoding='utf-8')
+        domains.write_text(json.dumps(DOMAINS), encoding='utf-8')
+        yield root, netlist, domains, root / out
+
+
+def run_script(args, **options):
+    options = {'capture_output': True, 'text': True, 'timeout': 15, 'check': False, **options}
+    return subprocess.run([sys.executable, '-B', str(SCRIPT), *args], **options)
+
+
 class PowerErcTests(unittest.TestCase):
     def assert_clean(self, code, result, devices=None):
         self.assertEqual(code, 0, result)
@@ -93,9 +111,7 @@ class PowerErcTests(unittest.TestCase):
             self.assertEqual(result['devices_checked'], devices)
 
     def cli(self, netlist, manifest=DOMAINS, *, top='xtop', seed='1'):
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='power-erc-', dir=build_dir) as directory:
+        with scratch(prefix='power-erc-') as directory:
             inputs = Path(directory)
             netlist_path = netlist
             if isinstance(netlist, str):
@@ -103,13 +119,20 @@ class PowerErcTests(unittest.TestCase):
                 netlist_path.write_text(netlist, encoding='utf-8')
             (inputs / 'domains.json').write_text(json.dumps(manifest), encoding='utf-8')
             out = inputs / 'report.json'
-            proc = subprocess.run(
-                [sys.executable, '-B', str(SCRIPT), *cli_args(netlist_path, inputs / 'domains.json', out, top)],
-                env={**os.environ, 'PYTHONHASHSEED': seed}, capture_output=True, text=True, timeout=15, check=False,
-            )
+            proc = run_script(cli_args(netlist_path, inputs / 'domains.json', out, top),
+                              env={**os.environ, 'PYTHONHASHSEED': seed})
             self.assertTrue(out.is_file(), proc.stderr)
             contents = out.read_bytes()
         return proc.returncode, json.loads(contents), contents
+
+    def report(self, netlist, manifest=DOMAINS, **options):
+        return self.cli(netlist, manifest, **options)[:2]
+
+    def assert_error(self, error, netlist, manifest=DOMAINS):
+        code, result = self.report(netlist, manifest)
+        self.assertEqual(code, 2)
+        self.assertEqual(result['status'], 'fail')
+        self.assertIn(error, result['error'])
 
     def rule(self, code, result, rule):
         self.assertEqual(code, 1, result)
@@ -137,8 +160,7 @@ class PowerErcTests(unittest.TestCase):
         manifest = {'domains': {'io': {**IO, 'ground': 'VSS'}}}
         for top in ('body_n_tied', 'body_p_tied'):
             with self.subTest(top=top):
-                code, result, _ = self.cli(source, manifest, top=top)
-                self.assert_clean(code, result, devices=1)
+                self.assert_clean(*self.report(source, manifest, top=top), devices=1)
 
     def test_clean_dual_domain(self):
         code, result, _ = self.cli(DUAL, top='XTOP')
@@ -163,8 +185,7 @@ Mp OUT_1V0 IN_1V8 VDD VDD pfet_core
                 self.assertEqual(result['violations'], rows)
 
     def test_standalone_down_shifter_uses_the_declared_input_limit(self):
-        good_code, good_result, _ = self.cli(LS_DOWN, DOWN_DOMAINS, top='LS_DOWN')
-        self.assert_clean(good_code, good_result, devices=2)
+        self.assert_clean(*self.report(LS_DOWN, DOWN_DOMAINS, top='LS_DOWN'), devices=2)
         source = LS_DOWN.replace('nfet_thkox', 'nfet_core')
         code, result, _ = self.cli(source, DOWN_DOMAINS, top='LS_DOWN')
         row, = self.rule(code, result, VOLTAGE)
@@ -189,8 +210,7 @@ Mdriver PAD_1V8 VDD VDD VDD pfet_core
 Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
 .ends
 """ + LS_DOWN
-        code, result, _ = self.cli(source, DOWN_DOMAINS, top='TOP')
-        row, = self.rule(code, result, CROSSING)
+        row, = self.rule(*self.report(source, DOWN_DOMAINS, top='TOP'), CROSSING)
         self.assertEqual((row['instance'], row['terminal'], row['domain']), ('TOP/Xls', 'IN_IO', 'core->io'))
 
     def test_boundary_inputs_conflict_on_the_same_region(self):
@@ -200,8 +220,7 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
 """ + LS_DOWN
         manifest = deepcopy(DOWN_DOMAINS)
         manifest['boundary_cells']['TOP'] = {'PAD_1V8': 'core', 'OUT_1V0': 'core'}
-        code, result, _ = self.cli(source, manifest, top='TOP')
-        rows = self.rule(code, result, CROSSING)
+        rows = self.rule(*self.report(source, manifest, top='TOP'), CROSSING)
         pin_rows = {(row['instance'], row['terminal'], row['domain']) for row in rows if row['net'] == 'PAD_1V8'}
         self.assertEqual(pin_rows, {('TOP', 'PAD_1V8', 'io->core'), ('TOP/Xls', 'IN_IO', 'core->io')})
 
@@ -212,9 +231,7 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
         for connection, source in (('direct', direct), ('external resistor', external),
                                    ('internal resistor', internal)):
             with self.subTest(connection=connection):
-                code, result, _ = self.cli(source)
-                self.assert_clean(code, result, devices=12)
-
+                self.assert_clean(*self.report(source), devices=12)
         bypass = direct.replace('MdownYb YB A ', 'MdownYb YB VDD ')
         row, = self.rule(*audit(bypass), CROSSING)
         self.assertEqual((row['instance'], row['net'], row['domain']), ('xtop/Xshift/MdownYb', 'VDD', 'core->io'))
@@ -227,8 +244,7 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
         self.assertTrue(all('1.8 V device limit' in row['detail'] for row in rows))
 
     def test_fault_io_thin_oxide(self):
-        code, result, _ = self.cli(DUAL.replace('mPd Y a N N nfet_thkox', 'mPd Y a N N nfet_core'))
-        rows = self.rule(code, result, VOLTAGE)
+        rows = self.rule(*self.report(DUAL.replace('mPd Y a N N nfet_thkox', 'mPd Y a N N nfet_core')), VOLTAGE)
         self.assertEqual({(row['instance'], row['terminal'], row['net'], row['domain']) for row in rows},
                          {('xtop/xdriver/mPd', 'D', 'OUT', 'io'), ('xtop/xdriver/mPd', 'G', 'SHIFTED', 'io')})
 
@@ -236,16 +252,14 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
         for bulk in ('VDD', 'VSS', 'FLOATING'):
             with self.subTest(bulk=bulk):
                 cdl_text = DUAL.replace('MupY Y YB VDDIO VDDIO', f'MupY Y YB VDDIO {bulk}')
-                code, result, _ = self.cli(cdl_text)
-                rows = self.rule(code, result, BULK)
+                rows = self.rule(*self.report(cdl_text), BULK)
                 self.assertEqual([(row['instance'], row['terminal'], row['domain']) for row in rows],
                                  [('xtop/Xshift/MupY', 'B', 'io')])
                 self.assertEqual(rows[0]['net'], f'xtop/Xshift/{bulk}' if bulk == 'FLOATING' else bulk)
 
     def test_fault_bypass_boundary_in_both_directions(self):
         source = DUAL.replace('xdriver SHIFTED OUT', 'xdriver MID OUT').replace('Xcore IN MID', 'Xcore OUT MID')
-        code, result, _ = self.cli(source)
-        rows = self.rule(code, result, CROSSING)
+        rows = self.rule(*self.report(source), CROSSING)
         self.assertEqual({(row['instance'], row['net'], row['domain']) for row in rows},
                          {('xtop/Xcore/Mpd', 'OUT', 'io->core'), ('xtop/Xcore/Mpu', 'OUT', 'io->core'),
                           ('xtop/xdriver/mPd', 'MID', 'core->io'), ('xtop/xdriver/Mpu', 'MID', 'core->io')})
@@ -254,29 +268,24 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
         for gate, feed in (('VDD', ''), ('GATE', 'Rpull VDD GATE 1k')):
             with self.subTest(gate=gate):
                 source = inject(feed).replace('xdriver SHIFTED OUT', f'xdriver {gate} OUT')
-                code, result, _ = self.cli(source)
-                rows = self.rule(code, result, CROSSING)
+                rows = self.rule(*self.report(source), CROSSING)
                 self.assertEqual({(row['instance'], row['terminal'], row['net'], row['domain']) for row in rows},
                                  {('xtop/xdriver/Mpu', 'G', gate, 'core->io'),
                                   ('xtop/xdriver/mPd', 'G', gate, 'core->io')})
 
     def test_fault_rail_bridge(self):
         for bridge, location in (('rBridge VDD VDDIO 0.1', 'xtop/rBridge'),
-                                 ('.CONNECT VDD VDDIO', 'xtop/line 8'),
-                                 ('Xshort VDD VDDIO tied', 'xtop/Xshort/P')):
+                                 ('.CONNECT VDD VDDIO', 'xtop/line 8'), ('Xshort VDD VDDIO tied', 'xtop/Xshort/P')):
             with self.subTest(bridge=bridge):
                 source = inject(bridge).replace('.end\n', '.subckt tied P P\n.ends\n.end\n')
-                code, result, _ = self.cli(source)
-                rows = self.rule(code, result, SHORT)
-                self.assertEqual([(r['instance'], r['net'], r['domain']) for r in rows],
-                                 [(location, 'VDD', 'core,io')])
+                rows = self.rule(*self.report(source), SHORT)
+                self.assertEqual([(r['instance'], r['net'], r['domain']) for r in rows], [(location, 'VDD', 'core,io')])
                 self.assertIn('VDDIO', rows[0]['detail'])
 
     def test_fault_rail_bridge_with_resistor_multiplier(self):
         for bridge in ('Rb VDD VDDIO 2 m=4', 'Rb VDD VDDIO R=2 M = 4'):
             with self.subTest(bridge=bridge):
-                code, result, _ = self.cli(inject(bridge))
-                row, = self.rule(code, result, SHORT)
+                row, = self.rule(*self.report(inject(bridge)), SHORT)
                 self.assertEqual(row['instance'], 'xtop/Rb')
                 self.assertIn('0.5 ohm', row['detail'])
         self.assert_clean(*audit(inject('Rb VDD VDDIO 2 m=2')))
@@ -284,37 +293,25 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
     def test_bad_resistor_multiplier(self):
         for multiplier in ('m=0', 'm=-4', 'm=invalid', 'm=NaN', 'm=Inf', 'm=', 'm=2 M=4'):
             with self.subTest(multiplier=multiplier):
-                code, result, _ = self.cli(inject(f'Rb VDD VDDIO 2 {multiplier}'))
-                self.assertEqual(code, 2)
-                self.assertEqual(result['status'], 'fail')
-                self.assertIn('resistor multiplier', result['error'])
+                self.assert_error('resistor multiplier', inject(f'Rb VDD VDDIO 2 {multiplier}'))
 
     def test_unsupported_resistor_parameters_fail_closed(self):
         for parameter in ('scale=0.25', 'mult=3', 'm=1 SCALE=0.25'):
             with self.subTest(parameter=parameter):
                 source = inject(f'Rb VDD VDDIO 2 {parameter}')
-                with self.assertRaisesRegex(power_erc.InputError, 'unsupported resistor parameter'):
-                    audit(source)
-                code, result, _ = self.cli(source)
-                self.assertEqual(code, 2)
-                self.assertIn('unsupported resistor parameter', result['error'])
+                self.assertRaisesRegex(power_erc.InputError, 'unsupported resistor parameter', audit, source)
+                self.assert_error('unsupported resistor parameter', source)
 
     def test_subcircuit_instance_rejects_unsupported_scaling(self):
         deck = '.subckt rc P N\nRpath P N 2\n.ends\n.end\n'
-        cases = (
-            ('m=4', 'unit multiplier'),
-            ('m=1.0000000000000000000000000001', 'unit multiplier'),
-            ('scale=0.25', 'unsupported subcircuit instance parameter'),
-            ('m=1 m=4', 'unsupported subcircuit instance parameter'),
-        )
+        cases = (('m=4', 'unit multiplier'), ('m=1.0000000000000000000000000001', 'unit multiplier'),
+                 ('scale=0.25', 'unsupported subcircuit instance parameter'),
+                 ('m=1 m=4', 'unsupported subcircuit instance parameter'))
         for parameter, error in cases:
             with self.subTest(parameter=parameter):
                 source = inject(f'Xb VDD VDDIO rc {parameter}').replace('.end\n', deck)
-                with self.assertRaisesRegex(power_erc.InputError, error):
-                    audit(source)
-                code, result, _ = self.cli(source)
-                self.assertEqual(code, 2)
-                self.assertIn(error, result['error'])
+                self.assertRaisesRegex(power_erc.InputError, error, audit, source)
+                self.assert_error(error, source)
         source = inject('Xb VDD VDDIO rc PARAMS: M = 1.0').replace('.end\n', deck)
         self.assert_clean(*audit(source))
 
@@ -334,16 +331,13 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
         self.assert_clean(*audit(inject(blocked)))
 
     def test_parallel_and_series_parallel_rail_shorts(self):
-        cases = (
-            ('Rb VDD VDDIO 1.2\nRa VDDIO VDD 1.2', '0.6', ('Ra', 'Rb')),
-            ('Ra VDD VDDIO 2.4\nRb VDD VDDIO 2.4\nRc VDDIO VDD 2.4', '0.8', ('Ra', 'Rb', 'Rc')),
-            ('Rlead VDD N 0.4\nRb N VDDIO 1.0\nRa VDDIO N 1.0', '0.9', ('Rlead', 'Ra', 'Rb')),
-            ('Rb VDD VDDIO 100\nRa VDDIO VDD 0', '0', ('Ra', 'Rb')),
-        )
+        cases = (('Rb VDD VDDIO 1.2\nRa VDDIO VDD 1.2', '0.6', ('Ra', 'Rb')),
+                 ('Ra VDD VDDIO 2.4\nRb VDD VDDIO 2.4\nRc VDDIO VDD 2.4', '0.8', ('Ra', 'Rb', 'Rc')),
+                 ('Rlead VDD N 0.4\nRb N VDDIO 1.0\nRa VDDIO N 1.0', '0.9', ('Rlead', 'Ra', 'Rb')),
+                 ('Rb VDD VDDIO 100\nRa VDDIO VDD 0', '0', ('Ra', 'Rb')))
         for bridge, ohms, instances in cases:
             with self.subTest(ohms=ohms):
-                code, result, _ = self.cli(inject(bridge))
-                row, = self.rule(code, result, SHORT)
+                row, = self.rule(*self.report(inject(bridge)), SHORT)
                 route = ', '.join(f'xtop/{instance}' for instance in instances)
                 self.assertEqual(row['instance'], f'xtop/{instances[0]}')
                 self.assertEqual(row['detail'], f'VDD and VDDIO are joined by {ohms} ohm via {route}')
@@ -351,30 +345,23 @@ Xls PAD_1V8 OUT_1V0 VDD VSS LS_DOWN
     def test_parallel_rail_shorts_across_zero_ohm_aliases(self):
         for alias in ('Rz VDD a 0', '.connect VDD a'):
             with self.subTest(alias=alias):
-                code, result, _ = self.cli(inject(f'{alias}\nRa a VDDIO 1.2\nRb VDD VDDIO 1.2'))
-                row, = self.rule(code, result, SHORT)
+                row, = self.rule(*self.report(inject(f'{alias}\nRa a VDDIO 1.2\nRb VDD VDDIO 1.2')), SHORT)
                 self.assertEqual(row['detail'], 'VDD and VDDIO are joined by 0.6 ohm via xtop/Ra, xtop/Rb')
 
     def test_huge_parallel_resistor_does_not_mask_rail_short(self):
-        code, result, _ = self.cli(inject('Ra VDD VSS 0.5\nRb VDD VSS 1e5000'))
-        self.rule(code, result, SHORT)
+        self.rule(*self.report(inject('Ra VDD VSS 0.5\nRb VDD VSS 1e5000')), SHORT)
 
     def test_parallel_resistors_at_or_above_threshold_are_clean(self):
         cases = ('Ra VDD VDDIO 2.2\nRb VDDIO VDD 2.2',
-                 'Ra VDD VDDIO 1.5\nRb VDDIO VDD 3',
-                 'Rlead VDD N 0.4\nRa N VDDIO 1.2\nRb N VDDIO 1.2',
+                 'Ra VDD VDDIO 1.5\nRb VDDIO VDD 3', 'Rlead VDD N 0.4\nRa N VDDIO 1.2\nRb N VDDIO 1.2',
                  '.connect VDD a\nRz VDDIO b 0\nRa a b 1.5\nRb VDD VDDIO 3')
         for bridge in cases:
             with self.subTest(bridge=bridge):
-                code, result, _ = self.cli(inject(bridge))
-                self.assert_clean(code, result, devices=12)
+                self.assert_clean(*self.report(inject(bridge)), devices=12)
 
     def test_forward_diodes_propagate_overvoltage_and_crossings(self):
-        conduits = (
-            'D_FWD VDDIO gate_n d_esd',
-            'D2 n1 gate_n d_esd\nD1 VDDIO n1 d_esd',
-            'Rfeed n1 gate_n 1k\nD_FWD SHIFTED n1 d_esd',
-        )
+        conduits = ('D_FWD VDDIO gate_n d_esd', 'D2 n1 gate_n d_esd\nD1 VDDIO n1 d_esd',
+                    'Rfeed n1 gate_n 1k\nD_FWD SHIFTED n1 d_esd')
         for conduit in conduits:
             with self.subTest(conduit=conduit):
                 source = inject(conduit + '\nMprobe VSS gate_n VSS VSS nfet_core')
@@ -394,15 +381,13 @@ Mp OUT_1V0 gate_n VDD VDD pfet_core
 """
         manifest = {'domains': {'core': CORE, 'io': IO},
                     'boundary_cells': {'TOP': {'IN_1V8': 'io', 'OUT_1V0': 'core'}}}
-        code, result, _ = self.cli(source, manifest, top='TOP')
-        rows = self.rule(code, result, VOLTAGE)
+        rows = self.rule(*self.report(source, manifest, top='TOP'), VOLTAGE)
         self.assertEqual({(row['terminal'], row['net'], row['domain']) for row in rows}, {('G', 'gate_n', 'io')})
         self.assertEqual(len(rows), 2)
 
     def test_reverse_esd_clamps_do_not_drive_a_core_gate(self):
         source = inject('D_UP MID VDDIO d_esd\nD_DN VSS MID d_esd')
-        code, result, _ = self.cli(source)
-        self.assert_clean(code, result, devices=12)
+        self.assert_clean(*self.report(source), devices=12)
 
     def test_passive_ground_on_a_diode_fed_input_is_not_an_external_driver(self):
         source = """.subckt TOP A B VSS
@@ -411,8 +396,7 @@ Rpull B VSS 1k
 .ends
 """
         manifest = {'domains': {'core': CORE, 'io': IO}, 'boundary_cells': {'TOP': {'A': 'io', 'B': 'io'}}}
-        code, result, _ = self.cli(source, manifest, top='TOP')
-        self.assert_clean(code, result, devices=0)
+        self.assert_clean(*self.report(source, manifest, top='TOP'), devices=0)
 
     def test_shared_ground_must_be_explicit_and_does_not_spread_voltage(self):
         manifest = deepcopy(DOMAINS)
@@ -420,9 +404,7 @@ Rpull B VSS 1k
         source = DUAL.replace('VSSIO', 'VSS')
         source = source.replace('.subckt LEVEL_SHIFTER A AB Y VDD VSS VDDIO VSS',
                                 '.subckt LEVEL_SHIFTER A AB Y VDD VSS VDDIO VSSIO')
-        code, result, _ = self.cli(source, manifest)
-        self.assertEqual(code, 2)
-        self.assertIn('duplicate rail', result['error'])
+        self.assert_error('duplicate rail', source, manifest)
         manifest['domains']['io']['shared_ground'] = True
         self.assert_clean(*audit(source, manifest))
 
@@ -433,8 +415,7 @@ Mcore VSS VDD VSS VSS nfet_core
 Mio VSS VDDIO VSS VSS nfet_thkox
 .ends
 """
-        code, result, _ = self.cli(source, manifest)
-        self.assert_clean(code, result, devices=2)
+        self.assert_clean(*self.report(source, manifest), devices=2)
 
     def test_generated_tie_cells_on_shared_ground(self):
         manifest = {'domains': {'core': CORE, 'io': {**IO, 'ground': 'VSS', 'shared_ground': True}}}
@@ -443,8 +424,7 @@ Xhigh HI VDD VSS TIEHI
 Xlow LO VDD VSS TIELO
 .ends
 """ + cdl(build('TIEHI')) + cdl(build('TIELO'))
-        code, result, _ = self.cli(source, manifest)
-        self.assert_clean(code, result, devices=4)
+        self.assert_clean(*self.report(source, manifest), devices=4)
 
     def test_resistor_and_stack_propagate_to_gate_and_bulk(self):
         source = """.subckt xtop VDD VSS VDDIO VSSIO
@@ -476,8 +456,7 @@ Mprobe VSS bus VSS VDDIO nfet_hvt
         self.assertEqual([(row['instance'], row['net']) for row in rows], [('xtop/Xshift/MdownYb', 'MID')])
 
     def test_boundary_does_not_exempt_other_cells_or_unbound_signals(self):
-        source = DUAL.replace('MdownYb YB A VSSIO VSSIO nfet_thkox',
-                              'Xbranch YB A VSSIO subdrive')
+        source = DUAL.replace('MdownYb YB A VSSIO VSSIO nfet_thkox', 'Xbranch YB A VSSIO subdrive')
         source = source.replace('.end\n', '.subckt subdrive D G N\nm1 D G N N nfet_thkox\n.ends\n.end\n')
         self.assert_clean(*audit(source))
         manifest = deepcopy(DOMAINS)
@@ -563,12 +542,8 @@ Mn Y A NODE VSS nfet_core
         for entry in (1.98, {'max_v': 1.98}):
             with self.subTest(entry=entry):
                 manifest = {**DOMAINS, 'device_limits': {'mystery': entry}}
-                with self.assertRaisesRegex(power_erc.InputError, 'mystery.*polarity'):
-                    audit(source, manifest)
-                code, result, _ = self.cli(source, manifest)
-                self.assertEqual(code, 2)
-                self.assertEqual(result['status'], 'fail')
-                self.assertIn('mystery requires an explicit MOS polarity', result['error'])
+                self.assertRaisesRegex(power_erc.InputError, 'mystery.*polarity', audit, source, manifest)
+                self.assert_error('mystery requires an explicit MOS polarity', source, manifest)
 
     def test_bad_hierarchy_and_parse_errors(self):
         for source, expected in (
@@ -581,10 +556,7 @@ Mn Y A NODE VSS nfet_core
             (DUAL.replace('.SUBCKT xtop', '.SUBCKT OTHER').replace('.ENDS xtop', '.ENDS OTHER'), 'missing top'),
         ):
             with self.subTest(expected=expected):
-                code, result, _ = self.cli(source)
-                self.assertEqual(code, 2)
-                self.assertEqual(result['status'], 'fail')
-                self.assertIn(expected, result['error'])
+                self.assert_error(expected, source)
 
     def test_bad_voltages(self):
         for key, value in (('nominal_v', -1), ('nominal_v', float('nan')), ('nominal_v', True),
@@ -592,10 +564,7 @@ Mn Y A NODE VSS nfet_core
             with self.subTest(key=key, value=value):
                 manifest = deepcopy(DOMAINS)
                 manifest['domains']['core'][key] = value
-                code, result, _ = self.cli(DUAL, manifest)
-                self.assertEqual(code, 2)
-                self.assertEqual(result['status'], 'fail')
-                self.assertIn(key, result['error'])
+                self.assert_error(key, DUAL, manifest)
 
     def test_bad_domain_and_boundary_names(self):
         for mutate, error in (
@@ -607,9 +576,7 @@ Mn Y A NODE VSS nfet_core
             with self.subTest(error=error):
                 manifest = deepcopy(DOMAINS)
                 mutate(manifest)
-                code, result, _ = self.cli(DUAL, manifest)
-                self.assertEqual(code, 2)
-                self.assertIn(error, result['error'])
+                self.assert_error(error, DUAL, manifest)
 
     def test_equal_nominal_crossing_between_separate_grounds(self):
         source = """.subckt TOP IN OUT VDD_AON VSS_AON VDD_GATED VSS_GATED
@@ -617,12 +584,9 @@ Mdriver SIGNAL IN VSS_AON VSS_AON nfet_core
 Mreceiver OUT SIGNAL VSS_GATED VSS_GATED nfet_core
 .ends
 """
-        manifest = {'domains': {
-            'aon': {**CORE, 'power': 'VDD_AON', 'ground': 'VSS_AON'},
-            'gated': {**CORE, 'power': 'VDD_GATED', 'ground': 'VSS_GATED'},
-        }}
-        code, result, _ = self.cli(source, manifest, top='TOP')
-        row, = self.rule(code, result, CROSSING)
+        manifest = {'domains': {'aon': {**CORE, 'power': 'VDD_AON', 'ground': 'VSS_AON'},
+                                'gated': {**CORE, 'power': 'VDD_GATED', 'ground': 'VSS_GATED'}}}
+        row, = self.rule(*self.report(source, manifest, top='TOP'), CROSSING)
         self.assertEqual((row['instance'], row['terminal'], row['domain']), ('TOP/Mreceiver', 'G', 'aon->gated'))
 
     def test_equal_nominal_crossing_with_different_maximum_voltages(self):
@@ -637,19 +601,15 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
         row, = self.rule(code, result, CROSSING)
         self.assertEqual((row['instance'], row['terminal'], row['domain']), ('TOP/Mreceiver', 'G', 'wide->core'))
         self.rule(code, result, VOLTAGE)
-
         manifest['boundary_cells'] = {'TOP': {'OUT': 'core'}}
         source = source.replace('Mdriver SIGNAL ', 'Mdriver OUT ').replace('Mreceiver OUT SIGNAL ', 'Mreceiver N IN ')
-        code, result, _ = self.cli(source, manifest, top='TOP')
-        row, = self.rule(code, result, CROSSING)
+        row, = self.rule(*self.report(source, manifest, top='TOP'), CROSSING)
         self.assertEqual((row['instance'], row['terminal'], row['domain']), ('TOP', 'OUT', 'wide->core'))
 
     def test_cli_rejects_output_aliases_before_reading_inputs(self):
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
         cases = (('netlist', False), ('domains', False), ('symlink', False), ('hardlink', False), ('netlist', True))
         for alias, broken in cases:
-            with self.subTest(alias=alias, broken=broken), tempfile.TemporaryDirectory(dir=build_dir) as directory:
+            with self.subTest(alias=alias, broken=broken), scratch() as directory:
                 root = Path(directory)
                 netlist, domains = root / 'input.cdl', root / 'domains.json'
                 netlist_bytes = (('+ orphan\n' if broken else '') + DUAL).encode()
@@ -665,10 +625,8 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
                     out.symlink_to(netlist.name)
                 elif alias == 'hardlink':
                     out.hardlink_to(domains)
-
                 args = cli_args(netlist, domains, out, 'xtop')
-                proc = subprocess.run([sys.executable, '-B', str(SCRIPT), *args],
-                                      capture_output=True, text=True, timeout=15, check=False)
+                proc = run_script(args)
                 self.assertEqual(proc.returncode, 2, proc.stderr)
                 self.assertIn('--out aliases input file', proc.stderr)
                 self.assertEqual(netlist.read_bytes(), netlist_bytes)
@@ -678,32 +636,18 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
                         self.assertEqual(power_erc.main(args), 2)
 
     def test_cli_creates_report_with_umask(self):
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=build_dir) as directory:
-            root = Path(directory)
-            netlist, domains, out = root / 'input.cdl', root / 'domains.json', root / 'report.json'
-            netlist.write_text(DUAL, encoding='utf-8')
-            domains.write_text(json.dumps(DOMAINS), encoding='utf-8')
+        with cli_inputs() as (_, netlist, domains, out):
             args = cli_args(netlist, domains, out, 'xtop')
-            proc = subprocess.run([sys.executable, '-B', str(SCRIPT), *args], umask=0o027,
-                                  capture_output=True, text=True, timeout=15, check=False)
+            proc = run_script(args, umask=0o027)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o640)
 
     def test_cli_writes_to_special_outputs(self):
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=build_dir) as directory:
-            root = Path(directory)
-            netlist, domains = root / 'input.cdl', root / 'domains.json'
-            netlist.write_text(DUAL, encoding='utf-8')
-            domains.write_text(json.dumps(DOMAINS), encoding='utf-8')
+        with cli_inputs() as (root, netlist, domains, _):
             for out in ('/dev/null', '/dev/stdout'):
                 with self.subTest(out=out):
                     args = cli_args(netlist, domains, out, 'xtop')
-                    proc = subprocess.run([sys.executable, '-B', str(SCRIPT), *args],
-                                          capture_output=True, text=True, timeout=15, check=False)
+                    proc = run_script(args)
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     if out == '/dev/stdout':
                         self.assert_clean(0, json.loads(proc.stdout), devices=12)
@@ -713,26 +657,18 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
                 stream.write('previous output\n')
                 stream.flush()
                 args = cli_args(netlist, domains, '/dev/stdout', 'xtop')
-                proc = subprocess.run([sys.executable, '-B', str(SCRIPT), *args], stdout=stream,
-                                      stderr=subprocess.PIPE, text=True, timeout=15, check=False)
+                proc = run_script(args, capture_output=False, stdout=stream, stderr=subprocess.PIPE)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 stream.seek(0)
                 self.assertEqual(stream.readline(), 'previous output\n')
                 self.assert_clean(0, json.load(stream), devices=12)
 
     def test_cli_atomically_updates_the_target_of_an_output_symlink(self):
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=build_dir) as directory:
-            root = Path(directory)
-            netlist, domains, out = root / 'input.cdl', root / 'domains.json', root / 'latest.json'
-            netlist.write_text(DUAL, encoding='utf-8')
-            domains.write_text(json.dumps(DOMAINS), encoding='utf-8')
+        with cli_inputs('latest.json') as (root, netlist, domains, out):
             target = root / 'reports' / 'r1.json'
             target.parent.mkdir()
             target.write_bytes(b'previous report\n')
             out.symlink_to(target.relative_to(root))
-
             with patch.object(os, 'replace', wraps=os.replace) as replace:
                 self.assertEqual(power_erc.main(cli_args(netlist, domains, out, 'xtop')), 0)
             temporary, destination = replace.call_args.args
@@ -742,19 +678,12 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
             self.assert_clean(0, json.loads(target.read_bytes()), devices=12)
 
     def test_cli_atomically_replaces_an_existing_report(self):
-        build_dir = ROOT / 'build'
-        build_dir.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=build_dir) as directory:
-            root = Path(directory)
-            netlist, domains, out = root / 'input.cdl', root / 'domains.json', root / 'report.json'
-            netlist.write_text(DUAL, encoding='utf-8')
-            domains.write_text(json.dumps(DOMAINS), encoding='utf-8')
+        with cli_inputs() as (root, netlist, domains, out):
             before = b'previous report\n'
             out.write_bytes(before)
             out.chmod(0o664)
             args = cli_args(netlist, domains, out, 'xtop')
             replace = os.replace
-
             def replace_report(temporary, destination):
                 sync.assert_called_once()
                 self.assertEqual(Path(temporary).parent, out.parent)
@@ -763,7 +692,6 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
                 self.assert_clean(0, json.loads(Path(temporary).read_bytes()), devices=12)
                 self.assertEqual(stat.S_IMODE(Path(temporary).stat().st_mode), 0o664)
                 replace(temporary, destination)
-
             for operation in ('fsync', 'replace'):
                 with self.subTest(operation=operation):
                     with patch.object(os, operation, side_effect=OSError('injected write failure')):
@@ -772,7 +700,6 @@ Mreceiver OUT SIGNAL VSS VSS nfet_core
                     self.assertIn('injected write failure', stderr.getvalue())
                     self.assertEqual(out.read_bytes(), before)
                     self.assertEqual(list(root.glob('.power_erc.*.tmp')), [])
-
             with patch.object(os, 'fsync', wraps=os.fsync) as sync:
                 with patch.object(os, 'replace', side_effect=replace_report) as atomic_replace:
                     self.assertEqual(power_erc.main(args), 0)

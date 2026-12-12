@@ -66,7 +66,6 @@ def power_connectivity(gds, source, omit_vias=False):
     The omission control proves that via-free overlapping rails do not pass.
     """
     import klayout.db as db
-    from generators.digital.stdcells.generate import build
     layout = db.Layout()
     layout.read(str(gds))
     top = layout.top_cell()
@@ -108,12 +107,15 @@ def power_connectivity(gds, source, omit_vias=False):
     components = text.split('COMPONENTS ',1)[1].split('END COMPONENTS',1)[0]
     entries = re.findall(r'- (\S+) (\S+) \+ (?:PLACED|FIXED|COVER) \( (\d+) (\d+) \) (\w+) ;',components)
     assert len(entries) == int(components.split(';',1)[0]), 'Unrecognized component placement'
+    # Supply points are the labels of the installed masters merged into this layout.
+    label = layout.layer(inputs.layers['metal1']['gds_layer'], inputs.layers['metal1']['purposes']['label'])
     for instance,master,x,y,orientation in entries:
         assert orientation == 'N', 'Unsupported supply probe orientation'
-        cell = build(master)
-        for layer,datatype,name,px,py in cell.labels:
-            if name in nets:
-                probe(name,'metal1',int(x)+px,int(y)+py)
+        pins = [(s.text.string, s.text.x, s.text.y) for s in layout.cell(master).shapes(label).each()
+                if s.is_text() and s.text.string in nets]
+        assert {name for name,_,_ in pins} == set(nets), 'Missing supply label in a placed master'
+        for name,px,py in pins:
+            probe(name,'metal1',int(x)+px,int(y)+py)
     assert all(len(found) == 1 for found in nets.values()), 'Disconnected supply rails or cell pins'
     assert nets['VDD'] != nets['VSS'], 'Supplies shorted'
     return dict(power_rails_connected=rails,

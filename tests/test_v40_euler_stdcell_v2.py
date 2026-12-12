@@ -9,15 +9,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from generators.digital.liberty.config import FINAL_CELLS, switch_value
-from generators.digital.stdcells import euler_v2 as v2
+from generators.digital.stdcells import euler_publish as publish, euler_v2 as v2
 class EulerStdcellV2(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = Path(cls.enterClassContext(TemporaryDirectory())) / 'views'
-        cls.manifest = v2.synthesize(cls.out)
+        cls.manifest = publish.synthesize(cls.out)
     def test_inventory_and_physical_envelope(self):
         names = set(FINAL_CELLS) - {*v2.FILLERS, 'TAPCELL_X1'}
-        self.assertEqual(self.manifest, v2.verify(self.out))
+        self.assertEqual(self.manifest, publish.verify(self.out))
         self.assertEqual(set(self.manifest['cells']), names | {'FA_X1', 'SDFFR_X1', 'CLKBUF_X4'})
         for key, value in (('site_pitch_nm', 190), ('row_height_nm', 1400), ('rail_profile', 'mirrored_70nm')):
             self.assertEqual(self.manifest[key], value)
@@ -172,24 +172,24 @@ class EulerStdcellV2(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'tap envelope'):
             v2.place('DFF_X1', 53)
     def test_determinism_and_no_clobber(self):
-        self.assertEqual((self.out / v2.MANIFEST).read_bytes(), v2.canonical(self.manifest))
+        self.assertEqual((self.out / v2.MANIFEST).read_bytes(), publish.canonical(self.manifest))
         with self.assertRaises(FileExistsError):
-            v2.synthesize(self.out)
+            publish.synthesize(self.out)
         with TemporaryDirectory() as scratch:
-            self.assertEqual(v2.synthesize(other := Path(scratch) / 'new'), self.manifest)
+            self.assertEqual(publish.synthesize(other := Path(scratch) / 'new'), self.manifest)
             for path in self.out.iterdir():
                 self.assertEqual(path.read_bytes(), (other / path.name).read_bytes())
             (link := Path(scratch) / 'link').symlink_to(other, target_is_directory=True)
-            for action in (v2.synthesize, v2.verify):
+            for action in (publish.synthesize, publish.verify):
                 with self.assertRaisesRegex(ValueError, 'Symlink'):
                     action(link)
             (victim := other / 'INV_X1.lef').unlink()
             victim.symlink_to(self.out / victim.name)
             with self.assertRaisesRegex(ValueError, 'Symlink'):
-                v2.verify(other)
+                publish.verify(other)
     def test_cli_and_refuse_changed_lef(self):
         with redirect_stdout(stream := StringIO()):
-            v2.main(['area-table', '--out', str(self.out)])
+            publish.main(['area-table', '--out', str(self.out)])
         for label in ('| FA_X1 | — |', '| Cells with a v1 view |'):
             self.assertIn(label, stream.getvalue())
         artifacts = {path: (self.out / path).read_bytes() for path in v2.ARTIFACTS}

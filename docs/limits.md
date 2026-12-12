@@ -553,6 +553,9 @@ comparison does not validate the physical mismatch statistics.
 
 ## Standard cells and technology LEF
 
+This section describes the 4.5 standard-cell library. See the
+[5.0 compact standard cells](#release-50-compact-standard-cells) for the current kit.
+
 The predictive `zpdk45_std` library contains 53 cells:
 
 `INV_X1`, `NAND2_X1`, `DFF_X1`, `TAPCELL_X1`, `NOR2_X1`, `AOI21_X1`, `OAI21_X1`, `TIEHI`, `TIELO`, `FILL_X1`, `FILL_X2`, `FILL_X4`, `BUF_X1`, `AND2_X1`, `OR2_X1`, `XOR2_X1`, `MUX2_X1`, `NAND3_X1`, `NOR3_X1`, `AOI22_X1`, `OAI22_X1`, `INV_X2`, `INV_X4`, `BUF_X2`, `BUF_X4`, `NAND2_X2`, `NOR2_X2`, `DFFR_X1`, `DLH_X1`, `CLKBUF_X1`, `CLKBUF_X2`, `NAND4_X1`, `NOR4_X1`, `AND3_X1`, `OR3_X1`, `XNOR2_X1`, `AOI211_X1`, `OAI211_X1`, `NAND2B_X1`, `NOR2B_X1`, `AOI31_X1`, `OAI31_X1`, `OAI221_X1`, `AOI221_X1`, `NOR4_X2`, `DFFR_X2`, `DFF_X2`, `DFF_X4`, `INV_X8`, `BUF_X8`, `NAND2_X4`, `NOR2_X4`, `SDFF_X1`.
@@ -1046,6 +1049,8 @@ predictive and establish no silicon, manufacturing or sign-off validation.
 
 ## Liberty characterization
 
+This section describes the 4.5 library. For 5.0, see the [compact standard-cell timing limits](#release-50-compact-standard-cells).
+
 The 53-cell library has two Liberty files at each of three corners.
 Use the minimum library for early paths (hold and removal) and the
 maximum library for late paths (setup and recovery). See the
@@ -1437,20 +1442,27 @@ marks a missing observation. The corner measurements are descriptive.
 
 | Input (V) | Slow code | Slow done edge | Slow delay (ps) | Slow completed | Fast code | Fast done edge | Fast delay (ps) | Fast completed |
 | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |
-| 0.55 | 3 | 4 | 1609.6 | Yes | 3 | 4 | 1499.0 | Yes |
-| 0.625 | 5 | 6 | 1296.1 | Yes | 5 | 6 | 1177.1 | Yes |
-| 0.7 | 8 | 9 | 1036.8 | Yes | 8 | 9 | 985.7 | Yes |
-| 0.775 | 10 | 11 | 798.8 | Yes | 10 | 11 | 843.5 | Yes |
-| 0.85 | 12 | 13 | 511.7 | Yes | 12 | 13 | 693.6 | Yes |
-| 0.8577 | 12 | 13 | 473.4 | Yes | 12 | 13 | 676.3 | Yes |
-| 0.875 | 13 | 14 | 366.5 | Yes | 13 | 14 | 628.5 | Yes |
-| 0.91 | 14 | 15 | 174.6 | Yes | 14 | 15 | 575.5 | Yes |
-| 0.93 | 15 | 15 | 20.4 | Yes | 15 | 15 | 565.5 | Yes |
-| 0.95 | 15 | 15 | -100.4 | Yes | 15 | 15 | 657.2 | Yes |
+| 0.55 | 3 | 4 | 1609.4 | Yes | 3 | 4 | 1498.8 | Yes |
+| 0.625 | 5 | 6 | 1295.8 | Yes | 5 | 6 | 1176.9 | Yes |
+| 0.7 | 8 | 9 | 1036.6 | Yes | 8 | 9 | 985.7 | Yes |
+| 0.775 | 10 | 11 | 798.6 | Yes | 10 | 11 | 843.3 | Yes |
+| 0.85 | 12 | 13 | 511.3 | Yes | 12 | 13 | 693.4 | Yes |
+| 0.8577 | 12 | 13 | 473.1 | Yes | 12 | 13 | 676.1 | Yes |
+| 0.875 | 13 | 14 | 365.8 | Yes | 13 | 14 | 628.2 | Yes |
+| 0.91 | 14 | 15 | 174.8 | Yes | 14 | 15 | 575.3 | Yes |
+| 0.93 | 15 | 15 | 20.1 | Yes | 15 | 15 | 565.4 | Yes |
+| 0.95 | 15 | 15 | -100.9 | Yes | 15 | 15 | 656.9 | Yes |
 
 ### Converter die layout
 
-The 480 × 300 µm die has 24 top-level instances, including 14 pads.
+With the 5.0 controller, the 480 × 300 µm die has 24 top-level instances,
+including 14 pads. Whole-die DRC found zero violations and 433 density warnings.
+Both LVS comparisons matched 722 MOSFETs and 24 clamp diodes.
+
+The [5.0 current record](../examples/mixed/converter/currents-v50.toml) uses
+the routed controller netlist and the wire loads for this die.
+
+With the 4.5 controller, the 480 × 300 µm die has 24 top-level instances, including 14 pads.
 Whole-die DRC found zero violations and 433 density warnings.
 Both LVS comparisons matched 672 MOSFETs and 24 clamp diodes.
 LVS checked the die against the hand-written schematic and the generated CDL.
@@ -2370,3 +2382,60 @@ although the deep n-well has the higher AC isolation. Removing the deep n-well l
 -2.09 dB guard-ring gain. Both fault controls fail.
 The coupon is a lumped circuit of project values. It is not extracted from a layout
 and does not predict the isolation of a particular design.
+
+## Release 5.0 compact standard cells
+
+`make pdk` installs 56 standard cells with shared diffusion and one Liberty file per corner
+(typical, slow and fast). There are no separate minimum and maximum files: each file holds an
+arc for each input state, and the kit loads the same file for early and for late analysis.
+Each timing value starts from a settled state without earlier input history. The values
+are predictive simulations and give no lower bound for early (hold) timing. In a fast-corner
+spot check, `XOR2_X1` was 3.0 ps (6%) faster than its table value. The 4.5 minimum libraries
+cover [history-aware early timing](#liberty-characterization) for their cells.
+
+**Timing model.** The 53 base cell tables come from the 4.0 tables in `liberty/v40/`,
+converted to ns, pF and pJ. The 4.0 tables used the
+[models from `models/lib/v40/`](#release-40-transistor-library-fit) in place of the default
+`libs.tech/ngspice/` models, and none of the 54 [routed 4.0 timing cases](#release-40-routed-timing)
+passed the full gate.
+
+**Units.** The 5.0 files are in ns, pF, pJ and kohm. This matches the installed 4.5 files,
+so a unitless constraint such as `create_clock -period 2.0` still means 2 ns. The archived
+4.0 files in `liberty/v40/` are in ps and fF: do not read them with the same constraint files.
+`make pdk`, and the flow when it selects an installed 5.0 kit, refuse a timing file with units
+other than 1 ns, 1 pF and 1 V, with other table axes or with a cell area that differs from the
+LEF.
+
+**Power tables.** These input pins have no `internal_power` table of their own: `D`, `SI`,
+`SE` and `RN` of `SDFFR_X1`, `A` of `CLKBUF_X4`, and `A`, `B` and `CI` of `FA_X1`. The files
+hold the clock-pin power of `SDFFR_X1` and the output switching energy of all three cells.
+A power estimate therefore leaves out what these pins draw while no output changes.
+
+The standard-cell check covers the 56 cells with DRC and LVS beside a well tap, agreement of
+GDS, LEF, CDL and Verilog, and routing of each signal cell between inverters. It does not
+check timing or power; complete release 5.0 check results are recorded in docs/status.md.
+
+## Release 5.0 evidence cards
+
+The table quotes the records in `models/lib/v50_receipts/`; building this page does not
+rerun them. Each routed path compares static timing arrivals with a transistor simulation.
+A path passes if the simulated arrival lies between the early arrival less 10% and the
+late arrival plus 10%. The static arrivals alone do not bound the simulation: a positive
+difference means that the circuit was slower than the late arrival. The records do not
+name the timing libraries behind the static arrivals, so they do not qualify the 5.0 files.
+
+| Design | Result | Paths | Judged | Slower than late arrival | Simulated minus late (ps) | Smallest margin to the 10% upper bound (ps) |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| `fracn` | PASS | 8 | 8 | 8 | -5.67 to +15.49 | 182.91 |
+| `ramp_ctrl` | PASS | 8 | 8 | 3 | -17.94 to +0.92 | 28.95 |
+| `sram_ctrl` | INCONCLUSIVE | 4 | 1 | 1 | -5.99 to +0.08 | 14.92 |
+
+3 `sram_ctrl` paths cross the memory macro and have no
+simulated arrival, so that design is not decided. These explanations remain open:
+
+- Macro read arc when row_far: the macro answers like a read at the far end of the column
+- Macro read arc when row_near: the macro answers like a read near the column periphery
+
+Next measurement: Transient of the macro output pin after the clock edge for a read of the first and of the last row with the routed bit-line RC, against both Liberty arcs.
+
+SHA-256 of the combined card: `c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2`.

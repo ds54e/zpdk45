@@ -17,14 +17,14 @@ from checks.guide.pages import BLOCK
 from generators.klayout.manifest import validate_manifest
 from tests.test_user_guide import FENCE
 from tools import (
-    zpdk45_assume, zpdk45_cosim, zpdk45_drc, zpdk45_f0_die, zpdk45_fill, zpdk45_flow,
+    zpdk45_assume, zpdk45_cli, zpdk45_cosim, zpdk45_drc, zpdk45_f0_die, zpdk45_fill, zpdk45_flow,
     zpdk45_lvs, zpdk45_mc, zpdk45_pdn_synth, zpdk45_pex, zpdk45_top,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT/'docs/guide/exit-codes.md'
 VERSION = 'KLayout ' + validate_manifest()['tools']['klayout']['version'] + '\n'
-COMMANDS = (zpdk45_assume, zpdk45_cosim, zpdk45_drc, zpdk45_f0_die, zpdk45_fill, zpdk45_flow,
+COMMANDS = (zpdk45_assume, zpdk45_cli, zpdk45_cosim, zpdk45_drc, zpdk45_f0_die, zpdk45_fill, zpdk45_flow,
             zpdk45_lvs, zpdk45_mc, zpdk45_pdn_synth, zpdk45_pex, zpdk45_top)
 HIDDEN_MARKDOWN = re.compile(rf'{FENCE.pattern}|<!--.*?(?:-->|\Z)', FENCE.flags)
 ATX_HEADING = re.compile(r'^ {0,3}(#{1,6})(?=[ \t]|$)', re.M)
@@ -250,6 +250,24 @@ class GuideExitCodes(unittest.TestCase):
         yield ('Invalid audit input, evaluator failure or an undeclared dominant default',
                self.command_status(zpdk45_assume, args))
         yield 'Invalid command arguments', self.command_status(zpdk45_assume, [])
+
+    def cases_cli(self):
+        receipt = self.work/'receipt.json'
+        receipt.write_text(json.dumps(dict(
+            schema_version=1, case_id='guide', domain='devices', verdict='PASS', summary='Guide case',
+            metrics={}, limit_ids=[], levers=[], indistinguishable_candidates=[], next_best_probe=None,
+            consumer_gate='ngspice simulation', negative_controls=[])))
+        args = ['validate-receipt', str(receipt)]
+        yield 'Budget, registry, receipt or bundle check passed', self.command_status(zpdk45_cli, args)
+        bundle = self.work/'bundle'
+        bundle.mkdir()
+        (bundle/'verify.py').write_text('raise SystemExit(7)\n')
+        yield ('Budget exceeded, registry mismatch or bundle refused',
+               self.command_status(zpdk45_cli, ['verify-bundle', str(bundle)]))
+        receipt.write_text('{}')
+        yield 'Invalid command arguments or receipt', self.command_status(zpdk45_cli, args)
+        receipt.unlink()
+        yield 'Input missing or unreadable', self.command_status(zpdk45_cli, args)
 
     def cases_cosim(self):
         args = ['counterfactual', str(self.reference)]

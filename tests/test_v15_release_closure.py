@@ -71,7 +71,6 @@ def _digital_handoffs(paths, environment):
         openroad = bin_dir / 'openroad'
         write(openroad, b'OpenROAD fixture identity only\n')
         environment['TOOLS_PREFIX'] = str(bin_dir.parent)
-
     with ExitStack() as stack:
         stack.callback(source_reader.doCleanups)
         source_reader.setUp()
@@ -88,7 +87,6 @@ def _digital_handoffs(paths, environment):
         shutil.copytree(pdk / LIBERTY_PATH, kit / LIBERTY_PATH, dirs_exist_ok=True)
         for name, raw in timing.items():
             write(kit / closure.spef_handoff.CLOCK_LIBRARY / 'liberty' / name, raw)
-
         clkbuf_source = paths['pdk'].parent / 'clock-qualification'
         for kind, raw in clock.physical.items():
             write(clkbuf_source / clkbuf_handoff.PHYSICAL_VIEWS[kind], raw)
@@ -106,7 +104,6 @@ def _digital_handoffs(paths, environment):
             base_liberty_sha256={name: sha256(raw).hexdigest() for name, raw in base.items()},
             candidates={name: sha256(raw).hexdigest() for name, raw in timing.items()}))
         write(kit / closure.spef_handoff.QUALIFICATION, qualification.read_bytes())
-
         flow_path = route / 'flow.json'
         flow = read_json(flow_path)
         write_json(route / 'pin-map.json', {})
@@ -129,7 +126,6 @@ def _digital_handoffs(paths, environment):
                 elif path.name in source_pins:
                     stage['inputs'][name] = source_pins[path.name]
         write_json(flow_path, flow)
-
         stack.enter_context(patch.object(routed_spef, 'ROOT', ROOT))
         stack.enter_context(patch.multiple(physical.functional, CONTROLLER=native_sources[0], SDC=native_sources[1]))
         stack.enter_context(patch.object(routed.manifest, 'executable', return_value=str(openroad)))
@@ -139,14 +135,12 @@ def _digital_handoffs(paths, environment):
                                               flow_receipt=source_reader.binding[1],
                                               physical_result=source_reader.binding[3])
         source_reader.result['sha256']['liberty'].update({
-            name: routed.digest(kit / name) for name in source_reader.result['sha256']['liberty']
-        })
+            name: routed.digest(kit / name) for name in source_reader.result['sha256']['liberty']})
         for corner, cap in zip(routed_spef.CORNERS, (1.25, 2.25, 3.25), strict=True):
             source_reader.write_corner(corner, cap)
         closure.spef_handoff.export_handoff(source_reader.raw, paths['ctrl_spef_handoff'], pdk)
         clkbuf_handoff.export_handoff(clkbuf_source, paths['clkbuf_handoff'], pdk)
         shutil.copytree(pdk, paths['pdk'])
-
     standard = _write_power(paths['std_power_dir'], base, scope='production', cells=closure.FINAL_CELLS,
                             timing_record_sha256=routed.digest(paths['pdk'] / LIBERTY_PATH / 'record.json'))
     driver = _write_power(paths['driver_power_dir'], timing, master=physical.DRIVER,
@@ -259,6 +253,11 @@ class ReleaseClosureTests(unittest.TestCase):
     def verify(self, status=0, message=None, *, live=()):
         self._invoke(['verify', '--closure', str(self.out), *live], status, message)
 
+    def _run(self, command, env):
+        run = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run
+
     def _publish_fixture(self):
         closure._publish(self.out, self.manifest)
 
@@ -355,19 +354,16 @@ class ReleaseClosureTests(unittest.TestCase):
             (self.paths['ctrl_spef_handoff'] / closure.HANDOFF, ('clock_driver_qualification_sha256',), WRONG_SHA,
              'Controller SPEF qualification SHA-256'),
             (self.paths['sram_ctrl_power'], ('sha256', 'clock_driver_qualification'), WRONG_SHA,
-             'SRAM controller routed power clock_driver_qualification'),
-        ))
+             'SRAM controller routed power clock_driver_qualification')))
 
     def test_05_standard_power_pin_and_both_routed_receipts(self):
         self.assertEqual(closure.POWER_RECORD_SHA256,
                          '0bd4ae77cc3e0249c4eabcb166a84d4ee933dcf399932b0f3ecd26b1ce65cb1b')
         self.seal(2, 'Standard-cell power record SHA-256', live=fixture_args(self.paths))
-        self._reject_edits((
-            (self.paths['counter4_power'] / 'result.json', ('power_record_sha256',), WRONG_SHA,
-             'Counter4 power record SHA-256'),
-            (self.paths['sram_ctrl_power'], ('power_record_sha256',), WRONG_SHA,
-             'SRAM controller power record SHA-256'),
-        ))
+        self._reject_edits(((self.paths['counter4_power'] / 'result.json', ('power_record_sha256',), WRONG_SHA,
+                             'Counter4 power record SHA-256'),
+                            (self.paths['sram_ctrl_power'], ('power_record_sha256',), WRONG_SHA,
+                             'SRAM controller power record SHA-256')))
         record = self.paths['std_power_dir'] / 'power-record.json'
         raw = record.read_bytes()
         record.write_bytes(raw[:-1] + b' ')
@@ -404,8 +400,7 @@ finally:
 """
         args = [sys.executable, '-B', '-c', audit, str(SCRIPT), 'verify', '--closure', str(self.out),
                 *live, '--std-power-record-sha256', self.pin]
-        run = subprocess.run(args, cwd=self.root, env=self.environment, capture_output=True, text=True, timeout=30)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        run = self._run(args, self.environment)
         self.assertEqual(json.loads(run.stdout.splitlines()[-1]),
                          [['tools.lock.json', closure.FILE_FLAGS | os.O_CLOEXEC]])
 
@@ -474,12 +469,10 @@ finally:
                 pipeline.write_bytes(value)
                 self.seal(2, message)
         pipeline.write_bytes(raw)
-        self._reject_edits((
-            (pipeline, ('schema_version',), True, 'pipeline schema version'),
-            (pipeline, ('schema_version',), 1.0, 'pipeline schema version'),
-            (self.paths['sram_8x2'] / closure.REDUCE, ('complete',), 1, 'incomplete coverage'),
-            (self.paths['sram_8x2'] / closure.REDUCE, ('present_count',), True, 'present_count'),
-        ))
+        self._reject_edits(((pipeline, ('schema_version',), True, 'pipeline schema version'),
+                            (pipeline, ('schema_version',), 1.0, 'pipeline schema version'),
+                            (self.paths['sram_8x2'] / closure.REDUCE, ('complete',), 1, 'incomplete coverage'),
+                            (self.paths['sram_8x2'] / closure.REDUCE, ('present_count',), True, 'present_count')))
 
     def test_09_existing_output_and_racing_publication_are_left_intact(self):
         self.out.mkdir()
@@ -491,15 +484,12 @@ finally:
         self.assertEqual(existing.read_bytes(), b'keep untouched')
         self.assertEqual(list(self.out.iterdir()), [existing])
         self.assertEqual(list(self.out.parent.glob('.v15-closure-*')), [])
-
         raced = self.out.with_name('raced')
         rename = clkbuf_handoff._rename_noreplace
-
         def claim_destination(parent_fd, staged_name, out_name):
             self.assertTrue((raced.parent / staged_name / closure.MANIFEST).is_file())
             os.mkdir(out_name, dir_fd=parent_fd)
             return rename(parent_fd, staged_name, out_name)
-
         with (patch.object(closure, '_live_manifest', return_value=self.manifest),
               patch.object(clkbuf_handoff, '_rename_noreplace', side_effect=claim_destination)):
             self.seal(2, 'Output already exists', out=raced)
@@ -509,17 +499,14 @@ finally:
     def test_staging_entry_must_still_match_its_descriptor(self):
         canonical = closure._canonical
         displaced = self.root / 'displaced'
-
         def swap_staging(manifest):
             stage, = self.root.glob('.v15-closure-*')
             stage.rename(displaced)
             stage.mkdir()
             return canonical(manifest)
-
         with (patch.object(closure, '_canonical', side_effect=swap_staging),
               patch.object(clkbuf_handoff, '_rename_noreplace') as rename):
-            with self.assertRaisesRegex(ValueError, 'staging entry changed'):
-                self._publish_fixture()
+            self.assertRaisesRegex(ValueError, 'staging entry changed', self._publish_fixture)
             rename.assert_not_called()
         self.assertFalse(self.out.exists())
         self.assertEqual(list(self.root.glob('.v15-closure-*')), [])
@@ -534,9 +521,7 @@ finally:
                          ['verify', '--closure', str(out), '--std-power-record-sha256', self.pin],
                          ['verify', '--closure', str(out), *self.live]):
                 with self.subTest(seed=seed, mode=args[0], arg_count=len(args)):
-                    run = subprocess.run([sys.executable, '-B', str(SCRIPT), *args], cwd=self.root, env=environment,
-                                         capture_output=True, text=True, timeout=30)
-                    self.assertEqual(run.returncode, 0, run.stderr)
+                    self._run([sys.executable, '-B', str(SCRIPT), *args], environment)
             sealed.append((out / closure.MANIFEST).read_bytes())
         self.assertEqual(*sealed)
 
@@ -570,23 +555,18 @@ finally:
         original = path.read_bytes()
         saved = self.root / 'original-manifest'
         open_file = os.open
-
         def swap(name, flags, *args, **kwargs):
             if name == path.name and not saved.exists():
                 path.rename(saved)
                 path.write_bytes(original)
             return open_file(name, flags, *args, **kwargs)
-
         with patch.object(closure.os, 'open', side_effect=swap):
             self.seal(2, 'path changed during capture')
         saved.replace(path)
-
         native = closure._verify_native
-
         def overwrite_after_capture(*captures):
             path.write_bytes(b'invalid replacement')
             return native(*captures)
-
         with patch.object(closure, '_verify_native', side_effect=overwrite_after_capture):
             self.seal()
         manifest = read_json(self.out / closure.MANIFEST)
@@ -598,14 +578,11 @@ finally:
         modes = ('corners', 'tt', 'modes', 'idle')
         row = read_json(controller)['corners']['tt']['modes']['idle']
         total = row['characterized_w']['internal']
-        self._reject_edits((
-            (controller, ('sha256', 'routed_spef_result'), WRONG_SHA, 'routed_spef_result'),
-            (controller, ('driver_record_sha256',), WRONG_SHA, 'driver record SHA-256'),
-            (controller, (*modes, 'characterized_w', 'internal'), math.nextafter(total, math.inf),
-             'characterized internal'),
-            (controller, (*modes, 'clock_driver_w', 'internal'), True, 'finite number'),
-        ))
-
+        self._reject_edits(((controller, ('sha256', 'routed_spef_result'), WRONG_SHA, 'routed_spef_result'),
+                            (controller, ('driver_record_sha256',), WRONG_SHA, 'driver record SHA-256'),
+                            (controller, (*modes, 'characterized_w', 'internal'), math.nextafter(total, math.inf),
+                             'characterized internal'),
+                            (controller, (*modes, 'clock_driver_w', 'internal'), True, 'finite number')))
         power = self.paths['driver_power_dir']
         record_path = power / closure.POWER_RECORD
         record = read_json(record_path)

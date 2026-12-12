@@ -1,0 +1,139 @@
+# SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
+# SPDX-License-Identifier: Apache-2.0
+"""Parity and negative controls for the parallel and split check paths."""
+import errno, json, os, subprocess, sys, unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import patch
+
+from tests import test_mutation_matrix_and_fuzzer as catalog, test_release_selection as releases
+from tools import m2_liberty_reseal as reseal
+
+DECK = f'.lib {reseal.power_bench.power_model("tt")} tt\n'
+SPLIT = ('ReleaseCommandTests', 'ReleaseCommandCacheTests', 'ReleaseCommandDigestTests')
+METHODS = ['test_' + name for name in '''committed_companion_names_the_exact_page full_tests_digest_tracks_the_public_export
+publication_requires_complete_matching_runner_results companions_require_canonical_complete_contents
+noise_digest_uses_the_source_pin_across_cache_locations install_digest_requires_access_to_every_directory
+read_errors_in_kit_or_receipt_invalidate_the_digest published_kit_rows_require_the_recorded_build
+option_shaped_version_cannot_publish_status non_string_requests_are_refused_before_creating_the_lock
+republication_of_identical_report_refreshes_archived_bindings
+older_report_with_one_shared_binding_restores_measured_rows
+complete_command_checks_its_publication_and_preserves_runner_failure'''.split()]
+PLAN = '''
+import json, sys; sys.path.insert(0, 'tests'); import run_tests
+jobs = run_tests.plan('fast', class_fixtures=(fixtures := set()))
+first = list(dict.fromkeys(g[0][0].rpartition('.')[0] for g in run_tests.group_jobs(jobs, class_fixtures=fixtures)))[:5]
+run_tests.LONG_RUNNING_GROUPS += ('test_release_selection.AbsentCommandTests',)
+try: run_tests.plan('fast')
+except ValueError as error: print(json.dumps(dict(ids=[job[0] for job in jobs], first=first, refused=str(error))))
+'''
+
+class SplitTests(unittest.TestCase):
+    def test_release_split_keeps_every_method_once_and_the_runner_plans_it_first(self):
+        names = [n for group in SPLIT for n in unittest.defaultTestLoader.getTestCaseNames(getattr(releases, group))]
+        self.assertCountEqual(names, METHODS)
+        result = subprocess.run([sys.executable, '-B', '-c', PLAN], cwd=catalog.ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        plan = json.loads(result.stdout)
+        self.assertLessEqual({'test_release_selection.' + group for group in SPLIT}, set(plan['first']))
+        self.assertCountEqual([n.rpartition('.')[2] for n in plan['ids'] if n.split('.')[1] in SPLIT], METHODS)
+        self.assertIn('AbsentCommandTests', plan['refused'])  # The runner refuses an absent long-running class.
+    def test_shard_coverage_check_catches_one_dropped_verification(self):
+        def coverage():
+            result = unittest.TestResult()
+            catalog.MutationCatalogTests('test_catalog_selector_shards_cover_all_unique_verifications').run(result)
+            return result.wasSuccessful()
+        def drop_one(case):
+            if os.environ.get('ZPDK45_NO_MUTATION_SHARD') != '1':
+                case._check_catalog_selectors(sorted({m.verification for m in catalog.matrix.CATALOG})[15::16][:-1])
+        self.assertTrue(coverage())
+        with patch.object(catalog.MutationCatalogTests, 'test_catalog_selectors_shard_15', drop_one):
+            self.assertFalse(coverage())
+
+def together(execute, parties=4):
+    """Hold the first calls until `parties` of them are in flight at once."""
+    barrier, calls = Barrier(parties, timeout=120), iter(range(parties))
+    def gated(*args, **kwargs):
+        if next(calls, None) is not None:
+            barrier.wait()
+        return execute(*args, **kwargs)
+    return gated
+
+def bare_simulator(work):
+    work.mkdir()
+    sim = object.__new__(reseal.Simulator)  # No ngspice: skip the version probe.
+    sim.directory, sim.corner, sim.model, sim.binary, sim.environment = work, 'tt', 'm.lib', 'x', {}
+    sim.inputs = ('m.lib', 'dut.cdl')
+    for name in sim.inputs:
+        (work / name).write_text(name)
+    return sim
+
+class PrivateRunTests(unittest.TestCase):
+    def test_concurrent_runs_keep_their_own_decks_and_leave_no_directory(self):
+        write = Path.write_bytes
+        for mode in ('free', 'missing', 'readonly', 'full'):
+            with self.subTest(scratch=mode), TemporaryDirectory() as temporary:
+                work, scratch = Path(temporary, 'work'), Path(temporary, 'scratch')
+                if mode != 'missing':
+                    scratch.mkdir(mode=0o555 if mode == 'readonly' else 0o755)
+                sim, barrier, seen = bare_simulator(work), Barrier(4, timeout=30), []
+                def spice(argv, *, cwd, **_):
+                    seen.append((cwd, cwd.stat().st_mode & 0o777))
+                    barrier.wait()  # Every deck is written before any is read.
+                    tag = (cwd / argv[-1]).read_text().split()[-1]
+                    (cwd / (tag + '.wave')).write_text(tag)
+                    return subprocess.CompletedProcess(argv, int(tag == 'bad'), tag)
+                def filling(path, data):  # The scratch filesystem fills up after its directory exists.
+                    if mode == 'full' and scratch in path.parents:
+                        raise OSError(errno.ENOSPC, 'No space left on device')
+                    return write(path, data)
+                tags, run = [*'abcd'], lambda tag: sim.execute(DECK + f'* {tag}\n', tag)
+                with patch.object(reseal, 'SCRATCH', scratch), patch.object(reseal.subprocess, 'run', spice), \
+                        patch.object(Path, 'write_bytes', filling):
+                    self.assertEqual(reseal.parallel_map(run, tags, 4), tags)
+                    barrier = Barrier(1)
+                    self.assertRaisesRegex(ValueError, 'ngspice failed', run, 'bad')
+                used = scratch if mode == 'free' or (mode == 'readonly' and os.access(scratch, os.W_OK)) else work
+                self.assertEqual(len({path for path, _ in seen}), 5)
+                self.assertEqual({(path.parent, mode) for path, mode in seen}, {(used, 0o700)})
+                self.assertFalse(any(path.exists() for path, _ in seen) or list(scratch.glob('*')))
+                self.assertEqual({p.name for p in work.iterdir()}, {*sim.inputs, *(t + '.wave' for t in tags)})
+    def test_inputs_that_are_links_or_not_regular_files_are_refused_without_leaks_or_retry(self):
+        for kind in ('link', 'directory', 'second_input'):
+            with self.subTest(kind), TemporaryDirectory() as scratch:
+                work, bad = Path(scratch, 'work'), 'dut.cdl' if kind == 'second_input' else 'm.lib'
+                sim, before = bare_simulator(work), len(os.listdir('/proc/self/fd'))
+                (work / bad).unlink()
+                (work / bad).symlink_to(work / 'dut.cdl') if kind == 'link' else (work / bad).mkdir()
+                with patch.object(reseal, 'SCRATCH', Path(scratch)), patch.object(reseal.subprocess, 'run') as spice, \
+                        patch.object(reseal, 'mkdtemp') as staged:
+                    self.assertRaises((OSError, ValueError), sim.execute, DECK)
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)  # No descriptor leaked.
+                self.assertFalse(spice.called or staged.called)  # Refused before staging: no retry on disk.
+                self.assertEqual({p.name for p in Path(scratch).iterdir()}, {'work'})
+    def test_default_and_capped_job_counts(self):
+        for env, jobs, expected in (({}, None, 1), (dict(ZPDK45_JOBS='3'), None, 3), ({}, 40, 16),
+                                    (dict(ZPDK45_JOBS='3', ZPDK45_RESEAL_JOBS='64'), None, 16)):
+            with self.subTest(env=env, jobs=jobs), patch.dict(os.environ, env, clear=True), \
+                    patch.object(reseal, 'ThreadPoolExecutor', wraps=reseal.ThreadPoolExecutor) as pool:
+                self.assertEqual(reseal.parallel_map(str, [2, 1], jobs), ['2', '1'])
+                pool.assert_called_once_with(max_workers=expected)
+
+@unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'requires pinned ngspice 44.2')
+class NativeParityTests(unittest.TestCase):
+    def test_inverter_pieces_are_identical_with_one_and_four_jobs(self):
+        (nominal, corners, _), (cdl, _), pieces = reseal.verified_inputs(None), reseal.cell_view('INV_X1'), {}
+        with TemporaryDirectory(dir=reseal.SCRATCH if os.access(reseal.SCRATCH, os.W_OK) else None) as free, \
+                TemporaryDirectory() as locked:
+            os.chmod(locked, 0o555)  # Runs on this root take the disk fallback.
+            for jobs, root in ((1, free), (4, free), (4, locked)):
+                for make in (reseal.timing_piece, reseal.power_piece):
+                    with TemporaryDirectory() as work, patch.object(reseal, 'SCRATCH', Path(root)):
+                        sim = reseal.Simulator(Path(work), 'INV_X1', 'tt', nominal, corners, cdl)
+                        sim.execute = together(sim.execute) if jobs == 4 else sim.execute
+                        result = make(sim, 'INV_X1', jobs=jobs)
+                        self.assertEqual(set(os.listdir(work)), set(sim.inputs))
+                    pieces.setdefault(make.__name__, []).append(reseal.strict_io.canonical_json(result))
+                    self.assertEqual(os.listdir(root), [])
+        self.assertEqual([len(set(group)) for group in pieces.values()], [1, 1], sorted(pieces))

@@ -19,38 +19,35 @@ from tools import zpdk45_lvs as cli
 
 MATCH = 'ZPDK45_LVS_COMPARE MATCH\nZPDK45_LVS_PORTS COMPLETE\nZPDK45_LVS_MATCH\n'
 MISMATCH = MATCH.replace('MATCH', 'MISMATCH')
+LOADER_ERROR = 'Error: invalid technology, manifest, reference or generated LVS source'
+MOS_TOP = '.subckt TOP D G S B\nM1 D G S B nfet_core W=1u L=1u\n'
 
 
 class CLILVS(unittest.TestCase):
-    def test_help_keeps_existing_modes_limit_before_mixed_mode(self):
+    def help_text(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_:
             cli.main(['--help'])
         self.assertEqual(exit_.exception.code, 0)
+        return output.getvalue()
+
+    def test_help_keeps_existing_modes_limit_before_mixed_mode(self):
         self.assertIn('Within-net swaps and whole-net renames cannot be detected.\n\n'
-                      'For a top joining routed and analog blocks, --mixed-netlist', output.getvalue())
+                      'For a top joining routed and analog blocks, --mixed-netlist', self.help_text())
 
     def test_help_covers_library_selectors_in_mixed_mode(self):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as exit_:
-            cli.main(['--help'])
-        self.assertEqual(exit_.exception.code, 0)
-        help_text = ' '.join(output.getvalue().split())
-        self.assertIn('Inside a subcircuit, --netlist and --mixed-netlist accept '
-                      '.lib <file> <section> selectors', help_text)
-        self.assertIn('Routed LVS refuses all selectors, including kit selectors '
-                      'inside the top subcircuit', help_text)
+        help_text = ' '.join(self.help_text().split())
+        self.assertIn('Inside a subcircuit, --netlist and --mixed-netlist accept .lib <file> <section> selectors',
+                      help_text)
+        self.assertIn('Routed LVS refuses all selectors, including kit selectors inside the top subcircuit', help_text)
 
     def test_mixed_reference_ignores_listed_library_selector(self):
         from generators.klayout import netlist_ref
-
         library = self.base/'absent'/'zpdk45.lib'
         self.assertFalse(library.exists())
         inventory = self.base/'selectors.json'
         inventory.write_text(json.dumps({library.name: ['tt']}))
-        baseline = ('.subckt TOP D G S B\n'
-                    'M1 D G S B nfet_core W=1u L=1u\n'
-                    '.ends TOP\n')
+        baseline = MOS_TOP + '.ends TOP\n'
         selector = f'.lib "{library}" tt'
         with_selector = baseline.replace('.ends TOP', selector+'\n.ends TOP')
         with patch.object(netlist_ref, 'SELECTOR_INVENTORY', inventory):
@@ -65,15 +62,12 @@ class CLILVS(unittest.TestCase):
 
     def test_cli_uses_selected_inventory_for_spice_and_mixed_cdl(self):
         from generators.klayout import netlist_ref
-
         kit = self.base/'installations'/'renamed-kit'
         moved = kit/netlist_ref.SELECTOR_INVENTORY_PATH
         moved.parent.mkdir(parents=True)
         default = self.base/'default-selectors.json'
         default.write_text(json.dumps({'models.lib': ['tt', 'fallback']}))
-        self.source.write_text('.subckt TOP D G S B\n'
-                               'M1 D G S B nfet_core W=1u L=1u\n'
-                               '.lib /private/models.lib SECTION\n.ends TOP\n')
+        self.source.write_text(MOS_TOP + '.lib /private/models.lib SECTION\n.ends TOP\n')
         reference = self.source.read_text()
         for mode in ('--netlist', '--mixed-netlist'):
             args = ['--layout', str(self.layout), mode, str(self.source), '--cell', 'TOP',
@@ -86,19 +80,16 @@ class CLILVS(unittest.TestCase):
                 os.environ.pop('PDK', None)
                 self.source.write_text(reference.replace('SECTION', 'tt'))
                 self.assertEqual(cli.main(args), 0)
-
                 os.environ.update(PDK_ROOT=str(kit.parent), PDK=kit.name)
                 moved.write_text(json.dumps({'models.lib': ['tt']}))
                 self.assertEqual(cli.main(args), 0)
                 self.assertEqual(run.call_count, 2)
                 run.reset_mock()
-
                 moved.unlink()
                 self.assertEqual(cli.main(args), 2)
                 self.assertIn('MISSING_LIBRARY_SELECTOR_INVENTORY', errors.getvalue())
                 self.assertIn(str(moved), errors.getvalue())
                 self.assertNotIn('/private/models.lib', errors.getvalue())
-
                 errors.truncate(0)
                 errors.seek(0)
                 moved.write_text(json.dumps({'models.lib': ['tt']}))
@@ -109,14 +100,11 @@ class CLILVS(unittest.TestCase):
 
     def test_routed_lvs_names_the_missing_selected_inventory(self):
         from generators.klayout import netlist_ref
-
         kit = self.base/'installations'/'renamed-kit'
         inventory = kit/netlist_ref.SELECTOR_INVENTORY_PATH
         inventory.parent.mkdir(parents=True)
         (inventory.parent/'zpdk45_setup.tcl').touch()
-        self.source.write_text('.subckt TOP D G S B\n'
-                               'M1 D G S B nfet_core W=1u L=1u\n'
-                               '.lib /private/models.lib tt\n.ends TOP\n')
+        self.source.write_text(MOS_TOP + '.lib /private/models.lib tt\n.ends TOP\n')
         args = ['--layout', str(self.layout), '--routed-netlist', str(self.source),
                 '--cell', 'TOP', '--report', str(self.report)]
         with (patch.dict(os.environ, PDK_ROOT=str(kit.parent), PDK=kit.name),
@@ -125,7 +113,6 @@ class CLILVS(unittest.TestCase):
             self.assertIn('MISSING_LIBRARY_SELECTOR_INVENTORY', errors.getvalue())
             self.assertIn(str(inventory), errors.getvalue())
             self.assertNotIn('/private/models.lib', errors.getvalue())
-
         inventory.write_text(json.dumps({'models.lib': ['tt']}))
         with (patch.dict(os.environ, PDK_ROOT=str(kit.parent), PDK=kit.name),
               contextlib.redirect_stderr(io.StringIO()) as errors):
@@ -135,25 +122,19 @@ class CLILVS(unittest.TestCase):
 
     def test_incomplete_kit_selection_refuses_before_reading_checkout_kit(self):
         from generators.klayout import netlist_ref
-
         kit = self.base/'build/pdk'
         inventory = kit/netlist_ref.SELECTOR_INVENTORY_PATH
         inventory.parent.mkdir(parents=True)
         inventory.write_text(json.dumps({'models.lib': ['tt']}))
-        self.source.write_text('.subckt TOP D G S B\n'
-                               'M1 D G S B nfet_core W=1u L=1u\n'
-                               '.lib /private/models.lib tt\n.ends TOP\n')
+        self.source.write_text(MOS_TOP + '.lib /private/models.lib tt\n.ends TOP\n')
         args = ['--layout', str(self.layout), '--netlist', str(self.source),
                 '--cell', 'TOP', '--report', str(self.report)]
-        for supplied, value, missing in (('PDK_ROOT', str(kit.parent), 'PDK'),
-                                         ('PDK', kit.name, 'PDK_ROOT')):
-            with (self.subTest(supplied=supplied), patch.dict(os.environ),
-                  patch.object(cli, 'ROOT', self.base),
-                  patch.object(netlist_ref, 'SELECTOR_INVENTORY', inventory),
-                  patch.object(netlist_ref, 'parse_hierarchical',
-                               wraps=netlist_ref.parse_hierarchical) as parse,
-                  patch.object(cli, 'run', return_value=0) as run,
-                  contextlib.redirect_stderr(io.StringIO()) as errors):
+        for supplied, value, missing in (('PDK_ROOT', str(kit.parent), 'PDK'), ('PDK', kit.name, 'PDK_ROOT')):
+            with (self.subTest(supplied=supplied), patch.dict(os.environ), patch.object(cli, 'ROOT', self.base),
+                    patch.object(netlist_ref, 'SELECTOR_INVENTORY', inventory),
+                    patch.object(netlist_ref, 'parse_hierarchical', wraps=netlist_ref.parse_hierarchical) as parse,
+                    patch.object(cli, 'run', return_value=0) as run,
+                    contextlib.redirect_stderr(io.StringIO()) as errors):
                 os.environ.pop(missing, None)
                 os.environ[supplied] = value
                 self.assertEqual(cli.main(args), 2)
@@ -177,12 +158,12 @@ class CLILVS(unittest.TestCase):
         self.source.write_text(json.dumps(self.spec))
         self.report = self.base / 'out.lvsdb'
         self.app = self.base / 'klayout'
-        self.helper = patch.object(cli, 'prepare_reference', side_effect=lambda h,s,d,t,*,timeout=None: d.write_text('stub native'))
+        self.helper = patch.object(cli, 'prepare_reference', side_effect=lambda h,s,d,t,*,
+            timeout=None: d.write_text('stub native'))
         self.prepared = self.helper.start()
         self.addCleanup(self.helper.stop)
 
-    def stub(self, text=MATCH, report=True, version='KLayout 0.30.7', code=0,
-             stderr='', terminate=False):
+    def stub(self, text=MATCH, report=True, version='KLayout 0.30.7', code=0, stderr='', terminate=False):
         self.app.write_text(f'''#!{sys.executable}
 import os,pathlib,signal,sys
 if '-v' in sys.argv:
@@ -222,7 +203,6 @@ sys.exit({code})
 
     def copy_kit(self):
         from generators.klayout.pdk import install_inputs
-
         kit = self.base/'kit'
         (kit/'libs.tech').mkdir(parents=True)
         install_inputs(kit)
@@ -238,6 +218,22 @@ sys.exit({code})
               contextlib.redirect_stderr(io.StringIO()) as stderr):
             self.assertEqual(cli.main(args), 2)
         return stderr.getvalue()
+
+    def assert_loader_requires(self, relative, *, without):
+        """Loading a copied kit that lacks `without` names the missing contract file."""
+        kit = self.copy_kit()
+        if without == 'libs.tech':
+            (kit/without).rmdir()
+        else:
+            (kit/without).unlink()
+        missing = kit/relative
+        missing.unlink()
+        with self.assertRaises(FileNotFoundError) as refusal:
+            cli.generator().load_tech(kit/'tech')
+        self.assertEqual(Path(refusal.exception.filename), missing)
+
+    def edit_json(self, path, **changes):
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **changes)))
 
     def test_missing_kit_devices_names_the_path(self):
         kit = self.copy_kit()
@@ -257,48 +253,25 @@ sys.exit({code})
         self.assertEqual(Path(refusal.exception.filename), kit/'devices')
 
     def test_kit_without_views_requires_each_passive_contract(self):
-        kit = self.copy_kit()
-        (kit/'libs.tech').rmdir()
-        missing = kit/'devices/res_poly.json'
-        missing.unlink()
-        with self.assertRaises(FileNotFoundError) as refusal:
-            cli.generator().load_tech(kit/'tech')
-        self.assertEqual(Path(refusal.exception.filename), missing)
+        self.assert_loader_requires('devices/res_poly.json', without='libs.tech')
 
     def test_kit_without_marker_requires_each_passive_contract(self):
-        kit = self.copy_kit()
-        (kit/'tech/kit.json').unlink()
-        missing = kit/'devices/res_poly.json'
-        missing.unlink()
-        with self.assertRaises(FileNotFoundError) as refusal:
-            cli.generator().load_tech(kit/'tech')
-        self.assertEqual(Path(refusal.exception.filename), missing)
+        self.assert_loader_requires('devices/res_poly.json', without='tech/kit.json')
 
     def test_kit_without_views_names_missing_hvt_contract(self):
-        kit = self.copy_kit()
-        (kit/'libs.tech').rmdir()
-        missing = kit/'devices/hvt/pfet_hvt.json'
-        missing.unlink()
-        with self.assertRaises(FileNotFoundError) as refusal:
-            cli.generator().load_tech(kit/'tech')
-        self.assertEqual(Path(refusal.exception.filename), missing)
+        self.assert_loader_requires('devices/hvt/pfet_hvt.json', without='libs.tech')
 
     def test_missing_passive_contract_names_the_relative_path(self):
         kit = self.copy_kit()
         (kit/'devices/res_poly.json').unlink()
-        self.assertEqual(self.kit_error(kit),
-                         'Error: invalid technology, manifest, reference or generated LVS source'
-                         " (missing 'devices/res_poly.json')\n")
+        self.assertEqual(self.kit_error(kit), f"{LOADER_ERROR} (missing 'devices/res_poly.json')\n")
 
     def test_missing_oxide_policy_names_the_relative_path(self):
         from generators.klayout import pdk, release
-
         kit = self.base/'kit'
         pdk.install_inputs(kit, release.Projection(selected=(1, 2)))
         (kit/'tech/thkox.json').unlink()
-        self.assertEqual(self.kit_error(kit),
-                         'Error: invalid technology, manifest, reference or generated LVS source'
-                         " (missing 'tech/thkox.json')\n")
+        self.assertEqual(self.kit_error(kit), f"{LOADER_ERROR} (missing 'tech/thkox.json')\n")
 
     def test_missing_mos_contract_names_the_path(self):
         kit = self.copy_kit()
@@ -313,9 +286,7 @@ sys.exit({code})
                 original = missing.read_bytes()
                 missing.unlink()
                 try:
-                    self.assertEqual(self.kit_error(kit),
-                                     'Error: invalid technology, manifest, reference or generated LVS source'
-                                     f' ({detail})\n')
+                    self.assertEqual(self.kit_error(kit), f'{LOADER_ERROR} ({detail})\n')
                 finally:
                     missing.write_bytes(original)
 
@@ -332,13 +303,9 @@ sys.exit({code})
 
     def test_unknown_interface_reference_names_the_referenced_file(self):
         kit = self.copy_kit()
-        hvt = kit/'devices/hvt'
-        nfet = hvt/'nfet_hvt.json'
-        spec = json.loads(nfet.read_text())
-        spec['interface_from'] = 'missing_core'
-        nfet.write_text(json.dumps(spec))
+        self.edit_json(kit/'devices/hvt/nfet_hvt.json', interface_from='missing_core')
         expected = self.kit_error(kit)
-        (hvt/'pfet_hvt.json').unlink()
+        (kit/'devices/hvt/pfet_hvt.json').unlink()
         self.assertEqual(self.kit_error(kit), expected)
         self.assertIn("'devices/missing_core.json'", expected)
 
@@ -350,18 +317,11 @@ sys.exit({code})
         spec.update(name='custom_hvt', release='1.1')
         core.unlink()
         custom.write_text(json.dumps(spec))
-
-        variant = kit/'devices/hvt/nfet_hvt.json'
-        spec = json.loads(variant.read_text())
-        spec['interface_from'] = 'custom_hvt'
-        variant.write_text(json.dumps(spec))
+        self.edit_json(kit/'devices/hvt/nfet_hvt.json', interface_from='custom_hvt')
         self.assertIn('custom_hvt', cli.generator().load_tech(kit/'tech')['devices'])
-
         custom.unlink()
-        self.assertEqual(self.kit_error(kit),
-                         'Error: invalid technology, manifest, reference or generated LVS source'
-                         " (missing device contract 'custom_hvt', searched 'devices/custom_hvt.json'"
-                         " and 'devices/hvt/custom_hvt.json')\n")
+        self.assertEqual(self.kit_error(kit), f"{LOADER_ERROR} (missing device contract 'custom_hvt', "
+                         "searched 'devices/custom_hvt.json' and 'devices/hvt/custom_hvt.json')\n")
 
     def test_invalid_parameter_reference_keeps_loader_error(self):
         kit = self.copy_kit()
@@ -376,11 +336,9 @@ sys.exit({code})
         missing = self.base/'tech'/'user.spice'
         args = ['--layout', str(self.layout), '--netlist', str(missing), '--cell', 'TOP',
                 '--report', str(self.report), '--klayout', str(self.app)]
-        with (patch.object(cli, 'ROOT', self.base),
-              contextlib.redirect_stderr(io.StringIO()) as stderr):
+        with (patch.object(cli, 'ROOT', self.base), contextlib.redirect_stderr(io.StringIO()) as stderr):
             self.assertEqual(cli.main(args), 2)
-        self.assertEqual(stderr.getvalue(),
-                         'Error: invalid technology, manifest, reference or generated LVS source\n')
+        self.assertEqual(stderr.getvalue(), LOADER_ERROR + '\n')
 
     def test_netlist_application_and_preflight(self):
         self.stub()
@@ -389,13 +347,15 @@ sys.exit({code})
         source.write_text(baseline)
         args=['--layout',str(self.layout),'--netlist',str(source),'--cell','TOP',
               '--report',str(self.report),'--klayout',str(self.app)]
-        with patch.object(cli,'invoke',wraps=cli.invoke) as application, contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+        with patch.object(cli,'invoke',wraps=cli.invoke) as application, contextlib.redirect_stdout(
+                io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(args),0)
             self.assertEqual(output.getvalue(), 'LVS: match (connectivity and drawn device parameters)\n')
             self.assertEqual(application.call_count,2)
             self.assertTrue(self.report.is_file())
             self.report.unlink()
-            for text in (baseline.replace('M=1','M=101'),baseline.replace('nfet_core','res_poly'),baseline.replace('M1','X1')):
+            for text in (baseline.replace('M=1','M=101'),baseline.replace('nfet_core','res_poly'),
+                    baseline.replace('M1','X1')):
                 application.reset_mock();source.write_text(text)
                 self.assertEqual(cli.main(args),2)
                 application.assert_not_called()
@@ -403,9 +363,8 @@ sys.exit({code})
 
     def test_fail_closed_tokens(self):
         for text in ('', MATCH+MATCH, MATCH+'extra\n', MATCH+'ZPDK45_LVS_MISMATCH\n',
-                     MATCH.replace('PORTS COMPLETE', 'PORTS MISSING:A'),
-                     MATCH.replace('COMPARE MATCH', 'COMPARE MISMATCH'),
-                     MATCH.replace('PORTS COMPLETE', 'PORTS COMPLETE extra')):
+                MATCH.replace('PORTS COMPLETE', 'PORTS MISSING:A'), MATCH.replace('COMPARE MATCH', 'COMPARE MISMATCH'),
+                MATCH.replace('PORTS COMPLETE', 'PORTS COMPLETE extra')):
             with self.subTest(text=text):
                 self.stub(text)
                 self.assertEqual(self.call()[0], 2)
@@ -426,7 +385,8 @@ sys.exit({code})
             with self.subTest(device=case['reference']['devices'][0]['device']):
                 source.write_text(spice(case['reference']))
                 self.report.unlink(missing_ok=True)
-                with patch.object(cli, 'invoke', wraps=cli.invoke) as application, contextlib.redirect_stdout(io.StringIO()):
+                with patch.object(cli, 'invoke', wraps=cli.invoke) as application, contextlib.redirect_stdout(
+                        io.StringIO()):
                     self.assertEqual(cli.main(args+['--cell', case['name']]), 0)
                     self.assertEqual(application.call_count, 2)
                 self.assertTrue(self.report.is_file())
@@ -440,10 +400,8 @@ sys.exit({code})
     def test_extraction_resource_failures_distinguished_from_missing_tool(self):
         cap = 4 * 1024**3
         with patch.object(cli.resource, 'getrlimit', return_value=(cap, cap)):
-            for fault, reason in (
-                (dict(stderr='[FATAL] failed to allocate memory', code=1), 'failed to allocate memory'),
-                (dict(terminate=True), 'stopped by signal 15'),
-            ):
+            for fault, reason in ((dict(stderr='[FATAL] failed to allocate memory', code=1),
+                    'failed to allocate memory'), (dict(terminate=True), 'stopped by signal 15')):
                 with self.subTest(reason=reason):
                     self.stub(report=False, **fault)
                     code, message = self.call()
@@ -469,9 +427,8 @@ sys.exit({code})
 
     def test_input_and_destination(self):
         self.stub()
-        for values in (dict(layout=self.base/'missing'), dict(reference=self.base/'missing'),
-                       dict(report=self.layout), dict(report=self.source),
-                       dict(report=self.base/'missing'/'out')):
+        for values in (dict(layout=self.base/'missing'), dict(reference=self.base/'missing'), dict(report=self.layout),
+                dict(report=self.source), dict(report=self.base/'missing'/'out')):
             self.assertEqual(self.call(**values)[0], 2)
         self.assertEqual(self.layout.read_bytes(), b'fake layout')
 
@@ -522,7 +479,8 @@ sys.exit({code})
                 values = dict(arg.split('=',1) for arg in command if '=' in arg)
                 self.assertTrue(Path(values['reference_native']).is_relative_to(directory))
             return real_invoke(command, *args)
-        with patch.object(cli, 'deck', side_effect=private_deck), patch.object(cli, 'invoke', side_effect=private_invoke):
+        with patch.object(cli, 'deck', side_effect=private_deck), patch.object(cli, 'invoke',
+                side_effect=private_invoke):
             for _ in range(2):
                 self.assertEqual(self.call()[0], 0)
                 self.assertFalse(seen[-1][0].exists())
@@ -551,7 +509,8 @@ sys.exit({code})
             result = real_run(command, **kwargs)
             observed.append((command, result))
             return result
-        with patch.dict(os.environ), patch.object(cli, 'tool_executable', return_value=sys.executable), patch.object(cli.subprocess, 'run', side_effect=observe):
+        with patch.dict(os.environ), patch.object(cli, 'tool_executable',
+                return_value=sys.executable), patch.object(cli.subprocess, 'run', side_effect=observe):
             # Do not let an inherited safe-path setting mask a missing -I.
             os.environ.pop('PYTHONSAFEPATH', None)
             with self.assertRaisesRegex(cli.CLIError, 'Reference helper failed'):
@@ -619,7 +578,8 @@ class HierarchicalCLI(unittest.TestCase):
 
     def test_hierarchy_prepared_and_errors_before_native(self):
         from generators.klayout import netlist_ref as n
-        baseline = '.subckt TOP D G S B\nX0 D G S B LEAF\n.ends\n.subckt LEAF D G S B\nM0 D G S B nfet_core W=1u L=1u\n.ends\n'
+        baseline = ('.subckt TOP D G S B\nX0 D G S B LEAF\n.ends\n'
+                    '.subckt LEAF D G S B\nM0 D G S B nfet_core W=1u L=1u\n.ends\n')
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)/'hier.cdl'
             source.write_text(baseline)
@@ -632,14 +592,11 @@ class HierarchicalCLI(unittest.TestCase):
                 self.assertEqual(cli.main(args), 0)
                 self.assertEqual(len(observed[0]['devices']), 1)
                 self.assertEqual(observed[0]['expected_nets'],[['D'],['G'],['S'],['B']])
-                for text in (baseline.replace('B LEAF','B ABSENT'), baseline.replace('D G S B LEAF','D G S LEAF'), baseline.replace('B LEAF','B TOP'), baseline.replace('TOP D ','TOP H61 ',1)):
+                for text in (baseline.replace('B LEAF','B ABSENT'), baseline.replace('D G S B LEAF','D G S LEAF'),
+                        baseline.replace('B LEAF','B TOP'), baseline.replace('TOP D ','TOP H61 ',1)):
                     native.reset_mock(); source.write_text(text)
                     self.assertEqual(cli.main(args), 2)
                     native.assert_not_called()
-
-
-
-
 
 
 class RoutedBusNames(unittest.TestCase):
@@ -653,16 +610,6 @@ class RoutedBusNames(unittest.TestCase):
                 cli.scalar_port_map(ports,bad)
         with self.assertRaisesRegex(ValueError,'SCALAR_PORT_COLLISION'):
             cli.scalar_port_map(['q[0]','B715b305d'],['q[0]','B715b305d'])
-
-
-
-
-
-
-
-
-
-
 
 
 class RoutedNormalizerHierarchy(unittest.TestCase):
@@ -723,12 +670,10 @@ class RoutedNormalizerHierarchy(unittest.TestCase):
         self.check_policy(self.fixture(cli.ROUTED_NORMALIZER))
 
     def test_kept_subcell_label_is_detected(self):
-        wrong=cli.ROUTED_NORMALIZER.replace('if shape.is_text():shape.delete()',
-                                           'if shape.is_text():pass',1)
+        wrong=cli.ROUTED_NORMALIZER.replace('if shape.is_text():shape.delete()', 'if shape.is_text():pass',1)
         self.assertNotEqual(wrong,cli.ROUTED_NORMALIZER)
         with self.assertRaisesRegex(AssertionError,'Subcell label retained'):
             self.check_policy(self.fixture(wrong))
-
 
 
 class RoutedRunnerControls(unittest.TestCase):
@@ -740,15 +685,13 @@ class RoutedRunnerControls(unittest.TestCase):
             report = Path(directory)/'report'
             layout.touch()
             source.touch()
-            args = ['--layout', str(layout), '--routed-netlist', str(source),
-                    '--cell', 'TOP', '--report', str(report)]
+            args = ['--layout', str(layout), '--routed-netlist', str(source), '--cell', 'TOP', '--report', str(report)]
             with (patch.dict(os.environ, PDK_ROOT=str(kit.parent), PDK=kit.name),
                   patch.object(cli, 'netgen_reference_spice', side_effect=ValueError('INVALID_SUBCKT')) as parse,
                   contextlib.redirect_stderr(io.StringIO()) as errors):
                 self.assertEqual(cli.main(args), 2)
                 self.assertIn(str(kit/'libs.tech/klayout/lvs/zpdk45_setup.tcl'), errors.getvalue())
                 parse.assert_not_called()
-
                 setup = kit/'libs.tech/klayout/lvs/zpdk45_setup.tcl'
                 setup.parent.mkdir(parents=True)
                 setup.touch()
@@ -765,8 +708,7 @@ class RoutedRunnerControls(unittest.TestCase):
         for padding in ('\r',' \t\r'):
             raw = prefix.replace('1 |','1'+padding+'|').replace('1\n','1'+padding+'\n')+final
             self.assertTrue(cli.read_netgen_report(raw.encode(),'INV')['matches'])
-        for extra in ('Number of devices: 1 |Number of devices: 1\n',
-                      'Number of devices: malformed\n'):
+        for extra in ('Number of devices: 1 |Number of devices: 1\n', 'Number of devices: malformed\n'):
             with self.assertRaisesRegex(ValueError,'MISSING_OR_AMBIGUOUS_DEVICE_COUNTS'):
                 cli.read_netgen_report((prefix+extra+final).encode(),'INV')
         # A decorated match with all other match evidence intact is contradictory.
@@ -779,8 +721,7 @@ class RoutedRunnerControls(unittest.TestCase):
                 cli.read_netgen_report((bad+final).encode(),'INV')
         removed = (CANDIDATE_ROOT/'tests/fixtures/netgen-counter-removed.rpt').read_bytes()
         padded = removed.replace(b'**Mismatch**\n',b'**Mismatch**\r\n')
-        self.assertEqual(cli.read_netgen_report(padded,'counter4'),
-                         cli.read_netgen_report(removed,'counter4'))
+        self.assertEqual(cli.read_netgen_report(padded,'counter4'), cli.read_netgen_report(removed,'counter4'))
 
     def test_decorated_device_counts_and_existing_refusals(self):
         raw = (CANDIDATE_ROOT/'tests/fixtures/netgen-counter-removed.rpt').read_bytes()
@@ -788,13 +729,10 @@ class RoutedRunnerControls(unittest.TestCase):
                          dict(matches=False, layout_mos=132, reference_mos=114))
         # Undecorated unequal counts remain an accepted mismatch.
         self.assertFalse(cli.read_netgen_report(raw.replace(b' **Mismatch**', b''), 'counter4')['matches'])
-        for bad in (raw.replace(b' **Mismatch**', b'', 1),
-                    raw.replace(b'**Mismatch**', b'*Mismatch*'),
-                    raw.replace(b'114', b'132'), raw.replace(b'132', b'0'),
-                    raw+raw, raw[:-1], raw.replace(b'Final result:', b'Result:'),
-                    raw.replace(b'Netlists do not match.', b'Unknown result.'),
-                    raw.replace(b'Number of devices:', b'Devices:'),
-                    raw.replace(b'counter4', b'other')):
+        for bad in (raw.replace(b' **Mismatch**', b'', 1), raw.replace(b'**Mismatch**', b'*Mismatch*'),
+                raw.replace(b'114', b'132'), raw.replace(b'132', b'0'), raw+raw, raw[:-1],
+                raw.replace(b'Final result:', b'Result:'), raw.replace(b'Netlists do not match.', b'Unknown result.'),
+                raw.replace(b'Number of devices:', b'Devices:'), raw.replace(b'counter4', b'other')):
             with self.subTest(report=bad), self.assertRaises(ValueError):
                 cli.read_netgen_report(bad, 'counter4')
         for count in (b'114', b'132'):
@@ -814,7 +752,8 @@ class RoutedRunnerControls(unittest.TestCase):
             expected='# Generated from devices; predictive MOS-only netgen setup.\n'
             for name,contract in sorted(models.items()):
                 for number in (1,2):
-                    expected+='model "-circuit'+str(number)+' '+name+'" '+('nmos' if contract['well']=='pwell' else 'pmos')+'\n'
+                    expected+='model "-circuit'+str(number)+' '+name+'" '+('nmos' if contract['well']=='pwell'
+                        else 'pmos')+'\n'
             expected+='permute default\nproperty default\n'
             for name in sorted(models):
                 for number in (1,2):
@@ -839,10 +778,9 @@ class RoutedRunnerControls(unittest.TestCase):
                  patch.object(cli,'extracted_spice',return_value=source.read_text()), \
                  contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
                 decorated_match=removed.split('Final result:')[0]+'Final result: Circuits match uniquely.\n.\n'
-                for raw,code,expected_exit in ((match,0,0),(mismatch,0,1),(removed,0,1),
-                        (decorated_match,0,2),(removed.replace(' **Mismatch**','',1),0,2),
-                        (removed.replace('**Mismatch**','*Mismatch*'),0,2),
-                        (match,1,2),(match,2,2),('',0,2)):
+                for raw,code,expected_exit in ((match,0,0),(mismatch,0,1),(removed,0,1), (decorated_match,0,2),
+                        (removed.replace(' **Mismatch**','',1),0,2),
+                        (removed.replace('**Mismatch**','*Mismatch*'),0,2), (match,1,2),(match,2,2),('',0,2)):
                     stub(raw,code=code)
                     self.assertEqual(cli.main(args),expected_exit)
                 for fault in ('setup','version','missing'):
@@ -865,13 +803,16 @@ class ExtractedSpiceWriter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'input.lvsdb'
             def database(w,l,nf,m):
-                return header+nets+pins+f'device(1 nfet_core param(W {w}) param(L {l}) param(NF {nf}) param(M {m}) '+suffix
+                return (header+nets+pins
+                        + f'device(1 nfet_core param(W {w}) param(L {l}) param(NF {nf}) param(M {m}) '+suffix)
             for w in (180,40000):
                 for length in (100,40000):
                     for nf in (1,64):
                         for m in (1,100):
                             path.write_text(database(w,length,nf,m))
-                            validate_netlist = lambda text: netlist_ref.parse('\n'.join(line for line in text.splitlines() if not line.lower().startswith('.model ')), 'TOP')[0]
+                            validate_netlist = lambda text: netlist_ref.parse(
+                                '\n'.join(line for line in text.splitlines()
+                                if not line.lower().startswith('.model ')), 'TOP')[0]
                             spec = validate_netlist(cli.extracted_spice(path,'TOP'))
                             self.assertEqual(spec['devices'][0]['parameters'],dict(W=w/2,L=length/2,NF=nf,M=m))
             # Cover every NF and M count, with seeded W/L grid samples for
@@ -884,21 +825,20 @@ class ExtractedSpiceWriter(unittest.TestCase):
                     length=100+5*rng.randrange((40000-100)//5+1)
                     nf=index%64+1; m=index+1
                     path.write_text(database(w,length,nf,m).replace('nfet_core',model))
-                    validate_netlist = lambda text: netlist_ref.parse('\n'.join(line for line in text.splitlines() if not line.lower().startswith('.model ')), 'TOP')[0]
+                    validate_netlist = lambda text: netlist_ref.parse(
+                        '\n'.join(line for line in text.splitlines() if not line.lower().startswith('.model ')),
+                        'TOP')[0]
                     spec=validate_netlist(cli.extracted_spice(path,'TOP'))
                     self.assertEqual(spec['devices'][0]['parameters'],dict(W=w/2,L=length/2,NF=nf,M=m))
             baseline = database(400,100,1,1)
             for bad in (baseline.replace('param(W 400)','param(W 179)'),
-                        baseline.replace('param(W 400)','param(W 181)'),
-                        baseline.replace('param(NF 1)','param(NF 0)'),
-                        baseline.replace('param(M 1)','param(M 101)'),
-                        baseline.replace('param(L 100)','param(L nan)'),
-                        baseline.replace('param(M 1)','param(M 1) param(M 1)'),
-                        baseline.replace('terminal(G 2)','terminal(D 2)'),
-                        baseline.replace('nfet_core','unknown'),
-                        baseline.replace('pin(2 name(G))','pin(2 name(D))'),
-                        baseline.replace('unit(0.0005)','unit(0.001)'),
-                        baseline[:-3], baseline.replace('#%lvsdb-klayout','bad')):
+                    baseline.replace('param(W 400)','param(W 181)'), baseline.replace('param(NF 1)','param(NF 0)'),
+                    baseline.replace('param(M 1)','param(M 101)'), baseline.replace('param(L 100)','param(L nan)'),
+                    baseline.replace('param(M 1)','param(M 1) param(M 1)'),
+                    baseline.replace('terminal(G 2)','terminal(D 2)'), baseline.replace('nfet_core','unknown'),
+                    baseline.replace('pin(2 name(G))','pin(2 name(D))'),
+                    baseline.replace('unit(0.0005)','unit(0.001)'), baseline[:-3],
+                    baseline.replace('#%lvsdb-klayout','bad')):
                 path.write_text(bad)
                 with self.subTest(control=bad),self.assertRaises((ValueError,KeyError)):
                     cli.extracted_spice(path,'TOP')

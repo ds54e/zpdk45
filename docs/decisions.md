@@ -1240,3 +1240,11 @@ measurement. The BSIM4.8 charge equations for `capmod=2` in `b4ld.c` use the
 source as their reference. At 0.7 times the supply, each bin records the
 resulting `gate_row_sd_asymmetry = |C_gs - C_gd| / max(|C_gs|, |C_gd|, 1e-22)`
 in `model_form_limits.json`, with the fitted or default `clc` preserved.
+
+## Early timing in the 5.0 preview
+
+**2026-12-11.** The 5.0 preview ships one settled-start Liberty file per
+corner. Timing values omit earlier input history and give no lower bound
+for hold analysis. The release notes and timing limits disclose this
+restriction. History-aware early and late characterization is deferred to
+a later release.

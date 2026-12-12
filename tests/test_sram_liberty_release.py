@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from checks.sram.timing import check as timing
+from generators.digital.library import Libraries
 from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.record import digest
 from generators.sram import install
@@ -48,6 +49,28 @@ class SramLibertyRelease(unittest.TestCase):
     def snapshot(self):
         return {path.relative_to(self.kit): digest(path.read_bytes())
                 for path in [self.loader, *self.library.rglob('*')] if path.is_file()}
+
+    def test_loader_traces_one_file_for_both_roles_or_a_file_per_role(self):
+        macro = {corner: (Path(f'{corner}-early.lib'), Path(f'{corner}-late.lib')) for corner in CORNERS}
+        for views in (['default'], ['min', 'max']):
+            libraries = Libraries(Path('std'), {'views': views},
+                                  {(c, v): f'{c}-{v}.lib' for c in CORNERS for v in views})
+            for corner, calls in timing._liberty_calls(libraries, macro).items():
+                standard = [(corner, f'std/{corner}-default.lib', '0')] if views == ['default'] else [
+                    (corner, f'-{view}', f'std/{corner}-{view}.lib', '0') for view in ('min', 'max')]
+                macro_calls = [(corner, f'-{view}', str(path), '0')
+                               for view, path in zip(('min', 'max'), macro[corner], strict=True)]
+                self.assertEqual(calls, dict.fromkeys(standard + macro_calls, 1))
+
+    def test_member_timing_accepts_string_and_path_kits(self):
+        master = 'ZPDK45_SRAM_8X2'
+        _, _, source = synthetic_release(self.release, timing.resolve_member(master))
+        with (patch.object(timing, '_probe_timing', return_value=({}, 160, '')),
+              patch.object(timing, '_check_controls', return_value=('missing-read', 'write-output')),
+              patch.object(timing, 'command')):
+            for kit in (str(self.kit), Path(self.kit)):
+                result = timing.qualify_member_timing(self.release / 'probe', kit, master, source)
+                self.assertEqual((result['path_queries'], result['negative_controls']), (480, 2))
 
     def test_regenerates_every_fixture_view_and_installs_a_relocatable_set(self):
         record = self.record()

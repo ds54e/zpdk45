@@ -32,7 +32,6 @@ HASH_FROZEN_EXEMPTIONS = {
 # These callbacks accept ngspice argv and select the environment themselves.
 SIMULATE_DELEGATES = {
     ('checks/sram/pilot/check.py', 'simulate'),
-    ('checks/sram/power/routed.py', 'simulate'),
     ('generators/sram/timing/power.py', 'simulate'),
     ('generators/sram/timing/sweep.py', 'simulate'),
     ('checks/digital/paths/spice.py', 'self.native'),

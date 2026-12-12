@@ -5,18 +5,20 @@ SPDX-License-Identifier: Apache-2.0
 
 # Digital flow
 
-The published library has 53 standard cells and seven-by-seven timing
-tables. Timing results are predictive.
+The 5.0 library has 56 standard cells and the 4.5 library has 53. Both
+publish seven-by-seven timing tables. Timing results are predictive.
 
 ## Load the timing libraries
 
-The kit installs a minimum and a maximum Liberty file at each of the typical,
-slow and fast corners. In OpenSTA and OpenROAD, read the minimum file as the
-early view for hold and removal and the maximum file as the late view for
-setup and recovery. After [building the kit](install.md#build-the-kit), keep
-the `PDK_ROOT` and `PDK` exports set to the installed kit. Run this
-block from the checkout root to save `build/read-std-liberty.tcl` and load
-the typical pair in each tool.
+The 5.0 kit installs one Liberty file at each of the typical, slow and fast
+corners. It serves both early timing (hold and removal) and late timing
+(setup and recovery). The 4.5 kit installs a minimum and a maximum file at
+each corner: read the minimum file as the early view and the maximum file as
+the late view. The block below reads whichever the installed kit holds.
+After [building the kit](install.md#build-the-kit), keep the `PDK_ROOT` and
+`PDK` exports set to the installed kit. Run this block from the checkout
+root to save `build/read-std-liberty.tcl` and load the typical timing in each
+tool.
 
 <!-- guide: digital-timing -->
 ```sh
@@ -26,9 +28,14 @@ set libdir [file join $::env(PDK_ROOT) $::env(PDK) libs.ref zpdk45_std liberty]
 set corner tt
 set conditions 1p00V_27C
 define_corners $corner
-set lib zpdk45_std__${corner}_${conditions}
-read_liberty -corner $corner -min [file join $libdir ${lib}__min.lib]
-read_liberty -corner $corner -max [file join $libdir ${lib}__max.lib]
+set single [file join $libdir zpdk45_v50_${corner}_${conditions}.lib]
+if {[file exists $single]} {
+    read_liberty -corner $corner $single
+} else {
+    set lib zpdk45_std__${corner}_${conditions}
+    read_liberty -corner $corner -min [file join $libdir ${lib}__min.lib]
+    read_liberty -corner $corner -max [file join $libdir ${lib}__max.lib]
+}
 foreach library [get_libs *] {
     puts "Liberty library [get_full_name $library]"
 }
@@ -38,19 +45,21 @@ openroad -exit build/read-std-liberty.tcl
 ```
 
 For the slow corner, change `corner` to `ss` and `conditions` to
-`0p90V_125C` to select the `ss_0p90V_125C` pair. For the fast corner, use
-`ff` and `1p10V_m40C` for the `ff_1p10V_m40C` pair.
+`0p90V_125C` to select the `ss_0p90V_125C` timing. For the fast corner, use
+`ff` and `1p10V_m40C` for the `ff_1p10V_m40C` timing.
 
-Run both batch commands again after each edit. Each tool should list the
-minimum and maximum library names for the selected corner. OpenSTA may print
+Run both batch commands again after each edit. For the selected corner, each
+tool should list one library name on 5.0, or the minimum and maximum library
+names on 4.5. OpenSTA may print
 `Failed to load tclreadline.tcl` at startup. The optional script provides
 interactive command-line editing, and the batch run can still load the
 libraries.
 
 The installed platform and flow scripts select the libraries for you. Timing
-reports load the pair at each corner. Synthesis and the nominal OpenROAD
-stages use the typical maximum library. Placement and electrical repair use
-the slow maximum library. Hold repair uses the fast minimum library.
+reports load the early and late timing of each corner. Synthesis and the
+nominal OpenROAD stages use the typical late library. Placement and electrical
+repair use the slow late library. Hold repair uses the fast early library.
+On 5.0 the early and late library of a corner are the same file.
 See the [Liberty limits](../limits.md#liberty-characterization) for what the
 tables cover.
 
@@ -102,8 +111,8 @@ endmodule
 
 Save the Tcl below as `sram_timing.tcl` next to `sram_example.v`. Before
 running either timing tool, set `export ZPDK45_KIT="$PDK_ROOT/$PDK"` in your
-shell. The loader reads the standard-cell and SRAM minimum and maximum
-Liberty files for the selected corner. In OpenROAD it also reads the
+shell. The loader reads the standard-cell timing and the SRAM minimum and
+maximum Liberty files for the selected corner. In OpenROAD it also reads the
 technology, standard-cell and SRAM LEFs. The [SRAM commands](sram-views.md)
 show how to simulate and synthesize the wrapper, run the timing script, and
 check the installed layout.

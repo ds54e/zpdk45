@@ -16,11 +16,9 @@ class CompleteLayoutPathTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
         from generators.pex import coefficients, complete_mesh, section_store
-
         self.enterContext(patch.dict('os.environ', ZPDK45_JOBS='1'))
-        self.request = dict(order=['metal1'], substrate='ground', section_limit=20,
-                            audit_sections=True, shapes=[
-                                dict(net='a', layer='metal1', rect=(-35, 0, 35, 100000))])
+        self.request = dict(order=['metal1'], substrate='ground', section_limit=20, audit_sections=True,
+                            shapes=[dict(net='a', layer='metal1', rect=(-35, 0, 35, 100000))])
         env = coefficients.Coefficients().environment('metal1')[2]
         self.mesh = complete_mesh.chosen_grid([('metal1', -35, 35)], {'metal1': env}).mesh
         self.present_key = section_store.matrix_key(section_store.SectionStore().identity, self.mesh)
@@ -36,20 +34,17 @@ class CompleteLayoutPathTests(unittest.TestCase):
             solve_layout.calculate_many([dict(self.request, wire_model='present')])
             factor.assert_called_once()
             self.assertEqual(factor.call_args.kwargs['options']['ColPerm'], 'MMD_AT_PLUS_A')
-
             factor.reset_mock()
             complete, = solve_layout.calculate_many([dict(self.request, wire_model='complete')])
             factor.assert_called_once()
             self.assertEqual(factor.call_args.kwargs['options']['ColPerm'], 'NATURAL')
             size, _, *permuted_csc = factor.call_args.args
             permuted = csc_matrix(tuple(permuted_csc), shape=(size, size))
-
             factor.reset_mock()
             field_solver.solve(*self.mesh)
             factor.assert_called_once()
             size, _, *original_csc = factor.call_args.args
             block = csc_matrix(tuple(original_csc), shape=(size, size))
-
         indices = complete_order.separator_order(self.mesh)
         expected = block[indices, :][:, indices]
         self.assertGreater((expected != block).nnz, 0)
@@ -63,9 +58,7 @@ class CompleteLayoutPathTests(unittest.TestCase):
         from unittest.mock import patch
         from scipy.sparse.linalg._dsolve import _superlu
         from generators.pex import section_store, solve_layout
-
-        with tempfile.TemporaryDirectory() as tmp, patch.object(
-                _superlu, 'gstrf', wraps=_superlu.gstrf) as factor:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(_superlu, 'gstrf', wraps=_superlu.gstrf) as factor:
             directory = Path(tmp)
 
             def entries():
@@ -84,17 +77,14 @@ class CompleteLayoutPathTests(unittest.TestCase):
             seeded_entries = entries()
             self.assertEqual(seeded_entries.keys() - present_entries.keys(), {self.present_key})
             self.assertEqual({key: seeded_entries[key] for key in present_entries}, present_entries)
-
             factor.reset_mock()
             cold_complete, = solve_layout.calculate_many([complete], directory)
             self.assertEqual(cold_complete['report']['section_solves'], 1)
             factor.assert_called_once()
             self.assertEqual(factor.call_args.kwargs['options']['ColPerm'], 'NATURAL')
             cold_entries = entries()
-            self.assertEqual(cold_entries.keys() - seeded_entries.keys(),
-                             set(cold_complete['report']['section_keys']))
+            self.assertEqual(cold_entries.keys() - seeded_entries.keys(), set(cold_complete['report']['section_keys']))
             self.assertEqual({key: cold_entries[key] for key in seeded_entries}, seeded_entries)
-
             factor.reset_mock()
             for request, cold in ((present, cold_present), (complete, cold_complete)):
                 with self.subTest(model=request['wire_model']):
@@ -115,7 +105,6 @@ class CompleteSectionsTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from unittest.mock import patch
         from checks import run_all
-
         name = 'pex/complete'
         def invoke(argv, *, env, **kwargs):
             self.assertEqual(argv[1:3], ['-c', run_all.CHECK_WATCHDOG])
@@ -139,8 +128,7 @@ class CompleteSectionsTests(unittest.TestCase):
         from unittest.mock import patch
         from checks.pex import complete_proof
         for budget, expected in ((2,1), (6,3)):
-            for stage, method in (('corpus','complete_corpus.replay'),
-                                  ('regroupings','complete_corpus.regroupings'),
+            for stage, method in (('corpus','complete_corpus.replay'), ('regroupings','complete_corpus.regroupings'),
                                   ('preservation','complete_preservation.preservation')):
                 with self.subTest(stage=stage, budget=budget), patch(
                         'checks.common.job_budget',return_value=budget), patch(
@@ -202,8 +190,7 @@ class CompleteSectionsTests(unittest.TestCase):
         import numpy as np
         from generators.pex import complete_order, field_solver, section_store
         edges = np.arange(13.)
-        mesh = (edges, edges, [field_solver.Rectangle('wire', 3, 4, 7, 8)],
-                [(0, 12, 4)], {'bottom': 'ground'})
+        mesh = (edges, edges, [field_solver.Rectangle('wire', 3, 4, 7, 8)], [(0, 12, 4)], {'bottom': 'ground'})
         present_key = section_store.matrix_key({}, mesh)
         key = section_store.matrix_key(complete_order.identity({}), mesh)
         self.assertNotEqual(key, present_key)
@@ -228,8 +215,7 @@ class CompleteSectionsTests(unittest.TestCase):
                         unknowns=100,peak_bytes=peak,completed=completed)
         result = rates([trial('largest',2,False,10000,True),trial('clipped',2,False,120003,False),
                         trial('alternate',2,True,20111,True),trial('single',1,False,8003,True)])
-        self.assertEqual(result[2,False],dict(name='clipped',bytes_per_unknown=1201,
-                                             rounded_rate=1280,completed=False))
+        self.assertEqual(result[2,False],dict(name='clipped',bytes_per_unknown=1201, rounded_rate=1280,completed=False))
         self.assertEqual(result[2,True]['rounded_rate'],256)
         self.assertEqual(result[1,False]['name'],'single')
 
@@ -258,11 +244,10 @@ class CompleteSectionsTests(unittest.TestCase):
     def test_guard_replans_only_connected_group(self):
         from unittest.mock import patch
         from generators.pex import complete_memory, solve_layout
-        request = dict(order=['metal1'], substrate='ground', section_limit=100,
-                       wire_model='complete', shapes=[
-                           dict(net='a',layer='metal1',rect=(0,0,65,100000)),
-                           dict(net='b',layer='metal1',rect=(130,0,195,100000)),
-                           dict(net='c',layer='metal1',rect=(30000,0,30070,100000))])
+        request = dict(order=['metal1'], substrate='ground', section_limit=100, wire_model='complete',
+                       shapes=[dict(net='a',layer='metal1',rect=(0,0,65,100000)),
+                               dict(net='b',layer='metal1',rect=(130,0,195,100000)),
+                               dict(net='c',layer='metal1',rect=(30000,0,30070,100000))])
         original = complete_memory.obtain
         def trip(directory,activity,item):
             section,key,_ = item
@@ -322,8 +307,7 @@ class CompleteSectionsTests(unittest.TestCase):
             for group in strips(shapes,order,mask,dict.fromkeys(order,32),poly,retained):
                 for s,window in group:
                     ledger.add(s)
-            self.assertEqual(sorted((s.lo,s.hi) for s in ledger.sections[owner.layer,owner.net]),
-                             [(0,lo),(hi,100)])
+            self.assertEqual(sorted((s.lo,s.hi) for s in ledger.sections[owner.layer,owner.net]), [(0,lo),(hi,100)])
             if blocker:
                 self.assertIn(f"bus/m1 x[{lo},{hi}] across[0,4]", retained)
             # Area and side ownership must not invent an internal end face.
@@ -362,9 +346,8 @@ class CompleteSectionsTests(unittest.TestCase):
 
     def test_boundary_accuracy_lines_and_exemption(self):
         from checks.pex.complete_proof import boundary_failures
-        for i,j,relative,refinement,exempt,detected in (
-                (0,0,.031,0,False,True), (0,1,-.051,0,False,True),
-                (0,1,-.051,0,True,False), (0,1,0,.005,True,True)):
+        for i,j,relative,refinement,exempt,detected in ((0,0,.031,0,False,True), (0,1,-.051,0,False,True),
+                                                        (0,1,-.051,0,True,False), (0,1,0,.005,True,True)):
             obs = dict(i=i,j=j,relative=relative,refinement=refinement,exempt=exempt)
             result = boundary_failures([dict(case=dict(name='coupon'),observations=[obs])])
             self.assertEqual(bool(result),detected,obs)
@@ -386,11 +369,9 @@ class CompleteSectionsTests(unittest.TestCase):
         from checks.pex.complete_mesh_proof import verify_mesh
         raw = dict(total=[1.],substrate=[1.],mutual=[[0.]])
         limit = 8_000_000_000
-        refusal = dict(divisions=48,physical=False,single_process_limit_bytes=limit,
-                       peak_bytes=limit-64_000_000,headroom_bytes=64_000_000,
-                       memory_error='resident memory guard reached',skipped='memory budget')
-        table = dict(case=dict(wires=[('metal1',0,70)]),extracted=raw,
-                     refinements=[dict(raw,divisions=32),refusal])
+        refusal = dict(divisions=48,physical=False,single_process_limit_bytes=limit, peak_bytes=limit-64_000_000,
+                       headroom_bytes=64_000_000, memory_error='resident memory guard reached',skipped='memory budget')
+        table = dict(case=dict(wires=[('metal1',0,70)]),extracted=raw, refinements=[dict(raw,divisions=32),refusal])
         with tempfile.TemporaryDirectory() as tmp:
             verify_mesh(Path(tmp),{'bus':table})
             for change in (dict(physical=True),dict(peak_bytes=1_192_576),dict(memory_error='')):
@@ -410,8 +391,7 @@ class CompleteSectionsTests(unittest.TestCase):
         for name,row in zip(names,rows):
             row['case']['name'] = name
         verify_truncation(rows)
-        for path,field,value in (('case','central_members',[1,3]),
-                                 ('whole_reference','divisions',16),
+        for path,field,value in (('case','central_members',[1,3]), ('whole_reference','divisions',16),
                                  ('whole_reference','peak_bytes',16_000_000_001),
                                  ('product_resources','per_process_hwm_bytes',{'process':2_000_000_001})):
             broken = deepcopy(rows)
@@ -481,8 +461,7 @@ class CompleteSectionsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             work = Path(folder)
             with self.assertRaisesRegex(ValueError,'writer exited'):
-                measure([sys.executable,'-c','import time; time.sleep(10)'],
-                        work,os.environ,process_limit=1_000_000)
+                measure([sys.executable,'-c','import time; time.sleep(10)'], work,os.environ,process_limit=1_000_000)
             receipt = json.loads((work/'timing.json').read_bytes())
             self.assertLess(receipt['exit'],0)
             self.assertEqual(receipt['memory_stop']['process_limit_bytes'],1_000_000)
@@ -495,7 +474,6 @@ class CompleteSectionsTests(unittest.TestCase):
         import numpy as np
         from generators.pex import complete_memory, complete_order
         from generators.pex.field_solver import Rectangle
-
         faces = np.arange(17.)
         mesh = (faces, faces, [Rectangle('a', 2, 2, 5, 5)], [(0, 16, 3)], {'bottom': 'ground'})
         raw_splu = complete_order.splu
@@ -519,9 +497,8 @@ class CompleteSectionsTests(unittest.TestCase):
         enabled = gc.isenabled()
         gc.disable()
         try:
-            for name, solve in (
-                    ('solve_matrix', lambda: complete_order.solve_matrix(mesh)),
-                    ('obtain', lambda: complete_memory.obtain(None, None, ('a', 'key', mesh)))):
+            for name, solve in (('solve_matrix', lambda: complete_order.solve_matrix(mesh)),
+                                ('obtain', lambda: complete_memory.obtain(None, None, ('a', 'key', mesh)))):
                 with self.subTest(path=name), patch.object(complete_order, 'splu', track_factor), \
                         patch.object(complete_order, 'separator_order', track_order):
                     references.clear()
@@ -538,10 +515,8 @@ class CompleteSectionsTests(unittest.TestCase):
         import numpy as np
         from generators.pex import complete_order, field_solver
         from checks.pex.complete_reference_order import reference_order
-
         x, y = np.arange(20.), np.arange(14.)
-        wires = [field_solver.Rectangle('a', 2, 2, 4, 5),
-                 field_solver.Rectangle('b', 10, 6, 13, 9)]
+        wires = [field_solver.Rectangle('a', 2, 2, 4, 5), field_solver.Rectangle('b', 10, 6, 13, 9)]
         mesh = (x, y, wires, [(0, 5, 3), (5, 13, 2)], {'bottom': 'ground'})
         baseline = field_solver.solve(*mesh)
         with reference_order(mesh):
@@ -563,8 +538,7 @@ class CompleteSectionsTests(unittest.TestCase):
         from generators.pex import field_solver
         import numpy as np
         edges = np.arange(17, dtype=float)
-        conductors = [field_solver.Rectangle('a',2,2,5,5),
-                      field_solver.Rectangle('b',8,7,10,11)]
+        conductors = [field_solver.Rectangle('a',2,2,5,5), field_solver.Rectangle('b',8,7,10,11)]
         mesh = (edges,edges,conductors,[(0,16,3)],{'bottom':'ground'})
         permutation = separator_order(mesh)
         np.testing.assert_array_equal(sorted(permutation),np.arange(256-9-8))
@@ -601,10 +575,8 @@ class CompleteSectionsTests(unittest.TestCase):
         from checks.pex import complete_preservation as proof
         names = ('solved','outside')
         rows = [dict(case=n,kind='isolated',complete=1-i,fallback=i,
-                     readings=[dict(quantity='total',relative=float(i),limit=.01)])
-                for i,n in enumerate(names)]
-        prior = dict(summary=dict(flanked_mutual_exceptions=[],flanked_total_failures=0),
-                     arrays=[],extrapolation=[])
+                     readings=[dict(quantity='total',relative=float(i),limit=.01)]) for i,n in enumerate(names)]
+        prior = dict(summary=dict(flanked_mutual_exceptions=[],flanked_total_failures=0), arrays=[],extrapolation=[])
         with tempfile.TemporaryDirectory() as folder, patch.object(
                 proof,'inventory',return_value=[(None,{'name':n},None) for n in names]):
             work = Path(folder)
@@ -628,8 +600,7 @@ class CompleteSectionsTests(unittest.TestCase):
         body = canonical(['sample',{}])+b'\n'
         header = dict(schema=1,counts={'sample':1},passed=True,stage_failures={},inputs={'stack':'original'},
                       payload_sha256=hashlib.sha256(body).hexdigest())
-        with (tempfile.TemporaryDirectory() as tmp,
-              patch.object(record,'identities',return_value=header['inputs']),
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(record,'identities',return_value=header['inputs']),
               patch.object(record,'expected_counts',return_value=header['counts'])):
             path = Path(tmp)/'complete_qualification.json.gz'
             def pack(meta,data):
@@ -703,8 +674,7 @@ class CompleteSectionsTests(unittest.TestCase):
     def test_sparse_live_owners_keep_windows_for_reverse_values(self):
         from checks.pex.complete_live import sparse_owner_sample, check_owner_windows
         wires = [('metal1',2*i,2*i+1) for i in range(7)]
-        directed = [dict(net=f'n{i}',mutual=[(f'n{j}',1.) for j in (i-1,i+1) if 0<=j<7])
-                    for i in range(7)]
+        directed = [dict(net=f'n{i}',mutual=[(f'n{j}',1.) for j in (i-1,i+1) if 0<=j<7]) for i in range(7)]
         truth = dict(total=[2.]*7,substrate=[1.]*7,mutual=[[0.]*7 for _ in wires])
         sample = sparse_owner_sample(dict(case=dict(name='bus',wires=wires),whole_reference=truth,
                                           report=dict(directed=directed),reciprocity=[]))
@@ -736,7 +706,6 @@ class CompleteSectionsTests(unittest.TestCase):
         import gzip
         from hashlib import sha256
         from checks.pex.qualification import canonical
-
         body = canonical(['case',{}])+b'\n'
         header = dict(schema=1,counts={'case':1},passed=True,stage_failures={},
                       inputs=inputs,payload_sha256=sha256(body).hexdigest())
@@ -795,7 +764,6 @@ class CompleteSectionsTests(unittest.TestCase):
         from unittest.mock import patch
         from checks import common
         from checks.pex.complete_live import run
-
         out = root/'result.json'
         with patch('generators.pex.rules.ROOT', root), patch.object(common, 'BUILD', root/'build/checks'), \
                 patch('sys.argv', ['check', '--out', str(out)]), redirect_stdout(io.StringIO()):
@@ -820,8 +788,7 @@ class CompleteSectionsTests(unittest.TestCase):
 
     def test_live_check_without_a_built_kit_says_to_run_make_pdk(self):
         from unittest.mock import patch
-        with tempfile.TemporaryDirectory() as folder, \
-                patch('subprocess.check_output', side_effect=['KLayout', b'']):
+        with tempfile.TemporaryDirectory() as folder, patch('subprocess.check_output', side_effect=['KLayout', b'']):
             code, result = self.live_check_result(Path(folder))
         self.assertEqual((code, result['status']), (2, 'could not run'))
         self.assertIn('kit has not been built. Run make pdk', result['error'])
@@ -830,7 +797,6 @@ class CompleteSectionsTests(unittest.TestCase):
         from unittest.mock import patch
         from checks.pex import complete_record as record
         from generators.pex import generate
-
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             source = root/record.RECORD.name

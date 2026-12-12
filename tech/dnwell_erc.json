@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "release": "5.0",
+  "note": "Deep n-well isolation layer and the three substrate-continuity rules of release 5.0, kept apart from layers.json and rules.json so that every earlier release is unchanged. The layer is named dnwell_iso, not dnwell, to stay clear of the dnwell coupling model in substrate.json. Rules are checked by checks/mixed/substrate_erc.py.",
+  "layers": [
+    {
+      "name": "dnwell_iso",
+      "gds_layer": 34,
+      "purposes": {
+        "drawing": 0
+      },
+      "role": "Deep n-well that isolates a pwell tub, closed by an nwell ring, from the common substrate",
+      "origin": "PROJECT_ADDITION",
+      "release": "v5.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "FreePDK45 has no deep n-well. Layer 34 is free in the technology layer map, after inductor 33/0; layer names and GDS layer numbers are collision-checked. Selected only from release 5.0.",
+        "decision": "docs/decisions.md"
+      }
+    }
+  ],
+  "rules": [
+    {
+      "id": "PRJ.DNW34.1",
+      "layers": ["dnwell_iso"],
+      "kind": "width",
+      "value": 4000,
+      "unit": "nm",
+      "applies_from": "v5.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Predictive minimum deep n-well width of 4 um; no source states one.",
+        "decision": "docs/decisions.md"
+      }
+    },
+    {
+      "id": "PRJ.DNW34.2",
+      "layers": ["nwell"],
+      "relative_to": ["dnwell_iso"],
+      "kind": "enclosure",
+      "value": 400,
+      "unit": "nm",
+      "applies_from": "v5.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "Predictive ring overlap: an unbroken nwell ring covers the 400 nm band inside every dnwell_iso edge, so the tub reaches no common substrate.",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Ring rule, not a plain enclosure; it has no entry in the DRC deck."
+    },
+    {
+      "id": "PRJ.DNW34.3",
+      "layers": ["dnwell_iso"],
+      "relative_to": ["pwell"],
+      "kind": "enclosure",
+      "value": 0,
+      "unit": "nm",
+      "applies_from": "v5.0",
+      "provenance": {
+        "class": "PROJECT_VALUE",
+        "justification": "A pwell tub that touches dnwell_iso lies wholly inside it; a pwell crossing the dnwell_iso edge joins the tub to the common substrate.",
+        "decision": "docs/decisions.md"
+      },
+      "note": "Applies to pwell shapes that overlap dnwell_iso; it has no entry in the DRC deck."
+    }
+  ]
+}

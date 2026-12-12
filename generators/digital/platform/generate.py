@@ -15,12 +15,14 @@ from generators.pcells.tapvia import ROOT
 
 def config(root=ROOT, *, libraries=None):
     libraries = libraries or read(Path(root)/'liberty')
+    # A release record names its own cells; kit 5.0 adds three to the legacy set.
+    names = libraries.record.get('cell_set', {}).get('cells', ALL_NAMES)
     metals = signal_layers(root)
     fields = dict(TECH_LEF='../lef/zpdk45.tech.lef',
                   SC_LEF='../../libs.ref/zpdk45_std/lef/zpdk45_std.lef',
                   LIB_FILES=f'../../{LIBERTY_PATH}/{libraries.path("tt").name}',
                   DONT_USE_CELLS=' '.join(SYNTH_DONT_USE),
-                  GDS_FILES=' '.join('../../libs.ref/zpdk45_std/gds/'+n+'.gds' for n in ALL_NAMES),
+                  GDS_FILES=' '.join('../../libs.ref/zpdk45_std/gds/'+n+'.gds' for n in names),
                   PLACE_SITE=SITE, TAP_CELL_NAME=TAP_MASTER,
                   MIN_ROUTING_LAYER=metals[0], MAX_ROUTING_LAYER=metals[-1])
     return '# Generated paths relative to this platform directory.\n'+''.join(
