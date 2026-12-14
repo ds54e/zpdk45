@@ -24,46 +24,34 @@ COMPILE_SECONDS = 10
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Each -r argument found in checks and their user commands. For generated
-# Python runners, list the write_text receivers that supply their source.
-# Literal Python paths are checked directly. The remaining entries use Ruby
-# or copy a runner that is already covered.
+# Each -r argument found in checks and their user commands. For generated Python runners, list the
+# write_text receivers that supply their source. Literal Python paths are checked directly. The
+# remaining entries use Ruby or copy a runner that is already covered.
 LAUNCHES = {
     'checks/digital/platform/physical.py': {'deck': ()},
     'checks/digital/routed_rc/check.py': {'checks/digital/routed_rc/application.py': ()},
     'checks/drc/runtime.py': {'deck': ()},
-    'checks/drc/wide_space.py': {'deck': ()},
-    'checks/fill/check.py': {'api': ()},
-    'checks/lvs/check.py': {'deck': ()},
-    'checks/lvs/gate_diagnostics.py': {'runner': ()},
-    'checks/mixed/comparator_route.py': {'deck': ()},
-    'checks/mixed/dual_domain_die_lvs.py': {'script': ()},
+    'checks/drc/wide_space.py': {'deck': ()}, 'checks/fill/check.py': {'api': ()},
+    'checks/lvs/check.py': {'deck': ()}, 'checks/lvs/gate_diagnostics.py': {'runner': ()},
+    'checks/mixed/comparator_route.py': {'deck': ()}, 'checks/mixed/dual_domain_die_lvs.py': {'script': ()},
     'checks/models/inductor/check.py': {'checks/models/inductor/layout.py': ()},
     'checks/pcells/technology/check.py': {'checks/pcells/application.py': ()},
-    'checks/pex/check.py': {'runner': ('runner',)},
-    'checks/pex/complete_controls.py': {'macro': ('macro',)},
+    'checks/pex/check.py': {'runner': ('runner',)}, 'checks/pex/complete_controls.py': {'macro': ('macro',)},
     # The second writer copies the first runner. Both use the measurement
     # wrapper, which also wraps complete_proof's runner when measuring resources.
     'checks/pex/complete_cost.py': {'runner': ('runner', 'observed'), 'macro': ()},
     'checks/pex/complete_proof.py': {'runner': ('runner',)},
-    'checks/pex/field.py': {'runner': ('runner',)},
-    'checks/pex/kelvin.py': {'macro': ('macro',)},
+    'checks/pex/field.py': {'runner': ('runner',)}, 'checks/pex/kelvin.py': {'macro': ('macro',)},
     'checks/pex/layout_rc/check.py': {'script_path': ('script_path',)},
-    'checks/pex/qualification.py': {'runner': ('runner',)},
-    'checks/sram/core/check.py': {'script': ('script',)},
+    'checks/pex/qualification.py': {'runner': ('runner',)}, 'checks/sram/core/check.py': {'script': ('script',)},
     'tools/analog_pex_ext.py': {'deck': (), 'macro': ('macro',)},
     'tools/integrated_closure.py': {'work / mirrored.LVS_SCRIPT.name': ()},
     'tools/mirrored_block_closure.py': {'work / LVS_SCRIPT.name': ()},
-    'tools/openrcx_rules.py': {'driver': ('driver',)},
-    'tools/sram_tile_invariance.py': {'generated': ()},
-    'tools/sram_tiled_compiler.py': {'script': ()},
-    'tools/zpdk45_drc.py': {'selector': (), 'generated': ()},
-    'tools/zpdk45_lvs.py': {'script': ()},
-    'tools/zpdk45_pex.py': {'generators/pex/command.py': ()},
-}
+    'tools/openrcx_rules.py': {'driver': ('driver',)}, 'tools/sram_tile_invariance.py': {'generated': ()},
+    'tools/sram_tiled_compiler.py': {'script': ()}, 'tools/zpdk45_drc.py': {'selector': (), 'generated': ()},
+    'tools/zpdk45_lvs.py': {'script': ()}, 'tools/zpdk45_pex.py': {'generators/pex/command.py': ()}}
 
-APPLICATION_SCRIPTS = {arg for targets in LAUNCHES.values() for arg in targets
-                       if arg.endswith('.py')}
+APPLICATION_SCRIPTS = {arg for targets in LAUNCHES.values() for arg in targets if arg.endswith('.py')}
 
 PROBE = '''
 import json
@@ -87,20 +75,14 @@ from generators.pex import spice_writer
 print("KLayout Python 3.9 compatibility passed")
 '''
 
-
 def launch_argument(node):
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-        if node.func.attr == 'resolve':
-            return launch_argument(node.func.value)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'resolve':
+        return launch_argument(node.func.value)
     if isinstance(node, ast.Call) and ast.unparse(node.func) == 'str':
         return launch_argument(node.args[0])
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        if isinstance(node.right, ast.Constant):
-            return node.right.value
-    if isinstance(node, ast.Constant):
-        return node.value
-    return ast.unparse(node)
-
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant):
+        return node.right.value
+    return node.value if isinstance(node, ast.Constant) else ast.unparse(node)
 
 def discovered_launches(root):
     """Find batch launches regardless of the subprocess wrapper or flag order."""
@@ -110,13 +92,10 @@ def discovered_launches(root):
             for node in ast.walk(ast.parse(path.read_bytes())):
                 if not isinstance(node, (ast.List, ast.Tuple)):
                     continue
-                flags = [item.value if isinstance(item, ast.Constant) else None
-                         for item in node.elts]
+                flags = [item.value if isinstance(item, ast.Constant) else None for item in node.elts]
                 if '-b' in flags and '-r' in flags:
-                    target = launch_argument(node.elts[flags.index('-r') + 1])
-                    result[path.relative_to(root).as_posix(), target] += 1
+                    result[path.relative_to(root).as_posix(), launch_argument(node.elts[flags.index('-r') + 1])] += 1
     return result
-
 
 def template_variants(node, definitions):
     """Keep literal macro source and supply inert values for runtime data."""
@@ -126,14 +105,9 @@ def template_variants(node, definitions):
         return tuple(a + b for a, b in itertools.product(
             template_variants(node.left, definitions), template_variants(node.right, definitions)))
     if isinstance(node, ast.JoinedStr):
-        parts = []
-        for item in node.values:
-            if isinstance(item, ast.Constant):
-                parts.append(item.value)
-            elif item.conversion in (ord('a'), ord('r')):
-                parts.append(repr('fixture'))
-            else:
-                parts.append('fixture')
+        quoted = repr('fixture')
+        parts = (item.value if isinstance(item, ast.Constant)
+                 else quoted if item.conversion in (ord('a'), ord('r')) else 'fixture' for item in node.values)
         return (''.join(parts),)
     if isinstance(node, ast.Call) and ast.unparse(node.func) == 'repr':
         return (repr('fixture'),)
@@ -141,25 +115,22 @@ def template_variants(node, definitions):
         return definitions[node.id]
     raise ValueError('Unrecognized KLayout macro template: ' + ast.unparse(node))
 
-
 def binding_counts(tree):
     """Count potential bindings conservatively, including those in nested scopes."""
     counts = Counter()
     for node in ast.walk(tree):
-        match node:
-            case ast.Name(id=name, ctx=ast.Store() | ast.Del()) | ast.arg(arg=name):
-                counts[name] += 1
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-                counts[name] += 1
-            case ast.alias(name=name, asname=alias):
-                counts[alias or name.split('.')[0]] += 1
-            case ast.ExceptHandler(name=name) | ast.MatchAs(name=name) | ast.MatchStar(name=name):
-                if name is not None:
-                    counts[name] += 1
-            case ast.MatchMapping(rest=name) if name is not None:
-                counts[name] += 1
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            counts[node.id] += 1
+        elif isinstance(node, ast.arg):
+            counts[node.arg] += 1
+        elif isinstance(node, ast.alias):
+            counts[node.asname or node.name.split('.')[0]] += 1
+        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+            counts[node.rest] += 1
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef,
+                               ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name is not None:
+            counts[node.name] += 1
     return counts
-
 
 def generated_runners(root):
     for owner, targets in LAUNCHES.items():
@@ -168,10 +139,9 @@ def generated_runners(root):
             continue
         tree = ast.parse((root/owner).read_bytes())
         counts = binding_counts(tree)
-        constants = {target.id: (node.value.value,) for node in tree.body
-                     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-                     and isinstance(node.value.value, str)
-                     for target in node.targets if isinstance(target, ast.Name) and counts[target.id] == 1}
+        constants = {target.id: (node.value.value,) for node in tree.body if isinstance(node,
+                ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+            for target in node.targets if isinstance(target, ast.Name) and counts[target.id] == 1}
         if counts['*'] or any(ast.unparse(call.func) in {'globals', 'vars'}
                               for call in ast.walk(tree) if isinstance(call, ast.Call)):
             constants = {}
@@ -196,7 +166,6 @@ def generated_runners(root):
         if missing := receivers - found:
             raise ValueError(f'Missing KLayout runner source in {owner}: {sorted(missing)}')
 
-
 def local_imports(root, path, source):
     """Include local modules, package initializers and function-local imports."""
     package = '.'.join(Path(path).parent.parts)
@@ -212,15 +181,11 @@ def local_imports(root, path, source):
             modules.update(name + '.' + alias.name for alias in node.names)
     for name in modules:
         base = Path(*name.split('.'))
-        for candidate in (base.with_suffix('.py'),
-                          *(parent/'__init__.py' for parent in (base, *base.parents))):
-            if (root/candidate).is_file():
-                yield candidate.as_posix()
-
+        candidates = (base.with_suffix('.py'), *(parent/'__init__.py' for parent in (base, *base.parents)))
+        yield from (candidate.as_posix() for candidate in candidates if (root/candidate).is_file())
 
 def application_sources(root, pdk):
     from generators.klayout import lvs
-
     sources = dict(generated_runners(root))
     sources['LVS in-memory reference helper'] = lvs.REFERENCE_HELPER
     for path in sorted(pdk.rglob('*.py')):
@@ -229,7 +194,6 @@ def application_sources(root, pdk):
         macro = ET.parse(path).getroot()
         if macro.findtext('interpreter') == 'python':
             sources['installed/' + path.relative_to(pdk).as_posix()] = macro.findtext('text')
-
     pending = set(APPLICATION_SCRIPTS)
     for name, source in sources.items():
         pending.update(local_imports(root, name.removeprefix('installed/'), source))
@@ -240,7 +204,6 @@ def application_sources(root, pdk):
             pending.update(local_imports(root, path, sources[path]))
     return dict(sorted(sources.items()))
 
-
 def interpreter_command(probe):
     if python := shutil.which('python3.9'):
         return [python, '-B', str(probe)]
@@ -249,18 +212,14 @@ def interpreter_command(probe):
     raise AssertionError('KLayout Python compatibility test requires python3.9 on PATH '
                          'or the pinned KLayout application in TOOLS_PREFIX or on PATH')
 
-
 def compile_sources(command, scratch):
     return guarded_run(command, cwd=ROOT, capture_output=True, text=True, timeout=COMPILE_SECONDS,
-                       operation='KLayout Python 3.9 compile',
-                       env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen',
-                            'KLAYOUT_HOME': str(scratch), 'PYTHONDONTWRITEBYTECODE': '1'})
-
+        operation='KLayout Python 3.9 compile', env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen',
+            'KLAYOUT_HOME': str(scratch), 'PYTHONDONTWRITEBYTECODE': '1'})
 
 class KLayoutPythonTests(unittest.TestCase):
     def test_batch_launch_inventory(self):
-        expected = Counter((path, target) for path, targets in LAUNCHES.items()
-                           for target in targets)
+        expected = Counter((path, target) for path, targets in LAUNCHES.items() for target in targets)
         self.assertEqual(discovered_launches(ROOT), expected)
 
     def test_missing_interpreter_is_an_error(self):
@@ -269,13 +228,8 @@ class KLayoutPythonTests(unittest.TestCase):
                 interpreter_command(Path('probe.py'))
 
     def test_shadowed_macro_template_is_refused(self):
-        source = """\
-MACRO = 'pass'
-
-def write(runner):
-    MACRO = 'match x:\\n    case _:\\n        pass'
-    runner.write_text(MACRO)
-"""
+        source = ("MACRO = 'pass'\n\n" 'def write(runner):\n'
+            "    MACRO = 'match x:\\n    case _:\\n        pass'\n    runner.write_text(MACRO)\n")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root/'producer.py').write_text(source)
@@ -296,7 +250,6 @@ def write(runner):
 
     def test_application_sources_compile_with_python39(self):
         from generators.klayout import pdk
-
         build = ROOT/'build'
         build.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='klayout-python-', dir=build) as directory:
@@ -321,5 +274,4 @@ def write(runner):
             probe.write_text(PROBE)
             result = compile_sources(command, scratch)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('KLayout Python 3.9 compatibility passed', result.stdout,
-                          result.stdout + result.stderr)
+            self.assertIn('KLayout Python 3.9 compatibility passed', result.stdout, result.stdout + result.stderr)

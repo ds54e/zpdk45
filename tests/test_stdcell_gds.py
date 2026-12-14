@@ -20,7 +20,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DBU_NM = Fraction(str(json.loads((ROOT/'tech/layers.json').read_text())['database_unit_nm']['value']))
 NAMES = cells.NAMES+cells.C1_NAMES+cells.C2_NAMES+cells.C3_NAMES+cells.C4_NAMES+cells.C5_NAMES
 
-
 def records(data):
     pos = 0
     while pos < len(data):
@@ -34,7 +33,6 @@ def records(data):
         yield pos, kind, datatype, data[pos+4:pos+size]
         pos += size
 
-
 def real8(value):
     exponent = (value[0] & 0x7f) - 64
     mantissa = int.from_bytes(value[1:], 'big')
@@ -44,7 +42,6 @@ def real8(value):
         mantissa = -mantissa
     # Apply the hexadecimal exponent to the 56-bit fraction at binary64 precision.
     return math.ldexp(mantissa, 4 * exponent - 56)
-
 
 def library_units(data):
     units = None
@@ -64,7 +61,6 @@ def library_units(data):
     if units is None:
         raise ValueError('Missing GDS UNITS record')
     return units
-
 
 def geometry(data):
     """Read the restricted BOUNDARY/TEXT subset independently of the writer."""
@@ -88,8 +84,7 @@ def geometry(data):
                 points = tuple(struct.iter_unpack('>ii', xy))
                 if points[0] != points[-1]:
                     raise ValueError('Invalid GDS rectangle: boundary must close')
-                if any(x1 != x2 and y1 != y2
-                       for (x1, y1), (x2, y2) in zip(points, points[1:])):
+                if any(x1 != x2 and y1 != y2 for (x1, y1), (x2, y2) in zip(points, points[1:])):
                     raise ValueError('Invalid GDS rectangle: edges must be axis-aligned')
                 corners = set(points[:-1])
                 xs = {x for x, _ in corners}
@@ -101,7 +96,6 @@ def geometry(data):
                 coordinates = struct.unpack('>'+'i'*(len(xy)//4), xy)
                 labels.append((layer, purpose, text, *coordinates))
     return Counter(boxes), Counter(labels)
-
 
 class StdcellGDS(unittest.TestCase):
     def check_geometry(self, cell):
@@ -124,14 +118,11 @@ class StdcellGDS(unittest.TestCase):
         prefix, units, suffix = data[:start], data[start:end], data[end:]
         structure, stamp = next((pos, value) for pos, kind, _, value in records(data) if kind == 5)
         structure_end = structure + 4 + len(stamp)
-        controls = [
-            ('missing', prefix + suffix, ValueError),
-            ('duplicate', prefix + units + units + suffix, ValueError),
-            ('after BGNSTR', prefix + data[end:structure_end] + units + data[structure_end:], ValueError),
-            ('wrong datatype', prefix + units[:3] + b'\x00' + payload + suffix, ValueError),
+        controls = [('missing', prefix + suffix, ValueError), ('duplicate', prefix + units + units + suffix,
+                ValueError), ('after BGNSTR', prefix + data[end:structure_end] + units + data[structure_end:],
+                ValueError), ('wrong datatype', prefix + units[:3] + b'\x00' + payload + suffix, ValueError),
             ('only one real8', prefix + struct.pack('>HBB', 12, 3, 5) + payload[:8] + suffix, ValueError),
-            ('zero mantissa', prefix + units[:5] + bytes(7) + payload[8:] + suffix, ValueError),
-        ]
+            ('zero mantissa', prefix + units[:5] + bytes(7) + payload[8:] + suffix, ValueError),]
         for label, offset in (('user units exponent', 4), ('metres exponent', 12)):
             changed = bytearray(units)
             changed[offset] += 1
@@ -140,8 +131,7 @@ class StdcellGDS(unittest.TestCase):
             with self.subTest(control=label):
                 self.assertEqual(geometry(changed), clean_geometry)
                 with patch.object(gds, 'encode', return_value=changed):
-                    with self.assertRaisesRegex(error, 'GDS UNITS'):
-                        self.check_geometry(cell)
+                    self.assertRaisesRegex(error, 'GDS UNITS', self.check_geometry, cell)
 
     def test_rejects_sloping_rectangle_edges(self):
         cell = cells.build('INV_X1')
@@ -158,8 +148,7 @@ class StdcellGDS(unittest.TestCase):
                 x, = struct.unpack_from('>i', data, offset)
                 struct.pack_into('>i', changed, offset, x + shift)
                 with patch.object(gds, 'encode', return_value=bytes(changed)):
-                    with self.assertRaisesRegex(ValueError, 'GDS rectangle'):
-                        self.check_geometry(cell)
+                    self.assertRaisesRegex(ValueError, 'GDS rectangle', self.check_geometry, cell)
 
     def test_defaults_and_moved_rectangle(self):
         for name in NAMES:
@@ -183,8 +172,7 @@ class StdcellGDS(unittest.TestCase):
                 with self.subTest(cell=name, Wn=wn, Wp=wp):
                     self.check_geometry(cells.build(name, Wn=wn, Wp=wp))
             for bad in ({'Wn':110}, {'Wp':255}, {'L':45}, {'pitch':195}):
-                with self.assertRaises(ValueError):
-                    gds.encode(cells.build(name, **bad))
+                self.assertRaises(ValueError, lambda: gds.encode(cells.build(name, **bad)))
 
     def test_write_and_reject_malformed_geometry(self):
         cell = cells.build('INV_X1')
@@ -195,9 +183,7 @@ class StdcellGDS(unittest.TestCase):
         r = cell.rectangles[0]
         with self.assertRaisesRegex(ValueError, 'rectangle'):
             gds.encode(replace(cell, rectangles=(replace(r,x2=r.x1),)))
-        with self.assertRaisesRegex(ValueError, 'record'):
-            geometry(gds.encode(cell)[:-1])
-
+        self.assertRaisesRegex(ValueError, 'record', lambda: geometry(gds.encode(cell)[:-1]))
 
 class C6StdcellGDS(unittest.TestCase):
     check_geometry = StdcellGDS.check_geometry

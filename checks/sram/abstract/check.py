@@ -47,6 +47,33 @@ STEPPED_RAIL_PIECES = ((0, 0, 1200, 280), (1200, 0, 2400, 320),
 STEPPED_RAIL_BAND = (0, 0, 3600, 280)
 
 
+def _require(condition, message):
+    if not condition:
+        raise ValueError(message() if callable(message) else message)
+
+
+def _refusal(kind, accepted, expected, action, *args, report=str, **kwargs):
+    """Return the error that a negative control must raise, after checking its diagnosis."""
+    try:
+        action(*args, **kwargs)
+    except kind as error:
+        assert expected(error), report(error)  # Inside the handler: a wrong diagnosis keeps its cause.
+        return error
+    raise AssertionError(accepted() if callable(accepted) else accepted)
+
+
+def _port_name(contract, role):
+    return next(port['name'] for port in contract.data['ports_in_order'] if port['role'] == role)
+
+
+def _open_gds(path):
+    import klayout.db as db
+
+    layout = db.Layout()
+    layout.read(str(path))
+    return layout, layout.top_cell()
+
+
 @dataclass(frozen=True)
 class Pin:
     direction: str
@@ -77,51 +104,48 @@ class _LefReader:
         return self.tokens[0] if self.tokens else None
 
     def take(self):
-        if not self.tokens:
-            raise ValueError('Unexpected end of LEF')
+        _require(self.tokens, 'Unexpected end of LEF')
         return self.tokens.popleft()
 
     def expect(self, *tokens):
         for expected in tokens:
             actual = self.take()
-            if actual != expected:
-                raise ValueError(f'LEF: expected {expected!r}, got {actual!r}')
+            _require(actual == expected, lambda: f'LEF: expected {expected!r}, got {actual!r}')
+
+    def after(self, *tokens):
+        """Consume the given tokens and return the one that follows them."""
+        self.expect(*tokens)
+        return self.take()
 
     def dbu(self):
         token = self.take()
-        if not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', token):
-            raise ValueError(f'LEF: invalid coordinate {token!r}')
+        _require(re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', token),
+                 lambda: f'LEF: invalid coordinate {token!r}')
         value = Fraction(token) * self.units
-        if value.denominator != 1:
-            raise ValueError(f'LEF coordinate {token} is off the database grid')
+        _require(value.denominator == 1, lambda: f'LEF coordinate {token} is off the database grid')
         return int(value)
 
     def geometry(self, description, rule_widths=None):
         layers = defaultdict(list)
         while self.peek() == 'LAYER':
-            self.expect('LAYER')
-            layer = self.take()
+            layer = self.after('LAYER')
             width = None
             if rule_widths is not None and self.peek() == 'DESIGNRULEWIDTH':
                 self.take()
                 width = self.dbu()
-                if width <= 0:
-                    raise ValueError(f'LEF {layer}: invalid obstruction rule width')
+                _require(width > 0, lambda: f'LEF {layer}: invalid obstruction rule width')
             self.expect(';')
-            if self.peek() != 'RECT':
-                raise ValueError(f'LEF {description}: {layer} has no rectangles')
+            _require(self.peek() == 'RECT', lambda: f'LEF {description}: {layer} has no rectangles')
             while self.peek() == 'RECT':
                 self.expect('RECT')
                 left, bottom, right, top = (self.dbu() for _ in range(4))
                 self.expect(';')
-                if left >= right or bottom >= top:
-                    raise ValueError(f'LEF {description}: empty rectangle on {layer}')
+                _require(left < right and bottom < top, lambda: f'LEF {description}: empty rectangle on {layer}')
                 box = (left, bottom, right, top)
                 if width is not None:
                     rule_widths[layer, box] = width
                 layers[layer].append(box)
-        if not layers:
-            raise ValueError(f'LEF {description}: missing layer geometry')
+        _require(layers, lambda: f'LEF {description}: missing layer geometry')
         self.expect('END')
         return layers
 
@@ -140,21 +164,15 @@ def read_lef(path, units):
     reader.expect('BY')
     height = reader.dbu()
     reader.expect(';')
-    if reader.peek() == 'SYMMETRY':
-        raise ValueError('LEF SRAM macro only supports the drawn orientation')
+    _require(reader.peek() != 'SYMMETRY', 'LEF SRAM macro only supports the drawn orientation')
     pins = {}
     while reader.peek() == 'PIN':
-        reader.expect('PIN')
-        pin = reader.take()
-        if pin in pins:
-            raise ValueError(f'LEF {pin}: duplicate pin')
-        reader.expect('DIRECTION')
-        direction = reader.take()
-        reader.expect(';', 'USE')
-        use = reader.take()
+        pin = reader.after('PIN')
+        _require(pin not in pins, lambda: f'LEF {pin}: duplicate pin')
+        direction = reader.after('DIRECTION')
+        use = reader.after(';', 'USE')
         reader.expect(';')
-        if reader.peek() != 'PORT':
-            raise ValueError(f'LEF {pin}: missing PORT')
+        _require(reader.peek() == 'PORT', lambda: f'LEF {pin}: missing PORT')
         geometry = defaultdict(list)
         while reader.peek() == 'PORT':
             reader.expect('PORT')
@@ -167,8 +185,7 @@ def read_lef(path, units):
         reader.expect('OBS')
         obstructions = reader.geometry('OBS', rule_widths)
     reader.expect('END', name, 'END', 'LIBRARY')
-    if reader.peek() is not None:
-        raise ValueError('Unexpected content after LEF END LIBRARY')
+    _require(reader.peek() is None, 'Unexpected content after LEF END LIBRARY')
     return Abstract(name, origin, (width, height), pins, obstructions, rule_widths)
 
 
@@ -176,32 +193,27 @@ def _check_cdl(path, contract):
     definitions, _ = subcircuits(Path(path).read_text())
     master = contract.data['master']
     actual = definitions.get(master.lower())
-    if actual is None or actual[0] != master:
-        raise ValueError(f'CDL missing subcircuit {master}')
+    _require(actual is not None and actual[0] == master, lambda: f'CDL missing subcircuit {master}')
     for position, (expected, port) in enumerate(zip_longest(contract.terminals, actual[1]), 1):
-        if port != expected:
-            raise ValueError(f'CDL port order at position {position}: expected {expected}, got {port}')
+        _require(port == expected, lambda: f'CDL port order at position {position}: expected {expected}, got {port}')
 
 
 def _check_verilog(path, contract):
     source = Path(path).read_text()
     header = re.search(r'(?m)^module (\w+)\s*\((.*?)\)\s*;', source, re.S)
     master = contract.data['master']
-    if header is None or header[1] != master:
-        raise ValueError(f'Verilog {path.name}: missing module {master}')
+    _require(not (header is None or header[1] != master), lambda: f'Verilog {path.name}: missing module {master}')
     actual = []
     for port in header[2].split(','):
         decl = re.fullmatch(r'\s*(input|output|inout)(?:\s+reg)?'
                             r'(?:\s+\[(\d+):(\d+)\])?\s+(\w+)\s*', port)
-        if decl is None:
-            raise ValueError(f'Verilog {path.name}: invalid port {port.strip()}')
+        _require(decl is not None, lambda: f'Verilog {path.name}: invalid port {port.strip()}')
         direction, left, right, name = decl.groups()
         actual.append((name, direction, None if left is None else (int(left), int(right))))
     expected = [(port['name'], port['direction'], port.get('range'))
                 for port in contract.data['ports_in_order']]
     for position, (want, found) in enumerate(zip_longest(expected, actual), 1):
-        if want != found:
-            raise ValueError(f'Verilog {path.name} port {position}: expected {want}, got {found}')
+        _require(want == found, lambda: f'Verilog {path.name} port {position}: expected {want}, got {found}')
 
 
 def _within_outline(coords, outline):
@@ -218,8 +230,7 @@ def _check_pins(abstract, physical, contract):
     missing = expected - abstract.pins.keys()
     extra = abstract.pins.keys() - expected
     if missing or extra:
-        raise ValueError(f'LEF pins differ from contract: missing {sorted(missing)}, '
-                         f'unexpected {sorted(extra)}')
+        raise ValueError(f'LEF pins differ from contract: missing {sorted(missing)}, unexpected {sorted(extra)}')
     uses = {'primary_power': 'POWER', 'primary_ground': 'GROUND'}
     exposed = defaultdict(db.Region)
     for port in contract.data['ports_in_order']:
@@ -227,25 +238,21 @@ def _check_pins(abstract, physical, contract):
             pin = abstract.pins[name]
             direction = port['direction'].upper()
             use = uses.get(port['role'], 'SIGNAL')
-            if pin.direction != direction:
-                raise ValueError(f'LEF {name}: DIRECTION {pin.direction}, expected {direction}')
-            if pin.use != use:
-                raise ValueError(f'LEF {name}: USE {pin.use}, expected {use}')
+            _require(pin.direction == direction, lambda: f'LEF {name}: DIRECTION {pin.direction}, expected {direction}')
+            _require(pin.use == use, lambda: f'LEF {name}: USE {pin.use}, expected {use}')
             conductor = physical.conductors[name]
             for layer, boxes in pin.geometry.items():
-                if layer not in conductor:
-                    raise ValueError(f'LEF {name}: {layer} is not an access metal')
+                _require(layer in conductor, lambda: f'LEF {name}: {layer} is not an access metal')
                 for coords in boxes:
-                    if not _within_outline(coords, physical.outline):
-                        raise ValueError(f'LEF {name}: rectangle {coords} on {layer} extends outside the outline')
+                    _require(_within_outline(coords, physical.outline),
+                             lambda: f'LEF {name}: rectangle {coords} on {layer} extends outside the outline')
                     box = db.Box(*coords)
                     if not (db.Region(box) - conductor[layer]).is_empty():
                         raise ValueError(f'LEF {name}: rectangle {box} is off its {layer} conductor')
                     exposed[layer].insert(box)
     for layer in sorted(physical.markers.keys() | exposed.keys()):
         drawn = db.Region(list(physical.markers.get(layer, ())))
-        if not (drawn ^ exposed[layer]).is_empty():
-            raise ValueError(f'LEF {layer}: port access differs from GDS pin markers')
+        _require((drawn ^ exposed[layer]).is_empty(), lambda: f'LEF {layer}: port access differs from GDS pin markers')
     return exposed
 
 
@@ -304,15 +311,13 @@ def _check_obstructions(abstract, physical, exposed, inputs):
     import klayout.db as db
 
     for layer in sorted(physical.occupied.keys() | abstract.obstructions.keys()):
-        if layer not in physical.occupied:
-            raise ValueError(f'LEF {layer}: unknown obstruction layer')
+        _require(layer in physical.occupied, lambda: f'LEF {layer}: unknown obstruction layer')
         drawn = physical.occupied[layer] - exposed.get(layer, db.Region())
         boxes = abstract.obstructions.get(layer, ())
-        if any(not _within_outline(coords, physical.outline) for coords in boxes):
-            raise ValueError(f'LEF {layer}: obstruction extends outside the outline')
-        blocked = db.Region([db.Box(*coords) for coords in boxes])
-        if not (drawn ^ blocked).is_empty():
-            raise ValueError(f'LEF {layer}: obstruction differs from occupied GDS geometry')
+        _require(all(_within_outline(coords, physical.outline) for coords in boxes),
+                 lambda: f'LEF {layer}: obstruction extends outside the outline')
+        _require((drawn ^ _region(boxes)).is_empty(),
+                 lambda: f'LEF {layer}: obstruction differs from occupied GDS geometry')
         tiers = [(rule['conditions']['width_gt_nm'] / inputs.dbu_nm,
                   rule['conditions']['length_gt_nm'] / inputs.dbu_nm)
                  for rule in inputs.rules if rule['kind'] == 'wide_space' and layer in rule['layers']]
@@ -331,13 +336,11 @@ def check(gds_path, lef_path, cdl_path, *, outline_layer, contract=None, verilog
 def _read_checked_abstract(gds_path, lef_path, cdl_path, *, outline_layer, contract, inputs, verilog_paths=()):
     physical = read_layout(gds_path, outline_layer=outline_layer, contract=contract, inputs=inputs)
     abstract = read_lef(lef_path, int(1000 / inputs.dbu_nm))
-    if abstract.name != contract.data['master']:
-        raise ValueError(f'LEF master {abstract.name}: expected {contract.data["master"]}')
+    master = contract.data['master']
+    _require(abstract.name == master, lambda: f'LEF master {abstract.name}: expected {master}')
     outline = physical.outline
-    if abstract.origin != (-outline.left, -outline.bottom):
-        raise ValueError('LEF origin differs from the GDS outline')
-    if abstract.size != (outline.width(), outline.height()):
-        raise ValueError('LEF size differs from the GDS outline')
+    _require(abstract.origin == (-outline.left, -outline.bottom), 'LEF origin differs from the GDS outline')
+    _require(abstract.size == (outline.width(), outline.height()), 'LEF size differs from the GDS outline')
     _check_cdl(cdl_path, contract)
     for verilog in verilog_paths:
         _check_verilog(verilog, contract)
@@ -354,8 +357,7 @@ def _replace_rectangle(source, section, layer, old, replacements, units):
     edit = ''.join(rectangle_line(box, units) + '\n' for box in replacements)
     result, count = re.subn(f'(?m)({block}{layer_header})^{target}',
                             lambda match: match[1] + edit, source)
-    if count != 1:
-        raise ValueError(f'LEF {section}: expected one target rectangle on {layer}, found {count}')
+    _require(count == 1, lambda: f'LEF {section}: expected one target rectangle on {layer}, found {count}')
     return result
 
 
@@ -371,9 +373,8 @@ def _faults(gds, lef, cdl, abstract, units, options, obstruction):
     source = lef.read_text()
     contract = options['contract']
     clock = contract.data['sample']['pin']
-    select = next(port['name'] for port in contract.data['ports_in_order'] if port['role'] == 'select')
     access, = abstract.pins[clock].geometry[ACCESS_LAYER]
-    displaced, = abstract.pins[select].geometry[ACCESS_LAYER]
+    displaced, = abstract.pins[_port_name(contract, 'select')].geometry[ACCESS_LAYER]
     cases = (
         ('off-metal', f'PIN {clock}', ACCESS_LAYER, access, [displaced],
          f'LEF {clock}:', f'off its {ACCESS_LAYER} conductor'),
@@ -384,18 +385,11 @@ def _faults(gds, lef, cdl, abstract, units, options, obstruction):
     for name, section, layer, old, new, prefix, cause in cases:
         bad = lef.with_name(f'{name}.lef')
         bad.write_text(_replace_rectangle(source, section, layer, old, new, units))
-        try:
-            check(gds, bad, cdl, **options)
-        except ValueError as error:
-            message = str(error)
-            assert message.startswith(prefix) and cause in message, f'{name}: {message}'
-            diagnoses[name] = message
-        else:
-            raise AssertionError(f'{name}: comparison accepted the edited LEF')
+        diagnoses[name] = str(_refusal(ValueError, lambda: f'{name}: comparison accepted the edited LEF',
+                                       lambda error: str(error).startswith(prefix) and cause in str(error),
+                                       check, gds, bad, cdl, report=lambda error: f'{name}: {error}', **options))
 
-    address = next(port['name'] for port in contract.data['ports_in_order']
-                   if port['role'] == 'word_address')
-    high, next_bit, *_ = contract.port_bits[address]
+    high, next_bit, *_ = contract.port_bits[_port_name(contract, 'word_address')]
     master = contract.data['master']
     header = rf'(?im)^\.subckt {re.escape(master)} [^\n]*'
 
@@ -408,14 +402,10 @@ def _faults(gds, lef, cdl, abstract, units, options, obstruction):
     assert count == 1 and swapped != source, f'{master}: failed to swap {high} and {next_bit}'
     bad = cdl.with_name('swapped-address.cdl')
     bad.write_text(swapped)
-    try:
-        check(gds, lef, bad, **options)
-    except ValueError as error:
-        message = str(error)
-        assert message.startswith('CDL port order') and f'expected {high}, got {next_bit}' in message, message
-        diagnoses['swapped-address'] = message
-    else:
-        raise AssertionError(f'{master}: comparison accepted the swapped CDL address bits')
+    diagnoses['swapped-address'] = str(_refusal(
+        ValueError, lambda: f'{master}: comparison accepted the swapped CDL address bits',
+        lambda error: str(error).startswith('CDL port order') and f'expected {high}, got {next_bit}' in str(error),
+        check, gds, lef, bad, **options))
     return diagnoses
 
 
@@ -750,9 +740,7 @@ def _merge_route(work, core_gds, fixture, wires, inputs):
     """Place the GDS master at the verified instance origin and add all routing."""
     import klayout.db as db
 
-    layout = db.Layout()
-    layout.read(str(core_gds))
-    macro = layout.top_cell()
+    layout, macro = _open_gds(core_gds)
     top = layout.create_cell('access')
     top.insert(db.CellInstArray(macro.cell_index(), db.Trans(*fixture.origin)))
 
@@ -776,9 +764,7 @@ def _merged_probe_overlap(path, fixture, inputs):
     """Measure route crossing with actual child metal in the written merged GDS."""
     import klayout.db as db
 
-    layout = db.Layout()
-    layout.read(str(path))
-    top = layout.top_cell()
+    layout, top = _open_gds(path)
     inst, = top.each_inst()
     assert inst.trans == db.Trans(*fixture.origin), 'Merged GDS changed the macro placement'
     layer = inputs.layers[PROBE_LAYER]
@@ -792,9 +778,7 @@ def _check_merged_connections(path, fixture, inputs):
     """Trace each external pad to its original macro landing in the merged GDS."""
     import klayout.db as db
 
-    layout = db.Layout()
-    layout.read(str(path))
-    top = layout.top_cell()
+    layout, top = _open_gds(path)
     vias = metal_vias(inputs.stack)
     names = {row['layer'] for row in inputs.stack if row.get('layer', '').startswith('metal')}
     names.update(cut for _, cut, _ in vias)
@@ -918,13 +902,9 @@ def _route(work, abstract, inputs, app, clock, fixture):
     expected_crossing = _region([fixture.obstruction]).area()
     assert crossing == expected_crossing > 0, (
         f'Omitted obstruction: probe crossed {crossing} DBU² of {expected_crossing} drawn {PROBE_LAYER}')
-    try:
-        _check_merged_connections(omitted_gds, fixture, inputs)
-    except AssertionError as error:
-        overlap = str(error)
-        assert 'short to' in overlap and 'probe' in overlap, overlap
-    else:
-        raise AssertionError('Omitted obstruction: merged GDS accepted the crossing')
+    overlap = str(_refusal(AssertionError, 'Omitted obstruction: merged GDS accepted the crossing',
+                           lambda error: 'short to' in str(error) and 'probe' in str(error),
+                           _check_merged_connections, omitted_gds, fixture, inputs))
 
     # Give just the reviewed rail ordinary spacing, preserving its rectangle.
     rail_box = fixture.wide_rail
@@ -936,25 +916,18 @@ def _route(work, abstract, inputs, app, clock, fixture):
     no_width = no_width.replace(end, f'    LAYER metal1 ;\n{rectangle_line(rail_box, fixture.units)}\n{end}')
     narrow, view = copy_fixture('missing-rule-width', no_width)
     _, narrow_wires = _route_coupon(narrow, view, inputs, app, fixture)
-    try:
-        _merged_drc(_merge_route(narrow, core_gds, fixture, narrow_wires, inputs), inputs)
-    except MergedDRCError as error:
-        errors = error.violations
-        assert set(errors) == {'METAL1.5'}, f'Missing rail width: expected METAL1.5, got {errors}'
-    else:
-        raise AssertionError('Missing metal1 rule width: merged DRC accepted the route')
+    narrow_gds = _merge_route(narrow, core_gds, fixture, narrow_wires, inputs)
+    errors = _refusal(MergedDRCError, 'Missing metal1 rule width: merged DRC accepted the route',
+                      lambda error: set(error.violations) == {'METAL1.5'}, _merged_drc, narrow_gds, inputs,
+                      report=lambda error: f'Missing rail width: expected METAL1.5, got {error.violations}').violations
 
     (work/'split-clock.def').write_text(_split_clock(routed_def, fixture, clock))
     (work/'split-clock.tcl').write_text(setup + 'read_def split-clock.def\n' + READBACK_SCRIPT)
     split = timed_command([app, '-exit', 'split-clock.tcl'], work/'split-clock.log',
                           mode='abstract-route-control', cwd=work, timeout=OPENROAD_TIMEOUT)
-    try:
-        _check_route_readback(split.stdout, fixture, abstract)
-    except AssertionError as error:
-        assert clock in str(error) and 'endpoints are disconnected' in str(error), str(error)
-        diagnosis = str(error)
-    else:
-        raise AssertionError(f'{clock}: split routed stub accepted')
+    diagnosis = str(_refusal(AssertionError, lambda: f'{clock}: split routed stub accepted',
+                             lambda error: clock in str(error) and 'endpoints are disconnected' in str(error),
+                             _check_route_readback, split.stdout, fixture, abstract))
 
     supply = next(name for name in fixture.supplies if abstract.pins[name].use == 'GROUND')
     opened, _ = copy_fixture('open-supply', (work/lef_name).read_text())
@@ -971,13 +944,10 @@ def _route(work, abstract, inputs, app, clock, fixture):
             {key: boxes for key, boxes in wires.items() if key[0] != supply}), (
         'Open supply control changed other nets')
     open_gds = _merge_route(opened, core_gds, fixture, open_wires, inputs)
-    try:
-        _check_merged_connections(open_gds, fixture, inputs)
-    except AssertionError as error:
-        opened_diagnosis = str(error)
-        assert opened_diagnosis.startswith(f'Merged GDS {supply}: endpoints are disconnected'), opened_diagnosis
-    else:
-        raise AssertionError(f'{supply}: open supply accepted by merged GDS extraction')
+    cause = f'Merged GDS {supply}: endpoints are disconnected'
+    opened_diagnosis = str(_refusal(AssertionError, lambda: f'{supply}: open supply accepted by merged GDS extraction',
+                                    lambda error: str(error).startswith(cause),
+                                    _check_merged_connections, open_gds, fixture, inputs))
     power_errors = re.findall(r'^POWER_ERROR (\S+) (.+)$', broken.stdout, re.M)
     assert [net for net, _ in power_errors] == [supply], (
         f'OpenROAD power grid did not diagnose the open {supply} alone')
@@ -1006,25 +976,20 @@ def _check_fractured_rail(directory, gds, cdl, lef, abstract, fixture, options):
     assert (_region(mutated.obstructions[WIDE_RAIL_LAYER])
             ^ _region(abstract.obstructions[WIDE_RAIL_LAYER])).is_empty(), (
         'Fractured rail control changed the obstruction union')
-    try:
-        check(gds, bad, cdl, **options)
-    except ValueError as error:
-        left, bottom, right, top = rail
-        edges = [db.Edge(left, y, right, y) for y in (bottom, top)]
-        assert any(str(error).startswith(f'LEF {WIDE_RAIL_LAYER}: wide parallel run {edge} needs one OBS')
-                   for edge in edges), str(error)
-        return str(error)
-    raise AssertionError('Fractured rail: comparison accepted sub-threshold rectangles')
+    left, bottom, right, top = rail
+    wanted = tuple(f'LEF {WIDE_RAIL_LAYER}: wide parallel run {db.Edge(left, y, right, y)} needs one OBS'
+                   for y in (bottom, top))
+    return str(_refusal(ValueError, 'Fractured rail: comparison accepted sub-threshold rectangles',
+                        lambda error: str(error).startswith(wanted), check, gds, bad, cdl, **options))
 
 
 def _stepped_rail_coupon(work, base, inputs, app, options):
     import klayout.db as db
 
     work.mkdir(exist_ok=True)
-    layout = db.Layout()
-    layout.read(str(base/'core.gds'))
+    layout, top = _open_gds(base/'core.gds')
     spec = inputs.layers[WIDE_RAIL_LAYER]
-    metal = layout.top_cell().shapes(layout.layer(spec['gds_layer'], spec['purposes']['drawing']))
+    metal = top.shapes(layout.layer(spec['gds_layer'], spec['purposes']['drawing']))
     for coords in STEPPED_RAIL_PIECES:
         metal.insert(db.Box(*_shift(coords, *STEPPED_RAIL_ORIGIN)))
     gds = work/'core.gds'

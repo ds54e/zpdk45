@@ -1248,3 +1248,14 @@ corner. Timing values omit earlier input history and give no lower bound
 for hold analysis. The release notes and timing limits disclose this
 restriction. History-aware early and late characterization is deferred to
 a later release.
+
+## Release numbering
+
+Kit releases use two-part `X.Y` numbers. Advance `X` for releases that require
+re-signoff of device contracts, compact models, Liberty tables, or DRC, LVS and
+PEX rules and their expected results. Advance `Y` for compatible additions,
+tool and CLI bug fixes, and verified disclosures. Planned compatible releases
+normally use `.5`. Reserve numbers such as `5.1` and `5.6` for urgent compatible
+fixes that preserve the signoff asset digests byte for byte.
+Before publishing `10.0`, check the version links in `release-notes.md`.
+Verify that `#10` still points to `1.0` and `#100` points to `10.0`.

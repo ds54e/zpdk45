@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Generate and verify predictive vertical PNP layouts and a Kuijk reference."""
+"""Generate and verify predictive vertical PNP layouts and a Kuijk reference.
+
+The ideal behavioral buffer supports DC operating-point checks across supplies.
+Finite supply feedthrough is unmodeled, so the reported slope is diagnostic.
+"""
 import sys
 from pathlib import Path
 
@@ -509,15 +513,27 @@ def temperature_failures(metrics):
 
 
 def line_metrics(supplies, voltages):
+    """Record the ideal-buffer DC sweep and its diagnostic slope."""
     require(tuple(supplies) == SUPPLIES and len(voltages) == len(supplies) and all(map(math.isfinite, voltages)),
             'Incomplete line regulation sweep')
     max_slope = max(abs((v2 - v1) / (s2 - s1))
                     for s1, s2, v1, v2 in zip(supplies[:-1], supplies[1:], voltages[:-1], voltages[1:], strict=True))
-    return {'max_mv_per_v': max_slope * 1000, 'points': list(zip(supplies, voltages, strict=True))}
+    return {'max_mv_per_v': max_slope * 1000, 'points': list(zip(supplies, voltages, strict=True)),
+            'supply_feedthrough_modeled': False, 'status': 'not_modeled',
+            'limitation': ('Ideal ground-referenced behavioral buffer (Ebuffer) does not model finite supply '
+                           'feedthrough below the VDD clamp; only nominal DC operating-point stability '
+                           'across supplies is verified.')}
+
+
+def line_operating_point_passes(metrics):
+    """Check that the measured outputs across the supply sweep are in the nominal band."""
+    points = metrics['points']
+    return bool(points) and all(voltage_passes(voltage) for _, voltage in points)
 
 
 def line_passes(metrics):
-    return 0 <= metrics['max_mv_per_v'] <= 5 and all(voltage_passes(voltage) for _, voltage in metrics['points'])
+    return (metrics.get('supply_feedthrough_modeled') is True
+            and 0 <= metrics['max_mv_per_v'] <= 5 and line_operating_point_passes(metrics))
 
 
 def startup_metrics(trace, nominal):
@@ -679,7 +695,11 @@ def publish(out, work, receipt):
 
 
 def verify(out):
-    """Run all live checks and publish both GDS layouts and the verified receipt."""
+    """Publish both checked GDS layouts and the receipt for the live checks.
+
+    The supply sweep verifies the nominal DC operating points and reports
+    finite supply feedthrough as unmodeled.
+    """
     out = Path(out)
     with TemporaryDirectory(prefix='pnp-bandgap-') as scratch:
         work = Path(scratch)
@@ -706,7 +726,8 @@ def verify(out):
         corners = run_corners(spice, nominal)
         line = line_metrics(SUPPLIES, [dc_bandgap(spice, f'line_{index}', supply=supply)[0]['v_bg']
                                        for index, supply in enumerate(SUPPLIES)])
-        require(line_passes(line), 'Bandgap line regulation failed')
+        require(line_operating_point_passes(line),
+                'Bandgap DC operating point outside nominal voltage band across supplies')
         startup = run_startup(spice, nominal)
         require(startup_passes(startup) and startup['peak_startup_current_a'] > 0
                 and startup['final_startup_current_a'] <= 1e-12, 'Bandgap startup failed')

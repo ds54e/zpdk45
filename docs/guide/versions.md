@@ -70,6 +70,13 @@ with minimum and maximum timing files. Use `make kit-version VERSION=4.5` or
 See the [5.0 release notes](../release-notes.md#50) and the
 [4.5 release notes](../release-notes.md#45).
 
+If the version field reads `5.5`, the kit also installs the Z-Probe command
+and the measured records in `models/lib/v55_receipts/`. It checks that the
+[SRAM timing views](sram-views.md) report the same area as the LEF.
+Run `make kit-version VERSION=5.5` and then `make pdk` to build this release.
+See the [5.5 release notes](../release-notes.md#55) and
+[scope of the measurements](../limits.md#release-55-evidence-cards).
+
 If the version field reads `3.0`, you are using Release 3.0. `make pdk`
 installs the same base 650-file kit as in 2.2, and `make check` runs the 60
 core checks. The [release notes](../release-notes.md#30) describe the

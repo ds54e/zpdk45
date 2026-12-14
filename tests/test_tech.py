@@ -29,18 +29,12 @@ RELEASE_TAG = re.compile(r"\Av[0-9]+\.[0-9]+\Z")
 # R = rho * length / size^2 (NCSU Metal Layers note (2)); stated values are rounded to these digits.
 VIA_R_DIGITS = 0
 
-
 def load(name):
     return json.loads((TECH / name).read_text())
 
-
 def admitted_sources():
-    out = {}
-    for path in (ROOT / "sources").glob("*.json"):
-        record = json.loads(path.read_text())
-        out[record["id"]] = record
-    return out
-
+    records = (json.loads(path.read_text()) for path in (ROOT / "sources").glob("*.json"))
+    return {record["id"]: record for record in records}
 
 def walk_provenance(obj, path="$"):
     """Yield (path, holder) for every dict that has a 'provenance' key."""
@@ -53,10 +47,8 @@ def walk_provenance(obj, path="$"):
         for i, value in enumerate(obj):
             yield from walk_provenance(value, f"{path}[{i}]")
 
-
 def on_grid_nm(value):
     return isinstance(value, int) and not isinstance(value, bool) and (value * 1000) % GRID_PM == 0
-
 
 class TechDataTest(unittest.TestCase):
     @classmethod
@@ -95,8 +87,7 @@ class TechDataTest(unittest.TestCase):
         count = 0
         for name, doc in (("layers", self.layers), ("rules", self.rules), ("stack", self.stack)):
             for where, holder in walk_provenance(doc, name):
-                value_present = holder.get("value") is not None
-                self.check_provenance(where, holder["provenance"], value_present)
+                self.check_provenance(where, holder["provenance"], holder.get("value") is not None)
                 count += 1
         self.assertGreater(count, 300)
 
@@ -151,9 +142,8 @@ class TechDataTest(unittest.TestCase):
         self.assertEqual(len(self.layer_by_name), len(self.layers["layers"]))
 
     def test_layer_map(self):
-        expect = {"active": 1, "pwell": 2, "nwell": 3, "nimplant": 4, "pimplant": 5, "vtg": 6, "vth": 7,
-                  "thkox": 8, "poly": 9, "contact": 10, "text": 239, "polyres": 30, "pad": 31, "momcap": 32,
-                  "inductor": 33}
+        expect = {"active": 1, "pwell": 2, "nwell": 3, "nimplant": 4, "pimplant": 5, "vtg": 6, "vth": 7, "thkox": 8,
+                  "poly": 9, "contact": 10, "text": 239, "polyres": 30, "pad": 31, "momcap": 32, "inductor": 33}
         for n in range(1, 11):
             expect[f"metal{n}"] = 9 + 2 * n
         for n in range(1, 10):
@@ -175,16 +165,13 @@ class TechDataTest(unittest.TestCase):
         self.assertEqual(marker['provenance']['class'], 'PROJECT_VALUE')
         self.assertEqual(marker['provenance']['decision'], 'docs/decisions.md')
         self.assertIn('absent from FreePDK45', marker['provenance']['justification'])
-        self.assertEqual([layer['name'] for layer in self.layers['layers']
-                          if layer['gds_layer'] == 32], ['momcap'])
+        self.assertEqual([layer['name'] for layer in self.layers['layers'] if layer['gds_layer'] == 32], ['momcap'])
         self.assertEqual(sum(layer['gds_layer'] == 32 and datatype == 0
-                             for layer in self.layers['layers']
-                             for datatype in layer['purposes'].values()), 1)
+                             for layer in self.layers['layers'] for datatype in layer['purposes'].values()), 1)
         missing = ' '.join(item['name'] for item in self.layers['missing'])
         self.assertNotIn('capacitor', missing)
         self.assertIn('diode', missing)
-        diode_missing = next(item for item in self.layers['missing']
-                             if item['name'] == 'device ID markers (diode)')
+        diode_missing = next(item for item in self.layers['missing'] if item['name'] == 'device ID markers (diode)')
         self.assertEqual(diode_missing['provenance']['class'], 'MISSING')
 
     def test_derived_layers_reference_existing_layers(self):
@@ -271,8 +258,7 @@ class TechDataTest(unittest.TestCase):
             if layer["name"] in {"text", "thkox"} | markers:
                 continue
             self.assertIn(layer["name"], covered, layer["name"])
-        self.assertEqual(set(self.rule_by_id["GRID.1"]["layers"]),
-                         set(self.layer_by_name) - {"text"} - markers)
+        self.assertEqual(set(self.rule_by_id["GRID.1"]["layers"]), set(self.layer_by_name) - {"text"} - markers)
 
     def test_adr_spot_checks(self):
         r = self.rule_by_id

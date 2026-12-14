@@ -813,6 +813,7 @@ def user_pages(root, selection):
         'release_45': selection.version >= (4, 5),
         'release_45_only': selection.version == (4, 5),
         'release_50': selection.version >= (5, 0),
+        'release_55': selection.version >= (5, 5),
     }
     pages = {}
     for name in USER_PAGES:
@@ -909,7 +910,9 @@ def render(root=ROOT, *, io_measurements=None, include_user_pages=False):
     loaded = selected_loaded_range(selection, declarations)
     layout = selected_thkox_layout(selection)
     ac = selected_loaded_ac_range(selection, loaded, layout)
-    loaded_scope = loaded_range_scope(selection.body_modes, ac_selected=ac is not None) if loaded is not None else []
+    loaded_scope = loaded_range_scope(
+        selection.body_modes, ac_selected=ac is not None, fitted_body_note=selection.version >= (5, 5),
+    ) if loaded is not None else []
     tech = {name.removesuffix('.json'): value for name, value in selection.data.items()}
     notice = (root/'NOTICE').read_text(encoding='utf-8')
     source_titles = {source: title for title, source in

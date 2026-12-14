@@ -19,7 +19,6 @@ sys.path.insert(0, str(ROOT))  # generators is a namespace package
 from generators.pcells import generate
 from test_devices import resolve, tap_layers
 
-
 def nearby_pairs(rectangles, clearance=0):
     """Sweep in x, avoiding a quadratic array-wide rectangle comparison."""
     pending = []
@@ -29,7 +28,6 @@ def nearby_pairs(rectangles, clearance=0):
         for j in pending:
             yield j, index
         pending.append(index)
-
 
 def connected_indices(rectangles):
     """Union edge/area contacts, excluding corner-only connections."""
@@ -46,7 +44,6 @@ def connected_indices(rectangles):
             parents[find(j)] = find(i)
     return [find(i) for i in range(len(rectangles))]
 
-
 def covering_indices(parents, children, margin=0, opposite=False):
     """Return every actual parent of each child, including enclosure rules."""
     ordered = sorted(range(len(parents)), key=lambda i: parents[i].x1)
@@ -58,7 +55,6 @@ def covering_indices(parents, children, margin=0, opposite=False):
         pending = [i for i in pending if parents[i].x2 >= r.x1]
         result[child] = [i for i in pending if GeometryOracle.covers(parents[i],r,margin,opposite)]
     return result
-
 
 def covered_box(target, rectangles):
     """Exact union coverage using x slabs and merged y intervals."""
@@ -73,7 +69,6 @@ def covered_box(target, rectangles):
             top = max(top,high)
         if top < y2: return False
     return True
-
 
 class GeometryOracle:
     def __init__(self, root=ROOT):
@@ -103,8 +98,7 @@ class GeometryOracle:
 
     @staticmethod
     def covers(parent, child, margin=0, opposite=False):
-        edges = (child.x1 - parent.x1, child.y1 - parent.y1,
-                 parent.x2 - child.x2, parent.y2 - child.y2)
+        edges = (child.x1 - parent.x1, child.y1 - parent.y1, parent.x2 - child.x2, parent.y2 - child.y2)
         if min(edges) < 0:
             return False
         if opposite:
@@ -116,8 +110,7 @@ class GeometryOracle:
         if device == "tap":
             variant = tap_layers(parameters["kind"], self.layers, self.derived)
             border = max(self.lookup("enclosure", "active", "contact"), self.units(self.by_id["IMPLANT.2"]))
-            size = self.lookup("cut_size", "contact")
-            gap = self.lookup("space", "contact")
+            size, gap = self.lookup("cut_size", "contact"), self.lookup("space", "contact")
             rows = int((Fraction(str(parameters["L"])) / self.dbu - 2 * border + gap) // (size + gap))
             cols = int((Fraction(str(parameters["W"])) / self.dbu - 2 * border + gap) // (size + gap))
             return {"active", "metal1", variant["well"], variant["implant"], "contact"}, {"contact": (rows, cols)}, [("active", "contact", "metal1")]
@@ -165,10 +158,9 @@ class GeometryOracle:
             if {(r.x1, r.y1) for r in items} != set(itertools.product(xs, ys)):
                 error("ARRAY", f"missing/duplicate array location: {cut}")
         for lower, cut, upper in paths:
-            for item in grouped.get(cut, []):
-                for landing in (lower, upper):
-                    if not any(self.covers(parent, item) for parent in grouped.get(landing, [])):
-                        error("LANDING", f"{cut} missing {landing}")
+            for item, landing in itertools.product(grouped.get(cut, []), (lower, upper)):
+                if not any(self.covers(parent, item) for parent in grouped.get(landing, [])):
+                    error("LANDING", f"{cut} missing {landing}")
         aliases = {"well": ("pwell", "nwell"), "implant": ("pimplant", "nimplant"),
                    "sd_active": ("active",) if device == "tap" else ()}
         def shapes(names):
@@ -187,8 +179,7 @@ class GeometryOracle:
             elif kind == "space" and rule["layers"][0] in expected_counts and not rule.get("relative_to"):
                 limit = self.units(rule)
                 for a, b in itertools.combinations(items, 2):
-                    dx = max(a.x1 - b.x2, b.x1 - a.x2, 0)
-                    dy = max(a.y1 - b.y2, b.y1 - a.y2, 0)
+                    dx, dy = max(a.x1 - b.x2, b.x1 - a.x2, 0), max(a.y1 - b.y2, b.y1 - a.y2, 0)
                     if dx * dx + dy * dy < limit * limit:
                         error(rule["id"], "cut spacing")
             elif kind in ("enclosure", "enclosure_two_opposite_sides"):
@@ -216,7 +207,6 @@ class GeometryOracle:
                 if (active.x1, active.y1, active.x2, active.y2) != (0, 0, Fraction(str(parameters["W"])) / self.dbu, Fraction(str(parameters["L"])) / self.dbu):
                     error("PARAMETER", "active dimensions")
         return errors
-
 
 class TapViaGeometryTest(unittest.TestCase):
     @classmethod
@@ -253,8 +243,7 @@ class TapViaGeometryTest(unittest.TestCase):
     def test_required_geometry_negative_controls(self):
         p = {"bottom": "poly", "top": 1, "rows": 1, "columns": 1}
         good = self.check_case("via_stack", p)
-        poly_pair = self.oracle.layers["poly"]
-        cut_pair = self.oracle.layers["contact"]
+        poly_pair, cut_pair = self.oracle.layers["poly"], self.oracle.layers["contact"]
         # Poly CONTACT.5 is all-sided: shortening one edge by one grid step
         # violates enclosure while keeping every coordinate on-grid.
         enclosure_bad = [replace(r, x1=r.x1 + self.oracle.grid) if (r.layer, r.datatype) == poly_pair else r for r in good]

@@ -420,7 +420,7 @@ def emit(cfg, grid, provenance, rows):
     for edge in ('rise', 'fall'):
         for name, value in (('input_threshold', 50), ('output_threshold', 50),
                             ('slew_lower_threshold', 10), ('slew_upper_threshold', 90)):
-            lines.append(f'  {name}_{edge}_pct : {value};')
+            lines.append(f'  {name}_pct_{edge} : {value};')
     lines += [f'  lu_table_template ({TIMING_TEMPLATE}) {{', '    variable_1 : input_net_transition;',
               '    variable_2 : total_output_net_capacitance;', f'    index_1 ({array(slews)});',
               f'    index_2 ({array(loads)});', '  }']

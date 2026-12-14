@@ -178,6 +178,14 @@ def require_qualified(device, *, corner, temperature_c, vdd_v, matrix=None):
     row = qualification_row(load_matrix() if matrix is None else matrix, device)
     if not isinstance(corner, str) or corner not in row['corners']:
         raise QualificationError(f'{device}: unqualified corner {corner!r}')
+    if row['qualification_status'] == 'tt_nominal_only':
+        temperatures = row['temperatures_c']
+        if not finite_number(temperature_c) or temperature_c not in temperatures:
+            raise QualificationError(f'{device}: temperature must be one of {temperatures} C')
+        nominal = row['nominal_v']
+        if not finite_number(vdd_v) or vdd_v != nominal:
+            raise QualificationError(f'{device}: supply must be {nominal} V')
+        return
     lower, upper = row['temperature_range_c']
     if not finite_number(temperature_c) or not lower <= temperature_c <= upper:
         raise QualificationError(f'{device}: temperature must be in [{lower}, {upper}] C')

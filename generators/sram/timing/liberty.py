@@ -4,13 +4,17 @@
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Context, Decimal, InvalidOperation, ROUND_UP
+from fractions import Fraction
 from itertools import product
+import re
 from sys import float_info
+from tempfile import NamedTemporaryFile
 
 from generators.digital.liberty.characterize.config import GRIDS
 from generators.digital.liberty.config import CORNERS
-from generators.digital.liberty.parse import numbers, parse
+from generators.digital.liberty.parse import LEX, numbers, parse
+from generators.digital.stdcells.junction import decimal
 from generators.sram.contract import load_contract
 from generators.sram.timing.power import ClockPower, EdgeEnergy, MODE_LEVELS
 from generators.sram.timing.stimulus import Point, READBACK_OPEN_PS, ports_by_role
@@ -432,7 +436,89 @@ def _output_state_attrs(contract):
     return {'clocked_on': contract.data['sample']['pin'], 'next_state': 'IQ'}
 
 
-def _emit(contract, record, name, *, timing_sha256=None):
+def macro_area_um2(contract):
+    from generators.sram.core.layout import Core, OUTLINE_LAYER
+    from generators.sram.lef import read_layout
+    core = Core(contract)
+    units = 1000 / core.tech.dbu_nm
+    with NamedTemporaryFile(suffix='.gds') as gds:
+        core.write_gds(gds.name)
+        outline = read_layout(gds.name, outline_layer=OUTLINE_LAYER, contract=contract, inputs=core.tech).outline
+    return Decimal(decimal(Fraction(outline.width() * outline.height(), units ** 2)))
+
+
+_AREA_NUMBER = re.compile(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
+
+
+def _positive_area(value):
+    text = str(value)
+    if not _AREA_NUMBER.fullmatch(text):
+        raise ValueError('SRAM area must be one numeric token')
+    try:
+        area = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError('SRAM area must be finite') from exc
+    if not area.is_finite() or area <= 0:
+        raise ValueError('SRAM area must be positive and finite')
+    return area
+
+
+def format_macro_area(value):
+    """Render a positive area without applying the caller's Decimal context."""
+    sign, digits, exponent = _positive_area(value).as_tuple()
+    end = len(digits)
+    while digits[end - 1] == 0:
+        end -= 1
+    return format(Decimal((sign, digits[:end], exponent + len(digits) - end)), 'G')
+
+
+def _cell_area_token(text):
+    # The shared parser joins adjacent tokens. Read the original scalar in the
+    # single top-level cell already identified by the caller.
+    raw_tokens = (match[0] for match in LEX.finditer(text)
+                  if not match[0].startswith(('/*', '\\\n', '\\\r\n')))
+    tokens = (token for token in raw_tokens if not token.startswith('//'))
+    depth, in_cell = 0, False
+    for name in tokens:
+        if name == '}':
+            depth -= 1
+            continue
+        if depth == 2 and in_cell and name == 'area':
+            # A line comment cannot stand in for any part of the area statement.
+            if next(raw_tokens, None) == ':':
+                value = next(raw_tokens, None)
+                if next(raw_tokens, None) == ';':
+                    return value
+            break
+        if next(tokens, None) == ':':
+            for token in tokens:
+                if token == ';':
+                    break
+        else:
+            for token in tokens:
+                if token == ')':
+                    break
+            if next(tokens, None) == '{':
+                depth += 1
+                if depth == 2:
+                    in_cell = name == 'cell'
+    raise ValueError('SRAM area must be one numeric token')
+
+
+def check_macro_area(text, cell, expected_area_um2=None, *, require_area=False):
+    if 'area' in cell.attrs:
+        area = _positive_area(_cell_area_token(text))
+        if expected_area_um2 is not None:
+            expected, tolerance = _positive_area(expected_area_um2), Decimal('0.0001')
+            # Rounding away from zero preserves the inclusive one-digit tolerance.
+            difference = Context(prec=1, rounding=ROUND_UP, traps=[]).subtract(area, expected)
+            if difference.copy_abs() > tolerance:
+                raise ValueError(f'SRAM cell area {area} differs from expected area {expected_area_um2}')
+    elif require_area or expected_area_um2 is not None:
+        raise ValueError('SRAM cell is missing area')
+
+
+def _emit(contract, record, name, *, timing_sha256=None, area_um2=None):
     out = _Writer()
     measured = record.input_capacitance is not None
     output = next(p for p in contract.data['ports_in_order'] if p['role'] == 'read_data')
@@ -471,6 +557,8 @@ def _emit(contract, record, name, *, timing_sha256=None):
         out.end()
     out.begin('cell', contract.data['master'])
     out.attributes({'is_macro_cell': 'true'})
+    if area_um2 is not None:
+        out.attributes({'area': format_macro_area(area_um2)})
     if measured:
         out.attributes({'cell_leakage_power': record.leakage_power})
     out.group('memory', '', _memory(contract))
@@ -656,7 +744,8 @@ def _pin_group(port):
 
 def _read_cell(cell, contract, inventory, limits, measured, power_axis, power_only):
     field = 'cell_leakage_power'
-    _attributes(cell, {'is_macro_cell': 'true'}, 'SRAM cell', additional=(field,) if measured else ())
+    additional = ('area',) if 'area' in cell.attrs else ()
+    _attributes(cell, {'is_macro_cell': 'true'}, 'SRAM cell', additional=(field, *additional) if measured else additional)
     leakage = _scalar(cell.attrs[field], field) if measured else None
     capacitances = {} if measured else None
     ports = contract.data['ports_in_order']
@@ -702,13 +791,14 @@ def _read_cell(cell, contract, inventory, limits, measured, power_axis, power_on
     return tables, clock_limits, capacitances, leakage, power
 
 
-def read_library(text, corner, view, *, contract=None, measured=False, power=False):
+def read_library(text, corner, view, *, expected_area_um2=None, require_area=False, contract=None, measured=False, power=False):
     """Parse a fixture or timing view and fail closed on contract or table differences."""
     refuse_power_only(text)
-    return _read_library(text, corner, view, contract=contract, measured=measured, power=power)
+    return _read_library(text, corner, view, contract=contract, measured=measured, power=power,
+                         expected_area_um2=expected_area_um2, require_area=require_area)
 
 
-def _read_library(text, corner, view, *, contract, measured, power, power_only=False):
+def _read_library(text, corner, view, *, contract, measured, power, power_only=False, **area_checks):
     _check_units()
     contract = contract if contract is not None else load_contract()
     name = library_name(contract, corner, view)
@@ -744,6 +834,7 @@ def _read_library(text, corner, view, *, contract, measured, power, power_only=F
     inventory = arc_tables(contract)
     limits = contract.data['timing']['clock_limits']
     axis = _read_power_template(groups[power_template]) if power else None
+    check_macro_area(text, groups['cell', (master,)], **area_checks)
     cell = _read_cell(groups['cell', (master,)], contract, inventory, limits, measured, axis,
                       power_only)
     return _validated(Measurements(corner, *cell), contract, inventory, limits)
@@ -754,12 +845,12 @@ def emit_pair(early, late, *, contract=None):
     return _emit_pair(early, late, contract, release_bounds=False)
 
 
-def emit_release_pair(early, late, *, contract):
+def emit_release_pair(early, late, *, contract, area_um2=None):
     """Emit a release pair whose tables and clock limits have ordered bounds."""
-    return _emit_pair(early, late, contract, release_bounds=True)
+    return _emit_pair(early, late, contract, release_bounds=True, area_um2=area_um2)
 
 
-def _emit_pair(early, late, contract, *, release_bounds):
+def _emit_pair(early, late, contract, *, release_bounds, area_um2=None):
     _check_units()
     contract = contract if contract is not None else load_contract()
     if early.corner != late.corner:
@@ -776,9 +867,11 @@ def _emit_pair(early, late, contract, *, release_bounds):
         raise ValueError('Clock power tables are only supported in prototype fixtures')
     result = {}
     for view, name, record in zip(('min', 'max'), names, (early, late), strict=True):
-        text = _emit(contract, record, name)
+        text = _emit(contract, record, name, area_um2=area_um2)
         if read_library(text, corner, view, contract=contract, measured=measured, power=power) != record:
             raise ValueError(f'{name}: measurements differ after Liberty round trip')
+        if area_um2 is not None and _positive_area(_cell_area_token(text)) != _positive_area(area_um2):
+            raise ValueError(f'{name}: area differs after Liberty round trip')
         result[name + '.lib'] = text
     return result
 

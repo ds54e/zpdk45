@@ -16,15 +16,12 @@ from tools.zpdk45_drc import CLIError
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def center_x(rect):
     return (rect[0] + rect[2]) / 2
-
 
 def measurement_row(wire, via, access, r4):
     return dict(wire_analytic_ohm=wire, via_analytic_ohm=via, access_analytic_ohm=access, analytic_ohm=wire + via,
                 r_4t_ohm=r4, r_2t_ohm=r4 + access, r_end_access_ohm=access)
-
 
 class KelvinDrc(unittest.TestCase):
     def test_rejects_report_with_no_categories_or_items(self):
@@ -39,12 +36,11 @@ class KelvinDrc(unittest.TestCase):
             with self.assertRaisesRegex(CLIError, 'Incomplete DRC report; missing categories: .+'):
                 kelvin.check_drc_report(report, deck, doc)
 
-
 class KelvinGeometry(unittest.TestCase):
     def setUp(self):
         self.inputs = Inputs()
-        self.coupons = [kelvin.straight(self.inputs, layer) for layer in kelvin.METALS]
-        self.coupons.append(kelvin.via_chain(self.inputs))
+        self.coupons = [*(kelvin.straight(self.inputs, layer) for layer in kelvin.METALS),
+                        kelvin.via_chain(self.inputs)]
 
     def test_grid_width_and_four_distinct_anchors(self):
         tech = extract.technology()
@@ -132,13 +128,9 @@ class KelvinGeometry(unittest.TestCase):
             kelvin.require_monotonic(dict.fromkeys(kelvin.CORNERS, row), 'fixture')
 
     def test_single_via_faults_pass_total_and_fail_residual(self):
-        cases = (
-            ('unscaled via1 low', 49.05, 13.6, 2.124, 63.55),
-            ('unscaled via2 or via3 low', 49.05, 13.6, 2.124, 63.4),
-            ('unscaled via1 high', 59.95, 18.4, 2.596, 77.45),
-            ('via2 or via3 +25% typ', 54.5, 16, 2.36, 71.75),
-            ('via2 or via3 +10% typ', 54.5, 16, 2.36, 71.0),
-        )
+        cases = (('unscaled via1 low', 49.05, 13.6, 2.124, 63.55), ('unscaled via2 or via3 low',
+                49.05, 13.6, 2.124, 63.4), ('unscaled via1 high', 59.95, 18.4, 2.596, 77.45),
+            ('via2 or via3 +25% typ', 54.5, 16, 2.36, 71.75), ('via2 or via3 +10% typ', 54.5, 16, 2.36, 71.0),)
         for label, wire, via, access, r4 in cases:
             with self.subTest(fault=label):
                 row = measurement_row(wire, via, access, r4)
@@ -174,19 +166,16 @@ class KelvinGeometry(unittest.TestCase):
             with self.subTest(key=key):
                 incomplete = row.copy()
                 del incomplete[key]
-                with self.assertRaises(KeyError):
-                    kelvin.require_kelvin(incomplete, 'fixture')
+                self.assertRaises(KeyError, kelvin.require_kelvin, incomplete, 'fixture')
 
     def test_monotonicity_rejects_tied_via_residual_and_end_access(self):
-        rows = {'low': measurement_row(49.05, 13.6, 2.124, 65.05),
-                'typ': measurement_row(54.5, 16, 2.36, 70.5),
-                'high': measurement_row(59.95, 18.4, 2.596, 78.35)}
+        rows = {'low': measurement_row(49.05, 13.6, 2.124, 65.05), 'typ': measurement_row(54.5, 16, 2.36, 70.5),
+            'high': measurement_row(59.95, 18.4, 2.596, 78.35)}
         with self.assertRaisesRegex(AssertionError, 'via residual: requires low < typ < high'):
             kelvin.require_monotonic(rows, 'fixture')
         rows['low'] = dict(measurement_row(49.05, 13.6, 2.124, 62.65), r_end_access_ohm=2.36)
         with self.assertRaisesRegex(AssertionError, 'end access: requires low < typ < high'):
             kelvin.require_monotonic(rows, 'fixture')
-
 
 @unittest.skipUnless(release.kit_version() >= release.version(corners.RELEASE), 'requires installed wire corners')
 class KelvinLive(unittest.TestCase):
@@ -211,8 +200,7 @@ class KelvinLive(unittest.TestCase):
                 result = kelvin.run(work, kit)
             self.assertEqual(check_report.call_count, 9)
             self.assertEqual({call.args[0].stem for call in check_report.call_args_list},
-                             {*kelvin.METALS, 'via_chain', 'double_length', 'double_width',
-                              'collapsed_sense', 'missing_via'})
+                {*kelvin.METALS, 'via_chain', 'double_length', 'double_width', 'collapsed_sense', 'missing_via'})
 
         self.assertEqual(result['counts'], {'coupons': 5, 'corners': 3, 'operating points': 15, 'negative controls': 5})
         self.assertEqual(result['tool_versions'], {'klayout': '0.30.7', 'ngspice': '44.2'})

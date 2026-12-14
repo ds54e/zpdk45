@@ -32,11 +32,9 @@ from tools import boundary_fuzzer
 from tools._receipt_io import canonical, stage_output, write_private_file
 from tools.strict_io import parse_strict_json, safe_path
 
-
 def dimension_spec(contract_path, dimensions):
     """Fuzz a schematic instance bound to the bytes of its device declaration."""
     declaration = (ROOT / contract_path).read_bytes()
-
     def build(root):
         source = root / 'instance' / 'dimensions.json'
         source.parent.mkdir()
@@ -56,35 +54,25 @@ def dimension_spec(contract_path, dimensions):
         except (ValueError, EvidenceError, FileExistsError) as error:
             return ContractResult(2, 'invalid_instance', (str(error),), {})
         return 0
-
-    return boundary_fuzzer.ContractSpec(
-        build, verify, {
-            'duplicate_json_key': "duplicate key 'NF'",
-            'json_nan_constant': 'non-standard constant NaN',
+    return boundary_fuzzer.ContractSpec(build, verify,
+        {'duplicate_json_key': "duplicate key 'NF'", 'json_nan_constant': 'non-standard constant NaN',
             'json_infinity_constant': 'non-standard constant Infinity',
-            'json_float_overflow_1e999': 'non-finite number 1e999',
-            'bool_for_int_field': 'non-numeric parameter',
-            'missing_required_field': 'parameter mismatch',
-            'unexpected_extra_field': 'parameter mismatch',
+            'json_float_overflow_1e999': 'non-finite number 1e999', 'bool_for_int_field': 'non-numeric parameter',
+            'missing_required_field': 'parameter mismatch', 'unexpected_extra_field': 'parameter mismatch',
             'stale_sha256_digest': 'SHA-256 does not match',
             'symlink_input_leaf': r'Unsafe path component: .*dimensions\.json$',
             'symlink_input_parent': r'Unsafe path component: .*instance$',
             'dangling_symlink_output': r'Symlink in artifact path: .*validated$',
             'existing_output_clobber': 'Output already exists',
             'world_writable_parent_0777': 'Unsafe receipt parent owner or mode',
-            'non_canonical_receipt_bytes': 'noncanonical dimensions',
-        },
-        integer_field=('NF',), number_field=('W',), required_field=('L',),
-        digest_field=('contract_sha256',), directory_output=True,
-    )
-
+            'non_canonical_receipt_bytes': 'noncanonical dimensions',}, integer_field=('NF',),
+        number_field=('W',), required_field=('L',), digest_field=('contract_sha256',), directory_output=True)
 
 class DeviceBoundaries(unittest.TestCase):
     def test_device_instance_faults(self):
-        for path, values in (
-                ('devices/var_nmos.json', dict(W=90, L=50, NF=1)),
-                ('devices/thkox/nfet_thkox.json', dict(W=1002.5, L=180, NF=1, M=1)),
-                ('devices/thkox/pfet_thkox.json', dict(W=1250, L=1800, NF=1, M=1))):
+        for path, values in (('devices/var_nmos.json', dict(W=90, L=50, NF=1)),
+            ('devices/thkox/nfet_thkox.json', dict(W=1002.5, L=180, NF=1, M=1)),
+            ('devices/thkox/pfet_thkox.json', dict(W=1250, L=1800, NF=1, M=1))):
             with self.subTest(path=path):
                 self.assertEqual(boundary_fuzzer.run(dimension_spec(path, values)), 14)
 
@@ -118,12 +106,10 @@ class DeviceBoundaries(unittest.TestCase):
 
     def test_thick_oxide_strap_and_discrete_lengths(self):
         metal = Inputs().layers['metal1']['gds_layer']
-        for device, length, width in product(
-                ('nfet_thkox', 'pfet_thkox'), (180, 1800), (1000, 1002.5, 1250)):
+        for device, length, width in product(('nfet_thkox', 'pfet_thkox'), (180, 1800), (1000, 1002.5, 1250)):
             with self.subTest(device=device, length=length, width=width):
                 values = dict(W=width, L=length, NF=1, M=1)
-                tied = thkox(device, **values)
-                separate = thkox(device, body='separate', **values)
+                tied, separate = thkox(device, **values), thkox(device, body='separate', **values)
                 self.assertEqual(tied.terminals, separate.terminals)
                 self.assertEqual(set(tied.terminals), set('DGSB'))
                 self.assertEqual(tied.rectangles[:-1], separate.rectangles)
@@ -133,28 +119,26 @@ class DeviceBoundaries(unittest.TestCase):
                     pad, = tied.terminals[pin]
                     self.assertLess(max(strap.x1, pad.x1), min(strap.x2, pad.x2))
                     self.assertLess(max(strap.y1, pad.y1), min(strap.y2, pad.y2))
-                with self.assertRaisesRegex(ValueError, 'length'):
-                    thkox(device, **(values | {'L': 185}))
+                self.assertRaisesRegex(ValueError, 'length', lambda: thkox(device, **(values | {'L': 185})))
 
     def test_loaded_ac_current_and_admittance_at_both_polarities(self):
         points = ac_grid.read_grid()
         residuals = dict.fromkeys('DGSB', 0.)
-        for polarity, sign in (('n', 1), ('p', -1)):
-            for hz in (100_000, 300_000, 1_000_000):
-                with self.subTest(polarity=polarity, hz=hz):
-                    point = next(p for p in points if p.comparison_key.wrapper == f'{polarity}fet_thkox_x'
-                                 and p.comparison_key.frequency_Hz == hz and p.N > 1)
-                    current = sign * point.comparison_key.total_uA * 1e-6 / point.N
-                    self.assertTrue(ac_criteria.bias_residual_ok(point, current, residuals))
-                    self.assertFalse(ac_criteria.bias_residual_ok(point, -current, residuals))
-                    self.assertFalse(ac_criteria.bias_residual_ok(point, current, residuals | {'B': .01}))
-                    load = complex(1 / point.drain_load.resistance_ohm,
-                                   math.tau * hz * float(point.drain_load.capacitance_F))
-                    intrinsic = 1.3e-3 + 2e-7j
-                    self.assertAlmostEqual(ac_criteria.deembed_gds(point, intrinsic + load, load),
-                                           intrinsic.real, places=14)
-                    with self.assertRaisesRegex(ac_criteria.Refusal, 'metered drain load'):
-                        ac_criteria.deembed_gds(point, intrinsic + load, load.conjugate())
+        for (polarity, sign), hz in product((('n', 1), ('p', -1)), (100_000, 300_000, 1_000_000)):
+            with self.subTest(polarity=polarity, hz=hz):
+                point = next(p for p in points if p.comparison_key.wrapper == f'{polarity}fet_thkox_x'
+                             and p.comparison_key.frequency_Hz == hz and p.N > 1)
+                current = sign * point.comparison_key.total_uA * 1e-6 / point.N
+                self.assertTrue(ac_criteria.bias_residual_ok(point, current, residuals))
+                self.assertFalse(ac_criteria.bias_residual_ok(point, -current, residuals))
+                self.assertFalse(ac_criteria.bias_residual_ok(point, current, residuals | {'B': .01}))
+                load = complex(1 / point.drain_load.resistance_ohm,
+                               math.tau * hz * float(point.drain_load.capacitance_F))
+                intrinsic = 1.3e-3 + 2e-7j
+                self.assertAlmostEqual(ac_criteria.deembed_gds(point, intrinsic + load, load),
+                                       intrinsic.real, places=14)
+                with self.assertRaisesRegex(ac_criteria.Refusal, 'metered drain load'):
+                    ac_criteria.deembed_gds(point, intrinsic + load, load.conjugate())
 
     def test_guard_ring_contacts_surround_an_empty_opening(self):
         inputs = Inputs()
@@ -169,15 +153,11 @@ class DeviceBoundaries(unittest.TestCase):
                         self.assertTrue(rect.x2 <= 0 or rect.x1 * inputs.dbu_nm >= 1000
                                         or rect.y2 <= 0 or rect.y1 * inputs.dbu_nm >= 1500)
 
-
 class PassiveAndCircuitSmoke(unittest.TestCase):
     def test_passive_lvs_reference_preserves_pins_and_rejects_bad_geometry(self):
-        cases = (
-            ('var_nmos', {'G': 'drive', 'NW': 'well'}, 'W=1000 L=1000',
-             'NF=2', 'NF=1.5', 'NOT_INTEGER'),
+        cases = (('var_nmos', {'G': 'drive', 'NW': 'well'}, 'W=1000 L=1000', 'NF=2', 'NF=1.5', 'NOT_INTEGER'),
             ('ind_spiral', {'A': 'outer', 'B': 'inner'}, 'DOUT=30000 W=800 N=2',
-             'S=802.5', 'S=12000', 'IND_INNER_CLEARANCE'),
-        )
+                'S=802.5', 'S=12000', 'IND_INNER_CLEARANCE'))
         for device, terminals, fixed, good, bad, reason in cases:
             with self.subTest(device=device):
                 nets = ' '.join(terminals.values())
@@ -192,12 +172,10 @@ class PassiveAndCircuitSmoke(unittest.TestCase):
 
     def test_coupon_planes_and_elbow_resistance(self):
         inputs = Inputs()
-        cut_nm = inputs.value('cut_size', 'via9') * inputs.dbu_nm
-        layouts = coupons.nominal_coupons(cut_nm)
+        layouts = coupons.nominal_coupons(inputs.value('cut_size', 'via9') * inputs.dbu_nm)
         stack = json.loads((ROOT / 'tech/stack.json').read_bytes())
         counts = {}
-        for name, metals, cuts in (('bend', ('metal10', 'metal10'), 0),
-                                   ('spiral', ('metal10', 'metal9'), 1)):
+        for name, metals, cuts in (('bend', ('metal10', 'metal10'), 0), ('spiral', ('metal10', 'metal9'), 1)):
             with self.subTest(coupon=name):
                 mask, paths = layouts[name]
                 self.assertEqual(tuple(layer for layer, box in mask['ports']), metals)
@@ -219,10 +197,8 @@ class PassiveAndCircuitSmoke(unittest.TestCase):
             values = row.parameters
             with self.subTest(sample=row.name):
                 if row.reason:
-                    with self.assertRaises(ValueError):
-                        data.validate('ind_spiral', values)
-                    with self.assertRaises(ValueError):
-                        schematic.validated_values(contract, values)
+                    self.assertRaises(ValueError, data.validate, 'ind_spiral', values)
+                    self.assertRaises(ValueError, schematic.validated_values, contract, values)
                 else:
                     data.validate('ind_spiral', values)
                     schematic.validated_values(contract, values)
@@ -260,8 +236,7 @@ class PassiveAndCircuitSmoke(unittest.TestCase):
         spec = ldo.load_spec()
         design = regulator.load_design(regulator.DESIGN, spec)
         circuit = netlist.render(design)
-        reference = selection.validate_circuit(circuit)
-        self.assertEqual(len(reference['devices']), len(design['devices']))
+        self.assertEqual(len(selection.validate_circuit(circuit)['devices']), len(design['devices']))
         for corner, temp, rc in (('tt', 27, 'typ'), ('ss', 125, 'high'), ('ff', -40, 'low')):
             with self.subTest(corner=corner):
                 self.assertIsNone(ldo.select_case(spec, 'schematic', corner, temp).routed_rc)
@@ -276,5 +251,4 @@ class PassiveAndCircuitSmoke(unittest.TestCase):
             path = Path(work) / 'design.json'
             design['pins'].reverse()
             path.write_bytes(canonical(design))
-            with self.assertRaisesRegex(ValueError, 'ordered ports'):
-                regulator.load_design(path, spec)
+            self.assertRaisesRegex(ValueError, 'ordered ports', regulator.load_design, path, spec)

@@ -5,7 +5,6 @@
 Parsing, fault-replay and receipt tests need no EDA tool. Tests that run ngspice, KLayout
 or LVS are skipped in fast mode and run in the full and native checks.
 """
-from copy import deepcopy
 from dataclasses import replace
 import os
 from pathlib import Path
@@ -29,31 +28,46 @@ from tests.test_liberty import fixture
 NATIVE = unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'requires the pinned EDA tools')
 
 
+def changed_scan_cell(text, old, new):
+    return validation.change_cell(text, 'SDFF_X1', lambda cell: cell.replace(old, new, 1))
+
+
+def check_scan_controls(test, receipt):
+    test.assertEqual({c['control_id'] for c in receipt['negative_controls']},
+                     {'broken_scan_wire', 'open_si_wire', 'duplicate_test_cell', *equiv._faults()})
+    test.assertTrue(all(c['passed'] and c['observed'] == 'FAIL' for c in receipt['negative_controls']))
+
+
 class ScanTestCellTests(unittest.TestCase):
     names = ('DFF_X1', 'SDFF_X1')
 
-    def test_injection_changes_no_measured_byte(self):
-        text = equiv.SHIPPED.read_text()
+    def replay_liberty(self, filename, text):
+        with tempfile.TemporaryDirectory() as work:
+            library = Path(work) / filename
+            library.write_text(text)
+            with patch.object(equiv, 'SHIPPED', library), patch.object(equiv, 'spice', return_value=[]):
+                return equiv.run()
+
+    def round_trip(self, text):
         injected = scan_attr.inject(text)
         self.assertEqual(scan_attr.strip(injected), text)
+        return injected
+
+    def test_injection_changes_no_measured_byte(self):
+        injected = self.round_trip(equiv.SHIPPED.read_text())
         self.assertEqual(injected.count('test_cell ()'), 1)
         for suffix in ('', '__min'):
             data = fixture(names=self.names)
-            plain = writer.emit(data, library_suffix=suffix)
-            emitted = scan_attr.emit(data, library_suffix=suffix)
+            plain, emitted = writer.emit(data, library_suffix=suffix), scan_attr.emit(data, library_suffix=suffix)
             self.assertEqual(scan_attr.strip(emitted), plain)
             self.assertEqual(validation.scan_structure(parse(emitted), cdl(build('SDFF_X1'))), 13)
 
     def test_second_injection_and_missing_cell_raise(self):
         text = equiv.SHIPPED.read_text()
-        with self.assertRaisesRegex(ValueError, 'already has a test cell'):
-            scan_attr.inject(scan_attr.inject(text))
-        with self.assertRaisesRegex(ValueError, 'exactly one'):
-            scan_attr.inject(text.replace('cell (INV_X1)', 'cell (SDFF_X1)'))
-        with self.assertRaisesRegex(ValueError, 'exactly one'):
-            scan_attr.inject('library (x) {\n}\n')
-        with self.assertRaisesRegex(ValueError, 'canonical'):
-            scan_attr.strip(text)
+        self.assertRaisesRegex(ValueError, 'already has a test cell', scan_attr.inject, scan_attr.inject(text))
+        for broken in (text.replace('cell (INV_X1)', 'cell (SDFF_X1)'), 'library (x) {\n}\n'):
+            self.assertRaisesRegex(ValueError, 'exactly one', scan_attr.inject, broken)
+        self.assertRaisesRegex(ValueError, 'canonical', scan_attr.strip, text)
 
     def test_library_without_scan_cell_passes_through(self):
         plain = 'library (x) {\n  cell (INV_X1) {\n    area : 1;\n  }\n  cell (DFF_X1) { }\n}\n'
@@ -63,21 +77,19 @@ class ScanTestCellTests(unittest.TestCase):
         self.assertEqual(scan_attr.inject(renamed), renamed)
         decoy = 'library (x) {\n/* cell (SDFF_X1) { */\n  cell (INV_X1) { }\n}\n'
         self.assertEqual(scan_attr.inject(decoy), decoy)
-        with self.assertRaisesRegex(ValueError, 'already has a test cell'):
-            scan_attr.inject(plain.replace('area : 1;', 'test_cell () {}'))
+        self.assertRaisesRegex(ValueError, 'already has a test cell', scan_attr.inject,
+                               plain.replace('area : 1;', 'test_cell () {}'))
 
     def test_two_scan_cells_raise(self):
         text = 'library (x) {\n  cell (SDFF_X1) {\n  }\n  cell (SDFF_X1) {\n  }\n}\n'
-        with self.assertRaisesRegex(ValueError, 'exactly one'):
-            scan_attr.inject(text)
+        self.assertRaisesRegex(ValueError, 'exactly one', scan_attr.inject, text)
 
     def test_round_trip_is_byte_exact_for_every_header_ending(self):
         shipped = equiv.SHIPPED.read_text()
         for ending in ('\n', ' ', '\r\n', ' \n', '\t', ''):
             with self.subTest(ending=ending):
                 text = shipped.replace('  cell (SDFF_X1) {\n', '  cell (SDFF_X1) {' + ending, 1)
-                injected = scan_attr.inject(text)
-                self.assertEqual(scan_attr.strip(injected), text)
+                injected = self.round_trip(text)
                 self.assertEqual(injected.replace(scan_attr.test_cell(), '', 1), text)
                 self.assertEqual(injected.count('test_cell ()'), 1)
                 self.assertEqual(equiv.liberty(None, text), [])
@@ -87,23 +99,18 @@ class ScanTestCellTests(unittest.TestCase):
         for tail in (' test_cell () {}', ' test_cell () { ff (IQ, IQN) { next_state : "D"; } }'):
             with self.subTest(tail=tail), self.assertRaisesRegex(ValueError, 'already has a test cell'):
                 scan_attr.inject(base % tail)
-        with self.assertRaisesRegex(ValueError, 'already has a test cell'):
-            scan_attr.inject(base % '\n    test_cell () {}')
+        self.assertRaisesRegex(ValueError, 'already has a test cell', scan_attr.inject, base % '\n    test_cell () {}')
 
     def test_comments_and_strings_are_not_groups_or_headers(self):
         decoy = 'library (x) {\n/*\n  cell (SDFF_X1) {\n*/\ncell(SDFF_X1) { }\n}\n'
-        cell, = parse(scan_attr.inject(decoy)).children('cell')
-        self.assertEqual(len(cell.children('test_cell')), 1)
         quoted = 'library (x) {\n  cell (SDFF_X1) {\n    pin (Q) { note : "test_cell () {"; }\n  }\n}\n'
-        injected = scan_attr.inject(quoted)
-        self.assertEqual(scan_attr.strip(injected), quoted)
-        cell, = parse(injected).children('cell')
-        self.assertEqual(len(cell.children('test_cell')), 1)
+        for injected in (scan_attr.inject(decoy), self.round_trip(quoted)):
+            cell, = parse(injected).children('cell')
+            self.assertEqual(len(cell.children('test_cell')), 1)
 
     def test_inject_keeps_neighbouring_cells_byte_identical(self):
         text = equiv.SHIPPED.read_text()
-        injected = scan_attr.inject(text)
-        group = scan_attr.test_cell()
+        injected, group = scan_attr.inject(text), scan_attr.test_cell()
         self.assertEqual(injected.replace(group, '', 1), text)
         self.assertEqual(injected.count(group), 1)
 
@@ -111,10 +118,10 @@ class ScanTestCellTests(unittest.TestCase):
         text = equiv.SHIPPED.read_text()
         self.assertEqual(equiv.liberty(None, text), [])
         faults = dict(equiv._faults())
-        faults['liberty_setup_arc_from_q'] = lambda source: validation.change_cell(
-            source, 'SDFF_X1', lambda cell: cell.replace('related_pin : "CLK";', 'related_pin : "Q";', 1))
-        faults['liberty_next_state_ignores_si_on_the_cell_only'] = lambda source: validation.change_cell(
-            source, 'SDFF_X1', lambda cell: cell.replace('(!SE & D) | (SE & SI)', 'D', 1))
+        faults['liberty_setup_arc_from_q'] = lambda t: changed_scan_cell(
+            t, 'related_pin : "CLK";', 'related_pin : "Q";')
+        faults['liberty_next_state_ignores_si_on_the_cell_only'] = lambda t: changed_scan_cell(
+            t, '(!SE & D) | (SE & SI)', 'D')
         self.assertGreaterEqual(len(faults), 5)
         for name, fault in faults.items():
             with self.subTest(fault=name):
@@ -129,32 +136,27 @@ class ScanTestCellTests(unittest.TestCase):
     def test_output_must_drive_the_state_and_tables_must_hold_numbers(self):
         text = equiv.SHIPPED.read_text()
 
-        def cell_change(old, new):
-            return validation.change_cell(text, 'SDFF_X1', lambda cell: cell.replace(old, new, 1))
-        high_z = cell_change('    pin (Q) {', '    pin (Q) {\n      three_state : "SE";')
+        high_z = changed_scan_cell(text, '    pin (Q) {', '    pin (Q) {\n      three_state : "SE";')
         self.assertTrue(any('does not drive IQ' in line for line in equiv.liberty(None, high_z)))
-        other = cell_change('    pin (Q) {\n      direction : output;\n      function : "IQ";',
+        other = changed_scan_cell(text, '    pin (Q) {\n      direction : output;\n      function : "IQ";',
                             '    pin (Q) {\n      direction : output;\n      function : "IQN";')
         self.assertTrue(equiv.liberty(None, other))
         emptied = validation.change_cell(text, 'SDFF_X1', lambda cell: re.sub(
             r'(when : "SE";\s+timing_sense : non_unate;\s+cell_rise \(delay\) \{)\s+values \([^;]+;', r'\1', cell, count=1))
         self.assertNotEqual(emptied, text)
         self.assertTrue(any('cell_rise has no numeric table' in line for line in equiv.liberty(None, emptied)))
-        short = cell_change('values ("0.0175, 0.0165, 0.0165, 0.0175, 0.0185, 0.0225, 0.0285"', 'values ("1"')
+        short = changed_scan_cell(
+            text, 'values ("0.0175, 0.0165, 0.0165, 0.0175, 0.0185, 0.0225, 0.0285"', 'values ("1"')
         self.assertTrue(any('constraint has no numeric table' in line for line in equiv.liberty(None, short)))
         for name, mutated in (('three_state', high_z), ('empty_table', emptied)):
-            with self.subTest(fault=name), tempfile.TemporaryDirectory() as work:
-                library = Path(work)/'mutated.lib'
-                library.write_text(mutated)
-                with patch.object(equiv, 'SHIPPED', library), patch.object(equiv, 'spice', return_value=[]):
-                    self.assertEqual(equiv.run()['verdict'], 'FAIL')
+            with self.subTest(fault=name):
+                self.assertEqual(self.replay_liberty('mutated.lib', mutated)['verdict'], 'FAIL')
 
     def test_non_finite_transistor_samples_are_mismatches(self):
         stdout = ''.join(f'q{k} = nan\n' for k in range(len(equiv.VECTORS)))
         done = CompletedProcess(['ngspice'], 0, stdout, '')
         with patch.object(equiv, 'run_tool', return_value=done), patch.object(equiv, 'executable', return_value='ngspice'):
-            self.assertEqual(len(equiv.spice(None)), len(equiv.VECTORS))
-            for text in ('inf', '-inf'):
+            for text in ('nan', 'inf', '-inf'):
                 done.stdout = stdout.replace('nan', text)
                 self.assertEqual(len(equiv.spice(None)), len(equiv.VECTORS))
             done.stdout = stdout
@@ -163,13 +165,9 @@ class ScanTestCellTests(unittest.TestCase):
         self.assertGreaterEqual(receipt['metrics']['mismatches'], len(equiv.VECTORS))
 
     def test_damaged_outer_next_state_still_gives_a_fail_receipt(self):
-        text = validation.change_cell(equiv.SHIPPED.read_text(), 'SDFF_X1', lambda cell: cell.replace(
-            'next_state : "(!SE & D) | (SE & SI)";', 'next_state : "D";', 1))
-        with tempfile.TemporaryDirectory() as work:
-            library = Path(work)/'damaged.lib'
-            library.write_text(text)
-            with patch.object(equiv, 'SHIPPED', library), patch.object(equiv, 'spice', return_value=[]):
-                receipt = equiv.run()
+        text = changed_scan_cell(
+            equiv.SHIPPED.read_text(), 'next_state : "(!SE & D) | (SE & SI)";', 'next_state : "D";')
+        receipt = self.replay_liberty('damaged.lib', text)
         self.assertEqual(receipt['verdict'], 'FAIL')
         self.assertIn('liberty next_state SE=1 D=0 SI=1: got 0', receipt['levers'][0] + ' '.join(receipt['levers']))
         self.assertIn('INCONCLUSIVE', {c['observed'] for c in receipt['negative_controls']})
@@ -182,23 +180,19 @@ class ScanTestCellTests(unittest.TestCase):
             r'\1\n          index_2 ("0.001, 0.002");', cell, count=1))
         self.assertNotEqual(mutated, text)
         self.assertTrue(any('cell_rise has no numeric table' in line for line in equiv.liberty(None, mutated)))
-        with tempfile.TemporaryDirectory() as work:
-            library = Path(work)/'local_axis.lib'
-            library.write_text(mutated)
-            with patch.object(equiv, 'SHIPPED', library), patch.object(equiv, 'spice', return_value=[]):
-                self.assertEqual(equiv.run()['verdict'], 'FAIL')
+        self.assertEqual(self.replay_liberty('local_axis.lib', mutated)['verdict'], 'FAIL')
 
     def test_simple_values_attribute_is_not_a_table(self):
         text = equiv.SHIPPED.read_text()
         head = r'(when : "SE";\s+timing_sense : non_unate;\s+cell_rise \(delay\) \{)\s+values \([^;]+;'
-
         def table(body):
             return validation.change_cell(text, 'SDFF_X1', lambda cell: re.sub(head, lambda m: m.group(1) + body, cell, count=1))
         simple = table('\n          index_2 ("0.001");\n          values : "1234567";')
         complex_ = table('\n          index_2 ("0.001");\n          values ("1", "2", "3", "4", "5", "6", "7");')
         self.assertNotEqual(simple, text)
-        self.assertTrue(any('cell_rise has no numeric table' in line for line in equiv.liberty(None, simple)))
-        self.assertFalse(any('cell_rise has no numeric table' in line for line in equiv.liberty(None, complex_)))
+        diagnostic = 'cell_rise has no numeric table'
+        self.assertTrue(any(diagnostic in line for line in equiv.liberty(None, simple)))
+        self.assertFalse(any(diagnostic in line for line in equiv.liberty(None, complex_)))
 
     def test_next_state_is_evaluated_for_every_vector(self):
         text = equiv.SHIPPED.read_text().replace('(!SE & D) | (SE & SI)', '(!SE & D) | (SE & D)', 1)
@@ -215,18 +209,14 @@ class ScanTestCellTests(unittest.TestCase):
 
     def test_receipt_without_the_transistor_layer(self):
         with patch.object(equiv, 'spice', return_value=[]):
-            receipt = equiv.run()
-            broken = equiv.run('broken_scan_wire')
+            receipt, broken = equiv.run(), equiv.run('broken_scan_wire')
         self.assertEqual(receipt['verdict'], 'PASS', receipt['levers'])
         self.assertEqual(broken['verdict'], 'FAIL')
-        ids = {c['control_id'] for c in receipt['negative_controls']}
-        self.assertEqual(ids, {'broken_scan_wire', 'open_si_wire', 'duplicate_test_cell', *equiv._faults()})
-        self.assertTrue(all(c['passed'] and c['observed'] == 'FAIL' for c in receipt['negative_controls']))
+        check_scan_controls(self, receipt)
 
     def test_expected_arcs_follow_the_state_function(self):
-        self.assertEqual(equiv.sensitising('D'), {'!SE'})
-        self.assertEqual(equiv.sensitising('SI'), {'SE'})
-        self.assertEqual(equiv.sensitising('SE'), {'!D & SI', 'D & !SI'})
+        for pin, expected in (('D', {'!SE'}), ('SI', {'SE'}), ('SE', {'!D & SI', 'D & !SI'})):
+            self.assertEqual(equiv.sensitising(pin), expected, pin)
 
 
 @NATIVE
@@ -235,9 +225,7 @@ class ScanLiveTests(unittest.TestCase):
         receipt = equiv.run()
         self.assertEqual(receipt['verdict'], 'PASS', receipt['levers'])
         self.assertEqual(receipt['consumer_gate'], 'v50-digital-scan-test-cell')
-        self.assertEqual({c['control_id'] for c in receipt['negative_controls']},
-                         {'broken_scan_wire', 'open_si_wire', 'duplicate_test_cell', *equiv._faults()})
-        self.assertTrue(all(c['passed'] and c['observed'] == 'FAIL' for c in receipt['negative_controls']))
+        check_scan_controls(self, receipt)
         validate_receipt(receipt)
 
     def test_broken_scan_wire_fails_in_every_layer(self):
@@ -261,6 +249,12 @@ def synthetic_layout():
     return dict(violations=dict(clean={}, gap_20nm={}, gap_10nm={'PRJ.VTH.2': 1}),
                 lvs={**{n: 'match' for n in hvt.NAMES}, 'svt_reference': 'mismatch'},
                 gap_nm=float(rules['PRJ.VTH.2']) + 400, widths=float(rules['PRJ.VTH.1']) + 100)
+
+
+def check_hvt_controls(test, receipt):
+    controls = {c['control_id']: c for c in receipt['negative_controls']}
+    test.assertEqual(set(controls), {'svt_as_hvt', 'prj_vth_2_gap_10nm', 'lvs_svt_reference_for_hvt_layout'})
+    test.assertTrue(all(c['passed'] and c['observed'] == 'FAIL' for c in controls.values()))
 
 
 class HVTFaultReplayTests(unittest.TestCase):
@@ -299,17 +293,17 @@ class HVTFaultReplayTests(unittest.TestCase):
     def test_partial_or_incomplete_coverage_is_not_a_pass(self):
         one = {n: {c: r for c, r in v.items()} for n, v in synthetic_table().items() if n == 'INV_X1_HVT'}
         self.assertEqual(self.qualify(table=one, names=hvt.NAMES[:1])['verdict'], 'FAIL')
-        table = synthetic_table()
-        del table['DFF_X1_HVT']['ff']
-        self.assertEqual(self.qualify(table=table)['verdict'], 'FAIL')
-        table = synthetic_table()
-        del table['DFF_X1_HVT']['ff']['tpd_s_hvt']
-        receipt = self.qualify(table=table)
-        self.assertEqual(receipt['verdict'], 'FAIL')
-        self.assertIn('measurement is missing', receipt['summary'])
-        table = synthetic_table()
-        del table['AND2_X1_HVT']
-        self.assertEqual(self.qualify(table=table)['verdict'], 'FAIL')
+        for fields in (('DFF_X1_HVT', 'ff'), ('DFF_X1_HVT', 'ff', 'tpd_s_hvt'), ('AND2_X1_HVT',)):
+            with self.subTest(fields=fields):
+                table = synthetic_table()
+                row = table
+                for field in fields[:-1]:
+                    row = row[field]
+                del row[fields[-1]]
+                receipt = self.qualify(table=table)
+                self.assertEqual(receipt['verdict'], 'FAIL')
+                if len(fields) == 3:
+                    self.assertIn('measurement is missing', receipt['summary'])
         self.assertEqual(self.qualify(corners=('tt',))['verdict'], 'FAIL')
         with patch.object(card, 'check_layout', return_value=synthetic_layout()), \
                 patch.object(card, 'characterise', return_value=one):
@@ -319,23 +313,20 @@ class HVTFaultReplayTests(unittest.TestCase):
         table = synthetic_table()
         self.assertEqual(card.judge(table, hvt.NAMES, card.CORNERS), [])
         self.assertTrue(card.judge(card.svt_as_hvt(table)))
-        one = deepcopy(table)
-        one['NAND2_X1_HVT']['ss']['ioff_a_hvt'] = one['NAND2_X1_HVT']['ss']['ioff_a_svt']
-        self.assertEqual(card.judge(one), ['NAND2_X1_HVT ss: I_off_HVT is not below I_off_SVT'])
-        slow = deepcopy(table)
-        slow['DFF_X1_HVT']['ff']['tpd_s_hvt'] = slow['DFF_X1_HVT']['ff']['tpd_s_svt']
-        self.assertEqual(card.judge(slow), ['DFF_X1_HVT ff: t_pd_HVT is not above t_pd_SVT'])
-        controls = {c['control_id']: c for c in self.qualify()['negative_controls']}
-        self.assertEqual(set(controls), {'svt_as_hvt', 'prj_vth_2_gap_10nm', 'lvs_svt_reference_for_hvt_layout'})
-        self.assertTrue(all(c['passed'] and c['observed'] == 'FAIL' for c in controls.values()))
+        for name, corner, metric, reason in (('NAND2_X1_HVT', 'ss', 'ioff_a', 'I_off_HVT is not below I_off_SVT'),
+            ('DFF_X1_HVT', 'ff', 'tpd_s', 't_pd_HVT is not above t_pd_SVT')):
+            changed = synthetic_table()
+            row = changed[name][corner]
+            row[f'{metric}_hvt'] = row[f'{metric}_svt']
+            self.assertEqual(card.judge(changed), [f'{name} {corner}: {reason}'])
+        check_hvt_controls(self, self.qualify())
 
     def test_tier_is_the_twelve_cells(self):
         self.assertEqual(len(hvt.NAMES), 12)
-        self.assertEqual(hvt.NAMES[0], 'INV_X1_HVT')
-        self.assertEqual(hvt.NAMES[-1], 'DFF_X1_HVT')
+        for index, name in ((0, 'INV_X1_HVT'), (-1, 'DFF_X1_HVT')):
+            self.assertEqual(hvt.NAMES[index], name)
         self.assertTrue(set(hvt.CELLS_3) <= set(hvt.CELLS_12))
-        with self.assertRaises(ValueError):
-            hvt.build_hvt('NOR4_X1_HVT')
+        self.assertRaises(ValueError, hvt.build_hvt, 'NOR4_X1_HVT')
 
     def test_guarded_netlists_use_only_hvt_devices(self):
         for name in hvt.NAMES:
@@ -363,20 +354,18 @@ class HVTFaultReplayTests(unittest.TestCase):
             self.assertEqual({float(v) for p, v in devices if p == 'n'}, {found[corner]['delvto_n']})
             self.assertEqual({float(v) for p, v in devices if p == 'p'}, {found[corner]['delvto_p']})
         deck = card.deck('NAND2_X1', card.contracts(('NAND2_X1',))['NAND2_X1'], 'delay', 'hvt', 'ss', '/w')
-        self.assertIn('.temp 125', deck)
-        self.assertIn('VDD VDD 0 0.9', deck)
-        self.assertIn('val=0.45', deck)
+        for fragment in ('.temp 125', 'VDD VDD 0 0.9', 'val=0.45'):
+            self.assertIn(fragment, deck)
 
     def test_simulation_netlist_follows_the_hvt_cell_built_for_lvs(self):
         real = card.hvt_netlist('NAND2_X1_HVT', 'tt')
-        nor = hvt.build_hvt('NOR2_X1_HVT')
-        substitute = replace(nor, name='NAND2_X1_HVT')
+        substitute = replace(hvt.build_hvt('NOR2_X1_HVT'), name='NAND2_X1_HVT')
         self.assertEqual(len(substitute.devices), len(hvt.build_hvt('NAND2_X1_HVT').devices))
         with patch.object(card.hvt, 'build_hvt', return_value=substitute):
             swapped = card.hvt_netlist('NAND2_X1_HVT', 'tt')
         self.assertNotEqual(swapped, real)
-        self.assertEqual(swapped.replace('NAND2_X1_HVT', 'X'), card.hvt_netlist('NOR2_X1_HVT', 'tt').replace(
-            'NOR2_X1_HVT', 'X'))
+        nor = card.hvt_netlist('NOR2_X1_HVT', 'tt')
+        self.assertEqual(swapped.replace('NAND2_X1_HVT', 'X'), nor.replace('NOR2_X1_HVT', 'X'))
 
 
 class HVTStaleReportTests(unittest.TestCase):
@@ -391,10 +380,9 @@ class HVTStaleReportTests(unittest.TestCase):
                 '[{"id": "INV_X1_HVT", "status": "match"}, {"id": "svt_reference", "status": "mismatch"}]')
             for key in ('clean', 'gap_20nm', 'gap_10nm'):
                 Path(work, f'row_{key}.lyrdb').write_text('<name>PRJ.VTH.1</name><name>PRJ.VTH.2</name><name>PRJ.VTH.3</name>')
-            with self.assertRaisesRegex(ValueError, 'no summary'):
-                card.check_layout(work, names)
-            with patch.object(card, 'characterise', return_value={}), self.assertRaises(ValueError):
-                card.card(work, names)
+            self.assertRaisesRegex(ValueError, 'no summary', card.check_layout, work, names)
+            with patch.object(card, 'characterise', return_value={}):
+                self.assertRaises(ValueError, card.card, work, names)
             self.assertTrue(run.called)
 
 
@@ -430,20 +418,17 @@ class HVTCardTests(unittest.TestCase):
                 self.assertGreater(corners['tt'][f'tpd_s_{vt}'], corners['ff'][f'tpd_s_{vt}'])
 
     def test_live_negative_controls_fail(self):
-        controls = {c['control_id']: c for c in self.receipt['negative_controls']}
-        self.assertEqual(set(controls), {'svt_as_hvt', 'prj_vth_2_gap_10nm', 'lvs_svt_reference_for_hvt_layout'})
-        self.assertTrue(all(c['passed'] and c['observed'] == 'FAIL' for c in controls.values()))
+        check_hvt_controls(self, self.receipt)
         self.assertTrue(card.judge(card.svt_as_hvt(self.receipt['table'])))
 
     def test_vth_clearance_rule_is_enforced_by_the_deck(self):
         rows, _ = card.layout_rows(hvt.NAMES[:1])
-        self.assertEqual(hvt.marker_gap_nm(rows['gap_10nm']), 10.0)
-        self.assertEqual(hvt.marker_gap_nm(rows['gap_20nm']), 20.0)
+        for gap in (10, 20):
+            self.assertEqual(hvt.marker_gap_nm(rows[f'gap_{gap}nm']), float(gap))
         with tempfile.TemporaryDirectory() as work:
             found = card.check_layout(work, hvt.NAMES[:1])
-        self.assertEqual(found['violations']['clean'], {})
-        self.assertEqual(found['violations']['gap_20nm'], {})
-        self.assertEqual(found['violations']['gap_10nm'], {'PRJ.VTH.2': 1})
+        for row, violations in (('clean', {}), ('gap_20nm', {}), ('gap_10nm', {'PRJ.VTH.2': 1})):
+            self.assertEqual(found['violations'][row], violations, row)
         self.assertEqual(found['lvs'], {'INV_X1_HVT': 'match', 'svt_reference': 'mismatch'})
 
 

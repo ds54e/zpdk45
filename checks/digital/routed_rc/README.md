@@ -5,9 +5,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # Extract resistance and capacitance from a saved digital route
 
-Build and select kit 1.4, then complete the digital flow with the pinned
-OpenROAD and KLayout tools. Pass the directory containing `flow.json`,
-the routed database, and the merged GDS to the extractor.
+Build the default kit (kit 1.4 or later), then complete the digital flow
+with the pinned OpenROAD and KLayout tools. Pass the directory containing
+`flow.json`, the routed database, and the merged GDS to the extractor.
 
 ```sh
 python -m generators.digital.rcx.routed --pdk build/pdk \

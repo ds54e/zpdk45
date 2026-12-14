@@ -113,7 +113,7 @@ def add_fill(job):
             if not shape.is_box() and not (shape.is_polygon() and shape.polygon.is_box()):
                 raise ReaderRefusal('RECTANGLE')
             box = shape.bbox()
-            if pair in drawings:
+            if pair in drawings and box.width() > 0 and box.height() > 0:
                 bbox = box if bbox is None else bbox + box
             if pair in metal_pairs:
                 rects[metal_pairs[pair]].append([float(v*unit) for v in (box.left,box.bottom,box.right,box.top)])

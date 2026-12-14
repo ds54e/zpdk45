@@ -11,6 +11,12 @@ import re
 from generators.digital.liberty.parse import parse
 
 
+def reject_if(failed, message, error=ValueError):
+    """Raise `error(message)` when `failed` is true."""
+    if failed:
+        raise error(message)
+
+
 @dataclass(frozen=True)
 class Instance:
     master: str
@@ -56,18 +62,14 @@ def read_cdl(text, top, installed):
                 re.finditer(r'^\.subckt[ \t]+(\S+)[ \t]+(.+)$', source, re.M | re.I)}
 
     pin_order = definitions(installed)
-    if not pin_order or top in pin_order:
-        raise ValueError('Missing installed CDL definitions')
+    reject_if(not pin_order or top in pin_order, 'Missing installed CDL definitions')
     blocks = re.findall(r'^\.subckt[ \t]+(\S+)[ \t]+([^\n]+)\n(.*?)^\.ends[ \t]+(\S+)[ \t]*$',
                         text, re.M | re.I | re.S)
-    if (len(blocks) != len(pin_order) + 1
-            or {name for name, _, _, _ in blocks} != set(pin_order) | {top}
-            or any(name != end for name, _, _, end in blocks)):
-        raise ValueError('Malformed routed CDL hierarchy')
+    reject_if(len(blocks) != len(pin_order) + 1 or {name for name, _, _, _ in blocks} != set(pin_order) | {top}
+              or any(name != end for name, _, _, end in blocks), 'Malformed routed CDL hierarchy')
     routed_order = definitions(text)
     routed_order.pop(top)
-    if routed_order != pin_order:
-        raise ValueError('Routed CDL pin order differs from installed CDL')
+    reject_if(routed_order != pin_order, 'Routed CDL pin order differs from installed CDL')
     _, ports_text, body, _ = next(block for block in blocks if block[0] == top)
     ports = set(ports_text.split())
     instances = {}
@@ -88,14 +90,12 @@ def read_cdl(text, top, installed):
 class Liberty:
     def __init__(self, text):
         library = parse(text)
-        if (library.attrs.get('time_unit') != '1ns'
-                or library.attrs.get('capacitive_load_unit') != ('1', 'pf')):
-            raise ValueError('Expected Liberty units ns and pF')
+        reject_if(library.attrs.get('time_unit') != '1ns'
+                  or library.attrs.get('capacitive_load_unit') != ('1', 'pf'), 'Expected Liberty units ns and pF')
         for key, value in (('input_threshold_pct', 50), ('output_threshold_pct', 50),
                            ('slew_lower_threshold_pct', 20), ('slew_upper_threshold_pct', 80)):
             for edge in ('rise', 'fall'):
-                if float(library.attrs[f'{key}_{edge}']) != value:
-                    raise ValueError('Unexpected Liberty timing thresholds')
+                reject_if(float(library.attrs[f'{key}_{edge}']) != value, 'Unexpected Liberty timing thresholds')
         self.templates = {table.args[0]: table for table in library.children('lu_table_template')}
         self.cells = {cell.args[0]: {pin.args[0]: pin for pin in cell.children('pin')}
                       for cell in library.children('cell')}
@@ -123,21 +123,17 @@ class Wire:
 
 _SPEF_QUOTED = r'"(?:\\.|[^"\\])*"'
 _SPEF_TOKEN = re.compile(rf'{_SPEF_QUOTED}|(?:\\.|[^\s"\\])+')
-_SPEF_COMMENTS = re.compile(
-    rf'{_SPEF_QUOTED}|\\.|(?P<comment>//[^\r\n]*|/\*.*?\*/)|(?P<unclosed>/\*)', re.S)
+_SPEF_COMMENTS = re.compile(rf'{_SPEF_QUOTED}|\\.|(?P<comment>//[^\r\n]*|/\*.*?\*/)|(?P<unclosed>/\*)', re.S)
 _SPEF_LINE_END = re.compile(r'[\r\n\f\v]')
-_SPEF_UNIT_FOLLOWERS = {
-    '*SPEF', '*DESIGN', '*DATE', '*VENDOR', '*PROGRAM', '*VERSION', '*DESIGN_FLOW',
-    '*DIVIDER', '*DELIMITER', '*BUS_DELIMITER', '*T_UNIT', '*C_UNIT', '*R_UNIT', '*L_UNIT',
-    '*POWER_NETS', '*GROUND_NETS', '*NAME_MAP', '*PORTS', '*PHYSICAL_PORTS',
-    '*DEFINE', '*PDEFINE', '*D_NET', '*R_NET', '*D_PNET', '*R_PNET',
-}
+_SPEF_UNIT_FOLLOWERS = {'*SPEF', '*DESIGN', '*DATE', '*VENDOR', '*PROGRAM', '*VERSION', '*DESIGN_FLOW',
+                        '*DIVIDER', '*DELIMITER', '*BUS_DELIMITER', '*T_UNIT', '*C_UNIT', '*R_UNIT', '*L_UNIT',
+                        '*POWER_NETS', '*GROUND_NETS', '*NAME_MAP', '*PORTS', '*PHYSICAL_PORTS',
+                        '*DEFINE', '*PDEFINE', '*D_NET', '*R_NET', '*D_PNET', '*R_PNET'}
 
 
 def _spef_code(text):
     def mask(match):
-        if match['unclosed']:
-            raise ValueError('Unterminated SPEF block comment')
+        reject_if(match['unclosed'], 'Unterminated SPEF block comment')
         # Retain source offsets and physical line breaks.
         return re.sub(r'[^\r\n]', ' ', match[0]) if match['comment'] else match[0]
 
@@ -160,8 +156,7 @@ class Spef:
     raw_nodes: dict[tuple[str, str], str]
 
     def with_load(self, net, terminal, added_ff):
-        if not math.isfinite(added_ff) or added_ff <= 0:
-            raise ValueError('Added load must be finite and positive')
+        reject_if(not math.isfinite(added_ff) or added_ff <= 0, 'Added load must be finite and positive')
         site = self.load_sites[net]
         start, end = site.total_span
         text = self.text
@@ -196,8 +191,7 @@ def read_spef(text):
 
     def amount(value, scale):
         result = float(value) * scale
-        if not math.isfinite(result) or result < 0:
-            raise ValueError('Invalid SPEF element value')
+        reject_if(not math.isfinite(result) or result < 0, 'Invalid SPEF element value')
         return result
 
     def unit_scale(key, factors):
@@ -221,8 +215,7 @@ def read_spef(text):
         if design_flow and key.startswith('"'):
             fields = key[1:-1].split()
             if fields and fields[0] == 'PIN_CAP':
-                if pin_cap is not None:
-                    raise ValueError('Duplicate SPEF PIN_CAP field')
+                reject_if(pin_cap is not None, 'Duplicate SPEF PIN_CAP field')
                 pin_cap = fields[1:]
             continue
         design_flow = False
@@ -243,23 +236,18 @@ def read_spef(text):
                 if body_start is None:
                     body_start = token.start()
                 if key == '*D_NET':
-                    if not all((delimit, cap_scale, resistance_scale)):
-                        raise ValueError('Missing SPEF units or unclosed net')
+                    reject_if(not all((delimit, cap_scale, resistance_scale)), 'Missing SPEF units or unclosed net')
                     before_net = False
 
-    if before_net:
-        raise ValueError('Incomplete placement SPEF')
-    if pin_cap != ['NONE']:
-        raise ValueError('Expected placement SPEF without included pin capacitance (PIN_CAP NONE)')
+    reject_if(before_net, 'Incomplete placement SPEF')
+    reject_if(pin_cap != ['NONE'], 'Expected placement SPEF without included pin capacitance (PIN_CAP NONE)')
     cursor = body_start
     while (token := _SPEF_TOKEN.search(source, cursor)) is not None:
         key = token[0]
         if key == '*D_NET':
-            if section in ('net', 'conn', 'cap', 'res'):
-                raise ValueError('Missing SPEF units or unclosed net')
+            reject_if(section in ('net', 'conn', 'cap', 'res'), 'Missing SPEF units or unclosed net')
             raw, value = islice(_SPEF_TOKEN.finditer(source, token.end()), 2)
-            if source[raw.end():value.start()].strip():
-                raise ValueError('Invalid SPEF net total')
+            reject_if(source[raw.end():value.start()].strip(), 'Invalid SPEF net total')
             net = name(raw[0])
             if net in wires:
                 raise ValueError(f'Duplicate SPEF net {net}')
@@ -290,12 +278,10 @@ def read_spef(text):
             if key == '*RES':
                 cap_end = token.start()
         elif key == '*END':
-            if section not in ('cap', 'res') or not wire.terminals:
-                raise ValueError('Incomplete SPEF net')
+            reject_if(section not in ('cap', 'res') or not wire.terminals, 'Incomplete SPEF net')
             if not math.isclose(sum(wire.capacitors.values()), total, rel_tol=2e-5, abs_tol=1e-6):
                 raise ValueError(f'SPEF capacitance sum differs on {net}')
-            load_sites[net] = _LoadSite(total_span, token.start() if cap_end is None else cap_end,
-                                        last_cap + 1)
+            load_sites[net] = _LoadSite(total_span, token.start() if cap_end is None else cap_end, last_cap + 1)
             section = None
         elif section == 'names' and re.fullmatch(r'\*\d+', key):
             label, = fields
@@ -326,8 +312,7 @@ def read_spef(text):
                 raise ValueError(f'Invalid SPEF resistor: {row}')
             a, b, value = fields
             wire.resistors.append((name(a), name(b), amount(value, resistance_scale)))
-    if section in ('net', 'conn', 'cap', 'res') or not wires:
-        raise ValueError('Incomplete placement SPEF')
+    reject_if(section in ('net', 'conn', 'cap', 'res') or not wires, 'Incomplete placement SPEF')
     return Spef(wires, text, cap_scale, load_sites, raw_nodes)
 
 

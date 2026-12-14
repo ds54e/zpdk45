@@ -13,8 +13,8 @@ DC, feedback-loop and load-step measurements.
 
 ## Open the schematic and run the comparison
 
-From the checkout root with kit 1.4 selected, set `TOOLS_PREFIX` to the
-pinned tool environment and build the kit.
+From the checkout root with kit 1.4 or later selected, set `TOOLS_PREFIX`
+to the pinned tool environment and build the kit.
 
 ```sh
 make pdk

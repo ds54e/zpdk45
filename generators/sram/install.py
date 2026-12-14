@@ -3,6 +3,7 @@
 """Install the SRAM views and verify SRAM records."""
 from collections import Counter
 from contextlib import contextmanager, suppress
+from decimal import Context, Decimal, Inexact
 import fcntl
 import json
 import os
@@ -13,14 +14,17 @@ from tempfile import mkdtemp
 from uuid import uuid4
 
 from generators.digital.liberty.characterize.identity import json_bytes
+from generators.digital.liberty.parse import parse
 from generators.digital.liberty.record import digest
 from generators.sram.contract import CATALOG_CONTRACT_SHA256, array_master, load_contract, resolve_member
 from generators.sram.family import FAMILY
 from generators.sram.liberty_release import (
-    MEASURED, SYNTHETIC, _read_bytes, _unique_fields, read_release_pairs, stage_release,
+    AREA_FIRST, MEASURED, SOURCE, SYNTHETIC, _filenames, _read_bytes, _unique_fields,
+    read_release_pairs, release_source, stage_release,
 )
 from generators.sram.liberty_release import read_fixture_pairs as read_fixture_pairs
 from generators.sram.liberty_release import write_fixture_record as write_fixture_record
+from generators.sram.timing.liberty import _positive_area, check_macro_area
 
 
 _VIEW_RECORD = 'views.json'
@@ -29,7 +33,7 @@ _DEFAULT_MASTER = 'ZPDK45_SRAM_4X2'
 _FAMILY_LIBRARIES = {member.master: Path(member.library) for member in FAMILY}
 _VIEW_LIBRARY = _FAMILY_LIBRARIES[_DEFAULT_MASTER]
 _GENERATIONS = _VIEW_LIBRARY.parent / '.sram-generations'
-_RELEASE_SOURCE = Path(__file__).resolve().parents[2] / 'sram/liberty'
+ROOT = Path(__file__).resolve().parents[2]
 _LOADER = Path('libs.tech/openroad/zpdk45_sram.tcl')
 _TECH_LEF = Path('libs.tech/lef/zpdk45.tech.lef')
 _STD_LEF = Path('libs.ref/zpdk45_std/lef/zpdk45_std.lef')
@@ -339,6 +343,49 @@ def _outline_layer(layout, top, inputs):
     return annotations[0]
 
 
+def _lef_tokens(source):
+    return [token for token in re.findall(r'"(?:\\.|[^"\\])*"|#[^\r\n]*|[^\s;"#]+|;', source)
+            if not token.startswith('#')]
+
+
+def _lef_macro_sizes(body):
+    sizes = []
+    tokens = iter(enumerate(body))
+    for i, keyword in tokens:
+        keyword = keyword.upper()
+        closing = [';']
+        if keyword == 'PIN':
+            closing = ['END', *body[i + 1:i + 2]]
+            next(tokens, None)
+        elif keyword in ('OBS', 'DENSITY'):
+            closing = ['END']
+        elif keyword == 'TIMING':
+            raise ValueError('Unsupported LEF macro TIMING block')
+        elif keyword == 'SIZE':
+            sizes.append(body[i:i + 5])
+        in_port, at_statement = False, True
+        for end, token in tokens:
+            token = token.upper()
+            if keyword == 'PIN':
+                if at_statement and not in_port and token == 'PORT':
+                    in_port = True
+                    continue
+                if at_statement and in_port and token == 'END':
+                    in_port = False
+                    continue
+                can_close = at_statement and not in_port
+                at_statement = token == ';'
+                if not can_close:
+                    continue
+            if token == closing[0] and body[end + 1:end + len(closing)] == closing[1:]:
+                if len(closing) == 2:
+                    next(tokens)
+                break
+        else:
+            raise ValueError(f'Unterminated LEF macro statement {keyword}')
+    return sizes
+
+
 def _check_lef_view(raw, physical, contract, inputs):
     from collections import defaultdict
     from fractions import Fraction
@@ -352,14 +399,11 @@ def _check_lef_view(raw, physical, contract, inputs):
     def um(value):
         return decimal(Fraction(value, units))
 
-    def tokens(source):
-        return re.findall(r'[^\s;]+|;', re.sub(r'(?m)#.*$', '', source))
-
-    actual, position = tokens(raw.decode('ascii')), 0
+    actual, position = _lef_tokens(raw.decode('ascii')), 0
 
     def expect(source, reason):
         nonlocal position
-        expected = tokens(source)
+        expected = _lef_tokens(source)
         end = position + len(expected)
         if actual[position:end] != expected:
             raise ValueError(reason)
@@ -1112,7 +1156,7 @@ def _discard_stage(work):
         shutil.rmtree(work)
 
 
-def _install(kit, sources, provenance, *, family=False, required=(), member=None):
+def _install(kit, sources, provenance, *, family=False, required=(), member=None, require_area=False):
     kit = Path(kit).resolve()
     parent = kit / _VIEW_LIBRARY.parent
     if parent.is_symlink():
@@ -1162,6 +1206,8 @@ def _install(kit, sources, provenance, *, family=False, required=(), member=None
             candidate = loader if path == loader_path else staged[kit / library] / path.relative_to(library)
             if not candidate.is_file():
                 raise ValueError(f'{name}: missing required SRAM timing file from sram/liberty')
+        if require_area and _DEFAULT_MASTER in libraries:
+            check_sram_liberty_areas(kit, libraries[_DEFAULT_MASTER][0])
         _publish(kit, work, staged, generation=kit / generation if family else None, member=member)
     except BaseException:
         # Keep the backup available if rollback itself failed.
@@ -1182,6 +1228,8 @@ def install_family(kit, sources, *, provenance=None):
     When copying the kit, preserve its relative library symlinks. Older
     generations remain available to Tcl processes that already sourced a loader.
     """
+    from generators.klayout import release
+
     if not sources:
         raise ValueError('Select at least one SRAM master to install')
     for master in sources:
@@ -1189,7 +1237,47 @@ def install_family(kit, sources, *, provenance=None):
             raise ValueError(f'Unknown SRAM master {master!r}')
     kinds = _family_provenance(sources, provenance)
     paths = {master: Path(source).absolute() for master, source in sources.items()}
-    return _install(kit, paths, kinds, family=True)
+    require_area = _DEFAULT_MASTER in paths and release.kit_version(Path(kit) / 'tech') >= AREA_FIRST
+    return _install(kit, paths, kinds, family=True, require_area=require_area)
+
+
+def check_sram_liberty_areas(kit, target):
+    """Check every SRAM timing view against the LEF macro area."""
+    from generators.pcells.tapvia import Inputs
+
+    target = Path(kit) / target
+    lef = target / 'lef' / f'{_DEFAULT_MASTER}.lef'
+    tokens = _lef_tokens(_read_bytes(lef).decode('ascii'))
+    macros = [i for i, token in enumerate(tokens) if token.upper() == 'MACRO']
+    if len(macros) != 1 or tokens[macros[0] + 1:macros[0] + 2] != [_DEFAULT_MASTER]:
+        raise ValueError(f'{lef.name}: expected one LEF MACRO named {_DEFAULT_MASTER}')
+    body = tokens[macros[0] + 2:]
+    ends = [i for i, token in enumerate(body) if token.upper() == 'END' and body[i + 1:i + 2] == [_DEFAULT_MASTER]]
+    if len(ends) != 1:
+        raise ValueError(f'{lef.name}: expected one LEF END {_DEFAULT_MASTER}')
+    sizes = _lef_macro_sizes(body[:ends[0]])
+    if len(sizes) != 1 or len(sizes[0]) != 5 or sizes[0][2].upper() != 'BY' or sizes[0][4] != ';':
+        raise ValueError(f'{lef.name}: expected one LEF SIZE in {_DEFAULT_MASTER}')
+    width, height = map(_positive_area, sizes[0][1::2])
+    units = 1000 / Inputs(kit).dbu_nm
+    if units.denominator != 1:
+        raise ValueError(f'{lef.name}: technology database unit cannot be represented in LEF')
+    scale = Decimal(units.numerator)
+    precision = sum(len(value.as_tuple().digits) for value in (width, height, scale))
+    arithmetic = Context(prec=precision, traps=[])
+    dimensions = [arithmetic.multiply(value, scale) for value in (width, height)]
+    area = arithmetic.multiply(width, height)
+    if arithmetic.flags[Inexact] or any(value != value.to_integral_value() for value in dimensions):
+        raise ValueError(f'{lef.name}: LEF SIZE is not exactly representable in database units')
+    for name in _filenames(load_contract()).values():
+        try:
+            text = _read_bytes(target / 'liberty' / name).decode('ascii')
+            cells = parse(text).children('cell')
+            if len(cells) != 1 or cells[0].args != (_DEFAULT_MASTER,):
+                raise ValueError(f'expected one SRAM cell named {_DEFAULT_MASTER}')
+            check_macro_area(text, cells[0], area)
+        except ValueError as exc:
+            raise ValueError(f'{name}: {exc}') from exc
 
 
 def install_views(kit):
@@ -1197,8 +1285,14 @@ def install_views(kit):
     from generators.klayout import release
 
     selected = release.kit_version(Path(kit) / 'tech')
-    required = release.checkout_ownership().required_installed(selected, source='sram/liberty')
-    return _install_views(kit, _RELEASE_SOURCE, provenance=MEASURED, required=required)
+    required = release.checkout_ownership().required_installed(selected, source=SOURCE)
+    require_area = selected >= AREA_FIRST
+    target = _install_views(kit, ROOT / release_source(selected), provenance=MEASURED,
+                            required=required, require_area=require_area)
+    if require_area:
+        with _library_lock(target.parent, fcntl.LOCK_SH):
+            check_sram_liberty_areas(kit, target)
+    return target
 
 
 def _resolve_install_member(master):
@@ -1226,8 +1320,8 @@ def verify_member_views(kit, master, *, provenance=MEASURED):
                                        core=Core(contract), provenance=provenance)
 
 
-def _install_views(kit, source, *, provenance, required=(), contract=None):
+def _install_views(kit, source, *, provenance, required=(), contract=None, require_area=False):
     """Stage and verify the library and loader before publishing either."""
     master = _DEFAULT_MASTER if contract is None else contract.data['master']
     return _install(kit, {master: source}, {master: provenance},
-                    required=required, member=contract)[master]
+                    required=required, member=contract, require_area=require_area)[master]

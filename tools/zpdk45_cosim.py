@@ -1,6 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Run a transistor victim, supply-aware feedback latches and open-loop loads.
+"""Run a transistor victim, feedback latches and open-loop loads.
+
+The bsource_ks1 backend calibrates latch delay scaling for local supplies
+from 0.70 to 1.00 V. Release 5.5 clamps scaling above 1.00 V. Release 6.0
+extends calibration to 1.10 V. The xspice backend uses fixed latch delays
+while logic thresholds and output rail amplitude track the local supply.
 
 The CLI takes a JSON specification with victim (SPICE body), cells (named
 CellCalibration arguments), latches and events (lists of keyword objects),
@@ -24,6 +29,7 @@ import json
 import re
 import shlex
 from time import perf_counter
+import warnings
 
 import numpy as np
 
@@ -37,6 +43,7 @@ _INCLUDE = re.compile(r'^\s*(\.include|\.inc|\.lib)(?=\s|$)', re.I)
 _LIBRARY_COMMENT = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*')|((?://|(?<=\s)\$).*)""")
 _RESERVED = re.compile(r'^(?![^\S\n]*\*).*(?:_zco_|\bzco_(?:level|delay|delay_drop|adc)\b)', re.I | re.M)
 _SHA256 = re.compile(r'[0-9a-f]{64}')
+_PACKET_STOP_ERROR = 'Switching-current packet extends beyond transient stop'
 
 
 def _backend(backend, paths):
@@ -120,12 +127,16 @@ class Packet:
     ground: str = '0'
 
 
-def charge_packet(index, event, calibration):
+def charge_packet(index, event, calibration, *, stop=None):
     """Emit the sampled supply current and return its calibrated charge in C."""
     if type(index) is not int or index < 0:
         raise ValueError('Invalid packet index')
     points, charge = _points(calibration.i_vdd)
     times = points[:, 0] + spice_io.number(event.at)
+    if stop is not None:
+        stop_s = spice_io.number(stop, positive=True)
+        if float(times[-1]) > stop_s:
+            raise ValueError(_PACKET_STOP_ERROR)
     current = points[:, 1]
     if (not np.isfinite(times).all() or np.any(np.diff(times) <= 0)
             or abs(np.trapezoid(current, times) - charge) > 1e-6 * charge):
@@ -196,6 +207,8 @@ class Circuit:
     body: str
     backend: str
     modules: tuple = ()
+    packet_stop_s: float = 0.0
+    diagnostic: str | None = None
 
 
 def _snapshot(circuit):
@@ -262,7 +275,7 @@ def _snapshot(circuit):
     return replace(circuit, body=body, modules=modules), tuple(row[2] for row in libraries.values()), fingerprint
 
 
-def compose(victim, cells, latches=(), events=(), *, backend='auto', modules=()):
+def compose(victim, cells, latches=(), events=(), *, backend='auto', modules=(), stop=None):
     """Combine the three tiers as one KLU circuit with shared analog nodes."""
     spice_io.circuit_body(victim)
     if _RESERVED.search(victim):
@@ -287,12 +300,25 @@ def compose(victim, cells, latches=(), events=(), *, backend='auto', modules=())
         key = (latch.cell, latch.delay_s, *(_node(node).lower()
                for node in (latch.d, latch.clock, latch.supply, latch.ground)))
         groups.setdefault(key, []).append(latch)
+    packets = []
+    packet_stop_s = 0.0
     try:
         logic = [_latches(group, cells[group[0].cell], mode) for group in groups.values()]
-        packets = [charge_packet(i, event, cells[event.cell])[0] for i, event in enumerate(events)]
+        for i, event in enumerate(events):
+            calibration = cells[event.cell]
+            line, _ = charge_packet(i, event, calibration, stop=stop)
+            packets.append(line)
+            end = float(calibration.i_vdd[-1][0]) + spice_io.number(event.at)
+            packet_stop_s = max(packet_stop_s, end)
     except KeyError as error:
         raise ValueError(f'Missing cell calibration {error}') from error
-    return Circuit('\n'.join((victim, definitions, *logic, *packets)), mode, libraries)
+    diagnostic = None
+    if mode == 'xspice' and groups:
+        warnings.warn('xspice latch propagation delay does not track supply droop',
+                      UserWarning, stacklevel=2)
+        diagnostic = 'xspice_fixed_latch_delay'
+    return Circuit('\n'.join((victim, definitions, *logic, *packets)), mode, libraries,
+                   packet_stop_s=packet_stop_s, diagnostic=diagnostic)
 
 
 @dataclass(frozen=True)
@@ -347,10 +373,20 @@ def _simulate(circuit, analysis, spice, *, libraries=()):
 
 def _crossings(time, signal, threshold):
     y = signal - threshold
-    rising = (y[:-1] < 0) & (y[1:] >= 0)
-    falling = (y[:-1] > 0) & (y[1:] <= 0)
-    i = np.flatnonzero(rising | falling)
-    return rising[i], time[i] - y[i] * (time[i + 1] - time[i]) / (y[i + 1] - y[i])
+    # Consecutive off-threshold samples are adjacent or bound a threshold plateau.
+    off_threshold = np.flatnonzero(y)
+    left, right = off_threshold[:-1], off_threshold[1:]
+    before, after = y[left], y[right]
+    rising = (before < 0) & (after > 0)
+    falling = (before > 0) & (after < 0)
+    changes = rising | falling
+    left, right = left[changes], right[changes]
+    adjacent = right == left + 1
+    i = left[adjacent]
+    crossings = np.empty(len(left), dtype=float)
+    crossings[adjacent] = time[i] - y[i] * (time[i + 1] - time[i]) / (y[i + 1] - y[i])
+    crossings[~adjacent] = 0.5 * (time[left[~adjacent] + 1] + time[right[~adjacent] - 1])
+    return rising[changes], crossings
 
 
 def _domain(time, signals):
@@ -361,6 +397,15 @@ def _domain(time, signals):
 def _supply(signals):
     supply = signals['supply']
     return float(np.min(supply)), float(np.max(supply))
+
+
+def _delay_diagnostic(circuit, nominal_vdd, supply_max_v, *, stacklevel):
+    if (circuit.backend == 'bsource_ks1'
+            and (nominal_vdd > 1.0 or supply_max_v > 1.0 + 1e-6)):
+        warnings.warn('bsource_ks1 delay scaling is clamped above 1.0 V',
+                      UserWarning, stacklevel=stacklevel)
+        return 'bsource_ks1_delay_clamped'
+    return circuit.diagnostic
 
 
 @dataclass(frozen=True)
@@ -378,6 +423,7 @@ class EquivalenceLedger:
     supply_min_v: float
     supply_max_v: float
     schema_version: int = _VERSION
+    diagnostic: str | None = None
 
     def __post_init__(self):
         if type(self.schema_version) is not int or self.schema_version != _VERSION:
@@ -399,33 +445,49 @@ class EquivalenceLedger:
 
 def equivalence(circuit, flat, analysis, *, spice='ngspice'):
     """Calibrate against the flat reference using linearly interpolated traces."""
+    if circuit.packet_stop_s > analysis.stop:
+        raise ValueError(_PACKET_STOP_ERROR)
     circuit, libraries, circuit_hash = _snapshot(circuit)
     flat, flat_libraries, reference_hash = _snapshot(Circuit(flat, 'flat'))
     analysis = replace(analysis, probes=dict(analysis.probes))
     t, reduced, reduced_seconds = _simulate(circuit, analysis, spice, libraries=libraries)
     reference_t, reference, flat_seconds = _simulate(flat, analysis, spice, libraries=flat_libraries)
-    edges, crossings = _crossings(t, reduced['timing'], analysis.threshold)
-    flat_edges, flat_crossings = _crossings(reference_t, reference['timing'], analysis.threshold)
-    if not len(edges) or not np.array_equal(edges, flat_edges):
-        raise ValueError('Closed-loop and flat SPICE have different timing edges')
-    timing = float(np.max(abs(crossings - flat_crossings)))
     reduced_min, reduced_max = _supply(reduced)
     flat_min, flat_max = _supply(reference)
-    reduced_droop = max(0., analysis.nominal_vdd - reduced_min)
-    flat_droop = max(0., analysis.nominal_vdd - flat_min)
-    droop = float(abs(reduced_droop - flat_droop))
+    supply_max = max(reduced_max, flat_max)
+    diagnostic = _delay_diagnostic(circuit, analysis.nominal_vdd, supply_max, stacklevel=3)
+    threshold = analysis.threshold
+    edges, crossings = _crossings(t, reduced['timing'], threshold)
+    flat_edges, flat_crossings = _crossings(reference_t, reference['timing'], threshold)
+    endpoints = reduced['timing'][[0, -1]]
+    flat_endpoints = reference['timing'][[0, -1]]
+    if (not len(edges) or not np.array_equal(edges, flat_edges)
+            or np.any(endpoints == threshold) or np.any(flat_endpoints == threshold)
+            or not np.array_equal(endpoints > threshold, flat_endpoints > threshold)):
+        raise ValueError('Closed-loop and flat SPICE have different timing edges')
+    timing = float(np.max(abs(crossings - flat_crossings)))
     axis = np.union1d(t, reference_t)
+    reduced_droop = analysis.nominal_vdd - np.interp(axis, t, reduced['supply'])
+    flat_droop = analysis.nominal_vdd - np.interp(axis, reference_t, reference['supply'])
+    droop = float(np.max(abs(reduced_droop - flat_droop)))
     victim = float(np.max(abs(np.interp(axis, t, reduced['victim'])
                               - np.interp(axis, reference_t, reference['victim']))))
     kickback, slew = map(max, zip(_domain(t, reduced), _domain(reference_t, reference)))
     ledger = EquivalenceLedger(timing, droop, victim, kickback, slew, circuit.backend,
                                analysis.fingerprint(), circuit_hash, reference_hash,
-                               min(reduced_min, flat_min), max(reduced_max, flat_max))
+                               min(reduced_min, flat_min), supply_max, diagnostic=diagnostic)
     return ledger, flat_seconds / reduced_seconds
 
 
 def run(circuit, analysis, ledger, *, spice='ngspice'):
     """Run all tiers and fail closed before returning an out-of-domain result."""
+    time, signals, _ = _run(circuit, analysis, ledger, spice=spice)
+    return time, signals
+
+
+def _run(circuit, analysis, ledger, *, spice):
+    if circuit.packet_stop_s > analysis.stop:
+        raise ValueError(_PACKET_STOP_ERROR)
     analysis = replace(analysis, probes=dict(analysis.probes))
     if circuit.backend != ledger.backend or analysis.fingerprint() != ledger.observation_sha256:
         raise ValueError('EquivalenceLedger out-of-domain: backend or observations differ from calibration')
@@ -433,22 +495,25 @@ def run(circuit, analysis, ledger, *, spice='ngspice'):
     if circuit_hash != ledger.circuit_sha256:
         raise ValueError('EquivalenceLedger out-of-domain: circuit differs from calibration')
     time, signals, _ = _simulate(circuit, analysis, spice, libraries=libraries)
-    ledger.require_domain(*_domain(time, signals))
     low, high = _supply(signals)
+    diagnostic = _delay_diagnostic(circuit, analysis.nominal_vdd, high, stacklevel=4)
+    ledger.require_domain(*_domain(time, signals))
     if low < ledger.supply_min_v or high > ledger.supply_max_v:
         raise ValueError('EquivalenceLedger out-of-domain: supply exceeds calibration')
-    return time, signals
+    return time, signals, diagnostic
 
 
 def _load(spec):
+    transient = Transient(**spec['analysis'])
     cell_specs = spec.get('cells', {})
     if not isinstance(cell_specs, dict):
         raise ValueError('Expected a cells object')
     cells = {name: CellCalibration(**value) for name, value in cell_specs.items()}
     circuit = compose(spec['victim'], cells, [Latch(**row) for row in spec.get('latches', ())],
                       [Packet(**row) for row in spec.get('events', ())],
-                      backend=spec.get('backend', 'auto'), modules=spec.get('modules', ()))
-    return circuit, Transient(**spec['analysis'])
+                      backend=spec.get('backend', 'auto'), modules=spec.get('modules', ()),
+                      stop=transient.stop)
+    return circuit, transient
 
 
 def main(argv=None, *, counterfactual=None):
@@ -485,8 +550,11 @@ def main(argv=None, *, counterfactual=None):
                 ledger = EquivalenceLedger(**spice_io.read_json(args.ledger))
                 if 'flat' in spec and _snapshot(Circuit(spec['flat'], 'flat'))[2] != ledger.reference_sha256:
                     raise ValueError('EquivalenceLedger out-of-domain: flat reference differs from calibration')
-                time, signals = run(circuit, transient, ledger, spice=args.spice)
-                result = {'time': time.tolist(), **{key: values.tolist() for key, values in signals.items()}}
+                time, signals, diagnostic = _run(circuit, transient, ledger, spice=args.spice)
+                result = {'time': time.tolist(), **{key: values.tolist() for key, values in signals.items()},
+                          'diagnostic': diagnostic}
+            if result['diagnostic'] is None:
+                del result['diagnostic']
         print(json.dumps(result, allow_nan=False))
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(2, f'{error}\n')

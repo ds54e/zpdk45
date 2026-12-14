@@ -61,19 +61,16 @@ def power_grid_control(out, pdk, counts):
     counts['power_grid_readback_checks_passed'] = route_diagnostics(baseline)
     before, special = source.split('SPECIALNETS ', 1)
     special, after = special.split('END SPECIALNETS', 1)
-    special, removed = re.subn(
-        r'(?m)^ +NEW metal1 0 \+ SHAPE STRIPE \( [^\n]+ \) VIA1_\w+', '', special)
+    special, removed = re.subn(r'(?m)^ +NEW metal1 0 \+ SHAPE STRIPE \( [^\n]+ \) VIA1_\w+', '', special)
     assert removed > 0, 'No supply via1 instances removed'
     (out/'disconnected.def').write_text(before+'SPECIALNETS '+special+'END SPECIALNETS'+after)
     result = native(out, 'power-control', power_grid_readback(pdk, 'disconnected.def'), allow_failure=True)
     assert result.returncode == 0, 'Disconnected-grid control did not finish'
     lines = result.stdout.splitlines() + result.stderr.splitlines()
     for net in ('VDD', 'VSS'):
-        for verdict in (f'[INFO PSM-0040] All shapes on net {net} are connected.',
-                        f'POWER_GRID_OK {net}'):
+        for verdict in (f'[INFO PSM-0040] All shapes on net {net} are connected.', f'POWER_GRID_OK {net}'):
             assert verdict not in lines, f'{net} has a conflicting connected verdict ({verdict})'
-        for verdict in (f'[ERROR PSM-0069] Check connectivity failed on {net}.',
-                        f'DISCONNECTED {net} PSM-0069'):
+        for verdict in (f'[ERROR PSM-0069] Check connectivity failed on {net}.', f'DISCONNECTED {net} PSM-0069'):
             count = lines.count(verdict)
             assert count > 0, f'{net} is missing a disconnection verdict ({verdict})'
             assert count == 1, f'{net} has a repeated disconnection verdict ({verdict})'
@@ -96,8 +93,7 @@ def native(out, name, text, *, allow_failure=False):
                                 cwd=out, timeout=240, capture_output=True, text=True)
         (out/(name+'.log')).write_text(result.stdout+'\n'+result.stderr)
         return result
-    return command([executable('openroad'), '-exit', script.name], out/(name+'.log'),
-                   cwd=out, timeout=240)
+    return command([executable('openroad'), '-exit', script.name], out/(name+'.log'), cwd=out, timeout=240)
 
 
 def antenna_readback_control(out, route):
@@ -122,12 +118,10 @@ END LIBRARY
     _, opening, repair = route.partition('\napply {{} {\n')
     readback, end, _ = repair.partition('\n    set saved {}')
     assert opening and end, 'Missing installed antenna read-back'
-    result = native(out, 'antenna-readback-control',
-                    'read_lef -tech antenna-readback.lef'+opening+readback+'\n}}\n',
+    result = native(out, 'antenna-readback-control', 'read_lef -tech antenna-readback.lef'+opening+readback+'\n}}\n',
                     allow_failure=True)
-    assert result.returncode != 0 and (
-        'Cannot read antenna ratios from technology LEF with a non-default rule'
-        in diagnostics(result)), 'Antenna read-back accepted a non-default rule'
+    assert result.returncode != 0 and ('Cannot read antenna ratios from technology LEF with a non-default rule'
+                                       in diagnostics(result)), 'Antenna read-back accepted a non-default rule'
 
 
 def routing_violations_control(out, route):
@@ -220,8 +214,7 @@ def run(out):
                                       timeout=KLAYOUT_VERSION_HANG_SECONDS)
     assert klayout_version.stdout.strip() == 'KLayout '+versions['klayout'], 'KLayout application identity mismatch'
     counts = run_fixture(out, pdk, platform, typical, fixture.BATCHES[0], versions)
-    counts['extended_fixture'] = run_fixture(
-        out/'extended', pdk, platform, typical, fixture.BATCHES[1], versions)
+    counts['extended_fixture'] = run_fixture(out/'extended', pdk, platform, typical, fixture.BATCHES[1], versions)
     counts['logic_masters_covered'] = sum(map(len, fixture.BATCHES))
     return dict(counts=counts, tool_versions=versions, limits=[
         'Deterministic tapped placement; this check itself includes no clock tree, '
@@ -323,13 +316,11 @@ write_def no-taps.def
     nominal_rc = (platform/'rc.tcl').read_text()
     for option, kind in (('resistance', 'R'), ('capacitance', 'C')):
         wrong_rc, replacements = re.subn(r'(^set_layer_rc -layer metal3 .*?-'+option+r' )\S+',
-                                        lambda m: m[1]+str(expected_rc['metal3',kind]*2),
-                                        nominal_rc, flags=re.M)
+                                         lambda m: m[1]+str(expected_rc['metal3',kind]*2), nominal_rc, flags=re.M)
         assert replacements == 1, f'Metal3 {option} control did not change one setting'
         source = f'wrong-{option}.tcl'
         (out/source).write_text(wrong_rc)
-        result = native(out, f'rc-{option}-control',
-                        f'read_db routed.odb\nread_liberty {{{typical}}}\n'
+        result = native(out, f'rc-{option}-control', f'read_db routed.odb\nread_liberty {{{typical}}}\n'
                         f'source {source}\n'+rc.READ_BACK)
         assert clean(result), f'RC {option} control command failed'
         assert rc.compare(result.stdout, expected_rc) == [f'metal3.{kind}'], f'Wrong {option} control escaped'

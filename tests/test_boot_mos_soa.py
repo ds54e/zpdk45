@@ -66,6 +66,21 @@ class BootMosSOATests(unittest.TestCase):
                     self.assertEqual(receipt["verdict"], "UNSUPPORTED")
                     self.assertTrue(receipt["limit_ids"])
 
+    def test_cascode_pin_labels_land_on_grid_inside_their_rectangles(self):
+        from klayout import db
+        inputs, writer_inputs, layout = Inputs(), Inputs(), db.Layout()
+        inputs.grid = writer_inputs.grid = 10  # Make the pin pads an odd number of grid steps wide.
+        gds = self.work / "switch.gds"
+        with patch.object(boot, "Inputs", return_value=writer_inputs):
+            boot.write_views(gds, self.work / "switch.cdl", cascode=True)
+        _, pins = boot._layout(inputs, boot.switches(cascode=True))
+        layout.read(str(gds))
+        layer = layout.layer(*boot._layer(inputs, "metal1", "label"))
+        labels = [(s.text.string, s.text.trans.disp) for s in layout.top_cell().shapes(layer).each()]
+        self.assertCountEqual((pin for pin, _ in labels), tuple(pins))
+        for pin, point in labels:
+            self.assertTrue(point.x % 10 == point.y % 10 == 0 and db.Box(*boot._box(pins[pin][0])).contains(point), pin)
+
     def test_mismatch_factor_and_units(self):
         first, clamp = boot.switches(W=1000, device=boot.THKOX, cascode=True)
         self.assertAlmostEqual(boot.pelgrom_sigma(first), .0032 / math.sqrt(2 * 1.0 * .05), places=14)

@@ -69,11 +69,26 @@ def conversion_point():
                     for oxide, voltage, limit in (('thin', 1.1, 1.1), ('thick', 1.8001, 1.8))])
 
 
+def conversion_receipt(files, models, conditions, network, point):
+    return dict(ngspice_version='44.2', comparison_tolerance_V=1e-4,
+                model_sha256={name: file.digest for name, file in models.items()},
+                replay_sha256={name: files[name].digest for name in closure.REPLAY_FILES},
+                corners={'typ': dict(conditions=conditions, pex=network.provenance, points=[point])})
+
+
 class ClosureIOTests(unittest.TestCase):
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+
+    def write_input(self, name, data):
+        path = self.root/name
+        path.write_bytes(data)
+        return path
+
+    def assert_cli_error(self, diagnostic, *arguments):
+        with redirect_stderr(StringIO()) as output:
+            self.assertEqual(closure.main(list(arguments)), 2)
+        self.assertIn(diagnostic, output.getvalue())
 
     def test_strict_utf8_json_and_schema(self):
         invalid = (b'{"a":1,"a":2}', b'{"nested":{"a":1,"a":2}}', b'{"x":NaN}', b'{"x":Infinity}', b'{"x":-Infinity}',
@@ -86,8 +101,7 @@ class ClosureIOTests(unittest.TestCase):
                 closure.integer(invalid_number)
         with self.assertRaises(closure.EvidenceError):
             closure.fields({'schema_version': 1, 'extra': True}, ('schema_version',))
-        with self.assertRaises(closure.EvidenceError):
-            closure.equal({'n': 1}, {'n': True}, 'type mismatch')
+        self.assertRaises(closure.EvidenceError, closure.equal, {'n': 1}, {'n': True}, 'type mismatch')
         self.assertEqual(closure.strict_json('{"é": 1.5}'.encode()), {'é': 1.5})
         raw = b'{\n  "voltage": 1.80010000000000001\n}\n'
         self.assertEqual(closure.strict_json(raw)['voltage'], Decimal('1.80010000000000001'))
@@ -104,24 +118,20 @@ class ClosureIOTests(unittest.TestCase):
         self.assertEqual(closure.safe_path('/' + str(real)), real)
         (real/'dangling').symlink_to(real/'absent')
         with closure.directory_path(real) as fd:
-            with self.assertRaises(closure.EvidenceError):
-                closure.read_at(fd, 'dangling')
-            with self.assertRaises(closure.EvidenceError):
-                closure.tree(fd)
+            self.assert_special_entry(fd, 'dangling')
             (real/'dangling').unlink()
             os.mkfifo(real/'fifo')
-            with self.assertRaises(closure.EvidenceError):
-                closure.read_at(fd, 'fifo')
-            with self.assertRaises(closure.EvidenceError):
-                closure.tree(fd)
+            self.assert_special_entry(fd, 'fifo')
             (real/'fifo').unlink()
             os.mknod(real/'socket', stat.S_IFSOCK | 0o600)
-            with self.assertRaises(closure.EvidenceError):
-                closure.tree(fd)
+            self.assertRaises(closure.EvidenceError, closure.tree, fd)
+
+    def assert_special_entry(self, fd, name):
+        self.assertRaises(closure.EvidenceError, closure.read_at, fd, name)
+        self.assertRaises(closure.EvidenceError, closure.tree, fd)
 
     def test_descriptor_reads_once_and_hashes_the_parsed_bytes(self):
-        path = self.root/'input.json'
-        path.write_bytes(b'{"measurement":13.5}')
+        path = self.write_input('input.json', b'{"measurement":13.5}')
         with patch.object(closure.os, 'open', wraps=os.open) as opening:
             captured = closure.capture(path)
         file_opens = [call for call in opening.call_args_list if call.args[0] == path.name]
@@ -132,10 +142,7 @@ class ClosureIOTests(unittest.TestCase):
         self.assertEqual(captured.digest, closure.sha256(b'{"measurement":13.5}').hexdigest())
 
     def test_descriptor_refuses_replaced_file_even_with_identical_bytes(self):
-        path = self.root/'input'
-        path.write_bytes(b'evidence')
-        replacement = self.root/'replacement'
-        replacement.write_bytes(b'evidence')
+        path, replacement = self.write_input('input', b'evidence'), self.write_input('replacement', b'evidence')
         real_open = os.open
 
         def swap_at_open(name, flags, *args, **kwargs):
@@ -144,14 +151,11 @@ class ClosureIOTests(unittest.TestCase):
             return real_open(name, flags, *args, **kwargs)
 
         with patch.object(closure.os, 'open', side_effect=swap_at_open):
-            with self.assertRaisesRegex(closure.EvidenceError, 'changed during capture'):
-                closure.capture(path)
+            self.assertRaisesRegex(closure.EvidenceError, 'changed during capture', closure.capture, path)
 
     def test_descriptor_refuses_mutation_during_read(self):
-        path = self.root/'input'
-        path.write_bytes(b'aaaa')
-        previous = path.stat()
-        real_fstat = os.fstat
+        path = self.write_input('input', b'aaaa')
+        previous, real_fstat = path.stat(), os.fstat
         calls = 0
 
         def change_before_final_fstat(fd):
@@ -166,15 +170,13 @@ class ClosureIOTests(unittest.TestCase):
             return info
 
         with patch.object(closure.os, 'fstat', side_effect=change_before_final_fstat):
-            with self.assertRaisesRegex(closure.EvidenceError, 'changed during capture'):
-                closure.capture(path)
+            self.assertRaisesRegex(closure.EvidenceError, 'changed during capture', closure.capture, path)
 
     def test_publication_accepts_user_private_group_and_preserves_existing_directory(self):
         uid, gid = self.root.stat().st_uid, self.root.stat().st_gid
         caller = SimpleNamespace(pw_uid=uid, pw_gid=gid, pw_name='caller')
         group = SimpleNamespace(gr_name=caller.pw_name, gr_mem=[])
-        sources = {'nested/artifact': closure.Capture.from_bytes(b'contents')}
-        result = {'status': 1}
+        sources, result = {'nested/artifact': closure.Capture.from_bytes(b'contents')}, {'status': 1}
         self.addCleanup(os.umask, os.umask(0o002))
         with (patch.object(pwd, 'getpwuid', return_value=caller), patch.object(grp, 'getgrgid', return_value=group),
               patch.object(pwd, 'getpwall', return_value=[caller]),
@@ -189,19 +191,18 @@ class ClosureIOTests(unittest.TestCase):
                     before = out.stat()
                     with closure.directory_path(parent) as fd:
                         closure.private_parent(fd)
-                        with self.assertRaisesRegex(closure.EvidenceError, 'Output already exists'):
-                            closure.no_clobber(fd, out.name)
-                        with self.assertRaisesRegex(closure.EvidenceError, 'Output already exists'):
-                            closure.publish(parent, fd, out.name, sources, result)
+                        refusal = 'Output already exists'
+                        self.assertRaisesRegex(closure.EvidenceError, refusal, closure.no_clobber, fd, out.name)
+                        self.assertRaisesRegex(closure.EvidenceError, refusal, closure.publish,
+                                               parent, fd, out.name, sources, result)
                         closure.publish(parent, fd, 'published', sources, result)
                     self.assertTrue(os.path.samestat(before, out.stat()))
                     self.assertEqual(list(out.iterdir()), [])
                     published = parent/'published'
                     self.assertEqual(set(parent.iterdir()), {out, published})
-                    for directory in (published, published/'nested'):
-                        self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
-                    for file in (published/'nested/artifact', published/closure.RESULT):
-                        self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+                    for path, mode in ((published, 0o700), (published/'nested', 0o700),
+                                       (published/'nested/artifact', 0o600), (published/closure.RESULT, 0o600)):
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
                     self.assertEqual((published/'nested/artifact').read_bytes(), b'contents')
 
     def test_private_parent_rejects_unverified_group_writes(self):
@@ -214,9 +215,7 @@ class ClosureIOTests(unittest.TestCase):
             ('name mismatch', caller, SimpleNamespace(gr_name='team', gr_mem=[]), [caller]),
             ('not primary group', SimpleNamespace(pw_uid=uid, pw_gid=gid + 1, pw_name=caller.pw_name), group, [caller]),
             ('shared primary group', caller, group, [caller, other]),
-            ('unresolved uid', KeyError(uid), group, [caller]),
-            ('unresolved gid', caller, KeyError(gid), [caller]),
-        )
+            ('unresolved uid', KeyError(uid), group, [caller]), ('unresolved gid', caller, KeyError(gid), [caller]))
         for mode in (0o775, 0o770):
             self.root.chmod(mode)
             for name, user, parent_group, users in cases:
@@ -241,8 +240,7 @@ class ClosureIOTests(unittest.TestCase):
                     acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in (*entries, other))
                     with (self.subTest(mode=oct(mode), entries=entries),
                           patch.object(os, 'getxattr', return_value=acl) as read_acl):
-                        with self.assertRaisesRegex(closure.EvidenceError, 'POSIX access ACL'):
-                            closure.private_parent(fd)
+                        self.assertRaisesRegex(closure.EvidenceError, 'POSIX access ACL', closure.private_parent, fd)
                         read_acl.assert_called_once_with(fd, 'system.posix_acl_access')
 
     def test_private_parent_validates_acl_layout(self):
@@ -266,8 +264,8 @@ class ClosureIOTests(unittest.TestCase):
                         if code == errno.ENODATA or (mode == 0o700 and code != errno.EIO):
                             closure.private_parent(fd)
                         else:
-                            with self.assertRaisesRegex(closure.EvidenceError, 'Cannot verify .* POSIX access ACL'):
-                                closure.private_parent(fd)
+                            self.assertRaisesRegex(closure.EvidenceError, 'Cannot verify .* POSIX access ACL',
+                                                   closure.private_parent, fd)
 
     def test_private_parent_rejects_world_writes_and_foreign_ownership(self):
         with closure.directory_path(self.root) as fd:
@@ -276,9 +274,8 @@ class ClosureIOTests(unittest.TestCase):
                     self.root.chmod(mode)
                     closure.private_parent(fd)
             self.root.chmod(0o700)
-            with (patch.object(closure.os, 'geteuid', return_value=self.root.stat().st_uid + 1),
-                  self.assertRaisesRegex(closure.EvidenceError, 'owned by the caller')):
-                closure.private_parent(fd)
+            with patch.object(closure.os, 'geteuid', return_value=self.root.stat().st_uid + 1):
+                self.assertRaisesRegex(closure.EvidenceError, 'owned by the caller', closure.private_parent, fd)
 
     def test_cli_preflight_refuses_overlap_and_existing_out(self):
         pdk = self.root/'kit'
@@ -286,10 +283,7 @@ class ClosureIOTests(unittest.TestCase):
         existing = self.root/'out'
         existing.mkdir()
         for out, diagnostic in ((pdk/'closure', 'overlaps an input'), (existing, 'already exists')):
-            output = StringIO()
-            with redirect_stderr(output):
-                self.assertEqual(closure.main(['run', '--pdk', str(pdk), '--out', str(out)]), 2)
-            self.assertIn(diagnostic, output.getvalue())
+            self.assert_cli_error(diagnostic, 'run', '--pdk', str(pdk), '--out', str(out))
         self.assertEqual(list(existing.iterdir()), [])
 
     def test_cli_classifies_invalid_drc_xml_and_structure(self):
@@ -302,14 +296,11 @@ class ClosureIOTests(unittest.TestCase):
                                 (b'<report-database><categories/></report-database>', 'Invalid DRC report structure')):
             with self.subTest(raw=raw):
                 report.write_bytes(raw)
-                output = StringIO()
-                with patch.object(closure, 'run', side_effect=parse_report), redirect_stderr(output):
-                    self.assertEqual(closure.main(['run', '--pdk', 'kit', '--out', 'closure']), 2)
-                self.assertIn(diagnostic, output.getvalue())
+                with patch.object(closure, 'run', side_effect=parse_report):
+                    self.assert_cli_error(diagnostic, 'run', '--pdk', 'kit', '--out', 'closure')
 
     def test_stage5_reads_one_trace_for_conversion_replay_and_all_terminal_disclosures(self):
-        bench = closure.bench
-        point = conversion_point()
+        bench, point = closure.bench, conversion_point()
         work = self.root/'point'
         raw = work/'transient.dat'
         network = bench.Network('', 'dut', {}, {})
@@ -317,8 +308,7 @@ class ClosureIOTests(unittest.TestCase):
                    ('xdut.small', 'nfet_thkox_x', ('vwithin', '0', '0', '0')),
                    ('xdut.large', 'nfet_thkox_x', ('vover', '0', '0', '0')))
         topology = ('Xdut dut', devices)
-        conditions = bench.Conditions()
-        count = int(bench.END_PS / bench.STEP_PS) + 1
+        conditions, count = bench.Conditions(), int(bench.END_PS / bench.STEP_PS) + 1
         voltage_rows = ''.join(f'{index/count * bench.END_PS * 1e-12:.17g} 1.09 1.8001 1.80011\n'
                                for index in range(count + 1))
 
@@ -330,8 +320,7 @@ class ClosureIOTests(unittest.TestCase):
                 vcd = Path(folder)/Path(log).with_suffix('.vcd')
                 vcd.write_bytes(replay_vcd(point['replay']))
 
-        captured = []
-        load_trace = bench.load_trace
+        captured, load_trace = [], bench.load_trace
 
         def capture_then_change_path(path, probes, vectors):
             trace = load_trace(path, probes, vectors)
@@ -372,8 +361,7 @@ class ClosureIOTests(unittest.TestCase):
         self.assertEqual([peak['voltage_V'] for peak in disclosure['overdrive_violations']], [1.80011])
 
     def test_stage5_retains_only_diagnostic_waveforms_and_restores_callbacks(self):
-        audit_terminals = closure.bench.audit_terminals
-        verify_replay = closure.conversion.verify_replay
+        audit_terminals, verify_replay = closure.bench.audit_terminals, closure.conversion.verify_replay
         work = self.root/'point'
         work.mkdir()
         raw = work/'transient.dat'
@@ -398,8 +386,7 @@ class ClosureIOTests(unittest.TestCase):
                         0, 0.1, Path('library.v'), Path('mapped.v'))
                 with patch.object(closure.conversion, 'run_point', side_effect=run_point):
                     if error:
-                        with self.assertRaisesRegex(error, 'Native'):
-                            closure.stage5_point(*args)
+                        self.assertRaisesRegex(error, 'Native', closure.stage5_point, *args)
                     else:
                         point = closure.stage5_point(*args)
                         self.assertNotIn(b'transient.dat', closure.canonical(point))
@@ -442,10 +429,7 @@ class ClosureIOTests(unittest.TestCase):
         for change, diagnostic in cases:
             with self.subTest(change=change):
                 target.write_bytes(closure.canonical(result | change))
-                output = StringIO()
-                with redirect_stderr(output):
-                    self.assertEqual(closure.main(['verify', '--closure', str(self.root)]), 2)
-                self.assertIn(diagnostic, output.getvalue())
+                self.assert_cli_error(diagnostic, 'verify', '--closure', str(self.root))
 
     def test_cross_seed_canonical_disclosure(self):
         code = '''
@@ -476,9 +460,8 @@ class ClosureContractTests(unittest.TestCase):
                 maxima, overdrives = closure.bench.audit_terminals(trace, devices, conditions)
                 self.assertEqual(disclosed['terminal_maxima'], maxima)
                 self.assertEqual(disclosed['overdrive_violations'], overdrives)
-                self.assertEqual(maxima['thick']['voltage_V'], voltage)
-                self.assertEqual(maxima['thick']['limit_V'], 1.8)
-                self.assertEqual(maxima['thick']['comparison_tolerance_V'], 1e-4)
+                for field, expected in (('voltage_V', voltage), ('limit_V', 1.8), ('comparison_tolerance_V', 1e-4)):
+                    self.assertEqual(maxima['thick'][field], expected)
                 self.assertEqual(disclosed['within_tolerance_excursions'], peaks if voltage <= 1.800100 else [])
         trace = closure.bench.Trace([(0, 1.113, 0, 0, 0), (10, 1.113, 0, 0, 0)], ['D', 'G', 'S', 'B'])
         peaks = closure.measured_peaks(trace, (('xdut.core', 'nfet_core_x', ('D', 'G', 'S', 'B')),), conditions)
@@ -495,8 +478,7 @@ class ClosureContractTests(unittest.TestCase):
                         replace(conditions, v_core=1.00001), replace(conditions, temp=True)):
             with self.subTest(altered=altered), self.assertRaises((ValueError, closure.EvidenceError)):
                 closure.envelope(altered, thick)
-        with self.assertRaisesRegex(ValueError, 'SHA-256 differs'):
-            closure.envelope(conditions, thick + b' ')
+        self.assertRaisesRegex(ValueError, 'SHA-256 differs', closure.envelope, conditions, thick + b' ')
         for invalid in (0, -1, float('nan'), float('inf'), True):
             with self.subTest(timeout=invalid), self.assertRaises((ValueError, closure.EvidenceError)):
                 closure.envelope(replace(conditions, timeout=invalid), thick)
@@ -556,36 +538,33 @@ class ClosureContractTests(unittest.TestCase):
         files['handoff/handoff.json'] = closure.Capture.from_bytes(closure.canonical(handoff))
         self.assertEqual(closure.canonical(closure.validate_handoff(files)), closure.canonical(record))
         files[closure.COMP_GDS] = closure.Capture.from_bytes(b'legacy layout')
-        with self.assertRaisesRegex(closure.EvidenceError, 'handoff digest mismatch'):
-            closure.validate_handoff(files)
+        self.assertRaisesRegex(closure.EvidenceError, 'handoff digest mismatch', closure.validate_handoff, files)
 
     def test_sta_and_replay_completeness(self):
         sta = dict(schema_version=1, status='pass', tool_versions={}, boundary={}, sha256={}, liberty_sha256={},
                    corners={'tt': {}, 'ss': {}})
-        with self.assertRaisesRegex(closure.EvidenceError, 'ff, ss, tt'):
-            closure.sta_verdict({}, sta)
+        self.assertRaisesRegex(closure.EvidenceError, 'ff, ss, tt', closure.sta_verdict, {}, sta)
         point = conversion_point()
         replay = point['replay']
         outputs = replay['observed']
         files = {}
         pin_replay(files, point['index'], replay)
-        self.assertTrue(closure.replay_verdict(files, 'typ', point))
-        with self.assertRaisesRegex(closure.EvidenceError, '22-cycle'):
-            closure.replay_verdict(files, 'typ', point | {'replay': replay | {'verified_cycles': 21}})
-        with self.assertRaisesRegex(closure.EvidenceError, 'gates VCD replay disagrees'):
-            closure.replay_verdict(files, 'typ', point | {'replay': replay | {'gates': [[0, 0, 0], *outputs[:-1]]}})
-        with self.assertRaisesRegex(closure.EvidenceError, 'integer'):
-            closure.replay_verdict(files, 'typ', point | {'core_code': True})
-        self.assertFalse(closure.replay_verdict(files, 'typ', point | {'replay': None, 'failures': [
+        verdict = closure.replay_verdict
+        self.assertTrue(verdict(files, 'typ', point))
+        for edit, diagnostic in (
+            ({'replay': replay | {'verified_cycles': 21}}, '22-cycle'),
+            ({'replay': replay | {'gates': [[0, 0, 0], *outputs[:-1]]}}, 'gates VCD replay disagrees'),
+            ({'core_code': True}, 'integer')):
+            self.assertRaisesRegex(closure.EvidenceError, diagnostic, verdict, files, 'typ', point | edit)
+        self.assertFalse(verdict(files, 'typ', point | {'replay': None, 'failures': [
             {'criterion': 'logic-level', 'diagnostic': 'unsettled signal'}]}))
         with self.assertRaisesRegex(closure.EvidenceError, 'Missing 22-cycle Yosys replay evidence'):
-            closure.replay_verdict(files, 'typ', point | {'replay': None, 'failures': [
+            verdict(files, 'typ', point | {'replay': None, 'failures': [
                 {'criterion': 'replay', 'diagnostic': 'mismatched cycle'}]})
 
     @staticmethod
     def sta_fixture():
-        files = {'env/tools.lock.json': closure.capture(closure.ROOT/'env/tools.lock.json')}
-        liberty = {}
+        files, liberty = {'env/tools.lock.json': closure.capture(closure.ROOT/'env/tools.lock.json')}, {}
         for path in (closure.ROOT/'liberty').glob('*.lib'):
             file = closure.capture(path)
             files[f'{closure.LIBERTY_PATH}/{path.name}'] = file
@@ -614,8 +593,7 @@ class ClosureContractTests(unittest.TestCase):
         corners['ff']['status'] = report['status'] = 'fail'
         self.assertFalse(closure.sta_verdict(files, report))
         corners['tt']['endpoint_coverage'] = 1
-        with self.assertRaisesRegex(closure.EvidenceError, 'Missing propagated clock'):
-            closure.sta_verdict(files, report)
+        self.assertRaisesRegex(closure.EvidenceError, 'Missing propagated clock', closure.sta_verdict, files, report)
 
     def test_sta_pulse_width_status_matches_pinned_liberty_and_violations(self):
         files, report = self.sta_fixture()
@@ -659,8 +637,7 @@ class ClosureContractTests(unittest.TestCase):
         files, report = self.sta_fixture()
         name = next(name for name in report['liberty_sha256'] if name.startswith('zpdk45_std__ff_'))
         path = f'{closure.LIBERTY_PATH}/{name}'
-        original = files[path].data
-        row = report['corners']['ff']
+        original, row = files[path].data, report['corners']['ff']
         for comment in (b'/*\n timing_type : min_pulse_width;\n*/\n', b'// min_pulse_width : 0.1;\n'):
             with self.subTest(comment=comment):
                 files[path] = file = closure.Capture.from_bytes(original + b'\n' + comment)
@@ -700,10 +677,7 @@ class ClosureContractTests(unittest.TestCase):
         point = conversion_point()
         peaks = point['peaks']
         pin_replay(files, point['index'], point['replay'])
-        report = dict(ngspice_version='44.2', comparison_tolerance_V=1e-4,
-                      model_sha256={name: file.digest for name, file in models.items()},
-                      replay_sha256={name: files[name].digest for name in closure.REPLAY_FILES},
-                      corners={'typ': dict(conditions=vars(conditions), pex=network.provenance, points=[point])})
+        report = conversion_receipt(files, models, vars(conditions), network, point)
         passes, (row,) = closure.conversion_verdict(files, ('typ',), '0/10', report)
         self.assertTrue(passes)
         self.assertEqual(row['within_tolerance_excursions'], [peaks[1]])
@@ -724,17 +698,11 @@ class ClosureOfflineTests(unittest.TestCase):
     prefix = 'pex/typ'
 
     def setUp(self):
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         for check in ('check_physical', 'sta_verdict'):
-            context = patch.object(closure, check, return_value=True)
-            self.addCleanup(context.stop)
-            context.start()
+            self.enterContext(patch.object(closure, check, return_value=True))
         # Use the real stitch and totals audit on a small hierarchy.
-        context = patch.object(closure.pex, 'reconcile_top', side_effect=closure.pex.definitions)
-        self.addCleanup(context.stop)
-        context.start()
+        self.enterContext(patch.object(closure.pex, 'reconcile_top', side_effect=closure.pex.definitions))
         self.point = point = conversion_point()
         self.conditions = asdict(closure.bench.Conditions())
         libs = {f'zpdk45_std__{corner}_fixture__{view}.lib' for corner in closure.LIBERTY_CORNERS
@@ -744,22 +712,19 @@ class ClosureOfflineTests(unittest.TestCase):
         pin_replay(self.files, point['index'], point['replay'])
         for name in self.files:
             (self.root/name).parent.mkdir(parents=True, exist_ok=True)
-        self.files.update(capture_models())
-        self.record('tech/kit.json', dict(version='1.4', thkox_body_modes={}))
-        self.record('env/tools.lock.json', dict(schema_version=1, platform='fixture', inputs=[]))
+        models = capture_models()
+        self.files.update(models)
         transforms = dict(origin_nm=[0, 0], rotation=0, mirror=False)
         instances = {str(index): dict(mos=transforms, tap=transforms) for index in range(10)}
-        self.record('leaves/comparator_placements.json', dict(schema_version=1, instances=instances))
-        for name in ('stage1.json', 'stage4.json'):
-            self.record(name, {})
+        for name, value in {'tech/kit.json': dict(version='1.4', thkox_body_modes={}),
+            'env/tools.lock.json': dict(schema_version=1, platform='fixture', inputs=[]),
+            'leaves/comparator_placements.json': dict(schema_version=1, instances=instances),
+            'stage1.json': {}, 'stage4.json': {}}.items():
+            self.record(name, value)
         self.assemble_comparator()
         self.assemble_pex()
         network, _ = closure.external(self.files, 'typ', closure.bench.Conditions())
-        self.stage5 = dict(ngspice_version='44.2', comparison_tolerance_V=1e-4,
-                           model_sha256={name: self.files[name].digest
-                                         for name in (*closure.MODEL_FILES, closure.THICK_MODEL)},
-                           replay_sha256={name: self.files[name].digest for name in closure.REPLAY_FILES},
-                           corners={'typ': dict(conditions=self.conditions, pex=network.provenance, points=[point])})
+        self.stage5 = conversion_receipt(self.files, models, self.conditions, network, point)
         self.record('stage5.json', self.stage5)
         for name, file in self.files.items():
             (self.root/name).write_bytes(file.data)
@@ -808,8 +773,7 @@ class ClosureOfflineTests(unittest.TestCase):
                   'comparator': [['ccomp', 'p', '0', '1e-15']]}
         sources = {'top': (closure.GDS, closure.CDL), 'comparator': (closure.COMP_GDS, closure.COMP_CDL),
                    'controller': tuple(f'leaves/flow/{name}' for name in ('merged.gds', 'routed.cdl', 'routed.def'))}
-        partitions = {}
-        blocks = {}
+        partitions, blocks = {}, {}
         for owner, (name, pins) in cells.items():
             blocks[name.lower()] = text = pex.block(name, pins, bodies.get(owner, []))
             leaf = f'{self.prefix}/{owner}.spice'
@@ -840,18 +804,33 @@ class ClosureOfflineTests(unittest.TestCase):
 
     def reconstruct(self):
         result = closure.result_for(self.files, self.selectors, self.vin_slice)
-        (self.root/closure.RESULT).write_bytes(closure.canonical(result))
+        self.write_result(result)
         return result
+
+    def write_result(self, result):
+        (self.root/closure.RESULT).write_bytes(closure.canonical(result))
 
     def refresh_digests(self):
         self.result['sha256'] = {name: file.digest for name, file in self.files.items()}
-        (self.root/closure.RESULT).write_bytes(closure.canonical(self.result))
+        self.write_result(self.result)
 
     def assert_verdict(self, code, diagnostic=''):
         output = StringIO()
         with redirect_stderr(output):
             self.assertEqual(closure.main(['verify', '--closure', str(self.root)]), code, output.getvalue())
         self.assertIn(diagnostic, output.getvalue())
+
+    def record_and_verify(self, name, value, code, diagnostic=''):
+        self.write_and_verify(name, closure.canonical(value), code, diagnostic)
+
+    def write_and_verify(self, name, data, code, diagnostic=''):
+        self.write(name, data)
+        self.refresh_digests()
+        self.assert_verdict(code, diagnostic)
+
+    def replay_capture(self, implementation):
+        path = closure.replay_paths('typ', 0)[implementation]
+        return path, self.files[path].data
 
     def test_saved_voltage_tokens_on_both_sides_of_the_comparison_band(self):
         for index, boundary, overdrive in ((0, '1.1001', '1.10010000000000001'), (1, '1.8001', '1.80010000000000001')):
@@ -877,9 +856,7 @@ class ClosureOfflineTests(unittest.TestCase):
             with self.subTest(name=name, token=invalid):
                 nominal = self.conditions[name]
                 self.conditions[name] = Decimal(invalid)
-                self.record('stage5.json', self.stage5)
-                self.refresh_digests()
-                self.assert_verdict(2, diagnostic)
+                self.record_and_verify('stage5.json', self.stage5, 2, diagnostic)
                 self.conditions[name] = nominal
 
     def test_saved_comparator_offset_and_limit_tokens_are_exact(self):
@@ -897,9 +874,7 @@ class ClosureOfflineTests(unittest.TestCase):
                 self.assertFalse(self.reconstruct()['stage2_comparator_25mv_pass'])
                 self.assert_verdict(1)
         report['offset_limit_mV'] = over_limit
-        self.record('stage2.json', report)
-        self.refresh_digests()
-        self.assert_verdict(2, 'Comparator offset limit differs from the fixed 25 mV')
+        self.record_and_verify('stage2.json', report, 2, 'Comparator offset limit differs from the fixed 25 mV')
 
     def test_saved_comparator_offset_maximum_must_match_exactly(self):
         report = self.files['stage2.json'].json()
@@ -910,21 +885,17 @@ class ClosureOfflineTests(unittest.TestCase):
                 maximum = Decimal(token)
                 report['max_offset_mV'] = maximum
                 self.result['stage2']['max_offset_mV'] = maximum
-                self.record('stage2.json', report)
-                self.refresh_digests()
-                self.assert_verdict(2, 'Inconsistent comparator offset maximum')
+                self.record_and_verify('stage2.json', report, 2, 'Inconsistent comparator offset maximum')
 
     def test_stitched_body_must_match_captured_partitions_even_with_updated_digests(self):
-        spice = f'{self.prefix}/die_pex.spice'
-        manifest = f'{self.prefix}/pex_manifest.json'
+        spice, manifest = f'{self.prefix}/die_pex.spice', f'{self.prefix}/pex_manifest.json'
         original = self.files[spice].data
         edited = original.replace(b'xthick VDDIO clk', b'xthick VDDIO VSSIO')
         self.assertNotEqual(original, edited)
         self.write(spice, edited)
         digest = self.files[spice].digest
         self.record(manifest, self.files[manifest].json() | dict(die_pex_sha256=digest, spice_sha256=digest))
-        manifest_digest = self.files[manifest].digest
-        stage3 = self.files['stage3.json'].json()
+        manifest_digest, stage3 = self.files[manifest].digest, self.files['stage3.json'].json()
         stage3['corners']['typ']['manifest_sha256'] = manifest_digest
         self.record('stage3.json', stage3)
         self.stage5['corners']['typ']['pex'].update(spice_sha256=digest, manifest_sha256=manifest_digest)
@@ -937,20 +908,16 @@ class ClosureOfflineTests(unittest.TestCase):
         paths = closure.replay_paths('typ', 0)
         for name, before, after, diagnostic in (
             (paths['gates'], b'\n1done\n#84\n', b'\n0done\n#84\n', 'VCD replay disagrees'),
-            (paths['rtl'], b'\n1start\n', b'\n0start\n', 'Incorrect ramp testbench stimulus'),
-        ):
+            (paths['rtl'], b'\n1start\n', b'\n0start\n', 'Incorrect ramp testbench stimulus')):
             with self.subTest(path=name):
                 original = self.files[name].data
                 edited = original.replace(before, after, 1)
                 self.assertNotEqual(original, edited)
-                self.write(name, edited)
-                self.refresh_digests()
-                self.assert_verdict(2, diagnostic)
+                self.write_and_verify(name, edited, 2, diagnostic)
                 self.write(name, original)
 
     def test_replay_requires_step_clock_in_the_top_level_bench(self):
-        clock = b'$var wire 1 step_clk step_clk $end\n'
-        end = b'$enddefinitions $end\n'
+        clock, end = b'$var wire 1 step_clk step_clk $end\n', b'$enddefinitions $end\n'
         monitor = b'$scope module monitor $end\n' + clock + b'$upscope $end\n'
         for path in closure.replay_paths('typ', 0).values():
             with self.subTest(path=path):
@@ -958,31 +925,24 @@ class ClosureOfflineTests(unittest.TestCase):
                 edited = original.replace(clock, b'', 1).replace(end, monitor + end, 1)
                 self.assertNotEqual(original, edited)
                 self.assertEqual(original.split(end, 1)[1], edited.split(end, 1)[1])
-                self.write(path, edited)
-                self.refresh_digests()
-                self.assert_verdict(2, 'Incomplete testbench VCD')
+                self.write_and_verify(path, edited, 2, 'Incomplete testbench VCD')
                 self.write(path, original)
                 self.refresh_digests()
 
     def test_replay_ignores_nested_and_sibling_signal_names(self):
-        path = closure.replay_paths('typ', 0)['rtl']
-        original = self.files[path].data
+        path, original = self.replay_capture('rtl')
         upscope = b'$upscope $end\n'
         nested = b'$scope module dut $end $var wire 1 nested step_clk $end ' + upscope
         sibling = b'$scope module monitor $end $var wire 1 sibling step_clk $end ' + upscope
         comment = b'$comment $scope module bogus\n$upscope $end\n'
         edited = comment + original.replace(upscope, nested + upscope + sibling, 1) + b'1nested 1sibling\n'
-        self.write(path, edited)
-        self.refresh_digests()
-        self.assert_verdict(0)
+        self.write_and_verify(path, edited, 0)
 
     def test_replay_rejects_malformed_headers(self):
-        path = closure.replay_paths('typ', 0)['rtl']
-        original = self.files[path].data
+        path, original = self.replay_capture('rtl')
         scope, upscope = b'$scope module bench $end\n', b'$upscope $end\n'
         clock = b'$var wire 1 step_clk step_clk $end\n'
-        for edited, diagnostic in (
-            (original.replace(scope, b'$scope module $end\n', 1), 'Malformed VCD $scope'),
+        for edited, diagnostic in ((original.replace(scope, b'$scope module $end\n', 1), 'Malformed VCD $scope'),
             (original.replace(scope, b'$scope module bench extra $end\n', 1), 'Malformed VCD $scope'),
             (original.replace(scope, b'$scope task bench $end\n', 1), 'Incomplete testbench VCD'),
             (original.replace(upscope, b'$upscope extra $end\n', 1), 'Malformed VCD $upscope'),
@@ -990,61 +950,44 @@ class ClosureOfflineTests(unittest.TestCase):
             (upscope + original, 'Unmatched VCD $upscope'),
             (original.replace(clock, clock + clock, 1), 'Duplicate VCD signal step_clk'),
             (original.replace(clock, clock.removesuffix(b'$end\n') + upscope, 1), 'Malformed VCD $var'),
-            (original.split(b'$enddefinitions', 1)[0] + b'$comment missing terminator', 'Unterminated VCD $comment'),
-        ):
+            (original.split(b'$enddefinitions', 1)[0] + b'$comment missing terminator', 'Unterminated VCD $comment')):
             with self.subTest(diagnostic=diagnostic):
-                self.write(path, edited)
-                self.refresh_digests()
-                self.assert_verdict(2, diagnostic)
+                self.write_and_verify(path, edited, 2, diagnostic)
 
     def test_replay_requires_95_real_step_clock_edges(self):
-        paths = closure.replay_paths('typ', 0)
-        mapped = self.files[paths['gates']].data
+        gates, mapped = self.replay_capture('gates')
         edited = mapped.replace(b'\n0step_clk\n', b'\n')
         # Restore the initial low so the 95 high assignments contain exactly one real rising edge.
         edited = edited.replace(b'\n#0\n', b'\n#0\n0step_clk\n', 1)
-        self.write(paths['gates'], edited)
-        self.refresh_digests()
-        self.assert_verdict(2, 'Expected 95 distinct rising step_clk edges')
-        self.write(paths['gates'], mapped)
-        rtl = self.files[paths['rtl']].data
-        self.write(paths['rtl'], rtl.replace(b'\n#3\n', b'\n#2\n', 1))
-        self.refresh_digests()
-        self.assert_verdict(2, 'Invalid VCD step_clk assignment at one timestamp')
+        self.write_and_verify(gates, edited, 2, 'Expected 95 distinct rising step_clk edges')
+        self.write(gates, mapped)
+        path, rtl = self.replay_capture('rtl')
+        self.write_and_verify(path, rtl.replace(b'\n#3\n', b'\n#2\n', 1), 2,
+                              'Invalid VCD step_clk assignment at one timestamp')
 
     def test_replay_ignores_clock_changes_in_multiline_comments(self):
-        path = closure.replay_paths('typ', 0)['gates']
-        original = self.files[path].data
+        path, original = self.replay_capture('gates')
         edited = original.replace(b'\n#2\n0step_clk\n', b'\n$comment\n#2\n0step_clk\n$end\n', 1)
         self.assertNotEqual(original, edited)
-        self.write(path, edited)
-        self.refresh_digests()
-        self.assert_verdict(2, 'Expected 95 distinct rising step_clk edges')
+        self.write_and_verify(path, edited, 2, 'Expected 95 distinct rising step_clk edges')
 
     def test_replay_applies_unknown_clock_changes_sharing_a_line(self):
-        path = closure.replay_paths('typ', 0)['rtl']
-        original = self.files[path].data
+        path, original = self.replay_capture('rtl')
         edited = original.replace(b'\n#190\n', b'\n#191\n', 1)
         edited = edited.replace(b'\n#189\n', b'\n#189\n0clk xstep_clk\n#190\n', 1)
         self.assertNotEqual(original, edited)
-        self.write(path, edited)
-        self.refresh_digests()
-        self.assert_verdict(2, 'Expected 95 distinct rising step_clk edges')
+        self.write_and_verify(path, edited, 2, 'Expected 95 distinct rising step_clk edges')
 
     def test_replay_accepts_multiple_tokens_and_dump_blocks(self):
-        path = closure.replay_paths('typ', 0)['rtl']
-        original = self.files[path].data
+        path, original = self.replay_capture('rtl')
         edited = original.replace(b'\n#0\n0step_clk\n', b' $dumpvars 0step_clk $end #0\n', 1)
         edited = edited.replace(b'#1\n1step_clk\nb1 step\n0clk\n', b'#1 $dumpall 1step_clk B1 step 0clk $end\n', 1)
         edited = edited.replace(b'#2\n0step_clk\n', b'#2 $dumpoff Zstart $end $dumpon 0step_clk $end\n', 1)
         self.assertNotEqual(original, edited)
-        self.write(path, edited)
-        self.refresh_digests()
-        self.assert_verdict(0)
+        self.write_and_verify(path, edited, 0)
 
     def test_replay_rejects_malformed_simulation_tokens_and_blocks(self):
-        path = closure.replay_paths('typ', 0)['rtl']
-        original = self.files[path].data
+        path, original = self.replay_capture('rtl')
         for suffix, diagnostic in ((b'$finish $end', 'Unexpected VCD directive'), (b'$end', 'Unexpected VCD $end'),
                                    (b'$comment missing terminator', 'Unterminated VCD $comment'),
                                    (b'$dumpvars 0clk', 'Unterminated VCD $dumpvars'),
@@ -1054,9 +997,7 @@ class ClosureOfflineTests(unittest.TestCase):
                                    (b'b102 step', 'Malformed VCD value change'),
                                    (b'b1 #191', 'Undeclared VCD identifier')):
             with self.subTest(suffix=suffix):
-                self.write(path, original + suffix + b'\n')
-                self.refresh_digests()
-                self.assert_verdict(2, diagnostic)
+                self.write_and_verify(path, original + suffix + b'\n', 2, diagnostic)
 
     def test_measured_replay_mismatch_requires_pinned_vcd_pairs(self):
         conditions = closure.bench.Conditions()
@@ -1081,9 +1022,7 @@ class ClosureOfflineTests(unittest.TestCase):
             (Path(work)/Path(log).with_suffix('.vcd')).write_bytes(
                 replay_vcd(original | {'sampled_core_inputs': candidates[candidate]}))
 
-        temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        work = Path(temporary.name)
+        work = Path(self.enterContext(TemporaryDirectory()))
         point_work = work/'diagnostic-point'
         raw = point_work/'transient.dat'
 
@@ -1099,10 +1038,8 @@ class ClosureOfflineTests(unittest.TestCase):
             measured = closure.stage5_point(point_work, evidence, 'ngspice', (), network, topology,
                                             conditions, self.point['index'], self.point['input_v'],
                                             Path('library.v'), Path('mapped.v'))
-        self.assertEqual(measured['failures'], [
-            dict(criterion='replay',
-                 diagnostic='Core replay differs at cycle 2: observed (1, 0, 0), expected (0, 0, 0)'),
-        ])
+        self.assertEqual(measured['failures'], [dict(criterion='replay',
+                 diagnostic='Core replay differs at cycle 2: observed (1, 0, 0), expected (0, 0, 0)')])
         self.assertEqual(measured['replay']['verified_cycles'], 0)
         self.assertEqual(set(evidence.files), {name for candidate in (0, None)
                                                for name in closure.replay_paths('typ', 0, candidate).values()})
@@ -1122,12 +1059,10 @@ class ClosureOfflineTests(unittest.TestCase):
                          {*self.files, closure.RESULT})
         for name in ('stage5.json', closure.RESULT):
             data = (published/name).read_bytes()
-            self.assertNotIn(b'transient.dat', data)
-            self.assertNotIn(b'diagnostic-point', data)
+            for reference in (b'transient.dat', b'diagnostic-point'):
+                self.assertNotIn(reference, data)
         measured['replay']['observed'] = original['observed']
-        self.record('stage5.json', self.stage5)
-        self.refresh_digests()
-        self.assert_verdict(2, 'Replay should have stopped at an earlier candidate')
+        self.record_and_verify('stage5.json', self.stage5, 2, 'Replay should have stopped at an earlier candidate')
         measured['replay']['observed'] = observed[2:]
         self.record('stage5.json', self.stage5)
         for name in evidence.files:
@@ -1146,22 +1081,17 @@ class ClosureOfflineTests(unittest.TestCase):
                            for key, (status, diagnostic) in probes.items()}
                     for name, probes in closure.CONTROL_PROBES.items()}
         proof = dict(schema_version=1, controls=controls)
-        self.record(closure.CONTROLS, proof)
-        self.refresh_digests()
-        self.assert_verdict(0)
+        self.record_and_verify(closure.CONTROLS, proof, 0)
         self.result['controls']['legacy_comparator'] = False
         self.refresh_digests()
         self.assert_verdict(2, 'Closure result disagrees with audited evidence')
         self.result['controls']['legacy_comparator'] = True
         controls['legacy_comparator']['handoff_digest']['status'] = 0
-        self.record(closure.CONTROLS, proof)
-        self.refresh_digests()
-        self.assert_verdict(2, 'Incomplete or failed closure control')
+        self.record_and_verify(closure.CONTROLS, proof, 2, 'Incomplete or failed closure control')
 
     def test_post_audit_descriptor_walk_detects_in_place_mutation_without_rereading(self):
         leaf = self.root/'leaves/flow/routed.v'
-        baseline = leaf.stat()
-        reconstruct = closure.result_for
+        baseline, reconstruct = leaf.stat(), closure.result_for
 
         def mutate_after_audit(*args):
             result = reconstruct(*args)

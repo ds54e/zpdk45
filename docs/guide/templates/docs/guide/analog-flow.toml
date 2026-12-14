@@ -184,8 +184,26 @@ ota_bench build/ota-flow/ota5t-extracted.spice build/ota-flow/extracted
 Compare `build/ota-flow/extracted/wave.dat` with the schematic waveform.
 The gain in dB is 20 times the base-10 logarithm of the gain magnitude.
 Unity-gain frequency is interpolated at the first downward 0 dB crossing on
-a logarithmic frequency scale. Phase margin is 180 degrees plus the
-unwrapped phase at that crossing.
+a logarithmic frequency scale. The bench drives `INP` with `INN` AC-grounded.
+For the schematic current-mirror OTA, the unity-feedback return loop through
+`INN` gives a phase margin of 83.7 degrees when measured by series injection
+'''
+
+[[blocks]]
+when = "release_14"
+text = '''
+at the loop break, as in the [regulator bench](ldo.md).
+'''
+otherwise = '''
+at the loop break.
+'''
+
+[[blocks]]
+text = '''
+
+The “Phase margin” row reports the non-inverting forward-path transfer phase proxy
+in both circuit views. It is 180 degrees plus the unwrapped phase at the
+unity-gain crossing.
 
 | Measurement | Schematic | Extracted | Absolute allowance |
 | --- | ---: | ---: | ---: |
@@ -194,7 +212,7 @@ unwrapped phase at that crossing.
 | Phase margin (degrees) | 58.40 | 58.47 | 0.02 |
 
 Wire and via resistance slightly reduce the gain at 1 Hz. The extra capacitance
-loads the OTA nodes and lowers the unity-gain frequency, while the phase margin
+loads the OTA nodes and lowers the unity-gain frequency, while the phase proxy
 stays close to 58 degrees. The allowances reflect the displayed precision of
 these project measurements.
 

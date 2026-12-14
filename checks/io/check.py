@@ -9,7 +9,6 @@ from env.python_requirement import require_python
 require_python()
 
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from importlib.metadata import version
@@ -17,7 +16,7 @@ from math import isfinite
 import os
 import re
 
-from checks.common import ROOT, CheckFailure, guarded_spice_command, job_budget, main, write_json
+from checks.common import ROOT, CheckFailure, guarded_spice_command, main
 from checks.io import segmented
 from checks.io.fixtures import (antenna, diode_fault, drawn, oriented, pad_rules, plate_label,
                                 rail_pair, ring, short_core_to_ground, single_supply_core_cut,
@@ -324,16 +323,7 @@ def run(out):
     deck = pdk/'libs.tech/klayout/drc/zpdk45.drc'
     rules = generate.load_tech()
 
-    def attempt(case):
-        try:
-            return execute(out, case, deck, rules)
-        except Exception as exc:
-            return dict(name=case.name, kind=case.kind, error=str(exc) or type(exc).__name__)
-
-    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
-        records = list(pool.map(attempt, cases))
-    write_json(out/'cases.json', records)
-    errors = [record['error'] for record in records if 'error' in record]
+    records, errors = segmented.run_cases(out, cases, deck, rules, execute)
     complete = [record for record in records if 'error' not in record]
     clean = [record for record in complete if not record['control']]
     checks = Counter(record['kind'] for record in clean)

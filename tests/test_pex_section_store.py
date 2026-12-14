@@ -32,8 +32,7 @@ FORK = multiprocessing.get_context('fork')
 
 
 def sample():
-    env = coeff.Environment(1, 2, None, ((0, 3, 2.5),))
-    return coeff.section_mesh(env, [1], resolution=10, extent=4)
+    return coeff.section_mesh(coeff.Environment(1, 2, None, ((0, 3, 2.5),)), [1], resolution=10, extent=4)
 
 
 def keyed_sample():
@@ -45,6 +44,10 @@ def keyed_sample():
 def scratch_path():
     with tempfile.TemporaryDirectory() as directory:
         yield Path(directory)
+
+
+def pex_processes():
+    return fixture_processes('stopped PEX process exit')
 
 
 def start_all(children, processes=()):
@@ -192,12 +195,10 @@ class SectionStoreTests(unittest.TestCase):
             entry = path/(key+'.json')
             staged, release = path/'staged', FORK.Event()
             writer = FORK.Process(target=interrupted_publish, args=(path,key,mesh,staged,release))
-            with fixture_processes('stopped PEX process exit') as children:
-                children.append(writer)
-                writer.start()
+            with pex_processes() as children:
+                start_all(children, (writer,))
                 wait_for_stage(staged, writer)
-                partial = entry.with_suffix('.partial').exists()
-                published = store.read_entry(entry, key)
+                partial, published = entry.with_suffix('.partial').exists(), store.read_entry(entry, key)
             if writer.exitcode != -signal.SIGKILL:
                 worker_status(writer, 'PEX writer exit after staging')
             self.assertEqual(writer.exitcode, -signal.SIGKILL)
@@ -216,9 +217,10 @@ class SectionStoreTests(unittest.TestCase):
             self.assertEqual(before.st_mtime_ns, entry.stat().st_mtime_ns)
             np.testing.assert_array_equal(matrix.matrix_F_per_m, cached.matrix_F_per_m)
 
-    def assert_exit_reported(self, seen, status, operation):
+    def assert_exit_reported(self, seen, status, operation=None):
         self.assertEqual(seen.exception.returncode, status)
-        self.assertIn(operation, str(seen.exception))
+        if operation is not None:
+            self.assertIn(operation, str(seen.exception))
         self.assertNotIn('hung', str(seen.exception))
 
     def test_writer_exit_before_staging_preserves_the_status(self):
@@ -232,22 +234,21 @@ class SectionStoreTests(unittest.TestCase):
     def test_writer_exit_during_staging_notification_preserves_the_status(self):
         publish = interrupted_publish
         self.assertEqual(STORE_WAIT_SECONDS, 10)
-        with tempfile.TemporaryDirectory() as scratch:
-            evidence = Path(scratch)/'notification-pid'
-            def fail_during_notification(path, key, mesh, staged, release):
-                def fail_at_marker(marker, *, exist_ok):
-                    assert marker == staged and not exist_ok
-                    assert (path/(key+'.partial')).exists()
-                    evidence.write_text(str(os.getpid()))
-                    sys.exit(7)
-                with patch.object(Path, 'touch', fail_at_marker):
-                    publish(path, key, mesh, staged, release)
-            with (patch(__name__ + '.interrupted_publish', new=fail_during_notification),
-                  patch(__name__ + '.STORE_WAIT_SECONDS', .45),
-                  self.assertRaises(subprocess.CalledProcessError) as seen):
-                self.test_publish_is_atomic_and_killed_writer_releases_key()
-            self.assert_exit_reported(seen, 7, 'PEX writer staging the record')
-            assert_reaped(self, int(evidence.read_text()))
+        evidence = Path(self.enterContext(tempfile.TemporaryDirectory()))/'notification-pid'
+        def fail_during_notification(path, key, mesh, staged, release):
+            def fail_at_marker(marker, *, exist_ok):
+                assert marker == staged and not exist_ok
+                assert (path/(key+'.partial')).exists()
+                evidence.write_text(str(os.getpid()))
+                sys.exit(7)
+            with patch.object(Path, 'touch', fail_at_marker):
+                publish(path, key, mesh, staged, release)
+        with (patch(__name__ + '.interrupted_publish', new=fail_during_notification),
+              patch(__name__ + '.STORE_WAIT_SECONDS', .45),
+              self.assertRaises(subprocess.CalledProcessError) as seen):
+            self.test_publish_is_atomic_and_killed_writer_releases_key()
+        self.assert_exit_reported(seen, 7, 'PEX writer staging the record')
+        assert_reaped(self, int(evidence.read_text()))
 
     def assert_writer_failure_after_staging(self, status):
         publish, touch, stage = interrupted_publish, Path.touch, wait_for_stage
@@ -290,24 +291,22 @@ class SectionStoreTests(unittest.TestCase):
         original = entry(data)
         damaged = json.loads(original)
         damaged['matrix'][1][0][0] *= 2  # Change a value without updating the checksum.
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)/(key+'.json')
-            for payload in (b'', original[:-2], b'{}', b'\xff', store.encoded(damaged),
-                            entry([data[0], [[1.]], *data[2:]]), entry([data[0], [[1., 2.], [3., '4.']], *data[2:]]),
-                            entry([data[0], data[1], -1, data[3]])):
-                with self.subTest(payload=payload):
-                    path.write_bytes(payload)
-                    with self.assertRaises(ValueError) as seen:
-                        store.obtain(path.parent, (key, mesh))
-                    self.assertEqual(str(seen.exception), f'Invalid solved section entry {path}')
-                    self.assertEqual(path.read_bytes(), payload)
+        path = Path(self.enterContext(tempfile.TemporaryDirectory()))/(key+'.json')
+        for payload in (b'', original[:-2], b'{}', b'\xff', store.encoded(damaged),
+                        entry([data[0], [[1.]], *data[2:]]), entry([data[0], [[1., 2.], [3., '4.']], *data[2:]]),
+                        entry([data[0], data[1], -1, data[3]])):
+            with self.subTest(payload=payload):
+                path.write_bytes(payload)
+                with self.assertRaises(ValueError) as seen:
+                    store.obtain(path.parent, (key, mesh))
+                self.assertEqual(str(seen.exception), f'Invalid solved section entry {path}')
+                self.assertEqual(path.read_bytes(), payload)
 
     def test_failed_flush_cannot_publish(self):
         mesh, key = keyed_sample()
         with scratch_path() as path:
-            with patch.object(os, 'fsync', side_effect=OSError('flush failed')), \
-                    self.assertRaisesRegex(OSError, 'flush failed'):
-                store.obtain(path, (key, mesh))
+            with patch.object(os, 'fsync', side_effect=OSError('flush failed')):
+                self.assertRaisesRegex(OSError, 'flush failed', store.obtain, path, (key, mesh))
             self.assertFalse((path/(key+'.json')).exists())
             self.assertFalse((path/(key+'.partial')).exists())
             self.assertEqual(store.obtain(path, (key, mesh))[1], 1)
@@ -317,7 +316,7 @@ class SectionStoreTests(unittest.TestCase):
         with scratch_path() as path:
             start, results, calls = path/'start', FORK.Queue(), FORK.Value('i', 0)
             processes = [FORK.Process(target=contender,args=(path,key,mesh,start,results,calls)) for _ in range(2)]
-            with closing(results), fixture_processes('stopped PEX process exit') as children:
+            with closing(results), pex_processes() as children:
                 start_all(children, processes)
                 start.touch(exist_ok=False)
                 first, second = (receive_contender(results, children) for _ in processes)
@@ -332,8 +331,7 @@ class SectionStoreTests(unittest.TestCase):
         results, calls = FORK.Queue(), FORK.Value('i', 0)
         mesh, key = keyed_sample()
         with scratch_path() as path:
-            start = path/'start'
-            waiting = [path/f'waiting-{index}' for index in range(2)]
+            start, waiting = path/'start', [path/f'waiting-{index}' for index in range(2)]
             sleep_for_poll = sleep
             def record_wait(marker):
                 def pause(seconds):
@@ -342,8 +340,7 @@ class SectionStoreTests(unittest.TestCase):
                 with patch(__name__ + '.sleep', new=pause):
                     contender(path, key, mesh, start, results, calls)
             with closing(results):
-                with (patch(__name__ + '.STORE_WAIT_SECONDS', .45),
-                      fixture_processes('stopped PEX process exit') as children):
+                with patch(__name__ + '.STORE_WAIT_SECONDS', .45), pex_processes() as children:
                     start_all(children, (FORK.Process(target=record_wait, args=(marker,)) for marker in waiting))
                     for marker in waiting:
                         wait_for_marker(marker, 'PEX contender entering the start wait')
@@ -355,22 +352,20 @@ class SectionStoreTests(unittest.TestCase):
                     start.touch(exist_ok=False)
                     with self.assertRaises(subprocess.CalledProcessError) as seen:
                         receive_contender(results, children)
-                    self.assertEqual(seen.exception.returncode, -signal.SIGKILL)
-                    self.assertNotIn('hung', str(seen.exception))
+                    self.assert_exit_reported(seen, -signal.SIGKILL)
                 assert_reaped(self, *(process.pid for process in children))
 
     def test_contenders_exiting_without_results_report_the_original_status(self):
-        with closing(FORK.Queue()) as results, fixture_processes('stopped PEX process exit') as children:
+        with closing(FORK.Queue()) as results, pex_processes() as children:
             start_all(children, (FORK.Process(target=sys.exit, args=(7,)) for _ in range(2)))
             with self.assertRaises(subprocess.CalledProcessError) as seen:
                 receive_contender(results, children)
-            self.assertEqual(seen.exception.returncode, 7)
-            self.assertNotIn('hung', str(seen.exception))
+            self.assert_exit_reported(seen, 7)
             join_all(children)
             self.assertEqual([process.exitcode for process in children], [7, 7])
 
     def test_contenders_exiting_zero_without_results_report_missing_results(self):
-        with closing(FORK.Queue()) as results, fixture_processes('stopped PEX process exit') as children:
+        with closing(FORK.Queue()) as results, pex_processes() as children:
             start_all(children, (FORK.Process(target=sys.exit, args=(0,)) for _ in range(2)))
             with self.assertRaisesRegex(AssertionError, 'PEX contender result queue.*missing results') as seen:
                 receive_contender(results, children)
@@ -387,10 +382,9 @@ class SectionStoreTests(unittest.TestCase):
                     contender(directory, key, mesh, directory/'start', errors, calls)
                 except FixtureHang as error:
                     errors.put((index, str(error)))
-        with tempfile.TemporaryDirectory() as scratch:
-            directory = Path(scratch)
+        with scratch_path() as directory:
             processes = [FORK.Process(target=before_start, args=(index,)) for index in range(2)]
-            with closing(errors), fixture_processes('stopped PEX process exit') as children:
+            with closing(errors), pex_processes() as children:
                 start_all(children, processes)
                 messages = [receive_contender(errors, children) for _ in processes]
                 self.assertEqual(sorted(messages), [(i, 'PEX cache contender waiting for start hung '
@@ -410,13 +404,11 @@ class SectionStoreTests(unittest.TestCase):
                     interrupted_publish(directory, key, mesh, staged, release)
                 except FixtureHang as error:
                     errors.put(str(error))
-        with tempfile.TemporaryDirectory() as scratch:
-            directory = Path(scratch)
+        with scratch_path() as directory:
             staged = directory/'staged'
             writer = FORK.Process(target=withhold_release)
-            with closing(errors), fixture_processes('stopped PEX process exit') as children:
-                children.append(writer)
-                writer.start()
+            with closing(errors), pex_processes() as children:
+                start_all(children, (writer,))
                 wait_for_stage(staged, writer)
                 self.assertIn('staged PEX publisher waiting for release hung', receive_contender(errors, children))
                 join_worker(writer, 'PEX publisher exit', STORE_WAIT_SECONDS)
@@ -426,39 +418,36 @@ class SectionStoreTests(unittest.TestCase):
 
     def test_hung_publisher_reaps_its_same_group_child(self):
         self.assertEqual(STORE_WAIT_SECONDS, 10)
-        with tempfile.TemporaryDirectory() as scratch:
-            marker = Path(scratch)/'writer-pids'
-            def publish_with_child(*_args):
-                pid = os.fork()
-                if pid == 0:
-                    sleep(30)
-                    os._exit(0)
-                marker.write_text(f'{os.getpid()} {pid} {os.getpgrp()} {os.getpgid(pid)}')
+        marker = Path(self.enterContext(tempfile.TemporaryDirectory()))/'writer-pids'
+        def publish_with_child(*_args):
+            pid = os.fork()
+            if pid == 0:
                 sleep(30)
-            with (patch(__name__ + '.interrupted_publish', new=publish_with_child),
-                  patch(__name__ + '.STORE_WAIT_SECONDS', .45),
-                  self.assertRaisesRegex(FixtureHang, 'PEX writer staging the record hung')):
-                self.test_publish_is_atomic_and_killed_writer_releases_key()
-            writer, child, writer_group, child_group = map(int, marker.read_text().split())
-            self.assertEqual(writer_group, child_group)
-            assert_reaped(self, writer, child)
+                os._exit(0)
+            marker.write_text(f'{os.getpid()} {pid} {os.getpgrp()} {os.getpgid(pid)}')
+            sleep(30)
+        with (patch(__name__ + '.interrupted_publish', new=publish_with_child),
+              patch(__name__ + '.STORE_WAIT_SECONDS', .45),
+              self.assertRaisesRegex(FixtureHang, 'PEX writer staging the record hung')):
+            self.test_publish_is_atomic_and_killed_writer_releases_key()
+        writer, child, writer_group, child_group = map(int, marker.read_text().split())
+        self.assertEqual(writer_group, child_group)
+        assert_reaped(self, writer, child)
 
     def test_staging_queue_and_join_guards_stop_a_blocked_worker(self):
-        self.assertEqual(STORE_WAIT_SECONDS, 10)
-        self.assertEqual(REAP_SECONDS, 10)
+        for timeout in (STORE_WAIT_SECONDS, REAP_SECONDS):
+            self.assertEqual(timeout, 10)
         release, results = FORK.Event(), FORK.Queue()
         process = FORK.Process(target=release.wait)
         with (closing(results), tempfile.TemporaryDirectory() as scratch,
-              fixture_processes('stopped PEX process exit') as children,
-              patch(__name__ + '.STORE_WAIT_SECONDS', .05)):
-            children.append(process)
-            process.start()
-            with self.assertRaisesRegex(FixtureHang, 'PEX writer staging the record hung'):
-                wait_for_stage(Path(scratch)/'staged', process)
-            with self.assertRaisesRegex(FixtureHang, 'PEX contender result queue hung'):
-                receive_contender(results, children)
-            with self.assertRaisesRegex(FixtureHang, 'PEX cache contender exit hung'):
-                join_worker(process, 'PEX cache contender exit', STORE_WAIT_SECONDS)
+              pex_processes() as children, patch(__name__ + '.STORE_WAIT_SECONDS', .05)):
+            start_all(children, (process,))
+            self.assertRaisesRegex(FixtureHang, 'PEX writer staging the record hung',
+                                   wait_for_stage, Path(scratch)/'staged', process)
+            self.assertRaisesRegex(FixtureHang, 'PEX contender result queue hung',
+                                   receive_contender, results, children)
+            self.assertRaisesRegex(FixtureHang, 'PEX cache contender exit hung',
+                                   join_worker, process, 'PEX cache contender exit', STORE_WAIT_SECONDS)
         assert_stopped(self, process.pid)
         self.assertLess(process.exitcode, 0)
 
@@ -559,9 +548,8 @@ class SectionStoreTests(unittest.TestCase):
                 for width in (65,130):
                     provider.isolated('metal1', width)
                 if limit == 1:
-                    with patch.object(shared, 'sections', side_effect=AssertionError('Lookup before limit')), \
-                            self.assertRaisesRegex(ValueError, '2 distinct cross sections'):
-                        provider.finish(1, shared)
+                    with patch.object(shared, 'sections', side_effect=AssertionError('Lookup before limit')):
+                        self.assertRaisesRegex(ValueError, '2 distinct cross sections', provider.finish, 1, shared)
                 else:
                     existing = len(list(Path(directory).glob('*.json')))
                     provider.finish(1, shared)
@@ -590,8 +578,7 @@ class SectionStoreTests(unittest.TestCase):
         import time
         from checks.guide.check import shell_blocks
         with tempfile.TemporaryDirectory() as parent, patch.dict(os.environ,
-                ZPDK45_PEX_SECTION_STORE='ambient', ZPDK45_CHECK_SECTION_STORE='private',
-                PYTHONPATH='ambient'):
+                ZPDK45_PEX_SECTION_STORE='ambient', ZPDK45_CHECK_SECTION_STORE='private', PYTHONPATH='ambient'):
             root = Path(parent)
             for directory, expected in ((None, ''), (root/'named store',str(root/'named store'))):
                 script = 'test -z "${PYTHONPATH-}${ZPDK45_CHECK_SECTION_STORE-}"\n'

@@ -43,11 +43,9 @@ from tools import zpdk45_drc as drc, zpdk45_lvs as lvs
 from tools.shard_plan import parse_json
 from tools.release_closure import safe_path
 from tools.sram_tile_invariance import (
-    ARTIFACT_LIMIT, FROZEN_FIELDS, FROZEN_MEMBERS, RAIL_PROTRUSION, RECEIPT_LIMIT,
-    Regression, canonical, clean_standard_cache, digest, drc_tech, fields, integer, make_private_directory,
-    pinned_directory, rail_drc, read_file, receipt_directory, require_refusal, stage_output, sync_directory,
-    write_private_file, write_receipt,
-)
+    ARTIFACT_LIMIT, FROZEN_FIELDS, FROZEN_MEMBERS, RAIL_PROTRUSION, RECEIPT_LIMIT, Regression, canonical,
+    clean_standard_cache, digest, drc_tech, fields, integer, make_private_directory, pinned_directory, rail_drc,
+    read_file, receipt_directory, require_refusal, stage_output, sync_directory, write_private_file, write_receipt)
 
 SHIPPED = ((4, 2), (8, 2), (8, 4))
 EXTENDED = ((16, 4), (16, 8), (32, 4), (32, 8))
@@ -61,13 +59,11 @@ CONTROL_NAMES = (
     'unsupported_shape_refusal', 'hardening_probes',
 )
 
-
 def macro_contract(words, bits):
     if type(words) is not int or type(bits) is not int or (words, bits) not in SHAPES:
         raise ValueError(f'Unsupported SRAM shape {words!r}x{bits!r}')
     master = f'ZPDK45_SRAM_{words}X{bits}'
-    if (words, bits) in SHIPPED:
-        return schema.resolve_member(master)
+    if (words, bits) in SHIPPED: return schema.resolve_member(master)
     template = schema.resolve_member(REFERENCE_TILE)
     output = next(p for p in template.data['ports_in_order'] if p['role'] == 'read_data')
     member = Member(master, words, bits, f'libs.ref/zpdk45_sram_{words}x{bits}/', output['max_capacitance_ff'])
@@ -80,10 +76,8 @@ def macro_contract(words, bits):
     raw = schema._encode_resolved(data)
     return schema.MacroContract(schema._freeze(data), MappingProxyType(port_bits), terminals, digest(raw), raw)
 
-
 def tile_digest(rectangles):
     return digest(canonical(sorted((r.layer, r.datatype, r.x1, r.y1, r.x2, r.y2) for r in rectangles)))
-
 
 def check_tile(site):
     reference = Array(schema.resolve_member(REFERENCE_TILE)).site
@@ -92,10 +86,8 @@ def check_tile(site):
         raise Regression('Bitcell tile rectangle digest differs from the shipped site')
     return actual
 
-
 class TiledArray(Array):
     """Reuse the shipped tile and extend its wordline, bitline and supply terminations."""
-
     def __init__(self, contract):
         self.contract = contract
         self.master = schema.array_master(contract)
@@ -138,10 +130,8 @@ class TiledArray(Array):
                     self.edges.vias((x, y), bottom=2)
             self.pins[net] = ('metal2', -track*t, ys[0])
 
-
 def address_pin(address, bit):
     return f'A{bit}_Q' if address & (1 << bit) else f'A{bit}_B'
-
 
 def render_tiled_cdl(contract):
     words, bits = contract.data['words'], contract.data['bits_per_word']
@@ -186,8 +176,7 @@ def render_tiled_cdl(contract):
     gate('read_window', 'AND2_X1', 'ACCESS', 'WE_B', 'READ_WINDOW')
     sense_stages = READ_DELAY_STAGES + 3*decode_levels
     # The wider array adds wordline and bitline routing load.
-    if bits == 8:
-        sense_stages += decode_levels + 1
+    if bits == 8: sense_stages += decode_levels + 1
     read = delay('READ_WINDOW', 'sense_delay', 'READ_DELAY', sense_stages)
     gate('sense_gate', 'NAND2_X4', 'READ_WINDOW', read, 'SENSE_B')
     sense_nets = ('SENSE_L', 'SENSE_R') if bits == 8 else ('SENSE',)
@@ -212,8 +201,7 @@ def render_tiled_cdl(contract):
             enable(f'QUAD_{quadrant}', 'NAND3_X1', 'ACCESS', address_pin(addr, 4), address_pin(addr, 3))
     for bank in range(words // 4):
         addr = bank << 2
-        if words == 32:
-            enable(f'ACCESS_B{bank}', 'NAND2_X2', f'QUAD_{bank >> 1}', address_pin(addr, 2))
+        if words == 32: enable(f'ACCESS_B{bank}', 'NAND2_X2', f'QUAD_{bank >> 1}', address_pin(addr, 2))
         else:
             enable(f'ACCESS_B{bank}', 'NAND3_X1', 'ACCESS', address_pin(addr, 3), address_pin(addr, 2))
     wl = [f'WL{r}' for r in rows]
@@ -243,10 +231,8 @@ def render_tiled_cdl(contract):
     return '\n'.join([f'* SRAM contract SHA-256: {contract.sha256}', *library,
                       *storage_and_column(), *array, *top, ''])
 
-
 class TiledCore(Core):
     """Place tiled periphery and use the shipped M1–M4 escape and trunk router."""
-
     def __init__(self, contract, text=None):
         self.contract = contract
         self.array = TiledArray(contract)
@@ -296,8 +282,7 @@ class TiledCore(Core):
 
         def place(names, x=0, **options):
             row = [gates.pop(name) for name in names]
-            if row:
-                self.place_logic(row, defs, x, **options)
+            if row: self.place_logic(row, defs, x, **options)
 
         place(('sample_CS', 'sample_WE', 'invert_WE'))
         for bus, width in (('A', len(contract.port_bits['A'])), ('D', bits)):
@@ -334,8 +319,7 @@ class TiledCore(Core):
             _, _, wy = self.array.pins[f'WL{row}']
             self.y = self.array_origin[1] + wy - signal_pins(decoder.name)['Y'][1]
             place((f'decode{row}',), decoder_x)
-        if gates:
-            raise ValueError('Unplaced standard cells: ' + ', '.join(gates))
+        if gates: raise ValueError('Unplaced standard cells: ' + ', '.join(gates))
         self.finish_trunks()
 
     def place_logic(self, calls, definitions, x, *, group_size=None, group_pitch=None, clock_taps=()):
@@ -343,15 +327,13 @@ class TiledCore(Core):
         if group_size is not None:
             for start in range(0, len(calls), group_size):
                 span = sum(standard(call[-1]).width for call in calls[start:start+group_size])
-                if span > self.tap_span:
-                    raise ValueError('Column logic exceeds the well-tap reach')
+                if span > self.tap_span: raise ValueError('Column logic exceeds the well-tap reach')
             self.logic_row(calls, definitions, x, tap_interval=group_size, group_pitch=group_pitch)
             return
         start = span = 0
         for i, call in enumerate(calls):
             width = standard(call[-1]).width
-            if width > self.tap_span:
-                raise ValueError(f'{call[-1]} exceeds the well-tap reach')
+            if width > self.tap_span: raise ValueError(f'{call[-1]} exceeds the well-tap reach')
             if span + width > self.tap_span:
                 group = calls[start:i]
                 self.logic_row(group, definitions, x, tap_interval=len(group), clock_taps=clock_taps)
@@ -359,7 +341,6 @@ class TiledCore(Core):
             span += width
         group = calls[start:]
         self.logic_row(group, definitions, x, tap_interval=len(group), clock_taps=clock_taps)
-
 
 def audit_terminals(contract, text, abstract, *models):
     """Expand both Verilog interfaces and compare all terminal names and directions."""
@@ -373,20 +354,15 @@ def audit_terminals(contract, text, abstract, *models):
         raise Regression(f'{master}: CDL or LEF interface differs from the contract')
     for model in models:
         module = re.search(r'^module (\w+)\(\n(.+?)\n\);$', model, re.M | re.S)
-        if module is None or module[1] != master:
-            raise Regression(f'{master}: missing Verilog module')
+        if module is None or module[1] != master: raise Regression(f'{master}: missing Verilog module')
         actual = []
         for declaration in module[2].split(',\n'):
             port = re.fullmatch(r'  (input|output|inout)(?: reg)?(?: \[(\d+):(\d+)\])? (\w+)', declaration)
-            if port is None:
-                raise Regression(f'{master}: invalid Verilog port declaration')
+            if port is None: raise Regression(f'{master}: invalid Verilog port declaration')
             direction, left, right, name = port.groups()
-            pins = (name,) if left is None else tuple(
-                f'{name}[{i}]' for i in range(int(left), int(right)-1, -1))
+            pins = (name,) if left is None else tuple(f'{name}[{i}]' for i in range(int(left), int(right)-1, -1))
             actual.extend((pin, direction.upper()) for pin in pins)
-        if actual != expected:
-            raise Regression(f'{master}: Verilog interface differs from the contract')
-
+        if actual != expected: raise Regression(f'{master}: Verilog interface differs from the contract')
 
 def measure_layout(gds, core):
     import klayout.db as db
@@ -394,14 +370,12 @@ def measure_layout(gds, core):
     layout = db.Layout()
     layout.read(str(gds))
     top = layout.top_cell()
-    if top.name != core.contract.data['master']:
-        raise Regression('GDS master differs from contract')
+    if top.name != core.contract.data['master']: raise Regression('GDS master differs from contract')
     outline, = top.shapes(layout.find_layer(*OUTLINE_LAYER)).each()
     bounds = outline.box
     instances = list(top.each_inst())
     array, = (inst for inst in instances if inst.cell.name == core.array.master)
-    if array.trans != db.Trans(*core.array_origin):
-        raise Regression('GDS array origin differs from placement')
+    if array.trans != db.Trans(*core.array_origin): raise Regression('GDS array origin differs from placement')
     # GDS reading may order instances differently. Compare the full set of
     # translations and reflections with multiplicity.
     expected = []
@@ -417,8 +391,7 @@ def measure_layout(gds, core):
     for index in layout.layer_indexes():
         layer = layout.get_info(index)
         for shape in site.shapes(index).each():
-            if not shape.is_box():
-                raise Regression('GDS storage tile contains a non-rectangle')
+            if not shape.is_box(): raise Regression('GDS storage tile contains a non-rectangle')
             box = shape.box
             rectangles.append((layer.layer, layer.datatype, box.left, box.bottom, box.right, box.top))
     physical_tile = digest(canonical(sorted(rectangles)))
@@ -427,7 +400,6 @@ def measure_layout(gds, core):
     return dict(outline_dbu=[bounds.left, bounds.bottom, bounds.right, bounds.top],
                 area_dbu2=bounds.area(), site_sha256=physical_tile, sites=len(sites),
                 layout_instances=len(instances), tap_cells=sum(i.cell.name == 'TAPCELL_X1' for i in instances))
-
 
 def cdl_counts(text, master):
     flat, ignored = flatten(text, master)
@@ -440,14 +412,12 @@ def cdl_counts(text, master):
     return dict(transistors=transistors, cdl_instances=len(calls),
                 column_instances=sum(call[-1] == 'SRAM_COLUMN' for call in calls))
 
-
 def frozen_fingerprints(gds, text, abstract, contract):
     master = contract.data['master']
     values = (digest(gds.read_bytes()), digest(text.encode()), digest(abstract.encode()), contract.sha256)
     if values != FROZEN_MEMBERS[master][:len(FROZEN_FIELDS)] or values[-1] != schema.CATALOG_CONTRACT_SHA256[master]:
         raise Regression(f'{master}: shipped view or contract SHA-256 differs from the catalog')
     return dict(zip(FROZEN_FIELDS, values, strict=True))
-
 
 def shipped_under_mirrored_default(contract):
     with TemporaryDirectory(prefix='tiled-sram-mirror-') as name, PROCESS_SETTINGS, clean_standard_cache():
@@ -473,7 +443,6 @@ def shipped_under_mirrored_default(contract):
         except Regression as exc:
             raise Regression(
                 f"{contract.data['master']}: shipped views changed under the mirrored rail default") from exc
-
 
 def emit_member(directory, shape):
     words, bits = shape
@@ -511,12 +480,10 @@ def emit_member(directory, shape):
     for name, raw in files.items():
         write_private_file(directory/name, raw)
     master = contract.data['master']
-    record = dict(shape=list(shape), contract_sha256=contract.sha256,
-                  artifacts={'core.gds': gds_sha256, **{name: digest(raw) for name, raw in files.items()}},
-                  geometry=measure_layout(gds, core), counts=cdl_counts(text, master), catalog=catalog,
-                  terminals=list(contract.terminals))
+    record = dict(shape=list(shape), contract_sha256=contract.sha256, artifacts={'core.gds': gds_sha256,
+            **{name: digest(raw) for name, raw in files.items()}}, geometry=measure_layout(gds, core),
+        counts=cdl_counts(text, master), catalog=catalog, terminals=list(contract.terminals))
     return core, record
-
 
 def check_areas(members):
     areas = {tuple(record['shape']): record['geometry']['area_dbu2'] for record in members.values()}
@@ -525,10 +492,8 @@ def check_areas(members):
         if any(a >= b for a, b in zip(selected, selected[1:])):
             raise Regression(f'Macro area does not increase for supported sizes in {sequence}')
 
-
 def native_rules(doc):
     return {rule['id']: drc_deck.rule_severity(rule) for rule in drc_deck.output_rules(doc)}
-
 
 @contextmanager
 def native_environment():
@@ -539,10 +504,8 @@ def native_environment():
         with patch.dict(os.environ, {key: env[key] for key in keys}):
             yield
 
-
 class NativeChecks:
     """Run the pinned, audited decks in an invocation-owned working directory."""
-
     def __init__(self, work, pdk=None, *, need_drc, need_lvs):
         self.work = work
         self.application = executable('klayout')
@@ -589,14 +552,12 @@ class NativeChecks:
 
     def run_lvs(self, gds, reference, master, transistors, *, control=False):
         import klayout.db as db
-
         report = self.work/'macro.lvsdb'
         report.unlink(missing_ok=True)
         status = lvs.run_mixed(gds, reference, report, self.application, master, kit=self.pdk)
         if status != int(control):
             raise Regression(f'{master}: unexpected {lvs.lvs_message("match" if status == 0 else "mismatch")}')
-        if control:
-            return dict(status=1, verdict='LVS: mismatch')
+        if control: return dict(status=1, verdict='LVS: mismatch')
         database = db.LayoutVsSchematic()
         database.read(str(report))
         circuit = database.netlist().top_circuit()
@@ -607,7 +568,6 @@ class NativeChecks:
             raise Regression(f'{master}: extracted MOS inventory differs from the {transistors} CDL transistors')
         return dict(status=0, verdict='LVS: match', transistors=int(drawn), extracted_devices=len(devices))
 
-
 def swapped_address(text):
     """Reverse A3 only at the two polarities entering the four bank qualifiers."""
     lines = text.splitlines()
@@ -616,10 +576,8 @@ def swapped_address(text):
             lines[i] = ' '.join({'A3_Q': 'A3_B', 'A3_B': 'A3_Q'}.get(word, word) for word in line.split())
     return '\n'.join([*lines, ''])
 
-
 def inject_spacing_fault(path, target, tech):
     import klayout.db as db
-
     layout = db.Layout()
     layout.read(str(path))
     top = layout.top_cell()
@@ -635,7 +593,6 @@ def inject_spacing_fault(path, target, tech):
     options.gds2_write_timestamps = False
     layout.write(str(target), options)
 
-
 def expect_tile_refusal(tech):
     site = Site(tech)
     rectangle = site.rectangles[0]
@@ -646,28 +603,23 @@ def expect_tile_refusal(tech):
         return 1
     raise Regression('The bitcell invariance control was accepted')
 
-
 @contextmanager
 def new_output(path):
     path = safe_path(path)
     with stage_output(path) as stage:
         # stage_output locks the parent and also performs a no-replace rename.
-        if os.path.lexists(stage.parent/path.name):
-            raise FileExistsError(f'Output already exists: {path.name}')
+        if os.path.lexists(stage.parent/path.name): raise FileExistsError(f'Output already exists: {path.name}')
         yield stage
-
 
 def read_record(directory):
     raw = read_file(directory, 'receipt.json', limit=RECEIPT_LIMIT, private=True)
     record = parse_json(raw)
     fields(record, ('schema', 'kind', 'options', 'members', 'controls', 'receipt_sha256'), 'receipt')
-    if integer(record['schema']) != SCHEMA:
-        raise ValueError('Unsupported receipt schema')
+    if integer(record['schema']) != SCHEMA: raise ValueError('Unsupported receipt schema')
     checksum = record.pop('receipt_sha256')
     if checksum != digest(canonical(record)) or raw != canonical({**record, 'receipt_sha256': checksum}):
         raise ValueError('Receipt is not canonical or its SHA-256 differs')
     return record
-
 
 def hardening_probes(work):
     results = {}
@@ -679,8 +631,7 @@ def hardening_probes(work):
     existing = work/'existing'
     publish(existing)
     results['existing_output'] = require_refusal(lambda: publish(existing), FileExistsError)
-    if (existing/'receipt.json').read_bytes() != b'unchanged\n':
-        raise Regression('Existing receipt changed')
+    if (existing/'receipt.json').read_bytes() != b'unchanged\n': raise Regression('Existing receipt changed')
     alias = work/'alias'
     alias.symlink_to(existing, target_is_directory=True)
     results['symlink'] = require_refusal(lambda: verify(alias/'..'/existing.name))
@@ -688,13 +639,9 @@ def hardening_probes(work):
     malformed = work/'malformed'
     make_private_directory(malformed)
     record = dict(schema=True, kind='capture', options={}, members={}, controls=None)
-    malformed_inputs = {
-        'duplicate_key': b'{"schema":1,"schema":1}\n',
-        'nonfinite_nan': b'{"schema":NaN}\n',
-        'nonfinite_infinity': b'{"schema":Infinity}\n',
-        'nonfinite_overflow': b'{"schema":1e999}\n',
-        'boolean_integer': canonical({**record, 'receipt_sha256': digest(canonical(record))}),
-    }
+    malformed_inputs = {'duplicate_key': b'{"schema":1,"schema":1}\n', 'nonfinite_nan': b'{"schema":NaN}\n',
+        'nonfinite_infinity': b'{"schema":Infinity}\n', 'nonfinite_overflow': b'{"schema":1e999}\n',
+        'boolean_integer': canonical({**record, 'receipt_sha256': digest(canonical(record))})}
     for name, raw in malformed_inputs.items():
         file = malformed/'receipt.json'
         write_private_file(file, raw)
@@ -720,8 +667,7 @@ def hardening_probes(work):
     parent.chmod(0o700)
     with patch.object(os, 'geteuid', return_value=parent.stat().st_uid + 1):
         results['foreign_owned'] = require_refusal(lambda: publish(parent/'foreign'))
-    # A named owner entry exercises the named-ACL rule even in a namespace
-    # with only one mapped UID.
+    # A named owner entry exercises the named-ACL rule even in a namespace with only one mapped UID.
     entries = ((1, 7, 0xffffffff), (2, 4, parent.stat().st_uid),
                (4, 0, 0xffffffff), (16, 4, 0xffffffff), (32, 0, 0xffffffff))
     acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in entries)
@@ -730,7 +676,6 @@ def hardening_probes(work):
     if (destination/'receipt.json').read_bytes() != b'unchanged\n':
         raise Regression('Hardening controls changed the original receipt')
     return results
-
 
 def run_negative_controls(native, work, nominal):
     core, directory, record = nominal
@@ -746,9 +691,7 @@ def run_negative_controls(native, work, nominal):
                 injected_drc_fault=native.run_drc(fault, core, control=True),
                 tampered_bitcell_tile=expect_tile_refusal(core.tech),
                 unsupported_shape_refusal={str(shape): require_refusal(lambda: macro_contract(*shape))
-                                           for shape in bad_shapes},
-                hardening_probes=hardening_probes(work))
-
+                                           for shape in bad_shapes}, hardening_probes=hardening_probes(work))
 
 def selected_shapes(sizes):
     selection = []
@@ -758,7 +701,6 @@ def selected_shapes(sizes):
     if not selection or len(set(selection)) != len(selection):
         raise ValueError('Specify at least one size with no duplicates')
     return tuple(shape for shape in SHAPES if shape in selection)
-
 
 def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
     import klayout.db as db
@@ -773,14 +715,12 @@ def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
         # Native processes cannot inherit the staging parent's procfs descriptor.
         root = stage.resolve()
         members = root if kind == 'compile' else root/'members'
-        if kind == 'capture':
-            make_private_directory(members)
+        if kind == 'capture': make_private_directory(members)
         records, compiled = {}, {}
         for words, bits in sizes:
             master = f'ZPDK45_SRAM_{words}X{bits}'
             directory = root if kind == 'compile' else members/master
-            if kind == 'capture':
-                make_private_directory(directory)
+            if kind == 'capture': make_private_directory(directory)
             core, record = emit_member(directory, (words, bits))
             records[master] = {**record, 'drc': None, 'lvs': None}
             compiled[words, bits] = core, directory, record
@@ -794,8 +734,7 @@ def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
                 for core, directory, record in compiled.values():
                     master = core.contract.data['master']
                     gds, cdl_path = directory/'core.gds', directory/'core.cdl'
-                    if run_drc:
-                        records[master]['drc'] = native.run_drc(gds, core)
+                    if run_drc: records[master]['drc'] = native.run_drc(gds, core)
                     if run_lvs:
                         records[master]['lvs'] = native.run_lvs(gds, cdl_path, master, record['counts']['transistors'])
                 if run_controls:
@@ -807,8 +746,7 @@ def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
                         nominal = core, directory, record
                     core, directory, record = nominal
                     gds = directory/'core.gds'
-                    if not run_drc or (16, 4) not in compiled:
-                        native.run_drc(gds, core)
+                    if not run_drc or (16, 4) not in compiled: native.run_drc(gds, core)
                     if not run_lvs or (16, 4) not in compiled:
                         native.run_lvs(gds, directory/'core.cdl', core.contract.data['master'],
                                        record['counts']['transistors'])
@@ -818,18 +756,15 @@ def _publish(out, sizes, kind, *, run_drc, run_lvs, run_controls, pdk):
         sync_directory(members)
     return record
 
-
 def compile(words, bits, out, *, run_drc=False, run_lvs=False, run_controls=False, pdk=None):
     """Compile one macro and atomically publish its private views and receipt."""
     return _publish(out, selected_shapes(((words, bits),)), 'compile',
                     run_drc=run_drc, run_lvs=run_lvs, run_controls=run_controls, pdk=pdk)
 
-
 def capture(out, sizes=SHAPES, *, run_drc=False, run_lvs=False, run_controls=False, pdk=None):
     """Compile selected macros and atomically publish the requested evidence."""
     return _publish(out, selected_shapes(sizes), 'capture',
                     run_drc=run_drc, run_lvs=run_lvs, run_controls=run_controls, pdk=pdk)
-
 
 def validate_drc_result(result, rules, status):
     fields(result, ('status', 'report_complete', 'non_density_errors', 'metal1_protrusions', 'markers'), 'DRC result')
@@ -843,22 +778,18 @@ def validate_drc_result(result, rules, status):
             or integer(result['metal1_protrusions']) != markers[RAIL_PROTRUSION]):
         raise ValueError('DRC result or totals disagree')
 
-
 def validate_lvs_result(result, expected):
     fields(result, ('status', 'verdict', 'transistors', 'extracted_devices'), 'LVS result')
-    if (integer(result['status']) != 0 or result['verdict'] != 'LVS: match'
-            or integer(result['transistors']) != expected
-            or integer(result['extracted_devices'], minimum=1) > expected):
+    if (integer(result['status']) != 0 or result['verdict'] != 'LVS: match' or integer(
+            result['transistors']) != expected or integer(result['extracted_devices'], minimum=1) > expected):
         raise ValueError('LVS result or MOS count disagrees')
-
 
 def validate_control_results(result, rules):
     fields(result, CONTROL_NAMES, 'controls')
     if canonical(result['swapped_address_bit']) != canonical(dict(status=1, verdict='LVS: mismatch')):
         raise ValueError('Address swap did not produce an LVS mismatch')
     validate_drc_result(result['injected_drc_fault'], rules, 1)
-    if integer(result['tampered_bitcell_tile']) != 1:
-        raise ValueError('Bitcell mutation was not detected')
+    if integer(result['tampered_bitcell_tile']) != 1: raise ValueError('Bitcell mutation was not detected')
     refusals = result['unsupported_shape_refusal']
     fields(refusals, ('(12, 4)', '(16, 3)', '(64, 32)', '(True, 4)'), 'unsupported shapes')
     if any(integer(status) != 2 for status in refusals.values()):
@@ -870,7 +801,6 @@ def validate_control_results(result, rules):
     if any(integer(status) != (0 if name == 'user_private_group' else 2) for name, status in hardening.items()):
         raise ValueError('Hardening probe had an unexpected result')
 
-
 def verify(path):
     """Audit the private receipt, regenerate its views and compare their exact bytes."""
     with receipt_directory(path) as fd:
@@ -881,13 +811,10 @@ def verify(path):
             raise ValueError('Check options must be booleans')
         if kind not in ('compile', 'capture') or not isinstance(members, dict) or not members:
             raise ValueError('Invalid receipt kind or members')
-        if kind == 'compile' and len(members) != 1:
-            raise ValueError('Compile receipt must describe one macro')
+        if kind == 'compile' and len(members) != 1: raise ValueError('Compile receipt must describe one macro')
         rules = native_rules(drc_tech(drc_deck.load_tech())) if options['drc'] or options['controls'] else {}
-        if options['controls']:
-            validate_control_results(record['controls'], rules)
-        elif record['controls'] is not None:
-            raise ValueError('Unexpected negative-control evidence')
+        if options['controls']: validate_control_results(record['controls'], rules)
+        elif record['controls'] is not None: raise ValueError('Unexpected negative-control evidence')
 
         with TemporaryDirectory(prefix='tiled-sram-verify-') as name, ExitStack() as stack:
             work = Path(name)
@@ -896,25 +823,19 @@ def verify(path):
                 raise ValueError('Unexpected files in the members directory')
             for master, entry in members.items():
                 shape = entry.get('shape') if isinstance(entry, dict) else None
-                if not isinstance(shape, list) or len(shape) != 2:
-                    raise ValueError('Invalid member shape')
+                if not isinstance(shape, list) or len(shape) != 2: raise ValueError('Invalid member shape')
                 contract = macro_contract(*shape)
-                if master != contract.data['master']:
-                    raise ValueError('Member master differs from its shape')
+                if master != contract.data['master']: raise ValueError('Member master differs from its shape')
                 member_dir = work/master
                 make_private_directory(member_dir)
                 _, expected = emit_member(member_dir, tuple(shape))
                 fields(entry, (*expected, 'drc', 'lvs'), 'member')
                 if canonical({key: entry[key] for key in expected}) != canonical(expected):
                     raise ValueError(f'{master}: member record differs from regenerated views')
-                if options['drc']:
-                    validate_drc_result(entry['drc'], rules, 0)
-                elif entry['drc'] is not None:
-                    raise ValueError('Unexpected DRC evidence')
-                if options['lvs']:
-                    validate_lvs_result(entry['lvs'], expected['counts']['transistors'])
-                elif entry['lvs'] is not None:
-                    raise ValueError('Unexpected LVS evidence')
+                if options['drc']: validate_drc_result(entry['drc'], rules, 0)
+                elif entry['drc'] is not None: raise ValueError('Unexpected DRC evidence')
+                if options['lvs']: validate_lvs_result(entry['lvs'], expected['counts']['transistors'])
+                elif entry['lvs'] is not None: raise ValueError('Unexpected LVS evidence')
                 with ExitStack() as item:
                     view_fd = (item.enter_context(pinned_directory(parent, master, private=True))
                                if kind == 'capture' else parent)
@@ -930,15 +851,12 @@ def verify(path):
         check_areas(members)
     return record
 
-
 def parse_size(text):
     size = re.fullmatch(r'([1-9][0-9]*)[xX]([1-9][0-9]*)', text)
-    if size is None:
-        raise ValueError(f'Invalid SRAM size {text!r}; use WORDSxBITS')
+    if size is None: raise ValueError(f'Invalid SRAM size {text!r}; use WORDSxBITS')
     words, bits = map(int, size.groups())
     macro_contract(words, bits)
     return words, bits
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -950,20 +868,17 @@ def main(argv=None):
         generate.add_argument('--run-drc', action='store_true')
         generate.add_argument('--run-lvs', action='store_true')
         generate.add_argument('--run-controls', action='store_true')
-        if action == 'compile':
-            generate.add_argument('--size', required=True, metavar='WORDSxBITS')
+        if action == 'compile': generate.add_argument('--size', required=True, metavar='WORDSxBITS')
         else:
             generate.add_argument('--sizes', metavar='WORDSxBITS,...', help='default: all supported sizes')
     offline = actions.add_parser('verify', allow_abbrev=False)
     offline.add_argument('--receipt', required=True, type=Path, help='directory containing receipt.json')
     args = parser.parse_args(argv)
     try:
-        if args.action == 'verify':
-            verify(args.receipt)
+        if args.action == 'verify': verify(args.receipt)
         else:
             options = dict(run_drc=args.run_drc, run_lvs=args.run_lvs, run_controls=args.run_controls, pdk=args.pdk)
-            if args.action == 'compile':
-                compile(*parse_size(args.size), args.out, **options)
+            if args.action == 'compile': compile(*parse_size(args.size), args.out, **options)
             else:
                 sizes = SHAPES if args.sizes is None else tuple(map(parse_size, args.sizes.split(',')))
                 capture(args.out, sizes, **options)
@@ -975,6 +890,4 @@ def main(argv=None):
         return 2
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == '__main__': sys.exit(main())

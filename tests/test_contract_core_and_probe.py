@@ -24,8 +24,7 @@ if str(ROOT) not in sys.path:
 from checks import contract_core as core
 from tools import adversarial_probe as probe
 
-DIGEST = "a" * 64
-OTHER = "b" * 64
+DIGEST, OTHER = "a" * 64, "b" * 64
 VOCABULARY_SUITE = "de" "v.tests.test_release_vocabulary"
 VOCABULARY_PATH = Path("de" + "v", "tests", "test_release_vocabulary.py")
 
@@ -69,16 +68,14 @@ class ContractCoreTests(unittest.TestCase):
     def test_unterminated_escaped_string_time_limit(self):
         self.assertEqual(len(probe.HOSTILE_STRING), 68_008)
         started = time.monotonic()
-        with self.assertRaises(core.EvidenceError):
-            core.load_json_bounded(probe.HOSTILE_STRING)
+        self.assertRaises(core.EvidenceError, core.load_json_bounded, probe.HOSTILE_STRING)
         self.assertLess(time.monotonic() - started, 0.05)
 
     def test_json_scan_bounds_before_deserialization(self):
         fixtures = (("deep nesting", b"[" * 12_000 + b"]" * 12_000), ("oversized integer", b"-1" + b"0" * 4400),
             ("unterminated escaped string", probe.HOSTILE_STRING))
         with patch.object(core.ContractDecoder, "decode", side_effect=AssertionError("decoder was called")):
-            with self.assertRaisesRegex(AssertionError, "^decoder was called$"):
-                core.load_json_bounded(b"{}")
+            self.assertRaisesRegex(AssertionError, "^decoder was called$", core.load_json_bounded, b"{}")
             for name, raw in fixtures:
                 with self.subTest(case=name), self.assertRaises(core.EvidenceError):
                     core.load_json_bounded(raw)
@@ -97,8 +94,7 @@ class ContractCoreTests(unittest.TestCase):
     def test_json_overflowing_exponent_is_invalid_with_the_decimal_trap_disabled(self):
         with localcontext() as context:
             context.traps[InvalidOperation] = False
-            with self.assertRaises(core.EvidenceError):
-                core.load_json_bounded(b"1e1000000000000000000")
+            self.assertRaises(core.EvidenceError, core.load_json_bounded, b"1e1000000000000000000")
             result = core.run_two_stage([lambda: core.load_json_bounded(b"1e1000000000000000000")],
                                         [lambda: self.fail("semantics ran")])
             self.assertEqual(result.status, 2)
@@ -126,16 +122,13 @@ class ContractCoreTests(unittest.TestCase):
         self.assertTrue(core.in_inclusive_bounds(Decimal("0.125"), Fraction(1, 8), "0.875"))
         self.assertFalse(core.in_inclusive_bounds("0.124999999", "0.125", "0.875"))
         self.assertFalse(core.in_inclusive_bounds("0.875000001", "0.125", "0.875"))
-        with self.assertRaises(core.EvidenceError):
-            core.in_inclusive_bounds(1, 2, 0)
+        self.assertRaises(core.EvidenceError, core.in_inclusive_bounds, 1, 2, 0)
 
     def test_uninitialized_fraction_is_invalid_in_conversion_and_bounds(self):
         invalid = object.__new__(Fraction)
-        with self.assertRaises(core.EvidenceError):
-            core.exact_decimal(invalid)
+        self.assertRaises(core.EvidenceError, core.exact_decimal, invalid)
         for args in ((invalid, 0, 1), (0, invalid, 1), (0, 0, invalid)):
-            with self.assertRaises(core.EvidenceError):
-                core.in_inclusive_bounds(*args)
+            self.assertRaises(core.EvidenceError, core.in_inclusive_bounds, *args)
             result = core.run_two_stage([lambda: core.in_inclusive_bounds(*args)],
                                         [lambda: self.fail("semantics ran")])
             self.assertEqual(result.status, 2)
@@ -164,15 +157,12 @@ class ContractCoreTests(unittest.TestCase):
         index = core.ContentIdentityIndex()
         index.register("gds", "a.gds", DIGEST)
         index.register("gds", "b.gds", DIGEST)
-        with self.assertRaises(core.EvidenceError):
-            index.register("sym", "a.sym", DIGEST)
+        self.assertRaises(core.EvidenceError, index.register, "sym", "a.sym", DIGEST)
         index.register("sym", "a.sym", OTHER)
-        with self.assertRaises(core.EvidenceError):
-            index.register("gds", "./a.gds", OTHER)
+        self.assertRaises(core.EvidenceError, index.register, "gds", "./a.gds", OTHER)
         for invalid in (DIGEST.upper(), DIGEST + "\n", DIGEST[:-1], None):
             self.assertFalse(core.is_sha256(invalid))
-            with self.assertRaises(core.EvidenceError):
-                index.register("lib", "a.lib", invalid)
+            self.assertRaises(core.EvidenceError, index.register, "lib", "a.lib", invalid)
 
     def test_release_evidence_rejects_bad_paths_and_collisions_in_both_orders(self):
         for invalid in ("/a", "a/../b", "a//b", "a/", "a\0b", "", ".", "a\\b"):
@@ -204,43 +194,37 @@ class ContractCoreTests(unittest.TestCase):
             with self.subTest(option=option):
                 with self.assertRaises(core.SemanticError):
                     core.ReleaseOwnershipGuard(current, earlier, **{option: (path,)}).check()
-                with self.assertRaises(core.EvidenceError):
-                    core.ReleaseOwnershipGuard(current, earlier, **{option: path})
+                self.assertRaises(core.EvidenceError, core.ReleaseOwnershipGuard, current, earlier, **{option: path})
 
     def test_independent_report_and_anchor_pins(self):
         anchors = {"kit_sha256": DIGEST, "tool_lock_sha256": OTHER, "input_sha256": OTHER}
-        report = json.dumps({**anchors, "result": 7}).encode()
-        donor = json.dumps({**anchors, "result": 8}).encode()
+        report, donor = json.dumps({**anchors, "result": 7}).encode(), json.dumps({**anchors, "result": 8}).encode()
         pin = sha256(report).hexdigest()
         self.assertEqual(core.verify_pinned_report(report, pin, anchors)["result"], 7)
-        with self.assertRaises(core.EvidenceError):
-            core.verify_pinned_report(donor, pin, anchors)
-        with self.assertRaises(core.EvidenceError):
-            core.verify_pinned_report(report, pin, {**anchors, "input_sha256": DIGEST})
-        with self.assertRaises(core.EvidenceError):
-            core.verify_pinned_report(report, pin, {**anchors, "required_extra_pin": DIGEST})
+        self.assertRaises(core.EvidenceError, core.verify_pinned_report, donor, pin, anchors)
+        for edit in ({"input_sha256": DIGEST}, {"required_extra_pin": DIGEST}):
+            with self.assertRaises(core.EvidenceError):
+                core.verify_pinned_report(report, pin, {**anchors, **edit})
 
     def test_pinned_native_exit_and_fresh_output(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "bin").mkdir()
-            sta = root / "bin/sta"
-            sta.touch(mode=0o700)
-            report = root / "output"
-            report.write_text("previous")
-            run = dict(log="tool.log", timeout=5, cwd=root, fresh_outputs=["output"])
-            with patch.dict(os.environ, {"TOOLS_PREFIX": str(root)}):
-                for script in ('printf broken > output\nexit 7', 'exit 0', 'ln -s tool.log output'):
-                    sta.write_text("#!/bin/sh\n" + script + "\n")
-                    result = core.run_two_stage([lambda: core.run_pinned_eda("sta", [], **run)], [])
-                    self.assertEqual(result.status, 2, result)
-                    self.assertEqual(report.read_text(), "previous")
-                sta.write_text("#!/bin/sh\nprintf '%s' \"$1\" > output\n")
-                argument = "arg; exit 7"
-                self.assertEqual(core.run_pinned_eda("sta", [argument], **run).returncode, 0)
-                self.assertEqual(report.read_text(), argument)
-                with self.assertRaises(core.EvidenceError):
-                    core.run_pinned_eda("/bin/sh", [], **run)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        (root / "bin").mkdir()
+        sta = root / "bin/sta"
+        sta.touch(mode=0o700)
+        report = root / "output"
+        report.write_text("previous")
+        run = dict(log="tool.log", timeout=5, cwd=root, fresh_outputs=["output"])
+        with patch.dict(os.environ, {"TOOLS_PREFIX": str(root)}):
+            for script in ('printf broken > output\nexit 7', 'exit 0', 'ln -s tool.log output'):
+                sta.write_text("#!/bin/sh\n" + script + "\n")
+                result = core.run_two_stage([lambda: core.run_pinned_eda("sta", [], **run)], [])
+                self.assertEqual(result.status, 2, result)
+                self.assertEqual(report.read_text(), "previous")
+            sta.write_text("#!/bin/sh\nprintf '%s' \"$1\" > output\n")
+            argument = "arg; exit 7"
+            self.assertEqual(core.run_pinned_eda("sta", [argument], **run).returncode, 0)
+            self.assertEqual(report.read_text(), argument)
+            self.assertRaises(core.EvidenceError, core.run_pinned_eda, "/bin/sh", [], **run)
 
 
 TARGET_HEADER = """
@@ -303,9 +287,7 @@ def legacy_control():
 
 class ProbeTests(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
         self.out = self.root / "build/probe.json"
 
     def write_vocabulary(self, source=None):
@@ -315,6 +297,16 @@ class ProbeTests(unittest.TestCase):
         if source is not None:
             vocabulary.write_text(textwrap.dedent(source))
         return vocabulary
+
+    def vocabulary_source(self, tests, *, extra=''):
+        return ('import unittest\n\nclass ReleaseVocabularyTests(unittest.TestCase):\n'
+                + textwrap.indent(textwrap.dedent(tests), '    ') + textwrap.dedent(extra))
+
+    def assert_vocabulary_failure(self, tests):
+        hygiene = self.cli("--check-hygiene", expected=1)["hygiene"]
+        self.assertFalse(hygiene["passed"])
+        self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": tests, "passed": False})
+        return hygiene
 
     def write_ignored(self, name=None, text=None):
         """Ignore build/ and place one file below it."""
@@ -340,14 +332,23 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(report["mutations_run"], report["killed"] + report["survived"])
         return report
 
+    def probe_synthetic(self, *args, expected=0):
+        return self.cli("--targets", "synthetic", *args, expected=expected)
+
     def write_target(self, source, name="synthetic.py"):
         path = self.root / name
         path.write_text(textwrap.dedent(TARGET_HEADER) + textwrap.dedent(source))
         return path
 
+    def write_core_target(self, *, preamble='', declarations=''):
+        self.write_target(textwrap.dedent(preamble) +
+                          "\ndef probe_spec():\n    return core_probe_spec()\n" + textwrap.dedent(declarations))
+
+    def assert_probe_guard_refusal(self):
+        self.assertTrue(self.probe_synthetic(expected=2)["holdout_guard"]["triggered"])
+
     def test_self_probe_order_is_independent_of_jobs(self):
-        serial = self.cli("--jobs", "1")
-        parallel = self.cli("--jobs", "4")
+        serial, parallel = self.cli("--jobs", "1"), self.cli("--jobs", "4")
         for report in (serial, parallel):
             report.pop("wall_seconds")
         self.assertEqual(serial, parallel)
@@ -358,11 +359,11 @@ class ProbeTests(unittest.TestCase):
 
     def test_buggy_order_reports_the_exact_surviving_pair(self):
         self.write_target(BAD_ORDER)
-        report = self.cli("--targets", "synthetic", expected=1)
+        report = self.probe_synthetic(expected=1)
         self.assertEqual(report["reproducers"], [dict(target="synthetic", name="colliding-rail + bad-timing", actual=1,
             expected=2, mutants=["colliding-rail", "bad-timing"]),])
         self.assertEqual(report["survived"], 1)
-        self.assertEqual(self.cli("--targets", "synthetic", "--max-pairs", "0")["survived"], 0)
+        self.assertEqual(self.probe_synthetic("--max-pairs", "0")["survived"], 0)
 
     def test_missing_format_index_survives_alone_and_paired(self):
         path = self.write_target(HOLES)
@@ -391,14 +392,13 @@ class ProbeTests(unittest.TestCase):
                     raise RuntimeError("unexpected error")
                 return ProbeSpec(dict, {}, {}, verify)
         """)
-        pair = self.cli("--targets", "synthetic", expected=1)["reproducers"]
+        pair = self.probe_synthetic(expected=1)["reproducers"]
         self.assertEqual([(item["mutants"], item["error"]) for item in pair], [(["cdl", "other"], "RuntimeError")])
         crash = self.cli("--targets", "synthetic:crash", expected=2)["reproducers"]
         self.assertEqual([(item["name"], item["error"]) for item in crash], [("nominal", "RuntimeError")])
 
     def test_pair_generator_exit_replaces_previous_success_report(self):
-        before = self.cli()
-        self.assertEqual(before["reproducers"], [])
+        self.assertEqual(self.cli()["reproducers"], [])
         self.write_target("""
             def probe_spec():
                 def verify(fixture):
@@ -410,44 +410,42 @@ class ProbeTests(unittest.TestCase):
                 return ProbeSpec(dict, {"schema": lambda f: f.update(schema=True)},
                                  {"timing": lambda f: f.update(timing=True)}, verify)
         """)
-        after = self.cli("--targets", "synthetic", expected=1)
+        after = self.probe_synthetic(expected=1)
         self.assertEqual(after["survived"], 1)
         self.assertEqual(after["reproducers"], [dict(target="synthetic", name="schema + timing", expected=2,
             actual=None, mutants=["schema", "timing"], error="GeneratorExit"),])
 
+    def write_json_probe(self, loader):
+        self.write_target(loader + """
+            def probe_spec():
+                return ProbeSpec(dict, {}, {}, lambda fixture: 0)
+        """)
+
     def test_target_loader_runs_hostile_corpus(self):
-        self.write_target("""
+        self.write_json_probe("""
             def load_json_bounded(raw):
                 if raw == b'{"a":1,"a":2}':
                     return {"a": 2}
                 return core.load_json_bounded(raw)
-            def probe_spec():
-                return ProbeSpec(dict, {}, {}, lambda fixture: 0)
         """)
-        report = self.cli("--targets", "synthetic", expected=1)
+        report = self.probe_synthetic(expected=1)
         self.assertEqual([(item["target"], item["name"]) for item in report["reproducers"]],
                          [("synthetic:json", "duplicate-key")])
 
     def test_target_parser_budget_is_enforced(self):
-        self.write_target("""
+        self.write_json_probe("""
             import time
             def load_json_bounded(raw):
                 if isinstance(raw, bytes) and len(raw) == 68008:
                     time.sleep(10)
                 return core.load_json_bounded(raw)
-            def probe_spec():
-                return ProbeSpec(dict, {}, {}, lambda fixture: 0)
         """)
-        report = self.cli("--targets", "synthetic", expected=1)
+        report = self.probe_synthetic(expected=1)
         self.assertEqual([(item["name"], item["error"]) for item in report["reproducers"]],
                          [("unterminated-escaped-string", "elapsed time exceeded case budget")])
 
     def test_denied_names_preempt_target_import_and_changed_file_reads(self):
-        self.write_target("""
-            Path("imported-marker").touch()
-            def probe_spec():
-                return core_probe_spec()
-        """)
+        self.write_core_target(preamble='Path("imported-marker").touch()\n')
         attempts = (("--targets", "synthetic", "models.fit.run"), ("--targets", "models/fit/run.py"),
             ("--targets", "models.targets.fake"), ("--targets", "models.fit.junction_geometry"),
             ("--fixture", "models/fit/junction_geometry"), ("--fixture", "models.fit.junction_geometry"),
@@ -467,19 +465,14 @@ class ProbeTests(unittest.TestCase):
                          "models//.//./targets/no.json"):
                 with self.subTest(path=path):
                     for root in (None, self.root):
-                        with self.assertRaises(probe.HoldoutGuardError):
-                            probe.assert_no_holdout_access(path, root=root)
+                        self.assertRaises(probe.HoldoutGuardError, probe.assert_no_holdout_access, path, root=root)
 
     def test_target_and_fixture_symlinks_cannot_cross_the_boundary(self):
         (self.root / "alias.py").symlink_to("models/fit/never-open.py")
         self.assertTrue(self.cli("--targets", "alias", expected=2)["holdout_guard"]["triggered"])
         (self.root / "mask.json").symlink_to("models/targets/never-open.json")
-        self.write_target("""
-            def probe_spec():
-                return core_probe_spec()
-            probe_spec.fixture_paths = ("mask.json",)
-        """)
-        self.assertTrue(self.cli("--targets", "synthetic", expected=2)["holdout_guard"]["triggered"])
+        self.write_core_target(declarations='probe_spec.fixture_paths = ("mask.json",)\n')
+        self.assert_probe_guard_refusal()
 
     def test_geometry_is_denied_in_mutation_execution(self):
         self.write_target("""
@@ -530,8 +523,7 @@ class ProbeTests(unittest.TestCase):
                         with self.subTest(path=path):
                             with self.assertRaises(FileNotFoundError):
                                 stat(root / path)
-                            with self.assertRaises(FileNotFoundError):
-                                lstat(root / path)
+                            self.assertRaises(FileNotFoundError, lstat, root / path)
                     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
                     try:
                         with self.assertRaises(FileNotFoundError):
@@ -598,8 +590,7 @@ class ProbeTests(unittest.TestCase):
                     return core.run_two_stage([], [])
                 return ProbeSpec(nominal, {{}}, {{}}, verify)
         """)
-        report = self.cli("--targets", "synthetic")
-        self.assertEqual(report["holdout_guard"], {"status": "clean", "triggered": False})
+        self.assertEqual(self.probe_synthetic()["holdout_guard"], {"status": "clean", "triggered": False})
 
     def test_target_imports_restore_the_calling_process(self):
         from checks import common
@@ -615,8 +606,7 @@ class ProbeTests(unittest.TestCase):
             def probe_spec():
                 return ProbeSpec(dict, {}, {}, verify)
         """)
-        cwd = Path.cwd()
-        search_path = sys.path
+        cwd, search_path = Path.cwd(), sys.path
         self.assertEqual(probe.main(["--root", str(self.root), "--out", str(self.out), "--targets", "synthetic",
                                      "--jobs", "2"]), 0, self.out.read_text())
         self.assertIs(sys.modules["checks.common"], common)
@@ -625,20 +615,23 @@ class ProbeTests(unittest.TestCase):
         self.assertIs(sys.path, search_path)
         self.assertEqual(Path.cwd(), cwd)
 
-    def test_factory_can_read_an_ignored_fixture_declared_on_the_factory(self):
-        self.write_ignored("factory.txt", "factory data")
-        self.write_target("""
-            fixture = Path("build/factory.txt")
+    def write_factory_fixture_probe(self, fixture, preflight, read, expected):
+        self.write_target(f"""
+            fixture = Path({fixture!r})
 
             def probe_spec():
-                from checks.common import ROOT
-
-                text = (ROOT / fixture).read_text()
-                return ProbeSpec(lambda: text, {}, {}, lambda value: int(value != "factory data"))
+                {preflight}
+                text = {read}
+                return ProbeSpec(lambda: text, {{}}, {{}}, lambda value: int(value != {expected!r}))
 
             probe_spec.fixture_paths = (fixture,)
         """)
-        self.cli("--targets", "synthetic")
+        self.probe_synthetic()
+
+    def test_factory_can_read_an_ignored_fixture_declared_on_the_factory(self):
+        self.write_ignored("factory.txt", "factory data")
+        self.write_factory_fixture_probe("build/factory.txt", "from checks.common import ROOT",
+                                         "(ROOT / fixture).read_text()", "factory data")
 
     def test_nominal_callback_can_read_an_ignored_fixture_declared_on_the_spec(self):
         self.write_ignored("nominal.txt", "nominal data")
@@ -651,21 +644,13 @@ class ProbeTests(unittest.TestCase):
                 return ProbeSpec(fixture.read_text, {}, {}, lambda value: int(value != "nominal data"),
                                  fixture_paths=(fixture,))
         """)
-        self.cli("--targets", "synthetic")
+        self.probe_synthetic()
 
     def test_factory_fixture_preserves_a_directory_traversed_before_parent(self):
         self.write_staged_inputs()
-        self.write_target("""
-            fixture = Path("build/stage/../ordinary.txt")
-
-            def probe_spec():
-                assert not Path("build/stage/undeclared.txt").exists()
-                text = fixture.read_text()
-                return ProbeSpec(lambda: text, {}, {}, lambda value: int(value != "ordinary data"))
-
-            probe_spec.fixture_paths = (fixture,)
-        """)
-        self.cli("--targets", "synthetic")
+        self.write_factory_fixture_probe("build/stage/../ordinary.txt",
+                                         'assert not Path("build/stage/undeclared.txt").exists()',
+                                         "fixture.read_text()", "ordinary data")
 
     def test_spec_fixture_preserves_a_directory_traversed_before_parent(self):
         self.write_staged_inputs()
@@ -683,7 +668,7 @@ class ProbeTests(unittest.TestCase):
                 return ProbeSpec(nominal, {}, {}, lambda value: int(value != "ordinary data"),
                                  fixture_paths=(fixture,))
         """)
-        self.cli("--targets", "synthetic")
+        self.probe_synthetic()
 
     def test_cli_fixture_preserves_a_directory_traversed_before_parent(self):
         self.write_staged_inputs()
@@ -693,7 +678,7 @@ class ProbeTests(unittest.TestCase):
                 text = Path("build/stage/../ordinary.txt").read_text()
                 return ProbeSpec(lambda: text, {}, {}, lambda value: int(value != "ordinary data"))
         """)
-        self.cli("--targets", "synthetic", "--fixture", "build/stage/../ordinary.txt")
+        self.probe_synthetic("--fixture", "build/stage/../ordinary.txt")
 
     def test_fixture_declarations_reject_denied_symlink_and_escaping_paths(self):
         self.write_ignored("ordinary.txt", "ordinary data")
@@ -737,21 +722,17 @@ class ProbeTests(unittest.TestCase):
                         self.assertEqual(report["error"], "ValueError")
 
     def test_alternate_checkout_runs_vocabulary_except_generated_symbols(self):
-        self.write_vocabulary("""
-            from pathlib import Path
-            import unittest
+        self.write_vocabulary("from pathlib import Path\n" + self.vocabulary_source("""
+            def test_checkout_root(self):
+                self.assertEqual(Path.cwd(), Path(__file__).parents[2])
 
-            class ReleaseVocabularyTests(unittest.TestCase):
-                def test_checkout_root(self):
-                    self.assertEqual(Path.cwd(), Path(__file__).parents[2])
-
-                def test_generated_symbols_use_plain_labels(self):
-                    from models.fit import junction_geometry
-
+            def test_generated_symbols_use_plain_labels(self):
+                from models.fit import junction_geometry
+        """, extra="""
             class OtherVocabularyTests(unittest.TestCase):
                 def test_other_class(self):
                     pass
-        """)
+        """))
         hygiene = self.cli("--check-hygiene")["hygiene"]
         self.assertTrue(hygiene["passed"])
         self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 2, "passed": True})
@@ -770,9 +751,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_incomplete_checkout_fails_hygiene(self):
         self.write_vocabulary()
-        hygiene = self.cli("--check-hygiene", expected=1)["hygiene"]
-        self.assertFalse(hygiene["passed"])
-        self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 0, "passed": False})
+        hygiene = self.assert_vocabulary_failure(0)
         self.assertIn(f"{VOCABULARY_PATH}: missing required vocabulary suite", hygiene["findings"])
         (self.root / VOCABULARY_PATH.parent).rmdir()
         dev = self.root / VOCABULARY_PATH.parents[1]
@@ -781,38 +760,28 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.cli("--check-hygiene", expected=1)["hygiene"], hygiene)
 
     def test_required_vocabulary_skip_and_unexpected_success_fail_hygiene(self):
-        vocabulary = self.write_vocabulary("""
-            import unittest
+        vocabulary = self.write_vocabulary(self.vocabulary_source("""
+            def test_generated_symbols_use_plain_labels(self):
+                self.fail("the approved exclusion ran")
 
-            class ReleaseVocabularyTests(unittest.TestCase):
-                def test_generated_symbols_use_plain_labels(self):
-                    self.fail("the approved exclusion ran")
-
-                def test_required(self):
-                    self.skipTest("planted skip")
-        """)
-        hygiene = self.cli("--check-hygiene", expected=1)["hygiene"]
-        self.assertFalse(hygiene["passed"])
-        self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 1, "passed": False})
+            def test_required(self):
+                self.skipTest("planted skip")
+        """))
+        hygiene = self.assert_vocabulary_failure(1)
         skipped, = hygiene["skipped"]
         self.assertEqual(skipped["test"], probe._VOCABULARY_EXCLUDED)
         self.assertEqual(hygiene["findings"], [f"{VOCABULARY_SUITE}.ReleaseVocabularyTests.test_required: "
             "required hygiene test skipped (planted skip)",])
-        vocabulary.write_text(textwrap.dedent("""
-            import unittest
+        vocabulary.write_text(self.vocabulary_source("""
+            @unittest.expectedFailure
+            def test_required(self):
+                self.assertTrue(True)
 
-            class ReleaseVocabularyTests(unittest.TestCase):
-                @unittest.expectedFailure
-                def test_required(self):
-                    self.assertTrue(True)
-
-                @unittest.expectedFailure
-                def test_also_required(self):
-                    self.assertTrue(True)
+            @unittest.expectedFailure
+            def test_also_required(self):
+                self.assertTrue(True)
         """))
-        hygiene = self.cli("--check-hygiene", expected=1)["hygiene"]
-        self.assertFalse(hygiene["passed"])
-        self.assertEqual(hygiene["suites"][VOCABULARY_SUITE], {"tests": 2, "passed": False})
+        hygiene = self.assert_vocabulary_failure(2)
         self.assertEqual(hygiene["findings"], [
             f"{VOCABULARY_SUITE}.ReleaseVocabularyTests.{name}: expected failure unexpectedly passed"
             for name in ("test_also_required", "test_required")])
@@ -823,7 +792,7 @@ class ProbeTests(unittest.TestCase):
             import subprocess
             import sys
 
-            argv = [sys.executable, "-c", "from pathlib import Path; Path('child-marker').touch()"]
+            argv = [sys.executable, "-c", "from pathlib import Path\\nPath('child-marker').touch()"]
 
             def subprocess_at_factory():
                 subprocess.run(argv, check=True)
@@ -847,7 +816,7 @@ class ProbeTests(unittest.TestCase):
                 self.assertTrue(report["holdout_guard"]["triggered"])
         with (self.root / "synthetic.py").open("a") as target:
             target.write("\nshell_at_import()\n")
-        self.assertTrue(self.cli("--targets", "synthetic", expected=2)["holdout_guard"]["triggered"])
+        self.assert_probe_guard_refusal()
         self.assertFalse((self.root / "child-marker").exists())
 
     def test_dynamic_fixture_access_is_refused_even_if_target_catches_it(self):
@@ -860,7 +829,7 @@ class ProbeTests(unittest.TestCase):
                         return 0
                 return ProbeSpec(dict, {}, {}, verify)
         """)
-        self.assertTrue(self.cli("--targets", "synthetic", expected=2)["holdout_guard"]["triggered"])
+        self.assert_probe_guard_refusal()
 
     def test_popen_checks_denied_arguments_relative_to_child_directory(self):
         child_root = self.root / "child"
@@ -894,7 +863,7 @@ class ProbeTests(unittest.TestCase):
                 return ProbeSpec(dict, {"schema": lambda f: f.update(schema=True)},
                                  {"timing": lambda f: f.update(timing=True)}, verify)
         """)
-        report = self.cli("--targets", "synthetic", expected=2)
+        report = self.probe_synthetic(expected=2)
         self.assertEqual(report["holdout_guard"], {"status": "holdout_guard_triggered", "triggered": True})
         self.assertEqual(report["reproducers"], [])
 
@@ -920,11 +889,10 @@ class ProbeTests(unittest.TestCase):
         log.touch()
         report = self.cli("--check-hygiene", "--changed-files", "notes.md", "build/notes.md", expected=1)
         findings = report["hygiene"]["findings"]
-        self.assertIn("notes.md:1: exceeds 120 columns", findings)
-        self.assertIn("notes.md:1: trailing whitespace", findings)
-        self.assertIn("notes.md: missing SPDX header", findings)
-        self.assertIn("build/notes.md: missing SPDX header", findings)
-        self.assertIn("local.log: unignored local artifact", findings)
+        for item in ("notes.md:1: exceeds 120 columns", "notes.md:1: trailing whitespace",
+                     "notes.md: missing SPDX header", "build/notes.md: missing SPDX header",
+                     "local.log: unignored local artifact"):
+            self.assertIn(item, findings)
 
     def test_ignored_local_files_are_pruned(self):
         (self.root / ".gitignore").write_text("reviews/\n*.log\n")
@@ -933,16 +901,15 @@ class ProbeTests(unittest.TestCase):
         (self.root / "local.log").touch()
         self.assertTrue(self.cli("--check-hygiene")["hygiene"]["passed"])
 
-    def test_invalid_cli_limits_report_status_two(self):
-        report = self.cli("--jobs", "0", expected=2)
-        self.assertEqual(report["error"], "ValueError")
+    def assert_cli_argument_error(self, expected, *args):
+        report = self.cli(*args, expected=2)
+        self.assertEqual(report["error"], expected)
         self.assertEqual(report["mutations_run"], 0)
 
+    def test_invalid_cli_limits_report_status_two(self):
+        self.assert_cli_argument_error("ValueError", "--jobs", "0")
+
     def test_invalid_cli_syntax_writes_a_fresh_error_report(self):
-        fresh = self.cli("--jobs", "two", expected=2)
-        self.assertEqual(fresh["error"], "ArgumentError")
-        self.assertEqual(fresh["mutations_run"], 0)
+        self.assert_cli_argument_error("ArgumentError", "--jobs", "two")
         self.assertGreater(self.cli()["mutations_run"], 0)
-        replaced = self.cli("--unknown", f"--out={self.out}", expected=2)
-        self.assertEqual(replaced["error"], "ArgumentError")
-        self.assertEqual(replaced["mutations_run"], 0)
+        self.assert_cli_argument_error("ArgumentError", "--unknown", f"--out={self.out}")

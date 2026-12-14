@@ -75,8 +75,7 @@ def units(report):
             'native', 'Malformed OpenSTA unit report')
     result = dict(found)
     require(result.get('time') == '1ns' and result.get('capacitance') == '1pF'
-            and result.get('voltage') == '1v', 'native',
-            f'Unexpected OpenSTA units: {result}')
+            and result.get('voltage') == '1v', 'native', f'Unexpected OpenSTA units: {result}')
     return result
 
 
@@ -126,8 +125,7 @@ proc zarcs {from to} {
 
 def setup(top, netlist, library, sdc, spef, *, after_link=()):
     return [_TCL, *library, f'read_verilog {quote(netlist)}',
-            f'if {{![link_design {quote(top)}]}} {{error {{Cannot link routed design}}}}',
-            *after_link,
+            f'if {{![link_design {quote(top)}]}} {{error {{Cannot link routed design}}}}', *after_link,
             f'read_sdc {quote(sdc)}', f'read_spef {quote(spef)}',
             'set_propagated_clock [all_clocks]', *group('units', 'report_units')]
 
@@ -151,8 +149,7 @@ def network(blocks, nets, spef_text, allowed):
     counts = annotation_counts(annotation)
     header = r'^Found \d+ (?:partially )?unannotated drivers\.$'
     tail = re.split(header, annotation, flags=re.M)
-    require(len(tail) == 3 and not tail[0].strip(), 'annotation',
-            'Invalid native parasitic annotation listing')
+    require(len(tail) == 3 and not tail[0].strip(), 'annotation', 'Invalid native parasitic annotation listing')
     missing, partial = (sorted(tail[i].split()) for i in (1, 2))
     require(len(missing) == counts['unannotated'] and len(partial) == counts['partially_unannotated'],
             'annotation', 'Native parasitic counts and driver names differ')
@@ -190,8 +187,7 @@ def commands(top, netlist, views, sdc, spef, nets, mode):
     for pin, value in mode['case'].items():
         script.append(f'set_case_analysis {value} [zpin {quote(pin)}]')
     pins = [quote(pin) for pin in mode['case']]
-    script += group('case',
-                    'foreach name [list ' + ' '.join(pins) + '] {'
+    script += group('case', 'foreach name [list ' + ' '.join(pins) + '] {'
                     'puts "$name\t[sta::pin_sim_logic_value [zpin $name]]"}')
     script += network_commands(nets)
     script += group('setup', 'check_setup -verbose -no_input_delay -no_output_delay '
@@ -200,8 +196,7 @@ def commands(top, netlist, views, sdc, spef, nets, mode):
     script += group('clock-checks', 'report_check_types -min_period -min_pulse_width '
                     '-max_count [expr {3 * [llength [get_pins -hierarchical *]] + 1}] '
                     f'-verbose -digits {DIGITS}')
-    script += group('electrical-checks',
-                    f'report_check_types -max_slew -max_capacitance -violators -digits {DIGITS}')
+    script += group('electrical-checks', f'report_check_types -max_slew -max_capacitance -violators -digits {DIGITS}')
     for index, pin in enumerate(mode['slew_ns']):
         script += group(f'slew/{index}', f'report_slews -digits {DIGITS} [zpin {quote(pin)}]')
     for index, net in enumerate(mode['load_pf']):
@@ -237,8 +232,7 @@ def path_report(delay):
 def check_setup(block, allowed):
     if block.strip():
         lines = block.strip('\n').splitlines()
-        header = re.fullmatch(r'Warning(?: \d+)?: (?:There is|There are) (\d+) unconstrained endpoints?\.',
-                              lines[0])
+        header = re.fullmatch(r'Warning(?: \d+)?: (?:There is|There are) (\d+) unconstrained endpoints?\.', lines[0])
         require(header is not None and int(header[1]) == len(lines) - 1, 'timing',
                 f'OpenSTA setup diagnostic: {lines[0]}')
         actual = sorted(line.strip() for line in lines[1:])
@@ -267,8 +261,7 @@ def verdict(value, name, category='timing'):
     rows = re.findall(rf'^\s*({NUMBER})\s+slack \((MET|VIOLATED)\)\s*$', value, re.M)
     require(len(rows) == 1, category, f'Missing native slack verdict for {name}')
     slack, native = rows[0]
-    require(native == 'MET' and number(slack) >= 0, category,
-            f'{name} {native} with slack {slack} ns')
+    require(native == 'MET' and number(slack) >= 0, category, f'{name} {native} with slack {slack} ns')
     return number(slack)
 
 
@@ -354,8 +347,7 @@ def timing_path(block, bound, label, *, overall=False):
         path_group, = re.findall(r'^Path Group: (\S+)$', text, re.M)
         require(slack >= 0 and abs(slack - printed) <= PATH_REPORT_ROUNDING_NS
                 and edge in ('^', 'v') and f'Path Type: {bound}\n' in text and data
-                and any(point[3] == start for point in data)
-                and (data[-1][3], data[-1][2]) == (end, edge),
+                and any(point[3] == start for point in data) and (data[-1][3], data[-1][2]) == (end, edge),
                 'timing', f'Native path data disagree for {label} {bound}')
         supported.append(dict(launch=start, capture=end, edge={'^': 'rise', 'v': 'fall'}[edge],
                               role=role, group=path_group, slack_ns=slack, margin_ns=margin,
@@ -395,8 +387,7 @@ def check_arc(block, path):
 def disabled_arcs(blocks, exceptions):
     for index, (pin, expected) in enumerate(exceptions.items()):
         rows = [line.split('\t') for line in blocks[f'disabled/{index}'].splitlines()]
-        read_arcs = [(disabled, condition(when)) for role, _, _, disabled, when in rows
-                     if role == 'Reg Clk to Q']
+        read_arcs = [(disabled, condition(when)) for role, _, _, disabled, when in rows if role == 'Reg Clk to Q']
         require(read_arcs and all(disabled == '1' for disabled, _ in read_arcs)
                 and condition(expected['when']) in {when for _, when in read_arcs},
                 'timing', f'Mode exception at {pin} has no disabled clock-to-output arc')

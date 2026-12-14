@@ -61,6 +61,7 @@ class Device:
 
 def variation_config(config=None):
     """Resolve flat overrides or preserve the kit's discrete device tables and spatial law."""
+    explicit = config is not None
     if config is None:
         config = load_schema("variation", ROOT / "tech")
     if not isinstance(config, dict):
@@ -70,6 +71,9 @@ def variation_config(config=None):
             raise ValueError("unexpected variation configuration")
         derived = ("length_um", "spatial_delvto_v", "wafer_gradient")
         record = {k: v for k, v in config.items() if k not in derived}
+        if explicit and record.get("global") != load_schema("variation", ROOT / "tech")["global"]:
+            raise ValueError('Global corner shifts are fixed by the shipped static corner library cards '
+                             'and cannot be overridden via custom parameters["global"]')
         _validate_variation(record)
         spatial = record["spatial"]
         resolved = dict(length_um=spatial["correlation_length_um"],
@@ -130,6 +134,9 @@ def mc_draws(devices, seed, *, corner="tt", config=None, wafer_origin_mm=None):
         raise ValueError("expected UUIDs and an unsigned 64-bit copy_k")
     if len({(d.design_uuid, d.device_uuid, d.copy_k) for d in devices}) != len(devices):
         raise ValueError("duplicate design, device and copy tuple")
+    by_design = {}
+    for index, device in enumerate(devices):
+        by_design.setdefault(device.design_uuid, []).append(index)
     r = RFF_FEATURES
 
     import numpy as np
@@ -145,20 +152,25 @@ def mc_draws(devices, seed, *, corner="tt", config=None, wafer_origin_mm=None):
         local_v, local_mu = values["local_delvto_v"], values["local_log_mulu0"]
         c = 0.
         drift = 0.
-    rng = np.random.default_rng(np.random.SeedSequence([seed, 0x5035]))
     # A Gaussian spectrum gives a squared-exponential kernel. Reducing
     # each row independently preserves its binary64 values in larger views.
     local = np.array(list(local_normals(seed, devices)), dtype=np.float64).reshape(-1, 2)
+    spatial = np.empty_like(local)
     try:
         with np.errstate(over="raise", invalid="raise"):
-            omega = rng.normal(0, 1. / values["length_um"], size=(r, 2))
-            phase = rng.uniform(0, math.tau, size=r)
-            angles = xy[:, 0, None] * omega[:, 0] + xy[:, 1, None] * omega[:, 1] + phase
-            field = math.sqrt(2 / r) * np.cos(angles).sum(axis=1)
+            for design, indices in by_design.items():
+                words = struct.unpack(">4I", design.bytes)
+                rng = np.random.default_rng(np.random.SeedSequence([seed, 0x5035, *words]))
+                positions = xy[indices]
+                for column in range(2):
+                    omega = rng.normal(0, 1. / values["length_um"], size=(r, 2))
+                    phase = rng.uniform(0, math.tau, size=r)
+                    angles = positions[:, 0, None] * omega[:, 0] + positions[:, 1, None] * omega[:, 1] + phase
+                    spatial[indices, column] = math.sqrt(2 / r) * np.cos(angles).sum(axis=1)
             log_mu = local_mu * local[:, 1]
             result = np.column_stack((
-                local_v * local[:, 0] - c * log_mu + signs * (values["spatial_delvto_v"] * field + drift),
-                np.exp(log_mu + values.get("spatial_log_mulu0", 0.) * field),
+                local_v * local[:, 0] - c * log_mu + signs * (values["spatial_delvto_v"] * spatial[:, 0] + drift),
+                np.exp(log_mu + values.get("spatial_log_mulu0", 0.) * spatial[:, 1]),
             ))
     except FloatingPointError as error:
         raise ValueError("variation inputs exceed the numerical range") from error

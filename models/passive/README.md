@@ -26,15 +26,27 @@ dimensions against the drawing grid and its turn count against whole turns.
 Passive numeric dimensions remain in nm, regardless of their notation.
 
 The poly resistor is sheet resistance times L/W plus two contact resistances.
+The shipped `res_poly` model uses the generic `poly` sheet resistance of
+7.8 ohm/sq from `tech/stack.json` as a placeholder. The source leaves the
+silicide status unspecified. A dedicated silicide-blocked sheet resistance is
+deferred to v7.0.
 Temperature coefficients and section multipliers are project values, emitted
 in the library header. They are not measured process distributions. No
 substrate terminal or substrate capacitance is supplied.
 
-Select one passive section and one transistor subcircuit section per run
-when both are needed. Combining passive sections currently causes a parameter
-error. Combining transistor sections can retain the first subcircuit definitions;
-pinned ngspice exits zero and prints
+When you use passives, select one passive section per run. If you use
+transistor subcircuits, select one transistor section per run. Combining
+transistor sections can retain the first subcircuit definitions. Pinned
+ngspice exits zero and prints
 `Warning: redefinition of .subckt …, ignored`. Look for that line.
+
+With `zpdk45_mc.lib` or `zpdk45_corner.lib` loaded, combining passive
+sections can make pinned ngspice 44.2 print
+`Warning: redefinition of .subckt res_poly, ignored`, keep the first section's
+definition and exit with status 0. Combining passive sections in a standalone
+passive run can give a parameter error. Check the log for redefinition warnings
+even if ngspice exits successfully.
+
 The base `zpdk45.lib` may also supply direct instances alongside typical or
 global-corner subcircuits. Those direct instances, including digital cells,
 always simulate the typical corner without a warning about mixing corners.
@@ -62,6 +74,11 @@ Area is W*L; the gate-free perimeter is entirely isolation sidewall. There is
 no gate-edge capacitance term. MOM and diodes are identical in all three
 passive sections. These models are predictive estimates, not extracted or
 silicon-validated values.
+
+The typical two-finger M4–M5 `cap_mom_v40` at `L = 280 nm` gives 24.93 aF
+differential, 33.0% below the 37.19 aF direct-gap lower bound. Before release 6.0,
+typical 1 µm square `dio_np` and `dio_pn` at 27 °C match the small-signal capacitance
+of the equal-geometry TT BSIM4 source junction at ≤ 0 V and are 12% higher at +0.5 V.
 
 ## Square spiral inductor
 

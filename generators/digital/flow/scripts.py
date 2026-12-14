@@ -48,6 +48,10 @@ def read_liberty(libraries):
     return f'read_liberty {quote(libraries)}\n'
 
 
+def read_sdc(sdc):
+    return f'read_sdc {quote(sdc)}\nset_cmd_units -time ns\n'
+
+
 def setup(pdk, liberty, sdc, database=None, macro=None):
     platform = pdk/'libs.tech/openroad'
     text = read_liberty(liberty)
@@ -61,7 +65,7 @@ def setup(pdk, liberty, sdc, database=None, macro=None):
         if macro:
             text += ''.join(f'read_lef {quote(path)}\n' for path in macro['lef'])
     if sdc:
-        text += f'read_sdc {quote(sdc)}\n'
+        text += read_sdc(sdc)
     text += f'source {quote(platform/"rc.tcl")}\n'
     config = (platform/'config.mk').read_text()
     assignments = re.findall(r'^[ \t]*export[ \t]+MIN_ROUTING_LAYER[ \t]*=(.*)$', config, re.M)
@@ -242,7 +246,7 @@ foreach port [[ord::get_db_block] getBTerms] {
  }
 }
 '''
-    initial += f'read_sdc {quote(sdc)}\n'
+    initial += read_sdc(sdc)
     cell_lef = (pdk/'libs.ref/zpdk45_std/lef/zpdk45_std.lef').read_text()
     place = (f'source {quote(macro["floorplan"])}\n' if macro else floorplan(platform, cell_lef))
     if macro:

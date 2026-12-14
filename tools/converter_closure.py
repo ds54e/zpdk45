@@ -29,8 +29,7 @@ from xml.etree.ElementTree import ParseError
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.python_requirement import require_python
-if __name__ == '__main__':
-    require_python()
+if __name__ == '__main__': require_python()
 
 from checks.common import ROOT
 from checks.contract_core import EvidenceError, is_sha256
@@ -74,11 +73,8 @@ MODEL_FILES = tuple(f'{bench.MODEL_DIR}/{name}' for name, _ in bench.selectors('
 REPLAY_FILES = ('conversion/rtl.v', 'conversion/mapped.v', 'conversion/standard_cells.v')
 PARTITIONS = ('top', 'controller', 'comparator', *pex.ACTIVE)
 
-
 def require(condition, message):
-    if not condition:
-        raise EvidenceError(message)
-
+    if not condition: raise EvidenceError(message)
 
 def strict_json(data):
     def pairs(items):
@@ -88,29 +84,23 @@ def strict_json(data):
 
     def constant(value):
         raise EvidenceError(f'Nonfinite JSON constant {value}')
-
     return json.loads(data.decode('utf-8'), object_pairs_hook=pairs, parse_float=lambda value: number(Decimal(value)),
                       parse_constant=constant)
-
 
 def decimal_json(value):
     """Keep JSON's float spelling for ordinary values and retain extra decimal digits."""
     number(value)
-    if not value:
-        return '-0.0' if value.is_signed() else '0.0'
+    if not value: return '-0.0' if value.is_signed() else '0.0'
     if -4 <= value.adjusted() < 16:
         whole, _, fraction = format(value, 'f').partition('.')
         return whole + '.' + (fraction.rstrip('0') or '0')
     mantissa, exponent = format(value, 'e').split('e')
-    if '.' in mantissa:
-        mantissa = mantissa.rstrip('0').rstrip('.')
+    if '.' in mantissa: mantissa = mantissa.rstrip('0').rstrip('.')
     return f'{mantissa}e{int(exponent):+03d}'
-
 
 def canonical(value):
     def encode(item, depth):
-        if type(item) is Decimal:
-            return decimal_json(item)
+        if type(item) is Decimal: return decimal_json(item)
         if isinstance(item, dict) and item:
             pairs = (f'{encode(key, depth + 1)}: {encode(item[key], depth + 1)}' for key in sorted(item))
             return block('{', pairs, '}', depth)
@@ -121,19 +111,15 @@ def canonical(value):
     def block(start, items, end, depth):
         indent = '  ' * (depth + 1)
         return start + '\n' + indent + (',\n' + indent).join(items) + '\n' + '  ' * depth + end
-
     return (encode(value, 0) + '\n').encode('utf-8')
-
 
 def fields(value, names):
     names = set(names)
     require(type(value) is dict and value.keys() == names, f'Expected fields {", ".join(sorted(names))}')
     return value
 
-
 def equal(left, right, message):
     require(canonical(left) == canonical(right), message)
-
 
 def number(value):
     finite = (value.is_finite() and value.copy_abs() <= MAX_JSON_FLOAT if type(value) is Decimal
@@ -141,45 +127,34 @@ def number(value):
     require(finite, 'Expected a finite number')
     return value
 
-
 def decimal_number(value):
     number(value)
     return value if type(value) is Decimal else Decimal(str(value))
 
-
 def binary_numbers(value):
     """Adapt captured measurements to the Stage 2 binary-float arithmetic."""
-    if type(value) is Decimal:
-        return float(value)
-    if type(value) is dict:
-        return {key: binary_numbers(item) for key, item in value.items()}
-    if type(value) is list:
-        return [binary_numbers(item) for item in value]
+    if type(value) is Decimal: return float(value)
+    if type(value) is dict: return {key: binary_numbers(item) for key, item in value.items()}
+    if type(value) is list: return [binary_numbers(item) for item in value]
     return value
-
 
 def integer(value, minimum=0):
     require(type(value) is int and value >= minimum, 'Expected a nonnegative integer')
     return value
 
-
 def fingerprint(info):
     return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
-
 def lstat_at(fd, name):
     return os.stat(name, dir_fd=fd, follow_symlinks=False)
-
 
 def unchanged(before, after, name):
     require(os.path.samestat(before, after) and fingerprint(before) == fingerprint(after),
             f'File changed during capture: {name}')
 
-
 def absolute_lexical(path):
     path = Path(path)
     return path if path.is_absolute() else Path.cwd()/path
-
 
 def safe_path(path, *, missing=False):
     """Check both spellings before using the normalized name with pinned I/O."""
@@ -193,13 +168,11 @@ def safe_path(path, *, missing=False):
             try:
                 entry = current.lstat()
             except FileNotFoundError:
-                if missing and last:
-                    continue
+                if missing and last: continue
                 raise
             require(stat.S_ISDIR(entry.st_mode) or last and stat.S_ISREG(entry.st_mode),
                     f'Unsafe path component: {current}')
     return normalized
-
 
 @contextmanager
 def directory(parent, name):
@@ -213,7 +186,6 @@ def directory(parent, name):
     finally:
         os.close(fd)
 
-
 @contextmanager
 def directory_path(path):
     with ExitStack() as stack:
@@ -222,7 +194,6 @@ def directory_path(path):
         for name in path.parts[1:]:
             fd = stack.enter_context(directory(fd, name))
         yield fd
-
 
 @dataclass(frozen=True)
 class Capture:
@@ -236,7 +207,6 @@ class Capture:
 
     def json(self):
         return strict_json(self.data)
-
 
 @contextmanager
 def regular_file(fd, name):
@@ -253,7 +223,6 @@ def regular_file(fd, name):
     finally:
         os.close(descriptor)
 
-
 def read_at(fd, name):
     with regular_file(fd, name) as (descriptor, info):
         with os.fdopen(descriptor, 'rb', closefd=False) as stream:
@@ -261,12 +230,10 @@ def read_at(fd, name):
         require(len(data) == info.st_size, f'Incomplete file capture: {name}')
     return Capture.from_bytes(data, (info.st_dev, info.st_ino, *fingerprint(info)))
 
-
 def capture(path):
     path = safe_path(path)
     with directory_path(path.parent) as fd:
         return read_at(fd, path.name)
-
 
 def tree(fd, *, read_files=False, pin_files=False, prefix=''):
     """Collect a whole tree and refuse special entries even outside the expected inventory."""
@@ -296,7 +263,6 @@ def tree(fd, *, read_files=False, pin_files=False, prefix=''):
     unchanged(initial, os.fstat(fd), prefix or 'tree root')
     return entries, files
 
-
 def no_clobber(fd, name):
     try:
         lstat_at(fd, name)
@@ -304,17 +270,14 @@ def no_clobber(fd, name):
         return
     raise EvidenceError(f'Output already exists: {name}')
 
-
 def rename_noreplace(fd, staged, out):
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
     rename.restype = ctypes.c_int
     if rename(fd, os.fsencode(staged), fd, os.fsencode(out), RENAME_NOREPLACE):
         error = ctypes.get_errno()
-        if error == errno.EEXIST:
-            raise EvidenceError(f'Output already exists: {out}')
+        if error == errno.EEXIST: raise EvidenceError(f'Output already exists: {out}')
         raise OSError(error, os.strerror(error))
-
 
 def is_user_private_group(uid, gid):
     try:
@@ -322,10 +285,8 @@ def is_user_private_group(uid, gid):
         group = grp.getgrgid(gid)
     except KeyError:
         return False
-    return (gid == caller.pw_gid and group.gr_name == caller.pw_name
-            and set(group.gr_mem) <= {caller.pw_name}
+    return (gid == caller.pw_gid and group.gr_name == caller.pw_name and set(group.gr_mem) <= {caller.pw_name}
             and all(entry.pw_uid == uid for entry in pwd.getpwall() if entry.pw_gid == gid))
-
 
 def check_parent_acl(fd, group_writable):
     try:
@@ -349,7 +310,6 @@ def check_parent_acl(fd, group_writable):
     require(bool(entries[-2][1] & 2) == group_writable, malformed)
     require(entries[-1][1] & 2 == 0, 'Publication parent POSIX access ACL must deny other writes')
 
-
 def private_parent(fd):
     entry = os.fstat(fd)
     require(entry.st_uid == os.geteuid() and entry.st_mode & 0o002 == 0,
@@ -359,13 +319,11 @@ def private_parent(fd):
             "Publication parent with group write access must use the caller's user private group")
     check_parent_acl(fd, group_writable)
 
-
 def write_at(fd, name, data):
     with os.fdopen(os.open(name, WRITE_FLAGS, 0o600, dir_fd=fd), 'wb') as stream:
         stream.write(data)
         stream.flush()
         unchanged(lstat_at(fd, name), os.fstat(stream.fileno()), name)
-
 
 def write_artifact(fd, name, data):
     *parts, leaf = name.split('/')
@@ -373,11 +331,9 @@ def write_artifact(fd, name, data):
         for part in parts:
             try:
                 os.mkdir(part, mode=0o700, dir_fd=fd)
-            except FileExistsError:
-                pass
+            except FileExistsError: pass
             fd = stack.enter_context(directory(fd, part))
         write_at(fd, leaf, data)
-
 
 def remove_tree(fd):
     for name in os.listdir(fd):
@@ -387,7 +343,6 @@ def remove_tree(fd):
             os.rmdir(name, dir_fd=fd)
         else:
             os.unlink(name, dir_fd=fd)
-
 
 def publish(parent, parent_fd, out, files, result):
     private_parent(parent_fd)
@@ -421,7 +376,6 @@ def publish(parent, parent_fd, out, files, result):
                     remove_tree(fd)
                 os.rmdir(name, dir_fd=parent_fd)
 
-
 class Evidence:
     def __init__(self):
         self.files = {}
@@ -444,11 +398,9 @@ class Evidence:
         for path, file in self.sources.items():
             require(capture(path) == file, f'Pinned source changed: {path.name}')
 
-
 @dataclass(frozen=True)
 class BytesInput:
     """Present the captured bytes to an upstream reader without reopening a path."""
-
     data: bytes
 
     def read_bytes(self):
@@ -461,13 +413,11 @@ class BytesInput:
     def open(self):
         return StringIO(self.data.decode('utf-8'))
 
-
 def external(files, corner, conditions):
     prefix = f'pex/{corner}'
     spice = files[f'{prefix}/die_pex.spice']
     manifest = files[f'{prefix}/pex_manifest.json']
     return bench.external(BytesInput(spice.data), BytesInput(manifest.data), conditions)
-
 
 def envelope(conditions, thick):
     require(bench.THIN_MAX_V == 1.1 and bench.TERMINAL_COMPARISON_TOLERANCE_V == TOLERANCE
@@ -482,28 +432,22 @@ def envelope(conditions, thick):
     bench.validate_envelope(conditions, thick)
     require(conditions.corner == 'tt' and conditions.rc_corner in pex.CORNERS, 'Unexpected conversion conditions')
 
-
 def validate_handoff(files):
     handoff = fields(files['handoff/handoff.json'].json(), ('schema_version', 'cwd', 'argv', 'sha256'))
     integer(handoff['schema_version'])
-    equal(handoff, dict(schema_version=1, cwd='..', argv=compact.HANDOFF_ARGV,
-                        sha256={path: files[path].digest for path in HANDOFF_FILES}),
-          'Compact comparator handoff digest mismatch')
+    equal(handoff, dict(schema_version=1, cwd='..', argv=compact.HANDOFF_ARGV, sha256={
+                path: files[path].digest for path in HANDOFF_FILES}), 'Compact comparator handoff digest mismatch')
     record = fields(files[PLACEMENT].json(), (
         'name', 'die_dbu', 'dbu_um', 'placements', 'nets', 'anchors', 'ports', 'open_pins', 'routes',
-        'sha256', 'masters', 'die_um', 'pad_counts', 'macro_counts', 'shifter_counts',
-    ))
-    equal(record['sha256'], dict(gds=files[GDS].digest, cdl=files[CDL].digest),
-          'Die placement digest mismatch')
+        'sha256', 'masters', 'die_um', 'pad_counts', 'macro_counts', 'shifter_counts'))
+    equal(record['sha256'], dict(gds=files[GDS].digest, cdl=files[CDL].digest), 'Die placement digest mismatch')
     equal(record['masters']['COMPARATOR'], dict(gds=files[COMP_GDS].digest, cdl=files[COMP_CDL].digest),
           'Comparator master digest mismatch')
     equal(record['masters']['ramp_ctrl'], dict(gds=files['leaves/flow/merged.gds'].digest,
-                                              cdl=files['leaves/flow/routed.cdl'].digest),
-          'Controller master digest mismatch')
+            cdl=files['leaves/flow/routed.cdl'].digest), 'Controller master digest mismatch')
     require(files[compact.COMPACT_GDS].digest == files[COMP_GDS].digest,
             'Emitted compact layout differs from the handoff')
     return record
-
 
 def check_physical(files, report):
     record = validate_handoff(files)
@@ -532,7 +476,6 @@ def check_physical(files, report):
             and report['comparator_pins'] == expected_pins and report['self_lvs'] == report['reference_lvs']
             and report['self_lvs']['verdict'] == 'match' and report['self_lvs']['devices'] == physical.DEVICE_COUNT)
 
-
 def comparator_verdict(files, report):
     fields(report, ('extraction', 'rows', 'offset_limit_mV', 'points', 'max_offset_mV', 'failures', 'ngspice'))
     limit = Decimal('25')
@@ -541,8 +484,7 @@ def comparator_verdict(files, report):
     offsets = [decimal_number(leg['metrics']['offset_mV']).copy_abs()
                for row in report['rows'] for leg in row['pex'].values() if 'offset_mV' in leg['metrics']]
     maximum = report['max_offset_mV']
-    if maximum is not None:
-        maximum = decimal_number(maximum)
+    if maximum is not None: maximum = decimal_number(maximum)
     require(maximum == max(offsets, default=None), 'Inconsistent comparator offset maximum')
     report = binary_numbers(report)
     require(integer(report['points']) == 27 and report['ngspice'] == '44.2', 'Incomplete comparator campaign')
@@ -558,9 +500,8 @@ def comparator_verdict(files, report):
         require(integer(row['core_mos']) == 10 and integer(row['resistors'], 1) and integer(row['capacitors'], 1)
                 and number(row['wire_R_sum_ohm']) > 0 and number(row['wire_C_sum_F']) > 0,
                 'Invalid comparator wire evidence')
-        require(all(number(value) >= 0 for value in
-                    fields(row['net_capacitance_F'], ('AMP', 'LOAD', 'RESTORE')).values()),
-                'Invalid comparator net capacitance')
+        require(all(number(value) >= 0 for value in fields(row['net_capacitance_F'],
+                    ('AMP', 'LOAD', 'RESTORE')).values()), 'Invalid comparator net capacitance')
     points = comparator.campaign(True, (comparator_check.benches.SUPPLY_V,))
     rows = report['rows']
     qualification.validate_rows(rows, points, range(len(points)), corners)
@@ -573,7 +514,6 @@ def comparator_verdict(files, report):
                 failures.append(dict(index=row['index'], rc_corner=corner, failure='nonpositive_wire_delay_shift'))
     equal(report['failures'], failures, 'Inconsistent comparator qualification verdict')
     return (maximum is None or maximum <= limit) and not failures
-
 
 def validate_comparator_placements(file):
     placement = fields(file.json(), ('schema_version', 'instances'))
@@ -590,7 +530,6 @@ def validate_comparator_placements(file):
             require(integer(transform['rotation']) in (0, 90, 180, 270) and type(transform['mirror']) is bool,
                     'Invalid comparator placement transform')
 
-
 def stitch_partitions(files, corner):
     prefix = f'pex/{corner}'
     partitions = fields(files[f'{prefix}/partitions.json'].json(), PARTITIONS)
@@ -603,13 +542,10 @@ def stitch_partitions(files, corner):
         fields(row, ('partition', 'rc_corner', 'stack_corner', 'gds_sha256', 'cdl_sha256',
                      'route_sha256', 'spice_sha256'))
         require(row['partition'] == owner and row['rc_corner'] == corner and row['stack_corner'] == pex.CORNERS[corner]
-                and row['spice_sha256'] == partition.digest,
-                'Wrong PEX partition or partition digest')
-        require(type(row['route_sha256']) is list
-                and all(map(is_sha256, (row['gds_sha256'], row['cdl_sha256'], *row['route_sha256']))),
-                'Invalid PEX partition input digest')
-        if owner in input_files:
-            gds, cdl, *route = (files[name].digest for name in input_files[owner])
+                and row['spice_sha256'] == partition.digest, 'Wrong PEX partition or partition digest')
+        require(type(row['route_sha256']) is list and all(map(is_sha256, (row['gds_sha256'],
+                        row['cdl_sha256'], *row['route_sha256']))), 'Invalid PEX partition input digest')
+        if owner in input_files: gds, cdl, *route = (files[name].digest for name in input_files[owner])
         else:
             master = masters[owner]
             gds, cdl, route = master['gds'], master['cdl'], []
@@ -623,12 +559,10 @@ def stitch_partitions(files, corner):
     deck = '\n'.join(pex.block(*retained[name]) for name in sorted(retained))
     return pex.corner_cdl(deck, 'tt').encode('utf-8')
 
-
 def controller_cross_owner_caps(caps):
     """Record each top-level mutual capacitor from a controller tap to another owner."""
     return {' '.join(cap.pair): cap.value for cap in caps
             if '0' not in cap.pair and cap.a.startswith(pex.CONTROLLER_TAP) != cap.b.startswith(pex.CONTROLLER_TAP)}
-
 
 def pex_corner(files, corner, report):
     prefix = f'pex/{corner}'
@@ -662,7 +596,6 @@ def pex_corner(files, corner, report):
     return (0 < comparator_cap <= comparator_check.TOTAL_LIMIT_F
             and totals['wire_R_sum_ohm'] > 0 and totals['wire_C_sum_F'] > comparator_cap)
 
-
 def pex_verdict(files, selectors, report):
     fields(report, ('stock_comparator', 'corners'))
     require(report['stock_comparator'] is False, 'PEX did not consume the compact comparator')
@@ -677,7 +610,6 @@ def pex_verdict(files, selectors, report):
             valid.append((low == typical == 0 or low < typical) and typical < high)
     return all(valid)
 
-
 STA_METRICS = (
     'endpoint_coverage',
     'propagated_clock', 'status', 'setup_slack_ns', 'setup_tns_ns', 'hold_slack_ns', 'hold_tns_ns',
@@ -686,10 +618,8 @@ STA_METRICS = (
 )
 STA_BOUNDARY = dict(period_ns=2.5, io_down_ps=80, comparator_ps=150, output_load_ff=8)
 
-
 def sta_verdict(files, report):
     from checks.mixed.ramp_ctrl_sta import audit_liberty
-
     fields(report, ('schema_version', 'status', 'tool_versions', 'boundary', 'sha256', 'liberty_sha256', 'corners'))
     corners = fields(report['corners'], LIBERTY_CORNERS)
     require(integer(report['schema_version']) == 1, 'Unexpected STA schema')
@@ -738,7 +668,6 @@ def sta_verdict(files, report):
     require(report['status'] == ('pass' if all(upstream_verdicts) else 'fail'), 'STA rollup disagrees with its corners')
     return all(verdicts)
 
-
 def liberty_names(files):
     prefix = f'{LIBERTY_PATH}/'
     names = {path.removeprefix(prefix) for path in files if path.startswith(prefix) and path.endswith('.lib')}
@@ -748,7 +677,6 @@ def liberty_names(files):
                         for name in names) == 1, f'Missing or ambiguous {corner}/{view} Liberty')
     require(len(names) == 6, 'Expected exactly six Liberty views')
     return names
-
 
 def terminal_disclosure(peaks, conditions):
     maxima = {}
@@ -776,12 +704,9 @@ def terminal_disclosure(peaks, conditions):
         # Rounding the sum down at the measurement's precision preserves the strict comparison.
         with localcontext(prec=len(measured.as_tuple().digits), rounding=ROUND_FLOOR):
             boundary = rated + TOLERANCE_DECIMAL
-        if measured > boundary:
-            violations.append(peak)
-        elif measured > rated:
-            within.append(peak)
+        if measured > boundary: violations.append(peak)
+        elif measured > rated: within.append(peak)
     return dict(terminal_maxima=maxima, within_tolerance_excursions=within, overdrive_violations=violations)
-
 
 def measured_peaks(trace, devices, conditions):
     """Retain the peak of every device, including excursions the upstream audit accepts."""
@@ -808,11 +733,9 @@ def measured_peaks(trace, devices, conditions):
         voltage, time = readings[index]
         oxide = 'thin' if model in bench.THIN else 'thick'
         peaks.append(dict(oxide=oxide, cell=device.rpartition('.')[0], device=device,
-                          terminals=terminals[first] + (terminals[second] if second >= 0 else '0'),
-                          voltage_V=voltage, time_ps=time, limit_V=1.1 if oxide == 'thin' else conditions.v_io,
-                          comparison_tolerance_V=TOLERANCE))
+            terminals=terminals[first] + (terminals[second] if second >= 0 else '0'), voltage_V=voltage,
+            time_ps=time, limit_V=1.1 if oxide == 'thin' else conditions.v_io, comparison_tolerance_V=TOLERANCE))
     return peaks
-
 
 class WaveformInput(Path):
     @contextmanager
@@ -823,29 +746,24 @@ class WaveformInput(Path):
                 yield stream
                 require(stream.buffer.tell() == info.st_size, 'Incomplete transient waveform capture')
 
-
 class Stage5Work(Path):
     """Supply the upstream waveform and replay parsers with descriptor-checked input."""
-
     def __init__(self, path):
         super().__init__(path)
         self.vcds = {}
 
     def __truediv__(self, name):
         path = Path(self)/name
-        if name == 'transient.dat':
-            return WaveformInput(path)
+        if name == 'transient.dat': return WaveformInput(path)
         if path.suffix == '.vcd':
             file = self.vcds[name] = capture(path)
             return BytesInput(file.data)
         return path
 
-
 def replay_paths(corner, index, candidate=None):
     prefix = f'conversion/{corner}/vin-{index:02}'
     suffix = '' if candidate is None else f'-{candidate}'
     return {'rtl': f'{prefix}/rtl{suffix}.vcd', 'gates': f'{prefix}/mapped{suffix}.vcd'}
-
 
 def replay_samples(vcd):
     functional = conversion.functional
@@ -864,8 +782,7 @@ def replay_samples(vcd):
                 require(name != 'step_clk' or width == '1', 'Expected a scalar VCD step_clk')
                 codes[name] = code
             end = next(tokens, '')
-            if re.fullmatch(r'\[-?[0-9]+(?::-?[0-9]+)?\]', end):
-                end = next(tokens, '')
+            if re.fullmatch(r'\[-?[0-9]+(?::-?[0-9]+)?\]', end): end = next(tokens, '')
             require(end == '$end', 'Malformed VCD $var')
         elif directive == '$scope':
             kind, name, end = (next(tokens, '') for _ in range(3))
@@ -882,8 +799,7 @@ def replay_samples(vcd):
             break
         elif directive in ('$comment', '$date', '$timescale', '$version'):
             require('$end' in tokens, f'Unterminated VCD {directive} block')
-        else:
-            raise EvidenceError(f'Unexpected VCD declaration {directive!r}')
+        else: raise EvidenceError(f'Unexpected VCD declaration {directive!r}')
     else:
         raise EvidenceError('Missing VCD $enddefinitions')
 
@@ -895,15 +811,13 @@ def replay_samples(vcd):
     def record():
         if previous_clock == '0' and clock_at_tick == '1':
             samples.append(tuple(values[codes[name]] for name in signals))
-
     for token in tokens:
         if token == '$end':
             require(dump is not None, 'Unexpected VCD $end')
             dump = None
         elif token.startswith('$'):
             require(dump is None, f'Unexpected VCD directive {token!r} in {dump}')
-            if token == '$comment':
-                require('$end' in tokens, 'Unterminated VCD $comment block')
+            if token == '$comment': require('$end' in tokens, 'Unterminated VCD $comment block')
             else:
                 require(token in ('$dumpvars', '$dumpon', '$dumpoff', '$dumpall'),
                         f'Unexpected VCD directive {token!r}')
@@ -917,8 +831,7 @@ def replay_samples(vcd):
                 previous_clock, clock_at_tick = values.get(clock), None
                 tick = next_tick
         else:
-            if token[0] in '01xXzZ':
-                value, code = token[0], token[1:]
+            if token[0] in '01xXzZ': value, code = token[0], token[1:]
             else:
                 require(re.fullmatch(r'[bB][01xXzZ]+', token), f'Malformed VCD value change {token!r}')
                 value, code = token[1:], next(tokens, '')
@@ -932,7 +845,6 @@ def replay_samples(vcd):
     require(dump is None, f'Unterminated VCD {dump} block')
     record()
     return samples
-
 
 def replay_outputs(files, paths, pins):
     functional = conversion.functional
@@ -955,7 +867,6 @@ def replay_outputs(files, paths, pins):
     return {label: [outputs[functional.sample(cycle)] for cycle in range(2, len(pins))]
             for label, outputs in replay.items()}
 
-
 def stage5_point(work, evidence, tool, models, network, topology, conditions, index, vin, library, mapped):
     raw = work/'transient.dat'
     native_work = Stage5Work(work)
@@ -973,8 +884,7 @@ def stage5_point(work, evidence, tool, models, network, topology, conditions, in
         candidates, observed = vectors, core_outputs[2:]
         return verify_replay(folder, vectors, core_outputs, library, mapped, timeout)
 
-    # The native point runner has no hooks for all-device peaks or failed replay inputs.
-    # Bind the two callbacks while this synchronous point is running.
+    # Bind both callbacks for the duration of the synchronous point to capture all peaks and failed replay inputs.
     try:
         bench.audit_terminals = audit
         conversion.verify_replay = replay_with_evidence
@@ -982,8 +892,7 @@ def stage5_point(work, evidence, tool, models, network, topology, conditions, in
     finally:
         bench.audit_terminals = audit_terminals
         conversion.verify_replay = verify_replay
-    if row['status'] == 0 and not row.get('capture_aperture_edges'):
-        raw.unlink(missing_ok=True)
+    if row['status'] == 0 and not row.get('capture_aperture_edges'): raw.unlink(missing_ok=True)
     require(row['status'] in (0, 1), row.get('error', 'Native conversion did not finish'))
     failures = [fault for fault in row['failures'] if fault['criterion'] != 'overdrive']
     replay = None
@@ -1000,11 +909,9 @@ def stage5_point(work, evidence, tool, models, network, topology, conditions, in
             attempts.append(dict(sampled_core_inputs=pins, **replay_outputs(evidence.files, paths, pins)))
         verified_cycles = row.get('replay', {}).get('verified_cycles', 0)
         replay = dict(attempts.pop(), observed=observed, verified_cycles=verified_cycles)
-        if attempts:
-            replay['earlier_candidates'] = attempts
+        if attempts: replay['earlier_candidates'] = attempts
     return dict(index=index, input_v=vin, code=row.get('code'), core_code=row.get('core_code'),
                 done_cycle=row.get('done_cycle'), replay=replay, peaks=peaks, failures=failures)
-
 
 def conversion_verdict(files, selectors, vin_slice, report):
     fields(report, ('ngspice_version', 'comparison_tolerance_V', 'model_sha256', 'replay_sha256', 'corners'))
@@ -1041,12 +948,11 @@ def conversion_verdict(files, selectors, vin_slice, report):
             replay = replay_verdict(files, corner, measured)
             all_replays = all_replays and replay
             rows.append(dict(rc_corner=corner, index=index, input_v=vin, temperature_C=conditions.temp,
-                             v_core=conditions.v_core, v_io=conditions.v_io, code=measured['code'],
-                             core_code=measured['core_code'], done_cycle=measured['done_cycle'],
-                             verified_cycles=measured['replay']['verified_cycles'] if replay else 0,
-                             failures=measured['failures'], **disclosure))
+                v_core=conditions.v_core, v_io=conditions.v_io,
+                code=measured['code'], core_code=measured['core_code'], done_cycle=measured['done_cycle'],
+                verified_cycles=measured['replay']['verified_cycles'] if replay else 0,
+                failures=measured['failures'], **disclosure))
     return all_replays, rows
-
 
 def replay_verdict(files, corner, point):
     faults = point['failures']
@@ -1057,8 +963,7 @@ def replay_verdict(files, corner, point):
                                        'timeout', 'reset', 'comparator', 'replay')
                 and type(fault['diagnostic']) is str, 'Malformed conversion failure')
     for key in ('code', 'core_code'):
-        if point[key] is not None:
-            require(integer(point[key]) <= 15, f'Invalid conversion {key}')
+        if point[key] is not None: require(integer(point[key]) <= 15, f'Invalid conversion {key}')
     done = point['done_cycle']
     require(done is None or type(done) is int and -6 <= done < 18, 'Invalid conversion done cycle')
     replay_failed = bool(faults and faults[0]['criterion'] == 'replay')
@@ -1075,8 +980,7 @@ def replay_verdict(files, corner, point):
     fields(replay, names)
     require(integer(replay['verified_cycles']) == (0 if replay_failed else 22)
             and point['code'] is not None and point['code'] == point['core_code']
-            and done is not None and 0 <= done <= 15,
-            'Incomplete or invalid 22-cycle Yosys replay')
+            and done is not None and 0 <= done <= 15, 'Incomplete or invalid 22-cycle Yosys replay')
     observed = replay['observed']
     require(type(observed) is list and len(observed) == 22, 'Incomplete observed replay outputs')
     for cycle in observed:
@@ -1097,7 +1001,6 @@ def replay_verdict(files, corner, point):
         for label, samples in outputs.items():
             equal(attempt[label], samples, f'{label} VCD replay disagrees with the saved outputs')
         return outputs
-
     observed = [tuple(cycle) for cycle in observed]
     for candidate, earlier in enumerate(replay.get('earlier_candidates', ())):
         fields(earlier, ('sampled_core_inputs', 'rtl', 'gates'))
@@ -1123,7 +1026,6 @@ def replay_verdict(files, corner, point):
         require(diagnostic is None, 'Yosys replay disagrees with observed outputs')
     return not replay_failed
 
-
 def capture_inputs(evidence, pdk, mitigation):
     for name in (*KIT_FILES, *MODEL_FILES):
         evidence.add(name, pdk/name)
@@ -1136,14 +1038,12 @@ def capture_inputs(evidence, pdk, mitigation):
         require(evidence.files[name].digest == evidence.guard(ROOT/'models/lib'/Path(name).name).digest,
                 'Installed nominal core model changed')
     for artifact in sorted((pdk/LIBERTY_PATH).iterdir()):
-        if artifact.suffix == '.lib':
-            evidence.add(artifact.relative_to(pdk).as_posix(), artifact)
+        if artifact.suffix == '.lib': evidence.add(artifact.relative_to(pdk).as_posix(), artifact)
     liberty_names(evidence.files)
     if mitigation is not None:
         record = evidence.add('mitigation-receipt.json', mitigation).json()
         require(type(record) is dict and record, 'Expected an independent mitigation receipt object')
     envelope(bench.Conditions(), evidence.files[THICK_MODEL].data)
-
 
 @contextmanager
 def stage_environment(pdk):
@@ -1153,18 +1053,15 @@ def stage_environment(pdk):
     previous = {key: os.environ.get(key) for key in changes}
     try:
         for key, value in changes.items():
-            if value is None:
-                os.environ.pop(key, None)
+            if value is None: os.environ.pop(key, None)
             else:
                 os.environ[key] = value
         yield
     finally:
         for key, value in previous.items():
-            if value is None:
-                os.environ.pop(key, None)
+            if value is None: os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-
 
 def stage1(work, pdk, evidence):
     leaves, out = work/'leaves', work/'converter'
@@ -1189,7 +1086,6 @@ def stage1(work, pdk, evidence):
     evidence.record('stage1.json', report)
     return out
 
-
 def stage2(work, pdk, evidence, out):
     work.mkdir()
     source = out/COMP_CDL
@@ -1211,7 +1107,6 @@ def stage2(work, pdk, evidence, out):
                                        failures=comparator_check.check_capacitance(extraction) + faults,
                                        ngspice=comparator.ngspice_version(work)))
 
-
 def stage3(work, pdk, evidence, out, selectors):
     work.mkdir()
     result = pex.extract_die(work, pdk, die_dir=out/'die', comparator_gds=out/COMP_GDS,
@@ -1229,9 +1124,8 @@ def stage3(work, pdk, evidence, out, selectors):
         for leaf in leaves:
             evidence.add(f'{prefix}/{leaf}', folder/leaf)
         manifest = evidence.files[f'{prefix}/pex_manifest.json'].json()
-        equal(upstream, dict(manifest, **{key: upstream[key] for key in
-                                        ('manifest_sha256', 'ngspice_version', 'operating_point')}),
-              'PEX returned inconsistent manifest evidence')
+        equal(upstream, dict(manifest, **{key: upstream[key] for key in ('manifest_sha256',
+                        'ngspice_version', 'operating_point')}), 'PEX returned inconsistent manifest evidence')
         circuits = pex.definitions(evidence.files[f'{prefix}/die_pex.spice'].data.decode('utf-8'))
         _, caps = pex.elements(circuits[die.TOP.lower()][2])
         _, comp_caps = pex.elements(circuits['comparator'][2])
@@ -1240,7 +1134,6 @@ def stage3(work, pdk, evidence, out, selectors):
                               controller_cross_owner_caps_F=controller_cross_owner_caps(caps),
                               compact_comparator_capacitance_F=sum(cap.value for cap in comp_caps))
     evidence.record('stage3.json', dict(stock_comparator=stock, corners=result))
-
 
 def stage4(work, pdk, evidence, flow, sta):
     work.mkdir()
@@ -1251,7 +1144,6 @@ def stage4(work, pdk, evidence, flow, sta):
             sta.single(r'^ENDPOINT_COVERAGE_VERIFIED$', log, 'endpoint constraint coverage')
             metrics['endpoint_coverage'] = True
     evidence.record('stage4.json', report)
-
 
 def stage5(work, pdk, evidence, selectors, vin_slice, timeout):
     work.mkdir()
@@ -1266,10 +1158,8 @@ def stage5(work, pdk, evidence, selectors, vin_slice, timeout):
     tool, version = bench.pinned_ngspice()
     require(version == '44.2', 'ngspice 44.2 is required')
     library = pdk/bench.STD/'verilog/zpdk45_std.v'
-    replay_digests = {
-        'conversion/rtl.v': evidence.add('conversion/rtl.v', bench.RTL).digest,
-        'conversion/standard_cells.v': evidence.add('conversion/standard_cells.v', library).digest,
-    }
+    replay_digests = {'conversion/rtl.v': evidence.add('conversion/rtl.v', bench.RTL).digest,
+        'conversion/standard_cells.v': evidence.add('conversion/standard_cells.v', library).digest}
     _, mapped = bench.mapped_controller(pdk, work, nominal.timeout)
     replay_digests['conversion/mapped.v'] = evidence.add('conversion/mapped.v', mapped).digest
     corners = {}
@@ -1289,20 +1179,16 @@ def stage5(work, pdk, evidence, selectors, vin_slice, timeout):
     evidence.record('stage5.json', dict(ngspice_version=version, comparison_tolerance_V=TOLERANCE,
                                        model_sha256=model_digests, replay_sha256=replay_digests, corners=corners))
 
-
 def corner_selection(value):
     choices = value.split(',')
     require(choices in (['typ'], list(pex.CORNERS)), 'Use --pex-corners typ or min,typ,max')
     return tuple(choices)
 
-
 def expected_artifacts(selectors, libs, files, conversion_corners):
-    names = {
-        *HANDOFF_FILES, 'handoff/handoff.json', 'leaves/comparator_placements.json', *KIT_FILES, *MODEL_FILES,
+    names = {*HANDOFF_FILES, 'handoff/handoff.json', 'leaves/comparator_placements.json', *KIT_FILES, *MODEL_FILES,
         *(f'leaves/flow/{name}' for name in FLOW_FILES), *(f'{LIBERTY_PATH}/{name}' for name in libs),
         *(f'comparator/{corner}.spice' for corner in comparator.RC_CORNERS),
-        *(f'stage{stage}.json' for stage in range(1, 6)), *REPLAY_FILES,
-    }
+        *(f'stage{stage}.json' for stage in range(1, 6)), *REPLAY_FILES}
     for corner in selectors:
         leaves = ('pex_manifest.json', 'die_pex.spice', 'partitions.json', 'op.dat',
                   *(f'{owner}.spice' for owner in PARTITIONS))
@@ -1317,7 +1203,6 @@ def expected_artifacts(selectors, libs, files, conversion_corners):
                     names.update(replay_paths(corner, point['index'], candidate).values())
     return names
 
-
 def result_for(files, selectors, vin_slice):
     require(type(vin_slice) is str, 'Missing VIN slice')
     controls = controls_verdict(files)
@@ -1331,8 +1216,7 @@ def result_for(files, selectors, vin_slice):
         mitigation = files['mitigation-receipt.json'].json()
         require(type(mitigation) is dict and mitigation, 'Invalid independent mitigation receipt')
     stage1_report, stage2_report, stage3_report, stage4_report, stage5_report = (
-        files[f'stage{stage}.json'].json() for stage in range(1, 6)
-    )
+        files[f'stage{stage}.json'].json() for stage in range(1, 6))
     flags = [check_physical(files, stage1_report), comparator_verdict(files, stage2_report),
              pex_verdict(files, selectors, stage3_report), sta_verdict(files, stage4_report)]
     replays, rows = conversion_verdict(files, selectors, vin_slice, stage5_report)
@@ -1340,12 +1224,10 @@ def result_for(files, selectors, vin_slice):
             'Incomplete or unexpected closure artifact inventory')
     flags.extend((replays, all(not row['overdrive_violations'] for row in rows)))
     return dict(schema_version=1, kit_version=kit['version'], pex_corners=list(selectors), vin_slice=vin_slice,
-                status=int(not all(flags)), comparison_tolerance_V=TOLERANCE, **dict(zip(STAGE_FLAGS, flags)),
-                sha256={name: file.digest for name, file in files.items()}, controls=controls,
-                stage1=stage1_report, stage2={key: value for key, value in stage2_report.items() if key != 'rows'},
-                stage3=stage3_report, stage4=stage4_report,
-                stage5=dict(ngspice_version=stage5_report['ngspice_version'], points=rows))
-
+        status=int(not all(flags)), comparison_tolerance_V=TOLERANCE, **dict(zip(STAGE_FLAGS, flags)),
+        sha256={name: file.digest for name, file in files.items()}, controls=controls, stage1=stage1_report,
+        stage2={key: value for key, value in stage2_report.items() if key != 'rows'}, stage3=stage3_report,
+        stage4=stage4_report, stage5=dict(ngspice_version=stage5_report['ngspice_version'], points=rows))
 
 def verify_fd(fd):
     root = os.fstat(fd)
@@ -1354,8 +1236,7 @@ def verify_fd(fd):
     artifact = files.pop(RESULT)
     result = fields(artifact.json(), (
         'schema_version', 'kit_version', 'pex_corners', 'vin_slice', 'status', 'comparison_tolerance_V', *STAGE_FLAGS,
-        'sha256', 'controls', 'stage1', 'stage2', 'stage3', 'stage4', 'stage5',
-    ))
+        'sha256', 'controls', 'stage1', 'stage2', 'stage3', 'stage4', 'stage5'))
     require(artifact.data == canonical(result), 'Closure result is not canonical UTF-8 JSON')
     require(integer(result['schema_version']) == 1 and integer(result['status']) in (0, 1)
             and all(type(result[key]) is bool for key in STAGE_FLAGS), 'Invalid closure result types')
@@ -1372,12 +1253,10 @@ def verify_fd(fd):
     unchanged(root, os.fstat(fd), 'closure root')
     return result
 
-
 def verify(path):
     path = safe_path(path)
     with directory_path(path) as fd:
         return verify_fd(fd)
-
 
 CONTROL_PROBES = {
     'legacy_comparator': {'handoff_digest': (2, 'Compact comparator handoff digest mismatch')},
@@ -1410,10 +1289,8 @@ CONTROL_PROBES = {
     },
 }
 
-
 def controls_verdict(files):
-    if CONTROLS not in files:
-        return {}
+    if CONTROLS not in files: return {}
     receipt = fields(files[CONTROLS].json(), ('schema_version', 'controls'))
     require(integer(receipt['schema_version']) == 1, 'Invalid closure control schema')
     controls = fields(receipt['controls'], CONTROL_PROBES)
@@ -1421,7 +1298,6 @@ def controls_verdict(files):
         expected = {key: dict(status=status, diagnostic=diagnostic) for key, (status, diagnostic) in probes.items()}
         equal(controls[name], expected, f'Incomplete or failed closure control: {name}')
     return dict.fromkeys(controls, True)
-
 
 def reject(control, probe, operation):
     status, message = CONTROL_PROBES[control][probe]
@@ -1433,13 +1309,11 @@ def reject(control, probe, operation):
         return dict(status=status, diagnostic=message)
     raise EvidenceError(f'Negative control was accepted: {message}')
 
-
 def legacy_control(work, pdk, files):
     work.mkdir()
     routed, *_ = comparator.build_layout(work, pdk)
     substituted = files | {COMP_GDS: capture(routed)}
     return {'handoff_digest': reject('legacy_comparator', 'handoff_digest', lambda: validate_handoff(substituted))}
-
 
 def pex_and_envelope_controls(files):
     name = 'pex/typ/die_pex.spice'
@@ -1449,14 +1323,10 @@ def pex_and_envelope_controls(files):
     tamper = reject('tampered_die_pex', 'deck_digest', lambda: external(files | {name: corrupted}, 'typ', nominal))
     thick = files[THICK_MODEL].data
     envelope_probes = {}
-    for probe, conditions, model in (
-        ('temperature', replace(nominal, temp=85), thick),
-        ('supply', replace(nominal, v_io=1.80005), thick),
-        ('model_digest', nominal, thick + b' '),
-    ):
+    for probe, conditions, model in (('temperature', replace(nominal, temp=85), thick),
+        ('supply', replace(nominal, v_io=1.80005), thick), ('model_digest', nominal, thick + b' ')):
         envelope_probes[probe] = reject('invalid_envelope', probe, lambda: envelope(conditions, model))
     return dict(tampered_die_pex={'deck_digest': tamper}, invalid_envelope=envelope_probes)
-
 
 def completeness_control(files, selectors, vin_slice):
     report = files['stage4.json'].json()
@@ -1467,24 +1337,16 @@ def completeness_control(files, selectors, vin_slice):
     band = reject(control, 'comparison_band', lambda: conversion_verdict(files, selectors, vin_slice, stage5_report))
     return dict(sta_corners=sta, comparison_band=band)
 
-
 def terminal_control():
     def peak(voltage, limit):
         return dict(oxide='thick', cell='xdut', device='xdut.pad', terminals='D0', voltage_V=voltage,
                     limit_V=limit, time_ps=10, comparison_tolerance_V=TOLERANCE)
-
     nominal = bench.Conditions()
     control = 'terminal_comparison_boundary'
     receipts = {}
-    for probe, voltage, limit in (
-        ('small_excursion', 1.800014, 1.8),
-        ('at_band', 1.8001, 1.8),
-        ('at_scaled_band', 1.1301, 1.13),
-        ('just_above_band', Decimal('1.80010000000000001'), 1.8),
-        ('110_uv', 1.80011, 1.8),
-        ('200_uv', 1.8002, 1.8),
-        ('overdrive', 1.85, 1.8),
-    ):
+    for probe, voltage, limit in (('small_excursion', 1.800014, 1.8), ('at_band', 1.8001, 1.8),
+        ('at_scaled_band', 1.1301, 1.13), ('just_above_band', Decimal('1.80010000000000001'), 1.8),
+        ('110_uv', 1.80011, 1.8), ('200_uv', 1.8002, 1.8), ('overdrive', 1.85, 1.8)):
         exact = peak(voltage, limit)
         conditions = replace(nominal, v_io=limit)
         measured = terminal_disclosure([exact], conditions)
@@ -1497,19 +1359,16 @@ def terminal_control():
                                        lambda: terminal_disclosure([peak(float('nan'), 1.8)], nominal))
     return receipts
 
-
 def io_control(work):
     work.mkdir()
     target = work/'target'
     target.mkdir()
     (work/'symlink').symlink_to(target, target_is_directory=True)
     control = 'io_hardening'
-    receipts = dict(
-        symlink=reject(control, 'symlink', lambda: safe_path(work/'symlink/../target')),
+    receipts = dict(symlink=reject(control, 'symlink', lambda: safe_path(work/'symlink/../target')),
         duplicate_key=reject(control, 'duplicate_key', lambda: strict_json(b'{"n":1,"n":2}')),
         nonfinite_json=reject(control, 'nonfinite_json', lambda: strict_json(b'{"n":NaN}')),
-        boolean_integer=reject(control, 'boolean_integer', lambda: integer(strict_json(b'true'))),
-    )
+        boolean_integer=reject(control, 'boolean_integer', lambda: integer(strict_json(b'true'))))
     with directory_path(work) as fd:
         with directory(fd, target.name) as pinned:
             before = os.fstat(pinned)
@@ -1520,10 +1379,8 @@ def io_control(work):
                     'Atomic publication changed the foreign directory')
     return receipts
 
-
 def overlapping(left, right):
     return left == right or left in right.parents or right in left.parents
-
 
 def run(args):
     pdk = safe_path(args.pdk)
@@ -1531,8 +1388,7 @@ def run(args):
     mitigation = safe_path(args.mitigation_receipt) if args.mitigation_receipt else None
     build = ROOT/'build'
     input_paths = [pdk, *(ROOT/name for name in ('tech', 'env', 'models', 'examples', 'devices'))]
-    if mitigation is not None:
-        input_paths.append(mitigation)
+    if mitigation is not None: input_paths.append(mitigation)
     require(not any(overlapping(out, path) for path in input_paths)
             and out != build and out not in build.parents, 'Closure output overlaps an input or the work directory')
     selectors = corner_selection(args.pex_corners)
@@ -1568,8 +1424,7 @@ def run(args):
             print('Stage 3: extract and stitch the assembled die', flush=True)
             stage3(work/'pex', pdk, evidence, assembly, selectors)
             pex_verdict(evidence.files, selectors, evidence.files['stage3.json'].json())
-            if args.run_controls:
-                controls.update(pex_and_envelope_controls(evidence.files))
+            if args.run_controls: controls.update(pex_and_envelope_controls(evidence.files))
             print('Stage 4: audit three-corner propagated-clock timing', flush=True)
             stage4(work/'sta', pdk, evidence, work/'leaves/flow', sta)
             sta_verdict(evidence.files, evidence.files['stage4.json'].json())
@@ -1587,13 +1442,10 @@ def run(args):
         publish(out.parent, parent_fd, out.name, evidence.files, result)
         return result
 
-
 def positive_timeout(value):
     value = float(value)
-    if not isfinite(value) or value <= 0:
-        raise argparse.ArgumentTypeError('expected a positive finite timeout')
+    if not isfinite(value) or value <= 0: raise argparse.ArgumentTypeError('expected a positive finite timeout')
     return value
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -1623,6 +1475,4 @@ def main(argv=None):
     print(f'Closure {"passes" if result["status"] == 0 else "fails"} (status {result["status"]})')
     return result['status']
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

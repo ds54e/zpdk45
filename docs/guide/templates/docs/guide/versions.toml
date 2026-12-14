@@ -142,6 +142,18 @@ See the [5.0 release notes](../release-notes.md#50) and the
 '''
 
 [[blocks]]
+when = "release_55"
+text = '''
+
+If the version field reads `5.5`, the kit also installs the Z-Probe command
+and the measured records in `models/lib/v55_receipts/`. It checks that the
+[SRAM timing views](sram-views.md) report the same area as the LEF.
+Run `make kit-version VERSION=5.5` and then `make pdk` to build this release.
+See the [5.5 release notes](../release-notes.md#55) and
+[scope of the measurements](../limits.md#release-55-evidence-cards).
+'''
+
+[[blocks]]
 when = "release_45_only"
 text = '''
 

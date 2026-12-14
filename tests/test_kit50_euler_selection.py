@@ -42,7 +42,8 @@ LEGACY_CELLS = tuple(ALL_NAMES)
 EULER_CELLS = tuple(dict.fromkeys((*ALL_NAMES, *EULER_NAMES)))
 CORNER_TAGS = ('tt', 'ss', 'ff')
 CLI_FILES = ('tools/zpdk45_cli.py', 'tools/code_budget_gate.py', 'tools/strict_io.py',
-             'env/python_requirement.py', 'checks/evidence_schema.py', 'models/capabilities.json', 'docs/limits.md')
+             'env/python_requirement.py', 'checks/evidence_schema.py', 'models/capabilities.json', 'docs/limits.md',
+             'generators/zprobe/__init__.py', 'generators/zprobe/schema.py')
 SIX = ('capabilities_clean', 'profile_newer', 'profile_older', 'older_has_no_newer_only_files',
        'round_trip_identical', 'profile_newer_again')
 SET_VERSION = (
@@ -387,7 +388,7 @@ class Profiles(unittest.TestCase):
             with self.subTest(pair=pair), self.assertRaises(ValueError):
                 kit_select.resolve_stdcell_profile({'version': '4.5', 'selectable_versions': pair})
         stage_kit(self.root, '4.5')
-        for marker, message in (({'version': '4.5', 'selectable_versions': '4.5'}, 'exactly two'),
+        for marker, message in (({'version': '4.5', 'selectable_versions': '4.5'}, 'at least two'),
                                 ({'version': '4.5', 'selectable_versions': ['5.0', '4.5']}, 'increasing'),
                                 ({'version': '4.5', 'selectable_versions': ['4.0', '5.0']}, 'differ'),
                                 ({'version': '4.99'}, 'does not match|unknown')):

@@ -1,0 +1,6 @@
+{
+  "active": [110, 0],
+  "gate": [111, 0],
+  "dbu_um": 0.001,
+  "device_groups": {"A": ["ALN_PAIR_A0", "ALN_PAIR_A1"], "B": ["ALN_PAIR_B0", "ALN_PAIR_B1"]}
+}

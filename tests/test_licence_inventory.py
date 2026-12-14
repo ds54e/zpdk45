@@ -48,8 +48,8 @@ NOTICE_DETAILS = {
 }
 
 
-def validate(root):
-    notice=(root/'NOTICE').read_text()
+def validate(root, *, installed_notice=None):
+    notice = (root/'NOTICE').read_text() if installed_notice is None else installed_notice
     notice_lines = set(notice.splitlines())
     section_header = rf'(?m)^{NOTICE_SEPARATOR}\n([^\n]+)\n{NOTICE_SEPARATOR}$'
     sections = re.split(section_header, notice)
@@ -78,7 +78,16 @@ def validate(root):
             if f'{identity} ({license_}) — {attribution}' not in notice_lines:
                 raise ValueError('missing NOTICE wheel attribution: '+identity)
     notice_words = ' '.join(notice.split())
-    for detail, wording in NOTICE_DETAILS.items():
+    details = NOTICE_DETAILS
+    if installed_notice is not None:
+        details = dict(NOTICE_DETAILS)
+        details['ngspice source record copyright'] = (
+            'sources/ngspice-44.2.json gives "Copyright 1985-2018 '
+            'Regents of the University of California and others".')
+        details['BSIM4 default values'] = (
+            'The BSIM4 default values were extracted at runtime using the pinned ngspice '
+            'showmod command, without reading the simulator source for those values.')
+    for detail, wording in details.items():
         if wording not in notice_words:
             raise ValueError('missing NOTICE detail: '+detail)
     if f'\n{NOTICE_SEPARATOR}\nOpenRAM (sources/openram-b2b069ce.json)\n' not in notice:
@@ -117,26 +126,47 @@ class LicenceInventoryTests(unittest.TestCase):
         for name in ('NOTICE','LICENSE'):shutil.copyfile(ROOT/name,root/name)
         return root
 
-    def test_complete_inventory(self):
-        validate(ROOT)
-
-    def test_matching_truncated_apache_licences_are_detected(self):
+    def notice_copy(self):
         root = self.inventory_copy()
-        for name in ('LICENSE', APACHE_LICENCE_PATH):
-            (root/name).write_bytes(b'Apache License\n')
-        with self.assertRaisesRegex(ValueError, '^project licence text differs$'):
+        return root, root/'NOTICE'
+
+    def rejected(self, root, pattern):
+        with self.assertRaisesRegex(ValueError, pattern):
             validate(root)
 
-    def test_matching_apache_licences_with_missing_line_are_detected(self):
+    def assert_licences_refused_after(self, change):
+        """Apply `change` to the project licence and its copy alike; the digest must still refuse them."""
         root = self.inventory_copy()
-        line = b'      Work and such Derivative Works in Source or Object form.\n'
         for name in ('LICENSE', APACHE_LICENCE_PATH):
-            path = root/name
+            change(root/name)
+        self.rejected(root, '^project licence text differs$')
+
+    def test_complete_inventory(self):
+        from generators.klayout.pdk import installed_notice
+        validate(ROOT)
+        for selected in ((4, 0), (4, 5), (5, 0), (5, 5), (6, 0)):
+            with self.subTest(selected=selected):
+                data = installed_notice(ROOT, selected=selected)
+                if selected < (5, 5):
+                    self.assertEqual(data, (ROOT/'NOTICE').read_bytes())
+                else:
+                    notice = data.decode('utf-8')
+                    validate(ROOT, installed_notice=notice)
+                    with self.assertRaisesRegex(ValueError, 'missing NOTICE detail: BSIM4 default values'):
+                        validate(ROOT, installed_notice=notice.replace('showmod', 'omitted', 1))
+
+    def test_matching_truncated_apache_licences_are_detected(self):
+        self.assert_licences_refused_after(lambda path: path.write_bytes(b'Apache License\n'))
+
+    def test_matching_apache_licences_with_missing_line_are_detected(self):
+        line = b'      Work and such Derivative Works in Source or Object form.\n'
+
+        def drop_line(path):
             original = path.read_bytes()
             self.assertEqual(original.count(line), 1)
             path.write_bytes(original.replace(line, b'', 1))
-        with self.assertRaisesRegex(ValueError, '^project licence text differs$'):
-            validate(root)
+
+        self.assert_licences_refused_after(drop_line)
 
     def test_each_missing_notice_attribution_is_detected(self):
         root = self.inventory_copy()
@@ -146,9 +176,7 @@ class LicenceInventoryTests(unittest.TestCase):
             with self.subTest(record=path.stem):
                 self.assertIn(reference, notice)
                 (root/'NOTICE').write_text(notice.replace(reference, '[removed reference]'))
-                with self.assertRaisesRegex(ValueError, '^missing NOTICE attribution: '
-                                            + path.stem + '$'):
-                    validate(root)
+                self.rejected(root, '^missing NOTICE attribution: ' + path.stem + '$')
 
     def notice_credit(self, root, notice, record_id):
         reference = f'sources/{record_id}.json'
@@ -178,20 +206,16 @@ class LicenceInventoryTests(unittest.TestCase):
         }
 
     def test_each_missing_numerical_tool_notice_credit_is_detected(self):
-        root = self.inventory_copy()
-        path = root/'NOTICE'
+        root, path = self.notice_copy()
         for layout, notice in self.numerical_tool_notices(root).items():
             for record_id in NUMERICAL_TOOL_IDS:
                 with self.subTest(layout=layout, record=record_id):
                     credit = self.notice_credit(root, notice, record_id)
                     path.write_text(self.replace_credit(notice, credit, ''))
-                    with self.assertRaisesRegex(
-                            ValueError, rf'^missing NOTICE section attribution: {re.escape(record_id)}$'):
-                        validate(root)
+                    self.rejected(root, rf'^missing NOTICE section attribution: {re.escape(record_id)}$')
 
     def test_swapped_numerical_tool_notice_credits_are_detected(self):
-        root = self.inventory_copy()
-        path = root/'NOTICE'
+        root, path = self.notice_copy()
         records = '|'.join(map(re.escape, NUMERICAL_TOOL_IDS))
         for layout, notice in self.numerical_tool_notices(root).items():
             with self.subTest(layout=layout):
@@ -200,13 +224,10 @@ class LicenceInventoryTests(unittest.TestCase):
                 first, second = sorted(credits, key=lambda credit: credit.start())
                 swapped = self.replace_credit(notice, second, first[0])
                 path.write_text(self.replace_credit(swapped, first, second[0]))
-                with self.assertRaisesRegex(
-                        ValueError, rf'^missing NOTICE section attribution: ({records})$'):
-                    validate(root)
+                self.rejected(root, rf'^missing NOTICE section attribution: ({records})$')
 
     def test_reflowed_numerical_tool_notice_credit_is_accepted(self):
-        root = self.inventory_copy()
-        path = root/'NOTICE'
+        root, path = self.notice_copy()
         for layout, notice in self.numerical_tool_notices(root).items():
             with self.subTest(layout=layout):
                 credit = self.notice_credit(root, notice, NUMERICAL_TOOL_IDS[0])
@@ -224,20 +245,16 @@ class LicenceInventoryTests(unittest.TestCase):
         record = json.loads(path.read_text())
         del record['packages'][0]['license']
         path.write_text(json.dumps(record))
-        with self.assertRaisesRegex(ValueError, '^missing wheel licence or attribution: anyio 4.16.0$'):
-            validate(root)
+        self.rejected(root, '^missing wheel licence or attribution: anyio 4.16.0$')
 
     def test_missing_wheel_notice_attribution_is_detected(self):
-        root = self.inventory_copy()
-        path = root/'NOTICE'
+        root, path = self.notice_copy()
         path.write_text('\n'.join(line for line in path.read_text().splitlines()
                                   if not line.startswith('anyio 4.16.0 (')))
-        with self.assertRaisesRegex(ValueError, '^missing NOTICE wheel attribution: anyio 4.16.0$'):
-            validate(root)
+        self.rejected(root, '^missing NOTICE wheel attribution: anyio 4.16.0$')
 
     def test_each_missing_notice_detail_is_detected(self):
-        root = self.inventory_copy()
-        path = root/'NOTICE'
+        root, path = self.notice_copy()
         notice = path.read_text()
         # Keep the record references so each control reaches the detail check.
         for detail, wording in NOTICE_DETAILS.items():
@@ -248,16 +265,13 @@ class LicenceInventoryTests(unittest.TestCase):
                 changed, count = re.subn(pattern, replacement, notice)
                 self.assertEqual(count, 1)
                 path.write_text(changed)
-                with self.assertRaisesRegex(ValueError, f'^missing NOTICE detail: {detail}$'):
-                    validate(root)
+                self.rejected(root, f'^missing NOTICE detail: {detail}$')
 
     def test_missing_openram_heading_separator_is_detected(self):
-        root = self.inventory_copy()
-        path = root/'NOTICE'
+        root, path = self.notice_copy()
         notice = path.read_text()
         path.write_text(notice.replace(NOTICE_SEPARATOR + '\nOpenRAM', 'OpenRAM'))
-        with self.assertRaisesRegex(ValueError, '^missing OpenRAM heading separator$'):
-            validate(root)
+        self.rejected(root, '^missing OpenRAM heading separator$')
 
     def test_missing_notice_altered_licence_and_extra_file_detected(self):
         for mutation in ('notice','licence','extra','apache missing','apache altered'):

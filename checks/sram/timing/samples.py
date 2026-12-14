@@ -40,6 +40,11 @@ collection_jobs = ContextVar('collection_jobs', default=None)
 _shard_runner = None
 
 
+def _require(condition, message, error=ValueError):
+    if not condition:
+        raise error(message() if callable(message) else message)
+
+
 def _init_shard_runner(parent_pid, runner, shared_args):
     global _shard_runner
     if sys.platform.startswith('linux'):
@@ -127,10 +132,9 @@ def ordered_shard_results(runner, items, jobs=None, *, shared_args=()):
 
 
 def ordered(low, high, label):
-    if not all(type(v) in (int, float) and math.isfinite(v) for v in (low, high)):
-        raise ValueError(f'Non-finite {label} bounds')
-    if low > high:
-        raise ValueError(f'Inverted {label} bounds')
+    _require(all(type(v) in (int, float) and math.isfinite(v) for v in (low, high)),
+             lambda: f'Non-finite {label} bounds')
+    _require(not low > high, lambda: f'Inverted {label} bounds')
 
 
 def check_bracket(result):
@@ -169,15 +173,13 @@ def summarize(rows, contract):
         case = row['case']
         if case['kind'] == 'read':
             for access, value in row['evidence'].get('energy_fj', {}).items():
-                if type(value) not in (int, float) or not math.isfinite(value):
-                    raise ValueError('Non-finite access energy')
+                _require(type(value) in (int, float) and math.isfinite(value), 'Non-finite access energy')
                 energy.append(dict(case=case, access=access, energy_fj=value, piece=row['piece']))
             for pin, values in row['evidence']['timing'].items():
                 point = (case['clock_ps'], case['load_ff'])
                 for quantity in ('delay_ps', 'transition_ps'):
                     value = values[quantity]
-                    if not math.isfinite(value) or value <= 0:
-                        raise ValueError('Corrupted propagation sample value')
+                    _require(math.isfinite(value) and not value <= 0, 'Corrupted propagation sample value')
                     key = (case['corner'], pin, values['edge'], *point, quantity)
                     entry = dict(value=value, case=case, piece=row['piece'])
                     if following:
@@ -231,20 +233,17 @@ def summarize(rows, contract):
 
 
 def compare_case(path, actual):
-    if not path.is_file():
-        raise MissingPiece(f'Missing completed case {actual["case"]}')
+    _require(path.is_file(), lambda: f'Missing completed case {actual["case"]}', MissingPiece)
     stored = read_json(path)
     if 'fail_ps' in stored:
         check_bracket(stored)
-    if stored != actual:
-        raise ValueError(f'Corrupted sample value or bracket in {path.name}')
+    _require(stored == actual, lambda: f'Corrupted sample value or bracket in {path.name}')
 
 
 def inventory_errors(expected, actual):
     missing = expected.keys() - actual.keys()
     extra = actual.keys() - expected.keys()
-    if missing or extra:
-        raise ValueError(f'Missing or unexpected shard: {sorted(missing | extra)}')
+    _require(not (missing or extra), lambda: f'Missing or unexpected shard: {sorted(missing | extra)}')
     for name, value in expected.items():
         if value != actual[name]:
             label = 'write pin/mode inventory' if name.startswith('write-') else 'measurement point inventory'
@@ -253,16 +252,13 @@ def inventory_errors(expected, actual):
 
 def verify_freeze(reference, current):
     inventory_errors(reference['inventory'], current['inventory'])
-    if reference['contract'] != current['contract']:
-        raise ValueError('Stale contract digest')
+    _require(reference['contract'] == current['contract'], 'Stale contract digest')
     if reference['inputs'].keys() != current['inputs'].keys():
         raise ValueError('Missing or unexpected corner in qualified handoff')
     for corner, identities in reference['inputs'].items():
-        if identities.keys() != current['inputs'][corner].keys():
-            raise ValueError(f'Missing input identity at {corner}')
+        _require(identities.keys() == current['inputs'][corner].keys(), lambda: f'Missing input identity at {corner}')
         for component, value in identities.items():
-            if current['inputs'][corner][component] != value:
-                raise ValueError(f'Stale {component} digest at {corner}')
+            _require(current['inputs'][corner][component] == value, lambda: f'Stale {component} digest at {corner}')
 
 
 def first_missing_key(contract, case, inputs):
@@ -285,13 +281,11 @@ def check_saved_assembly(saved, rebuilt, contract):
     if all(not expected[field] and field not in saved['bounds'] for field in period_fields):
         for field in period_fields:
             del expected[field]
-    if canonical(saved['bounds']) != canonical(expected):
-        raise ValueError('Stored bounds differ from the measured samples')
+    _require(canonical(saved['bounds']) == canonical(expected), 'Stored bounds differ from the measured samples')
     current = {canonical(row['case']): row for row in rebuilt['samples']}
     for row in saved['samples']:
         case = canonical(row['case'])
-        if case in current and current[case] != row:
-            raise ValueError('Corrupted sample value in stored assembly')
+        _require(not (case in current and current[case] != row), 'Corrupted sample value in stored assembly')
 
 
 def collect_samples(root, frozen_path, core=None, qualification=None):
@@ -324,13 +318,11 @@ def verify_replays(rows, bounds, contract, expected_reads, endpoints):
         for corner, slew, load in points:
             point = (corner, pin, edge, slew, load, quantity)
             bound = propagation.get(point)
-            if bound is None:
-                raise ValueError(f'{label}: missing propagation bound at {point}')
+            _require(bound is not None, lambda: f'{label}: missing propagation bound at {point}')
             adjacent.append(bound)
         low = min(row['earliest']['value'] for row in adjacent)
         high = max(row['latest']['value'] for row in adjacent)
-        if not low <= value <= high:
-            raise ValueError(f'{label} {pin} {quantity} outside [{low}, {high}] ps')
+        _require(low <= value <= high, lambda: f'{label} {pin} {quantity} outside [{low}, {high}] ps')
 
     checks, refused = [], []
     for case, replay in samples.items():
@@ -391,8 +383,7 @@ def _collect_shard(root, reference, inputs, contract, referenced, diagnostics, n
         return name, [absent], [], [], 0, set(), {}
     verify_freeze(reference, read_json(directory / 'freeze.json'))
     quals = qualification_paths(directory)
-    if not quals:
-        raise ValueError(f'{name}: missing routed-core qualification')
+    _require(quals, lambda: f'{name}: missing routed-core qualification')
     work = diagnostics / name
     work.mkdir()
     qualified_binaries = set()
@@ -435,8 +426,7 @@ def _collect_shard(root, reference, inputs, contract, referenced, diagnostics, n
                     endpoints[identity] = store.observations[identity]
     for folder in ('cases', 'refused-cases'):
         extra = set((directory / folder).glob('*.json')) - expected_receipts
-        if extra:
-            raise ValueError(f'{name}: unexpected or unsupported case receipt {min(extra).name}')
+        _require(not extra, lambda: f'{name}: unexpected or unsupported case receipt {min(extra).name}')
     require_verified_pieces(store, name)
     unqualified = store.binaries - qualified_binaries
     if unqualified:
@@ -453,8 +443,7 @@ def _collect(root, reference, core, qualification, contract, *, jobs=None):
         else:
             core = ROOT/'build/checks/sram/core'
             qualification = ROOT/'build/checks/sram/core.json'
-    if core is None or qualification is None:
-        raise ValueError('Supply both the core directory and qualification receipt')
+    _require(core is not None and qualification is not None, 'Supply both the core directory and qualification receipt')
     expected_reads = Counter((case.corner, case.clock_ps, case.load_ff)
                              for cases in shards.values() for case in cases if case.kind == 'read')
     replay_cases = [case for cases in shards.values() for case in cases if case.kind == 'replay']
@@ -531,8 +520,7 @@ def run(work):
     from checks.sram.timing.replay import prepare_release_replay
 
     kit = ROOT/'build/pdk'
-    if not kit.is_dir():
-        raise FileNotFoundError('build/pdk: missing installed kit. Run make pdk.')
+    _require(kit.is_dir(), 'build/pdk: missing installed kit. Run make pdk.', FileNotFoundError)
     contract = load_contract()
     record, pairs, shards = resolve_release(ROOT, kit, contract)
     trials, controls = prepare_release_replay(contract, record, pairs, shards)

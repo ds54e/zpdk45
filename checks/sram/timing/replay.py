@@ -38,6 +38,11 @@ class ReplayRefusal(AssertionError):
     """Handoff, evidence or electrical comparison refused."""
 
 
+def _require(condition, message, error=ReplayRefusal):
+    if not condition:
+        raise error(message() if callable(message) else message)
+
+
 class ReplaySimulationError(RuntimeError):
     """The simulator could not execute a replay."""
 
@@ -65,8 +70,7 @@ def _read_installed(kit, contract, frozen_path, collection):
     handoff_data = {}
     for name, path in (('freeze', frozen_path), ('collection', collection)):
         raw = path.read_bytes()
-        if digest(raw) != record[name+'_sha256']:
-            raise ReplayRefusal(f'Installed {name} SHA-256 differs from {path.name}')
+        _require(digest(raw) == record[name+'_sha256'], lambda: f'Installed {name} SHA-256 differs from {path.name}')
         handoff_data[name] = json.loads(raw)
     # Published evidence adds the sampling metadata and uses scalar constraint groups.
     installed = _read_pairs(contract, pairs, measured='sampling' in record)
@@ -92,10 +96,8 @@ def _samples(collection, owners, replay_cases):
     samples = {}
     for row in collection['samples']:
         case = Case(**row['case'])
-        if case in samples:
-            raise ReplayRefusal(f'{case.label}: duplicate collected sample')
-        if case not in owners:
-            raise ReplayRefusal(f'{case.label}: sample outside frozen inventory')
+        _require(case not in samples, lambda: f'{case.label}: duplicate collected sample')
+        _require(case in owners, lambda: f'{case.label}: sample outside frozen inventory')
         samples[case] = row
     return samples
 
@@ -122,8 +124,7 @@ class _Receipts:
         verify_freeze(self.frozen, read_json(directory/'freeze.json'))
         qualified = set()
         paths = qualification_paths(directory)
-        if not paths:
-            raise ValueError(f'{name}: missing routed-core qualification')
+        _require(paths, lambda: f'{name}: missing routed-core qualification', ValueError)
         for path in paths:
             record = read_json(path)
             inputs = handoff(path.parent, record, self.contract, self.work)
@@ -238,11 +239,10 @@ def _propagation(records, contract, read, propagation, points):
                 for view, side, value in zip(_VIEWS, ('earliest', 'latest'), entries, strict=True):
                     bound = row[side]
                     difference = abs(value - bound['value'])
-                    if difference >= _READ_TOLERANCE_PS:
-                        raise ReplayRefusal(
-                            f'{pin} {quantity} {view} {slew:g} ps / {load:g} fF: '
-                            f'installed entry differs by {difference:g} ps from '
-                            f'{Case(**bound["case"]).label}, piece {bound["piece"]}')
+                    _require(not difference >= _READ_TOLERANCE_PS,
+                             lambda: f'{pin} {quantity} {view} {slew:g} ps / {load:g} fF: '
+                                     f'installed entry differs by {difference:g} ps from '
+                                     f'{Case(**bound["case"]).label}, piece {bound["piece"]}')
                 values.append(entries)
             envelope[pin, quantity] = min(low for low, _ in values), max(high for _, high in values)
     return envelope
@@ -319,8 +319,7 @@ def _index_propagation(rows, source):
     result = {}
     for row in rows:
         point = tuple(row['point'])
-        if point in result:
-            raise ReplayRefusal(f'{source} {point}: duplicate propagation bound')
+        _require(point not in result, lambda: f'{source} {point}: duplicate propagation bound')
         result[point] = row
     return result
 
@@ -459,8 +458,7 @@ def qualify_replay(work, kit, freeze, collection):
     shards = inventory(contract)
     owners = {case: name for name, members in shards.items() for case in members}
     cases = [case for corner in CORNERS_ORDER for case in shards[f'replay-{corner}']]
-    if len(cases) != 30 or len(set(cases)) != 30:
-        raise ReplayRefusal('Expected 30 distinct cases in the frozen replay inventory')
+    _require(len(cases) == 30 and len(set(cases)) == 30, 'Expected 30 distinct cases in the frozen replay inventory')
     rows = _samples(data, owners, cases)
     propagation = _index_propagation(data['bounds']['propagation'], 'collection')
     sources = {'collection': propagation}
@@ -486,8 +484,7 @@ def qualify_replay(work, kit, freeze, collection):
 
 
 def _execute_replays(run, contract, trials, inputs, version, binary, controls):
-    if len({item.saved['piece'] for item in trials}) != len(trials):
-        raise ReplayRefusal('Duplicate independent replay piece')
+    _require(len({item.saved['piece'] for item in trials}) == len(trials), 'Duplicate independent replay piece')
 
     admission = Lock()
     failed = False
@@ -579,8 +576,7 @@ def prepare_release_replay(contract, record, pairs, shards):
         else:
             low, high = row['fail_ps'], row['pass_ps']
             ordered(low, high, case.label)
-            if not 0 < high - low <= 1:
-                raise ReplayRefusal(f'{case.label}: invalid replay grid bracket')
+            _require(0 < high - low <= 1, lambda: f'{case.label}: invalid replay grid bracket')
             endpoints = ((row['fail_piece'], low), (row['pass_piece'], high))
         for identity, offset in endpoints:
             if identity not in qualified.get(owners[case], ()):
@@ -597,13 +593,11 @@ def prepare_release_replay(contract, record, pairs, shards):
         identity, offset = row['primary_piece'], row['offset_ps']
         observation = primary[identity]
         try:
-            if Case(**row['primary_case']) != target:
-                raise ReplayRefusal('primary case differs from the frozen replay target')
+            _require(Case(**row['primary_case']) == target, 'primary case differs from the frozen replay target')
             plan = check_piece(target, identity, offset)
             check_piece(target, row['piece'], offset, independent=True)
             evidence = observation['evidence']
-            if observation['evidence_sha256'] != digest(canonical(evidence)):
-                raise ReplayRefusal('primary evidence SHA-256 differs')
+            _require(observation['evidence_sha256'] == digest(canonical(evidence)), 'primary evidence SHA-256 differs')
             if target.kind == 'read':
                 verdict = validate_evidence(contract, plan, {key: evidence[key] for key in ('readback', 'timing')})
                 if settled_word(contract, evidence['output_hold'], 'primary output hold') != plan.before:

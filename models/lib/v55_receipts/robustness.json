@@ -1,0 +1,98 @@
+{
+  "calibration_sha256": "27c842abaed7a867af821ed2c935cc60c136b92b2f89cfcd8e95431060a5e597",
+  "case_id": "ms-robustness",
+  "consumer_gate": "20-fault mixed-signal robustness proof",
+  "domain": "mixed_signal",
+  "evaluation_mode": "leave-one-seed-out",
+  "expected_seed_count": 36,
+  "indistinguishable_candidates": [],
+  "levers": [
+    "Inspect the seed spread of the 58 unsupported held-out trials. The first (fault/corner/seed) are f02-noguard/ff/15, f02-noguard/ff/31, f06-pkgl-4x/ff/31, f08-pkgc-2x/ff/15, f10-subr-4x-ng/ff/15, f11-subr-0p5x-ng/ff/15."
+  ],
+  "limit_ids": [
+    "limit.mixed-signal-top-assembly",
+    "limit.parasitic-extraction",
+    "limit.release-45-circuit-benches"
+  ],
+  "metrics": {
+    "above_limit_cells": 120,
+    "above_limit_trials": 4320,
+    "ambiguous_cells": 0,
+    "cells_evaluated": 120,
+    "corner_count": 6,
+    "detection_rate": 0.986574074074074,
+    "distinct_fault_signatures": 20,
+    "disturbance_limit_v": 0.00390625,
+    "false_alarm_rate": 0.0,
+    "fault_count": 20,
+    "held_out_above_limit_outside_range": 240,
+    "indistinguishable_fault_pairs": 27,
+    "max_seeds_per_cell": 36,
+    "min_seeds_per_cell": 36,
+    "miss_rate": 0.0,
+    "missed_above_limit_trials": 0,
+    "opposing_path_cells": 0,
+    "pathway_attribution_stability": 1.0,
+    "unsupported_trials": 58,
+    "waveform_bytes_retained": 0
+  },
+  "negative_controls": [
+    {
+      "control_id": "broken_mask_diagonal_invariance",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    },
+    {
+      "control_id": "zprobe_ms_check_sample_and_load_roundtrip",
+      "expected": "PASS",
+      "observed": "PASS",
+      "passed": true
+    },
+    {
+      "control_id": "zprobe_ms_check_tampered_control_rejected",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    },
+    {
+      "control_id": "tampered_blind_control",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    },
+    {
+      "control_id": "swapped_fault_row",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    },
+    {
+      "control_id": "incomplete_seeds_or_missing_corner",
+      "expected": "UNSUPPORTED",
+      "observed": "UNSUPPORTED",
+      "passed": true
+    },
+    {
+      "control_id": "missed_above_limit_control",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    }
+  ],
+  "next_best_probe": null,
+  "sar_rtl_verification": {
+    "bits": 10,
+    "codes_verified": 1024,
+    "cycle_count": 12,
+    "passed": true,
+    "verified_by": "icarus-verilog"
+  },
+  "schema_version": 1,
+  "seed_completeness_verified": true,
+  "sha256": "489f99744954fb326e5ae6c522dab83f67ef88b582f8843df315471e0b0c31d0",
+  "source_card_sha256": "a92a261fab7df5f9cef194d1f8b8452d57b94914c865e9a63698ea43d36e5258",
+  "summary": "Some above-limit disturbances match no calibrated signature.",
+  "variant_id": "v55-r28-ms8m-calibration",
+  "verdict": "UNSUPPORTED"
+}

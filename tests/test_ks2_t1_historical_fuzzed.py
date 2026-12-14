@@ -28,7 +28,6 @@ from tools._receipt_io import RECEIPT, canonical, write_private_file
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 def block_fixture(root):
     views = {'block.cdl': b'.SUBCKT inverter A Y VDD VSS\n.ENDS\n', 'block.gds': b'layout fixture'}
     record = dict(schema=block.SCHEMA, baseline=block.BASE_COMMIT, rail_profile=block.PROFILE,
@@ -43,7 +42,6 @@ def block_fixture(root):
     parent.mkdir(mode=0o700)
     return boundary_fuzzer.BoundaryFixture(source / RECEIPT, parent / 'block')
 
-
 def republish_block(fixture):
     """Round-trip the partial receipt and bound views through the kit's reader and publisher."""
     try:
@@ -55,36 +53,28 @@ def republish_block(fixture):
         return ContractResult(1, 'refused', (str(exc),), {})
     return 0
 
-
 def reseal_block(document, encode=canonical):
     payload = {key: value for key, value in document.items() if key != 'receipt_sha256'}
     document['receipt_sha256'] = block.sram.digest(encode(payload))
 
-
 class ReceiptTests(unittest.TestCase):
     def test_mirrored_block_boundaries(self):
-        refusals = {
-            'duplicate_json_key': "duplicate JSON key 'signal_vias'",
+        refusals = {'duplicate_json_key': "duplicate JSON key 'signal_vias'",
             'json_nan_constant': "non-finite JSON number 'NaN'",
             'json_infinity_constant': "non-finite JSON number 'Infinity'",
             'json_float_overflow_1e999': "non-finite JSON number '1e999'",
             'bool_for_int_field': 'non-integer measurement or boolean',
-            'missing_required_field': 'Invalid receipt fields',
-            'unexpected_extra_field': 'Invalid receipt fields',
-            'stale_sha256_digest': 'Receipt SHA-256 mismatch',
-            'symlink_input_leaf': r'Symlink: receipt\.json',
+            'missing_required_field': 'Invalid receipt fields', 'unexpected_extra_field': 'Invalid receipt fields',
+            'stale_sha256_digest': 'Receipt SHA-256 mismatch', 'symlink_input_leaf': r'Symlink: receipt\.json',
             'symlink_input_parent': r'Symlink in artifact path: .*/source',
             'dangling_symlink_output': r'Symlink in artifact path: .*/result/block',
             'existing_output_clobber': 'Output directory already exists',
             'world_writable_parent_0777': 'Unsafe receipt parent owner or mode',
-            'non_canonical_receipt_bytes': 'Unsupported or noncanonical block receipt',
-        }
-        spec = boundary_fuzzer.ContractSpec(
-            build=block_fixture, verify=republish_block, refusals=refusals,
+            'non_canonical_receipt_bytes': 'Unsupported or noncanonical block receipt',}
+        spec = boundary_fuzzer.ContractSpec(build=block_fixture, verify=republish_block, refusals=refusals,
             integer_field=('geometry', 'signal_vias'), required_field=('geometry',),
-            digest_field=('receipt_sha256',), refresh=reseal_block,
-            refresh_numeric=reseal_block, refresh_duplicate=reseal_block, directory_output=True,
-        )
+            digest_field=('receipt_sha256',), refresh=reseal_block, refresh_numeric=reseal_block,
+            refresh_duplicate=reseal_block, directory_output=True,)
         self.assertEqual(boundary_fuzzer.run(spec), len(refusals))
 
     def test_mirrored_block_binds_both_views(self):
@@ -101,14 +91,11 @@ class ReceiptTests(unittest.TestCase):
                         block.read_publication(fixture.input.parent, allow_partial=True)
                     path.write_bytes(raw)
 
-
 class GuideTests(unittest.TestCase):
     def test_routing_and_filled_layout_recipes_stop_at_the_failed_tool(self):
         flow, drc, lvs = (f'tools/zpdk45_{tool}.py' for tool in ('flow', 'drc', 'lvs'))
-        pages = (
-            ('examples/digital/counter4/README.md', 'counter-route', (flow, drc, lvs)),
-            ('docs/guide/own-layout.md', 'own-layout-check-fill', (drc, lvs)),
-        )
+        pages = (('examples/digital/counter4/README.md', 'counter-route', (flow, drc, lvs)),
+            ('docs/guide/own-layout.md', 'own-layout-check-fill', (drc, lvs)))
         with TemporaryDirectory() as directory:
             stub = Path(directory) / 'python'
             stub.write_text('#!/bin/sh\nprintf "%s\\n" "$1"\nif [ "$1" = "$FAIL" ]; then exit 7; fi\n')
@@ -117,11 +104,9 @@ class GuideTests(unittest.TestCase):
                 script, = [body for name, body in BLOCK.findall((ROOT / page).read_text()) if name == label]
                 for index, fail in enumerate((*commands, '')):
                     with self.subTest(recipe=label, fail=fail):
-                        result = subprocess.run(
-                            ['/bin/sh', '+e', '-c', script], cwd=directory, text=True,
+                        result = subprocess.run(['/bin/sh', '+e', '-c', script], cwd=directory, text=True,
                             env={'PATH': directory, 'FAIL': fail, 'PDK_ROOT': 'kit root', 'PDK': 'selected'},
-                            capture_output=True, timeout=10,
-                        )
+                            capture_output=True, timeout=10,)
                         self.assertEqual(result.returncode, 7 if fail else 0, result.stderr)
                         self.assertEqual(result.stdout.splitlines(), list(commands[:index + 1]))
 
@@ -129,9 +114,8 @@ class GuideTests(unittest.TestCase):
         guide = (ROOT / 'generators/digital/liberty/README.md').read_text()
         section = guide.split('\n## Measurement conventions\n')[1].split('\n## ')[0]
         record = json.loads((ROOT / 'liberty/record.json').read_bytes())['grid']
-        for label, slews, loads in (
-                (f"Published (`{record['name']}`)", record['slews_ps'], record['loads_ff']),
-                ('Older preview (`--grid shipped`)', SHIPPED_GRID.slews_ps, SHIPPED_GRID.loads_ff)):
+        for label, slews, loads in ((f"Published (`{record['name']}`)", record['slews_ps'], record['loads_ff']),
+            ('Older preview (`--grid shipped`)', SHIPPED_GRID.slews_ps, SHIPPED_GRID.loads_ff)):
             with self.subTest(label=label):
                 row, = [line for line in section.splitlines() if line.startswith(f'| {label} |')]
                 _, slew, load = (cell.strip() for cell in row.strip('|').split('|'))
@@ -141,24 +125,21 @@ class GuideTests(unittest.TestCase):
                     self.assertEqual([Decimal(n) for n in numbers.split(',')], [Decimal(str(n)) for n in expected])
 
     def test_guide_reports_and_signal_behavior(self):
-        for page, section, passages in (
-                ('docs/guide/digital-flow.md', 'Read the routed timing results',
-                 ('look in `detailed-route.log` for `ROUTED_ANTENNA_VIOLATIONS 0`',
-                  'Read `antennas.rpt` for violation details.')),
-                ('generators/io/README.logic.md', 'Functional Verilog',
-                 ('.A(drive_data)', '.OE(drive_enable)', '.Y(readback)',
-                  'If both drivers release the wire, the functional model shows `z` on `PAD` and `z` on `Y`')),
-                ('examples/digital/fracn/README.md', 'Serial registers',
-                 ('Once the synchronized chip select is high, `serial_out` drives logic zero.',
-                  'connect each return wire to a separate multiplexer input')),
-                ('docs/guide/corners-and-monte-carlo.md', 'Sample local mismatch',
-                 ('`m=2` gives two parallel copies of the transistor with independent mismatch draws',
-                  '[mismatch model notes](../../models/mc/README.md)'))):
+        for page, section, passages in (('docs/guide/digital-flow.md', 'Read the routed timing results',
+                ('look in `detailed-route.log` for `ROUTED_ANTENNA_VIOLATIONS 0`',
+                    'Read `antennas.rpt` for violation details.')), ('generators/io/README.logic.md',
+                'Functional Verilog', ('.A(drive_data)', '.OE(drive_enable)', '.Y(readback)',
+                    'If both drivers release the wire, the functional model shows `z` on `PAD` and `z` on `Y`')),
+            ('examples/digital/fracn/README.md', 'Serial registers',
+                ('Once the synchronized chip select is high, `serial_out` drives logic zero.',
+                    'connect each return wire to a separate multiplexer input')),
+            ('docs/guide/corners-and-monte-carlo.md', 'Sample local mismatch',
+                ('`m=2` gives two parallel copies of the transistor with independent mismatch draws',
+                    '[mismatch model notes](../../models/mc/README.md)'))):
             with self.subTest(page=page, section=section):
                 body = (ROOT / page).read_text().split(f'\n## {section}\n')[1].split('\n## ')[0]
                 for passage in passages:
                     self.assertIn(passage, ' '.join(body.split()))
-
 
 class ReleaseContractTests(unittest.TestCase):
     def test_sram_release_binds_early_and_late_files(self):
@@ -183,9 +164,8 @@ class ReleaseContractTests(unittest.TestCase):
 
     def test_ramp_controller_timing_margins(self):
         metrics = dict(setup_slack_ns=0.1, hold_slack_ns=0.1, setup_tns_ns=0, hold_tns_ns=0,
-                       sync_hold_slack_ns={'reset_sample->running': 0.1, 'cmp_sample->cmp_sync': 0.1},
-                       slew_violations=0, capacitance_violations=0, min_period_ns=0.5,
-                       min_pulse_width_violations=0)
+            sync_hold_slack_ns={'reset_sample->running': 0.1, 'cmp_sample->cmp_sync': 0.1}, slew_violations=0,
+            capacitance_violations=0, min_period_ns=0.5, min_pulse_width_violations=0)
         self.assertTrue(ramp_ctrl_sta.meets_requirements(metrics, 2.5))
         for key, value in (('setup_slack_ns', 0), ('hold_slack_ns', 0), ('min_period_ns', 2.5),
                            ('min_pulse_width_violations', 1),
@@ -230,16 +210,13 @@ class ReleaseContractTests(unittest.TestCase):
         for stop in (10, 30, 100):
             with self.subTest(stop=stop):
                 self.assertAlmostEqual(noise._integrate_log_psd(spectrum, stop), 4 * math.log(stop))
-        with self.assertRaises(ValueError):
-            noise._integrate_log_psd(spectrum, 101)
+        self.assertRaises(ValueError, noise._integrate_log_psd, spectrum, 101)
 
     def test_bandgap_inclusive_limits(self):
         limits = dict(v_bg_27c=1.15, tc_ppm_per_c=60, peak_temperature_c=60, max_delta_v_be_relative_error=0.03)
         self.assertEqual(pnp.temperature_failures(limits), [])
-        for field, outside, reason in (
-                ('v_bg_27c', math.nextafter(1.15, 0), 'nominal_voltage'),
-                ('tc_ppm_per_c', math.nextafter(60, math.inf), 'temperature_coefficient'),
-                ('peak_temperature_c', None, 'zero_tc_peak'),
-                ('max_delta_v_be_relative_error', math.nextafter(0.03, math.inf), 'delta_v_be')):
+        for field, outside, reason in (('v_bg_27c', math.nextafter(1.15, 0), 'nominal_voltage'),
+            ('tc_ppm_per_c', math.nextafter(60, math.inf), 'temperature_coefficient'), ('peak_temperature_c', None,
+                'zero_tc_peak'), ('max_delta_v_be_relative_error', math.nextafter(0.03, math.inf), 'delta_v_be')):
             with self.subTest(field=field):
                 self.assertEqual(pnp.temperature_failures({**limits, field: outside}), [reason])

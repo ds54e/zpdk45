@@ -44,14 +44,12 @@ class A2Release(unittest.TestCase):
         shards = sweep.inventory(contract)
         inputs = {corner: SimpleNamespace(numbering=b'test numbering') for corner in sweep.CORNERS_ORDER}
         sweep.atomic_json(jobs / 'freeze.json', sweep.freeze(contract, inputs, shards))
-        (jobs / 'shards.txt').write_text(''.join(
-            f'{number:03} {name} {len(cases)} cases   fixture\n'
-            for number, (name, cases) in enumerate(shards.items(), 1)), encoding='ascii')
+        (jobs / 'shards.txt').write_text(''.join(f'{number:03} {name} {len(cases)} cases   fixture\n' for number,
+                                                 (name, cases) in enumerate(shards.items(), 1)), encoding='ascii')
         return contract, shards
 
     def write_pieces(self, master, jobs, shards):
-        source = self.store / master.lower()
-        freeze_sha = sweep.digest((jobs / 'freeze.json').read_bytes())
+        source, freeze_sha = self.store / master.lower(), sweep.digest((jobs / 'freeze.json').read_bytes())
         for name, cases in shards.items():
             shard = source / name
             directory = shard / 'cases'
@@ -95,10 +93,13 @@ class A2Release(unittest.TestCase):
             self.assertTrue(result['error'])
         return result, path
 
+    def assert_stage_statuses(self, result, **expected):
+        for stage, status in expected.items():
+            self.assertEqual(result['stages'][stage]['status'], status, stage)
+
     def stage_stubs(self, *, verify_error=None, opensta=True, after_verify_install=None, during_opensta=None):
         order = []
-        freeze = self.jobs / 'freeze.json'
-        raw = b'{ "complete": true }\n'
+        freeze, raw = self.jobs / 'freeze.json', b'{ "complete": true }\n'
         freeze_sha, collection_sha = sweep.digest(freeze.read_bytes()), sweep.digest(raw)
         collected, published = self.out / 'collected', self.out / 'published'
         installed = self.kit / self.contract.data['library'] / 'liberty'
@@ -109,8 +110,7 @@ class A2Release(unittest.TestCase):
 
         def collect(args, contract, shards):
             order.append('reduce')
-            self.assertEqual((args.out, args.freeze, args.core, args.qualification),
-                             (collected, freeze, None, None))
+            self.assertEqual((args.out, args.freeze, args.core, args.qualification), (collected, freeze, None, None))
             self.assertEqual((contract, shards), (self.contract, self.shards))
             (collected / 'collection.json').write_bytes(raw)
             return dict(complete=True, completed_cases=9318, expected_cases=9318)
@@ -118,9 +118,8 @@ class A2Release(unittest.TestCase):
         def publish_fixture(jobs, collection, destination, **options):
             order.append('publish')
             self.assertEqual((jobs, collection, destination), (self.jobs, collected, published))
-            self.assertEqual(options, dict(freeze_sha256=freeze_sha, collection_sha256=collection_sha,
-                                           master=NARROW, core=None, qualification=None,
-                                           work_dir=self.out / 'publish-verify'))
+            self.assertEqual(options, dict(freeze_sha256=freeze_sha, collection_sha256=collection_sha, master=NARROW,
+                                           core=None, qualification=None, work_dir=self.out / 'publish-verify'))
             self.assertEqual((collection / 'collection.json').read_bytes(), raw)
             published.mkdir()
             (published / 'record.json').write_bytes(record)
@@ -156,18 +155,16 @@ class A2Release(unittest.TestCase):
             return dict(master=NARROW, liberty_views=6, path_queries=480, negative_controls=2,
                         opensta_version='fixture')
 
-        self.enterContext(patch.object(sweep, 'collect_member', side_effect=collect))
-        self.enterContext(patch.object(publish, 'publish', side_effect=publish_fixture))
-        self.enterContext(patch.object(publish, 'verify_release', side_effect=verify))
-        self.enterContext(patch.object(install, 'install_member_views', side_effect=install_fixture))
-        self.enterContext(patch.object(install, 'verify_member_views', side_effect=verify_install))
+        for module, name, callback in ((sweep, 'collect_member', collect), (publish, 'publish', publish_fixture),
+                (publish, 'verify_release', verify), (install, 'install_member_views', install_fixture),
+                (install, 'verify_member_views', verify_install)):
+            self.enterContext(patch.object(module, name, side_effect=callback))
         timing_module = SimpleNamespace(qualify_member_timing=qualify) if opensta else SimpleNamespace()
         self.enterContext(patch.object(release, 'import_module', return_value=timing_module))
         return order, (freeze_sha, collection_sha, sweep.digest(record))
 
     def test_audit_two_complete_members_and_exact_refusals(self):
-        narrow = self.narrow_pieces()
-        wide_jobs = self.work / 'wide-jobs'
+        narrow, wide_jobs = self.narrow_pieces(), self.work / 'wide-jobs'
         _, wide_shards = self.write_jobs(WIDE, wide_jobs)
         wide = self.write_pieces(WIDE, wide_jobs, wide_shards)
         arguments = ['--master', 'all', '--freeze-8x2', self.jobs / 'freeze.json',
@@ -179,7 +176,6 @@ class A2Release(unittest.TestCase):
             self.assertEqual(row, dict(present_count=count, expected_count=count, completion_pct=100.0,
                                        missing_shards=[], invalid_shards=[], partial_dirs=[], ready=True,
                                        freeze_sha256=row['freeze_sha256']))
-
         missing, tampered = next(iter(self.shards)), next(iter(wide_shards))
         (narrow / missing).rename(self.work / 'missing')
         report = self.audit('--master', NARROW, '--freeze-8x2', self.jobs / 'freeze.json', code=2)
@@ -203,7 +199,6 @@ class A2Release(unittest.TestCase):
         self.assertEqual(second['completion_pct'], 100 * 278 / 279)
         self.assertFalse(first['ready'])
         self.assertFalse(second['ready'])
-
         sweep.atomic_json(marker, saved)
         partial = wide / (tampered + '.tmp.1')
         partial.mkdir()
@@ -265,7 +260,6 @@ class A2Release(unittest.TestCase):
         self.assertFalse(json.loads(incomplete)['ready'])
         self.pipeline('--plan-only', '--allow-incomplete-dry-run')
         self.assertEqual(plan_path.read_bytes(), incomplete)
-
         self.narrow_pieces()
         self.pipeline('--dry-run')
         raw = plan_path.read_bytes()
@@ -344,8 +338,7 @@ class A2Release(unittest.TestCase):
         self.assertEqual(list(self.store.iterdir()), [self.store / NARROW.lower()])
 
     def test_refuses_missing_shard_before_publish(self):
-        source = self.narrow_pieces()
-        missing = next(iter(self.shards))
+        source, missing = self.narrow_pieces(), next(iter(self.shards))
         (source / missing).rename(self.work / 'missing')
         with patch.object(publish, 'publish') as publish_fixture:
             result, _ = self.pipeline(code=2)
@@ -355,8 +348,7 @@ class A2Release(unittest.TestCase):
         self.assertEqual(result['stages']['publish']['status'], 'not_run')
 
     def test_require_same_fs_refuses_exdev_without_copying_or_changing_collection(self):
-        source = self.narrow_pieces()
-        first = next(iter(self.shards))
+        source, first = self.narrow_pieces(), next(iter(self.shards))
         existing = self.work / 'kept collection'
         existing.mkdir()
         collection = existing / 'collection.json'
@@ -382,7 +374,6 @@ class A2Release(unittest.TestCase):
         copy.assert_not_called()
         self.assertEqual(contents(existing), before)
         self.assertEqual({path: path.stat().st_nlink for path in linked}, linked)
-
         with (patch.object(planner.os, 'link', side_effect=OSError(errno.EXDEV, 'fixture cross-device link')),
               patch.object(planner.shutil, 'copy2') as copy,
               patch.object(sweep, 'collect_member') as collect, redirect_stderr(StringIO())):
@@ -395,13 +386,11 @@ class A2Release(unittest.TestCase):
         self.assertEqual({path.name for path in reduced.iterdir()}, {'reduce-status.json'})
         copy.assert_not_called()
         collect.assert_not_called()
-
         separate = self.work / 'separate' / 'out'
         for out, flags in ((self.out, ()), (separate, ('--require-same-fs',))):
             with (self.subTest(flags=flags),
                   patch.object(planner.os, 'link', side_effect=OSError(errno.EXDEV, 'fixture cross-device link')),
-                  patch.object(planner.shutil, 'copy2') as copy,
-                  patch.object(sweep, 'collect_member') as collect,
+                  patch.object(planner.shutil, 'copy2') as copy, patch.object(sweep, 'collect_member') as collect,
                   patch.object(publish, 'publish') as publish_fixture):
                 result, _ = self.pipeline(*flags, out=out, code=2)
                 collected = out / 'collected'
@@ -413,33 +402,34 @@ class A2Release(unittest.TestCase):
                 publish_fixture.assert_not_called()
                 copy.assert_not_called()
 
-    def test_collection_staging_propagates_link_errors_without_copying(self):
-        receipt = self.store / 'shard' / 'receipt'
-        receipt.parent.mkdir()
+    def collection_staging_fixture(self, directory, *, parents=False):
+        receipt = self.store / directory / 'receipt'
+        receipt.parent.mkdir(parents=parents)
         receipt.write_bytes(b'piece receipt')
         self.out.mkdir()
-        planner = release.sram_a2_plan
+        return release.sram_a2_plan, receipt
+
+    def assert_collection_untouched(self, receipt, copy):
+        copy.assert_not_called()
+        self.assertEqual(list(self.out.iterdir()), [])
+        self.assertEqual(receipt.read_bytes(), b'piece receipt')
+        self.assertEqual(receipt.stat().st_nlink, 1)
+
+    def test_collection_staging_propagates_link_errors_without_copying(self):
+        planner, receipt = self.collection_staging_fixture('shard')
         for error in (errno.ENOSPC, errno.EACCES, errno.ENOENT, errno.EEXIST,
                       errno.EMLINK, errno.EPERM, errno.EOPNOTSUPP):
             failure = OSError(error, os.strerror(error))
             with (self.subTest(error=errno.errorcode[error]),
                   patch.object(planner.os, 'link', side_effect=failure) as link,
-                  patch.object(planner.shutil, 'copy2') as copy,
-                  self.assertRaises(OSError) as caught):
+                  patch.object(planner.shutil, 'copy2') as copy, self.assertRaises(OSError) as caught):
                 planner.stage_pieces(self.store, self.out, ['shard'])
             self.assertIs(caught.exception, failure)
             link.assert_called_once()
-            copy.assert_not_called()
-            self.assertEqual(list(self.out.iterdir()), [])
-            self.assertEqual(receipt.read_bytes(), b'piece receipt')
-            self.assertEqual(receipt.stat().st_nlink, 1)
+            self.assert_collection_untouched(receipt, copy)
 
     def test_collection_staging_refuses_special_files_in_read_only_directories(self):
-        receipt = self.store / 'shard' / 'nested' / 'receipt'
-        receipt.parent.mkdir(parents=True)
-        receipt.write_bytes(b'piece receipt')
-        self.out.mkdir()
-        planner = release.sram_a2_plan
+        planner, receipt = self.collection_staging_fixture('shard/nested', parents=True)
         for kind in ('fifo', 'dangling', 'alias'):
             with self.subTest(kind=kind):
                 unsafe = receipt.with_name(kind)
@@ -454,10 +444,7 @@ class A2Release(unittest.TestCase):
                           self.assertRaisesRegex(ValueError, f'Unsafe tree entry: {kind}')):
                         planner.stage_pieces(self.store, self.out, ['shard'])
                     self.assertTrue(all(call.args[0] == receipt for call in link.call_args_list))
-                    copy.assert_not_called()
-                    self.assertEqual(list(self.out.iterdir()), [])
-                    self.assertEqual(receipt.read_bytes(), b'piece receipt')
-                    self.assertEqual(receipt.stat().st_nlink, 1)
+                    self.assert_collection_untouched(receipt, copy)
                     self.assertEqual(stat.S_IMODE(receipt.parent.stat().st_mode), 0o555)
                     if kind == 'fifo':
                         self.assertTrue(stat.S_ISFIFO(unsafe.lstat().st_mode))
@@ -493,57 +480,49 @@ class A2Release(unittest.TestCase):
                 self.assertEqual(result['stages']['reduce']['status'], 'fail')
                 self.assertEqual(result['stages']['publish']['status'], 'not_run')
 
-    def test_refuses_verify_failure_before_install(self):
+    def run_stubbed_pipeline(self, *flags, code=0, **stubs):
         self.narrow_pieces()
-        order, _ = self.stage_stubs(verify_error='record differs from verified bytes')
-        result, _ = self.pipeline(code=2)
+        order, _ = self.stage_stubs(**stubs)
+        result, _ = self.pipeline(*flags, code=code)
+        return result, order
+
+    def test_refuses_verify_failure_before_install(self):
+        result, order = self.run_stubbed_pipeline(code=2, verify_error='record differs from verified bytes')
         self.assertEqual(order, ['reduce', 'publish', 'verify'])
         self.assertIn('record differs', result['error'])
-        self.assertEqual(result['stages']['publish']['status'], 'fail')
-        self.assertEqual(result['stages']['install']['status'], 'not_run')
+        self.assert_stage_statuses(result, publish='fail', install='not_run')
 
     def test_refuses_installed_record_that_differs_from_verified_publication(self):
-        self.narrow_pieces()
-
         def rewrite_record(installed):
             record = installed / 'record.json'
             record.write_bytes(record.read_bytes() + b'\n')
 
-        order, _ = self.stage_stubs(after_verify_install=rewrite_record)
-        result, _ = self.pipeline(code=2)
+        result, order = self.run_stubbed_pipeline(code=2, after_verify_install=rewrite_record)
         self.assertEqual(order, ['reduce', 'publish', 'verify', 'install', 'verify_install'])
         self.assertIn('Installed record.json differs from the verified publication digest', result['error'])
-        self.assertEqual(result['stages']['install']['status'], 'fail')
-        self.assertEqual(result['stages']['opensta']['status'], 'not_run')
+        self.assert_stage_statuses(result, install='fail', opensta='not_run')
 
     def test_refuses_installed_liberty_changed_during_qualification(self):
-        self.narrow_pieces()
         filename = liberty.library_name(self.contract, 'tt', 'max') + '.lib'
 
         def rewrite_liberty(installed):
             view = installed / filename
             view.write_bytes(view.read_bytes() + b'\n')
 
-        order, _ = self.stage_stubs(during_opensta=rewrite_liberty)
-        result, _ = self.pipeline(code=2)
+        result, order = self.run_stubbed_pipeline(code=2, during_opensta=rewrite_liberty)
         self.assertEqual(order, ['reduce', 'publish', 'verify', 'install', 'verify_install', 'opensta'])
         self.assertIn(f'Installed {filename} differs from the verified publication digest', result['error'])
-        self.assertEqual(result['stages']['install']['status'], 'pass')
-        self.assertEqual(result['stages']['opensta']['status'], 'fail')
+        self.assert_stage_statuses(result, install='pass', opensta='fail')
         self.assertNotIn('qualification', result['stages']['opensta'])
 
     def test_requires_opensta_when_requested(self):
-        self.narrow_pieces()
-        order, _ = self.stage_stubs(opensta=False)
-        result, _ = self.pipeline('--require-opensta', code=2)
+        result, order = self.run_stubbed_pipeline('--require-opensta', code=2, opensta=False)
         self.assertEqual(order, ['reduce', 'publish', 'verify', 'install', 'verify_install'])
         self.assertEqual(result['stages']['opensta']['status'], 'fail')
         self.assertIn('qualification is unavailable', result['error'])
 
     def test_reports_optional_opensta_unavailable(self):
-        self.narrow_pieces()
-        self.stage_stubs(opensta=False)
-        result, _ = self.pipeline()
+        result, _ = self.run_stubbed_pipeline(opensta=False)
         self.assertEqual(result['stages']['opensta']['status'], 'unavailable')
 
     def test_skip_install_and_incompatible_opensta_requirement(self):
@@ -554,8 +533,7 @@ class A2Release(unittest.TestCase):
         self.assertEqual(order, [])
         result, _ = self.pipeline('--skip-install')
         self.assertEqual(order, ['reduce', 'publish', 'verify'])
-        self.assertEqual(result['stages']['install']['status'], 'skipped')
-        self.assertEqual(result['stages']['opensta']['status'], 'skipped')
+        self.assert_stage_statuses(result, install='skipped', opensta='skipped')
 
     def test_dry_run_rejects_missing_or_invalid_launch_order(self):
         listing = self.jobs / 'shards.txt'
@@ -584,14 +562,12 @@ class A2ReleaseSmoke(unittest.TestCase):
             sweep.atomic_json(path, dict(data, measurements=dict(contract_sha256=contract.sha256)))
             if path.parent.parent.parent.name == 'replay-tt':
                 (path.parent / 'loaded.spice').write_bytes(b'fixture')
-
         original = work / 'original kit'
         check._release_kit(original)
         install.install_views(original)
         kit = copytree(original, work / 'kit copy')
         before = (contents(kit / LEGACY_LIBRARY), contents(kit / LEGACY_LOADER))
         verified_before = install.verify_views(kit)
-
         out = work / 'out'
         published = out / 'published'
         args = SimpleNamespace(jobs=jobs, freeze=freeze, out=out, master=NARROW, core=None, qualification=None)
@@ -606,10 +582,8 @@ class A2ReleaseSmoke(unittest.TestCase):
         self.assertEqual(record_sha, sweep.digest((published / 'record.json').read_bytes()))
         record = sweep.read_json(published / 'record.json')
         self.assertEqual((record['freeze_sha256'], record['collection_sha256']), (freeze_sha, collection_sha))
-        self.assertTrue(any(row['earliest'].get('phase') == 'neighbor'
-                            for row in record['bounds']['propagation']))
+        self.assertTrue(any(row['earliest'].get('phase') == 'neighbor' for row in record['bounds']['propagation']))
         self.assertEqual(len(list(published.glob('*.lib'))), 6)
-
         self.assertTrue(release._install(kit, NARROW, published))
         release._verify_installed_release(kit / contract.data['library'] / 'liberty', contract, record_sha)
         selected, paths = install.verify_member_views(kit, NARROW)

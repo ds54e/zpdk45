@@ -9,6 +9,8 @@ component named by its label. The schematic defines pin order and
 case-sensitive net names. It accepts full-line SPICE comments and plus
 continuations.
 """
+from __future__ import annotations
+
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -146,17 +148,19 @@ def parse_schematic(text, root=ROOT):
     return Schematic(reference, pins, bodies.pop())
 
 
-def decode_layer(inputs, layer, datatype):
-    """Select drawing masks and the supported metal text purposes."""
+def decode_layer(inputs, layer, datatype, *, allow_metal_fill=False):
+    """Select drawing masks and metal text, with opt-in fill for saved GDS."""
     for name in DRAWING:
         entry = inputs.layers[name]
         if entry['gds_layer'] != layer:
             continue
-        if datatype == entry['purposes']['drawing']:
+        purposes = entry['purposes']
+        if datatype == purposes['drawing']:
             return name, 'drawing'
         if name in METALS:
-            for purpose in ('label', 'pin'):
-                if datatype == entry['purposes'][purpose]:
+            metal_purposes = ('label', 'pin', 'fill') if allow_metal_fill else ('label', 'pin')
+            for purpose in metal_purposes:
+                if purpose in purposes and datatype == purposes[purpose]:
                     return name, purpose
         raise LayoutPortError(f'unsupported GDS purpose {layer}/{datatype}')
     raise LayoutPortError(f'unknown or unsupported GDS layer {layer}/{datatype}')
@@ -213,9 +217,15 @@ def _read_gds(db, path, inputs, cell):
     texts = {'label': [], 'pin': []}
     for index in layout.layer_indexes():
         info = layout.get_info(index)
-        name, purpose = decode_layer(inputs, info.layer, info.datatype)
+        name, purpose = decode_layer(inputs, info.layer, info.datatype, allow_metal_fill=True)
         for shape in top.shapes(index).each():
-            if purpose in texts:
+            if purpose == 'fill':
+                # Doubled area preserves polygons with half-integer area in DBU squared.
+                if (shape.is_text() or not (shape.is_box() or shape.is_polygon())
+                        or shape.polygon.area2() <= 0):
+                    raise LayoutPortError(
+                        f'unsupported GDS purpose {info.layer}/{info.datatype} for fill, expected a nonempty box or polygon')
+            elif purpose in texts:
                 if not shape.is_text():
                     raise LayoutPortError(f'expected text on {name}.{purpose}')
                 text = shape.text
@@ -227,7 +237,12 @@ def _read_gds(db, path, inputs, cell):
                     raise LayoutPortError(f'expected a nonempty rectangle on {name}.drawing')
                 rect = _box_tuple(shape.box)
                 if any(value % inputs.grid for value in rect):
-                    raise LayoutPortError(f'off-grid rectangle on {name}.drawing')
+                    detail = ''
+                    if name == 'active':
+                        x1, y1, x2, y2 = rect
+                        w, length = (x2 - x1) * inputs.dbu_nm, (y2 - y1) * inputs.dbu_nm
+                        detail = f' (drawn device or tap size {w} x {length} nm)'
+                    raise LayoutPortError(f'off-grid rectangle on {name}.drawing{detail}')
                 masks[name].append(rect)
     return masks, texts['label'], texts['pin']
 
@@ -240,12 +255,15 @@ class Transform:
     rotation: int
     mirror: bool
 
+    def vector(self, x, y):
+        if self.mirror:
+            y = -y
+        return ((x, y), (-y, x), (-x, -y), (y, -x))[self.rotation]
+
     def box(self, rect):
         points = []
         for x, y in ((rect.x1, rect.y1), (rect.x2, rect.y2)):
-            if self.mirror:
-                y = -y
-            x, y = ((x, y), (-y, x), (-x, -y), (y, -x))[self.rotation]
+            x, y = self.vector(x, y)
             points.append((self.origin[0] + x, self.origin[1] + y))
         (x1, y1), (x2, y2) = points
         if any(not -(1 << 31) <= value < (1 << 31) for point in points for value in point):
@@ -257,6 +275,7 @@ class Transform:
 class Placement:
     mos: Transform
     tap: Transform
+    tap_size: tuple[int | Decimal, int | Decimal] | None = None
 
 
 def _json_object(pairs):
@@ -307,7 +326,8 @@ def parse_placements(text, schematic, inputs):
 
     Each entry in instances has mos and tap objects with origin_nm [x, y],
     rotation (0–3 quarter turns CCW) and mirror (Boolean, across local x).
-    Tech and schematic supply polarity, dimensions and all terminal nets.
+    A tap may also specify W and L in nm. Otherwise its active mask sets
+    the size. Tech and schematic supply polarity and all terminal nets.
     """
     try:
         data = json.loads(text, object_pairs_hook=_json_object, parse_float=Decimal,
@@ -327,8 +347,14 @@ def parse_placements(text, schematic, inputs):
     for name in names:
         item = instances[name]
         _require_fields(item, {'mos', 'tap'}, name)
+        tap_record, size = item['tap'], None
+        if type(tap_record) is dict and tap_record.keys() & {'W', 'L'}:
+            tap_record = tap_record.copy()
+            size = tuple(tap_record.pop(axis, None) for axis in ('W', 'L'))
+            if any(type(value) not in (int, Decimal) for value in size):
+                raise LayoutPortError(f'{name}.tap size requires both numeric W and L in nm')
         placements[name] = Placement(_transform(item['mos'], inputs, f'{name}.mos'),
-                                     _transform(item['tap'], inputs, f'{name}.tap'))
+                                     _transform(tap_record, inputs, f'{name}.tap'), size)
     return placements
 
 
@@ -357,8 +383,25 @@ def _validate_template(db, inputs, rectangles, transform, masks, explicit_metal,
     return transformed
 
 
+def _drawn_tap_size(inputs, transform, active_boxes):
+    """Match the transformed lower-left corner of the local tap active box."""
+    dx, dy = transform.vector(1, 1)
+    sizes = set()
+    for x1, y1, x2, y2 in active_boxes:
+        if (x1 if dx > 0 else x2, y1 if dy > 0 else y2) == transform.origin:
+            w, length = x2 - x1, y2 - y1
+            if transform.rotation % 2:
+                w, length = length, w
+            sizes.add((w * inputs.dbu_nm, length * inputs.dbu_nm))
+    if len(sizes) > 1:
+        raise LayoutPortError(f'ambiguous drawn tap size at {transform.origin} DBU')
+    return sizes.pop() if sizes else (TAP_SIZE_NM, TAP_SIZE_NM)
+
+
 def _match_placements(db, inputs, schematic, placements, drawings, masks):
     explicit_metal = set(drawings['metal1'])
+    active_boxes = {_box_tuple(polygon.bbox()) for polygon in masks['active'].each()
+                    if polygon.is_box()}
     expected = defaultdict(list)
     active_area = 0
     used_taps = set()
@@ -371,9 +414,19 @@ def _match_placements(db, inputs, schematic, placements, drawings, masks):
         transistor = _validate_template(db, inputs, geometry.rectangles, placement.mos,
                                         masks, explicit_metal, name)
         tap_kind = 'ptap' if kind == 'nfet_core' else 'ntap'
-        tap_geometry = tap(kind=tap_kind, W=TAP_SIZE_NM, L=TAP_SIZE_NM, root=inputs.root)
+        w, length = placement.tap_size or _drawn_tap_size(inputs, placement.tap, active_boxes)
+        try:
+            # Bound exact Decimal conversion by the extent a GDS box can represent.
+            if any(not inputs.dbu_nm <= side < (1 << 32) * inputs.dbu_nm for side in (w, length)):
+                raise ValueError('dimensions outside the GDS range')
+            tap_geometry = tap(kind=tap_kind, W=Fraction(w), L=Fraction(length), root=inputs.root)
+        except ValueError as exc:
+            raise LayoutPortError(f'{name}.tap size W={w}, L={length} nm: {exc}') from exc
         body = _validate_template(db, inputs, tap_geometry, placement.tap,
                                   masks, explicit_metal, name + '.B')
+        tap_active, = body['active']
+        if tap_active not in active_boxes:
+            raise LayoutPortError(f'bad landing for {name}.B: tap active must be a separate rectangle')
         well_name = inputs.tap_layers(tap_kind)['well']
         well = masks[well_name].overlapping(_region(db, transistor[well_name]))
         if not (_region(db, body[well_name]) - well).is_empty():

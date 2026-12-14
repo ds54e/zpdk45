@@ -13,7 +13,7 @@ from unittest.mock import patch
 import numpy as np
 
 from generators.mixed import v45_sar10b as sar
-from tools.strict_io import canonical_json, parse_strict_json
+from tools.strict_io import Spice, canonical_json, parse_strict_json
 
 
 class SarTests(unittest.TestCase):
@@ -25,11 +25,15 @@ class SarTests(unittest.TestCase):
     def test_selected_models_and_single_physical_fault(self):
         for corner in sar.CORNERS:
             name, _ = sar.selectors(corner)[0]
-            good = sar.deck(corner).splitlines()
-            bad = sar.deck(corner, fault=sar.FAULT).splitlines()
+            good = sar.deck(corner, kit_version=(5, 5)).splitlines()
+            bad = sar.deck(corner, fault=sar.FAULT, kit_version=(5, 5)).splitlines()
             self.assertIn(f'* {name} [{corner}]', good)
             self.assertEqual(len([s for s in good if s.startswith('Xcap')]), 10)
             self.assertIn('Xbridge dac fine cap_mom bottom=1 top=2 fingers=33 L=10090', good)
+            self.assertIn('Vconvert convert 0 PULSE(0 1 10n .02n .02n 44n 56n)', good)
+            self.assertIn('Veval_en eval_en 0 PULSE(0 1 11.5n .02n .02n 40.5n 56n)', good)
+            self.assertIn('Breset reset 0 v=1-v(convert)', good)
+            self.assertIn(f'Beval eval 0 v={sar.corner_conditions(corner)[0]}*v(clock)*v(convert)*v(eval_en)', good)
             self.assertEqual([(a, b) for a, b in zip(good, bad, strict=True) if a != b],
                              [('Bhi9 hi9 0 v=v(bit9)', 'Bhi9 hi9 0 v=v(convert)*(1-v(bit9))')])
 
@@ -66,6 +70,7 @@ class SarTests(unittest.TestCase):
         self.assertEqual((self.work/'new').read_bytes(), b'race winner')
 
     def test_complete_receipt_and_resealed_negative_controls(self):
+        self.enterContext(patch.object(sar, 'selected_kit_version', return_value=(5, 5)))
         phase = np.arange(sar.TONE) * (2*np.pi*sar.BIN/sar.TONE)
         good = np.rint(511 + 505*np.sin(phase)).astype(int)
         bad = np.minimum(good, 512)
@@ -147,6 +152,16 @@ class SarTests(unittest.TestCase):
             binary.write_text(script.replace('44.2', '44.20'))
             with self.assertRaisesRegex(ValueError, 'locked ngspice'):
                 sar.measure_block(row, 'tt', self.work)
+
+    def test_live_evaluation_edges(self):
+        sim = Spice(self.work)
+        for version, count in (((4, 5), 12), ((5, 0), 12), ((5, 5), 10), ((6, 0), 10)):
+            sim.run(sar.deck('tt', count=1, kit_version=version).replace('.save ', '.save v(eval) '))
+            wave = sim.raw('sar.raw')
+            time = wave['time'][1:] * 1e9 - sar.FRAME
+            high = wave['v(eval)'] >= .5 * sar.corner_conditions('tt')[0]
+            edges = time[(0 <= time) & (time < sar.FRAME) & ~high[:-1] & high[1:]]
+            self.assertEqual((len(edges), np.count_nonzero((12.5 <= edges) & (edges <= 50.5))), (count, 10), edges)
 
     @unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'native ngspice transient')
     def test_live_sine_and_inverted_bottom_plate(self):

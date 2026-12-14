@@ -15,7 +15,6 @@ from generators.sram import install
 from generators.sram.contract import resolve_member
 from generators.sram.liberty_release import SYNTHETIC
 
-
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY = 'ZPDK45_SRAM_4X2'
 NARROW = 'ZPDK45_SRAM_8X2'
@@ -24,13 +23,10 @@ OPENROAD = Path('libs.tech/openroad')
 LEGACY_LIBRARY = Path('libs.ref/zpdk45_sram')
 LEGACY_LOADER = OPENROAD / 'zpdk45_sram.tcl'
 
-
 def contents(path):
     if path.is_file():
         return path.read_bytes()
-    return {entry.relative_to(path): entry.read_bytes() if entry.is_file() else None
-            for entry in path.rglob('*')}
-
+    return {entry.relative_to(path): entry.read_bytes() if entry.is_file() else None for entry in path.rglob('*')}
 
 class SramMemberInstall(unittest.TestCase):
     @classmethod
@@ -44,14 +40,11 @@ class SramMemberInstall(unittest.TestCase):
         cls.legacy_verified = install.verify_views(cls.original)
         cls.legacy_files = contents(cls.original / LEGACY_LIBRARY)
         cls.legacy_loader = contents(cls.original / LEGACY_LOADER)
-
         cls.sources, cls.destinations = {}, {}
         for master in (NARROW, WIDE):
             contract = resolve_member(master)
-            fixture = cls.work / f'{master}-fixture'
-            source = cls.work / f'{master}-release'
-            measurements = _write_fixtures(fixture, contract)
-            _write_synthetic_release(source, fixture, measurements, contract)
+            fixture, source = cls.work / f'{master}-fixture', cls.work / f'{master}-release'
+            _write_synthetic_release(source, fixture, _write_fixtures(fixture, contract), contract)
             cls.sources[master] = source
             cls.destinations[master] = install.install_member_views(
                 cls.original, master, source, provenance=SYNTHETIC)
@@ -61,6 +54,12 @@ class SramMemberInstall(unittest.TestCase):
         self.kit = copytree(self.original, self.scratch / 'relocated kit')
         self.library = self.kit / 'libs.ref' / NARROW.lower()
         self.loader = self.kit / OPENROAD / f'{NARROW.lower()}.tcl'
+
+    def refused(self, reason, call, *args, **options):
+        self.assertRaisesRegex(ValueError, reason, lambda: call(*args, **options))
+
+    def narrow_refused(self, reason):
+        self.refused(reason, install.verify_member_views, self.kit, NARROW, provenance=SYNTHETIC)
 
     def test_install_and_verify_both_members_without_changing_legacy_views(self):
         for master in (NARROW, WIDE):
@@ -82,7 +81,6 @@ class SramMemberInstall(unittest.TestCase):
                 self.assertIn(f'{{{expected_library}/{names[2]}}}', loader)
                 for path in release.glob('*.lib'):
                     self.assertIn(f'{{{expected_library}/liberty/{path.name}}}', loader)
-
         contract, views = install.verify_views(self.kit)
         before_contract, before_views = self.legacy_verified
         self.assertEqual(contract, before_contract)
@@ -93,28 +91,20 @@ class SramMemberInstall(unittest.TestCase):
     def test_rejects_unsupported_masters_and_cross_member_releases(self):
         for master in (LEGACY, 'ZPDK45_SRAM_16X4'):
             with self.subTest(master=master):
-                with self.assertRaisesRegex(ValueError, master):
-                    install.install_member_views(self.kit, master, self.sources[NARROW])
-                with self.assertRaisesRegex(ValueError, master):
-                    install.verify_member_views(self.kit, master)
-
+                self.refused(master, install.install_member_views, self.kit, master, self.sources[NARROW])
+                self.refused(master, install.verify_member_views, self.kit, master)
         before = contents(self.kit)
-        with self.assertRaisesRegex(ValueError, 'unexpected SRAM Liberty entry'):
-            install.install_member_views(self.kit, WIDE, self.sources[NARROW], provenance=SYNTHETIC)
-        with self.assertRaisesRegex(ValueError, 'expected measured'):
-            install.install_member_views(self.kit, NARROW, self.sources[NARROW])
-        with self.assertRaisesRegex(ValueError, 'expected measured'):
-            install.verify_member_views(self.kit, NARROW)
+        self.refused('unexpected SRAM Liberty entry', install.install_member_views, self.kit, WIDE,
+                     self.sources[NARROW], provenance=SYNTHETIC)
+        self.refused('expected measured', install.install_member_views, self.kit, NARROW, self.sources[NARROW])
+        self.refused('expected measured', install.verify_member_views, self.kit, NARROW)
         self.assertEqual(contents(self.kit), before)
-
         raw = (self.kit / 'libs.ref' / WIDE.lower() / 'macro.json').read_bytes()
         (self.library / 'macro.json').write_bytes(raw)
-        with self.assertRaisesRegex(ValueError, 'macro.json: contract library differs'):
-            install.verify_member_views(self.kit, NARROW, provenance=SYNTHETIC)
+        self.narrow_refused('macro.json: contract library differs')
 
     def test_rejects_missing_or_empty_sources_without_changing_the_kit(self):
-        missing = self.scratch / 'missing release'
-        empty = self.scratch / 'empty release'
+        missing, empty = self.scratch / 'missing release', self.scratch / 'empty release'
         empty.mkdir()
         before = contents(self.kit)
         for source in (missing, empty):
@@ -126,8 +116,7 @@ class SramMemberInstall(unittest.TestCase):
     def test_rejects_installed_member_missing_timing_and_loader(self):
         (self.library / 'liberty').rename(self.scratch / 'removed liberty')
         self.loader.unlink()
-        with self.assertRaisesRegex(ValueError, 'missing SRAM Liberty release and loader'):
-            install.verify_member_views(self.kit, NARROW, provenance=SYNTHETIC)
+        self.narrow_refused('missing SRAM Liberty release and loader')
 
     def test_rejects_single_byte_tampering_in_each_view(self):
         liberty = sorted((self.library / 'liberty').glob('*.lib'))[0]
@@ -142,8 +131,7 @@ class SramMemberInstall(unittest.TestCase):
                 else:
                     path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
                 try:
-                    with self.assertRaisesRegex(ValueError, re.escape(path.name)):
-                        install.verify_member_views(self.kit, NARROW, provenance=SYNTHETIC)
+                    self.narrow_refused(re.escape(path.name))
                 finally:
                     path.write_bytes(original)
 
@@ -155,11 +143,9 @@ class SramMemberInstall(unittest.TestCase):
                 path.symlink_to(target, target_is_directory=target.is_dir())
                 before = contents(target)
                 try:
-                    with self.assertRaisesRegex(ValueError, re.escape(path.name)):
-                        install.install_member_views(
-                            self.kit, NARROW, self.sources[NARROW], provenance=SYNTHETIC)
-                    with self.assertRaisesRegex(ValueError, re.escape(path.name)):
-                        install.verify_member_views(self.kit, NARROW, provenance=SYNTHETIC)
+                    self.refused(re.escape(path.name), install.install_member_views, self.kit, NARROW,
+                                 self.sources[NARROW], provenance=SYNTHETIC)
+                    self.narrow_refused(re.escape(path.name))
                     self.assertTrue(path.is_symlink())
                     self.assertEqual(contents(target), before)
                 finally:
@@ -168,9 +154,7 @@ class SramMemberInstall(unittest.TestCase):
 
     def test_verifies_core_connections_and_array_labels_after_rebinding(self):
         import klayout.db as db
-
-        cdl = self.library / f'cdl/{NARROW}.cdl'
-        gds = self.library / f'gds/{NARROW}.gds'
+        cdl, gds = self.library / f'cdl/{NARROW}.cdl', self.library / f'gds/{NARROW}.gds'
         record_path = self.library / 'views.json'
         original_record = record_path.read_bytes()
         original_cdl = cdl.read_bytes()
@@ -178,11 +162,9 @@ class SramMemberInstall(unittest.TestCase):
         self.assertIn(call, original_cdl)
         cdl.write_bytes(original_cdl.replace(call, b'Xsample_CS CS CLK WE_Q', 1))
         self.rebind_view(cdl)
-        with self.assertRaisesRegex(ValueError, 'Xsample_CS: connections or parameters differ'):
-            install.verify_member_views(self.kit, NARROW, provenance=SYNTHETIC)
+        self.narrow_refused('Xsample_CS: connections or parameters differ')
         cdl.write_bytes(original_cdl)
         record_path.write_bytes(original_record)
-
         layout = db.Layout()
         layout.read(str(gds))
         array = layout.cell('SRAM_ARRAY_8X2')
@@ -192,8 +174,7 @@ class SramMemberInstall(unittest.TestCase):
         label.delete()
         layout.write(str(gds))
         self.rebind_view(gds)
-        with self.assertRaisesRegex(ValueError, re.escape(name) + r': label on layer .* differs'):
-            install.verify_member_views(self.kit, NARROW, provenance=SYNTHETIC)
+        self.narrow_refused(re.escape(name) + r': label on layer .* differs')
 
     def rebind_view(self, path):
         record_path = self.library / 'views.json'
@@ -214,14 +195,12 @@ class SramMemberInstall(unittest.TestCase):
     def assert_failed_loader_swap_preserves_kit(self, kit):
         before = contents(kit)
         rename = Path.rename
-
         def fail_loader(source, destination):
             if source.name == 'new-loader':
                 raise OSError('test member loader publication failure')
             return rename(source, destination)
-
         with patch.object(Path, 'rename', autospec=True, side_effect=fail_loader):
-            with self.assertRaisesRegex(OSError, 'test member loader publication failure'):
-                install.install_member_views(kit, NARROW, self.sources[NARROW], provenance=SYNTHETIC)
+            self.assertRaisesRegex(OSError, 'test member loader publication failure', install.install_member_views,
+                                   kit, NARROW, self.sources[NARROW], provenance=SYNTHETIC)
         self.assertEqual(contents(kit), before)
         self.assertEqual(list((kit / 'libs.ref').glob('.sram-views-*')), [])

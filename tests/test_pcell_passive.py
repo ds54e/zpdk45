@@ -87,6 +87,12 @@ def diode_tap_unreachable_samples(name):
     return failed
 
 
+class RuleFailures(list):
+    def require(self, condition, diagnostic):
+        if not condition:
+            self.append(diagnostic)
+
+
 class PassiveOracle(GeometryOracle):
     def __init__(self, root=ROOT):
         super().__init__(root)
@@ -94,30 +100,37 @@ class PassiveOracle(GeometryOracle):
                            for layer in self.layers}
 
     def wide_violations(self, a, b, layer):
-        errors = []
-        for rule in self.wide_rules[layer]:
-            cond = rule['conditions']
-            width = Fraction(str(cond['width_gt_nm']))/self.dbu
-            run = Fraction(str(cond['length_gt_nm']))/self.dbu
-            if any(min(r.x2-r.x1, r.y2-r.y1) > width and max(r.x2-r.x1, r.y2-r.y1) > run
-                   for r in (a, b)) and distance2(a, b) < self.units(rule)**2:
-                errors.append(rule['id'])
-        return errors
+        return [rule['id'] for rule in self.wide_rules[layer]
+                if self.meets_wide_space_threshold(rule, (a, b)) and distance2(a, b) < self.units(rule)**2]
+
+    def meets_wide_space_threshold(self, rule, shapes):
+        conditions = rule['conditions']
+        width = Fraction(str(conditions['width_gt_nm'])) / self.dbu
+        run = Fraction(str(conditions['length_gt_nm'])) / self.dbu
+        return any(min(r.x2-r.x1, r.y2-r.y1) > width and max(r.x2-r.x1, r.y2-r.y1) > run for r in shapes)
+
+    def by_layer(self, rectangles):
+        grouped = {}
+        for r in rectangles:
+            grouped.setdefault(self.names.get((r.layer, r.datatype)), []).append(r)
+        return grouped
 
     def resistor(self, g, p):
-        errors=[]
-        def check(ok, rule):
-            if not ok: errors.append(rule)
-        grouped={}
+        errors = RuleFailures()
+        check = errors.require
+        grouped = self.by_layer(g.rectangles)
         for r in g.rectangles:
-            name=self.names.get((r.layer,r.datatype)); grouped.setdefault(name,[]).append(r)
             check(all(type(v) is int and not v%self.grid for v in (r.x1,r.y1,r.x2,r.y2)), 'GRID.1')
             check(r.x2>r.x1 and r.y2>r.y1,'AREA')
         check(set(grouped)=={'poly','polyres','contact','metal1'},'LAYERS')
-        if any(len(grouped.get(k,[]))!=n for k,n in [('poly',1),('polyres',1),('contact',2),('metal1',2)]): return errors+['COUNT']
-        poly=grouped['poly'][0]; marker=grouped['polyres'][0]
+        counts = dict(poly=1, polyres=1, contact=2, metal1=2)
+        if any(len(grouped.get(layer, ())) != count for layer, count in counts.items()):
+            return errors + ['COUNT']
+        poly=grouped['poly'][0]
+        marker=grouped['polyres'][0]
         body=intersection(poly,marker)
-        check(body is not None and body.x2-body.x1==Fraction(p['L'])/self.dbu and body.y2-body.y1==Fraction(p['W'])/self.dbu,'BODY')
+        dimensions = Fraction(p['L'])/self.dbu, Fraction(p['W'])/self.dbu
+        check(body is not None and (body.x2-body.x1, body.y2-body.y1) == dimensions, 'BODY')
         margin=self.units(self.by_id['PRJ.POLYRES.1'])
         check(poly.y1-marker.y1>=margin and marker.y2-poly.y2>=margin,'PRJ.POLYRES.1')
         for layer in ('poly','polyres','metal1'):
@@ -128,7 +141,8 @@ class PassiveOracle(GeometryOracle):
             check(self.covers(poly,c,self.units(self.by_id['CONTACT.5'])),'CONTACT.5')
             check(distance2(c,marker)>=self.units(self.by_id['PRJ.POLYRES.2'])**2,'PRJ.POLYRES.2')
             check(intersection(c,marker) is None,'PRJ.POLYRES.3')
-            check(any(self.covers(m,c,self.units(self.by_id['METAL1.3']),opposite=True) for m in grouped['metal1']),'METAL1.3')
+            check(any(self.covers(m, c, self.units(self.by_id['METAL1.3']), opposite=True)
+                      for m in grouped['metal1']), 'METAL1.3')
         for layer in ('contact','metal1'):
             for a,b in itertools.combinations(grouped[layer],2):
                 check(distance2(a,b)>=self.lookup('space',layer)**2,'SPACE_'+layer)
@@ -145,7 +159,8 @@ class PassiveOracle(GeometryOracle):
         if len(bus)!=1 or bus[0] not in g.rectangles:return ['NW_ACCESS']
         shapes=[r for r in g.rectangles if r!=bus[0]]
         active=[r for r in shapes if (r.layer,r.datatype)==self.layers['active']]
-        cuts=sorted([r for r in shapes if (r.layer,r.datatype)==self.layers['contact'] and any(self.covers(a,r) for a in active)],key=lambda r:r.x1)
+        cuts = sorted((r for r in shapes if (r.layer, r.datatype) == self.layers['contact']
+                       and any(self.covers(a, r) for a in active)), key=lambda r: r.x1)
         metal=[r for r in shapes if (r.layer,r.datatype)==self.layers['metal1']]
         sd=[next((m for m in metal if self.covers(m,c)),None) for c in cuts]
         if None in sd:return ['SD_CONTACT']
@@ -153,40 +168,32 @@ class PassiveOracle(GeometryOracle):
         if len(components([*sd,bus[0]]))!=1:errors.append('NW_CONNECTED')
         gate=g.terminals.get('G',())
         if not gate or distance2(bus[0],gate[0])<self.lookup('space','metal1')**2:errors.append('NW_GATE_SPACE')
-        for rule in self.rules:
-            if rule['kind']=='wide_space' and 'metal1' in rule['layers']:
-                cond=rule['conditions']
-                threshold=Fraction(str(cond['width_gt_nm']))/self.dbu
-                run=Fraction(str(cond['length_gt_nm']))/self.dbu
-                if any(min(r.x2-r.x1,r.y2-r.y1)>threshold and max(r.x2-r.x1,r.y2-r.y1)>run for r in (*bus,*gate)):
-                    if any(distance2(bus[0],g)<self.units(rule)**2 for g in gate):errors.append(rule['id'])
+        for rule in self.wide_rules['metal1']:
+            if (self.meets_wide_space_threshold(rule, (*bus, *gate))
+                    and any(distance2(bus[0], terminal) < self.units(rule)**2 for terminal in gate)):
+                errors.append(rule['id'])
         # Interpret the unchanged MOS portion independently with the existing
         # full technology oracle; only body polarity and joined SD differ.
         well=replace(nw[0],layer=self.layers['pwell'][0],datatype=self.layers['pwell'][1])
         shapes=[well if r==nw[0] else r for r in shapes]
-        normalized=MOSGeometry(tuple(shapes),MappingProxyType(dict(S=tuple(sd[::2]),D=tuple(sd[1::2]),G=gate,B=(well,))))
+        terminals = dict(S=tuple(sd[::2]), D=tuple(sd[1::2]), G=gate, B=(well,))
+        normalized = MOSGeometry(tuple(shapes), MappingProxyType(terminals))
         errors+=MOSOracle().violations(normalized,'nfet_core',dict(p,M=1))
         return sorted(set(errors))
 
-
     def common(self, geometry, name, p):
-        errors = []
+        errors = RuleFailures()
         contract = json.loads((ROOT/f'devices/{name}.json').read_text())
         for r in geometry.rectangles:
-            layer = self.names.get((r.layer, r.datatype))
-            if layer not in contract['layers']:
-                errors.append('LAYER')
-            if not all(type(v) is int and v % self.grid == 0 for v in (r.x1, r.y1, r.x2, r.y2)):
-                errors.append('GRID.1')
-            if r.x2 <= r.x1 or r.y2 <= r.y1:
-                errors.append('AREA')
-        if set(geometry.terminals) != {t['name'] for t in contract['terminals']}:
-            errors.append('TERMINALS')
+            errors.require(self.names.get((r.layer, r.datatype)) in contract['layers'], 'LAYER')
+            errors.require(all(type(v) is int and not v % self.grid for v in (r.x1, r.y1, r.x2, r.y2)), 'GRID.1')
+            errors.require(r.x2 > r.x1 and r.y2 > r.y1, 'AREA')
+        errors.require(set(geometry.terminals) == {t['name'] for t in contract['terminals']}, 'TERMINALS')
         for terminal in contract['terminals']:
             accesses = geometry.terminals.get(terminal['name'], ())
             layer = terminal.get('layer') or p[terminal['layer_parameter']]
-            if not accesses or not all(r in geometry.rectangles and (r.layer, r.datatype) == self.layers[layer] for r in accesses):
-                errors.append('TERMINAL_ACCESS')
+            errors.require(accesses and all(r in geometry.rectangles and (r.layer, r.datatype) == self.layers[layer]
+                                            for r in accesses), 'TERMINAL_ACCESS')
         return errors
 
     def annulus(self, rectangles):
@@ -208,9 +215,7 @@ class PassiveOracle(GeometryOracle):
         return replace(rectangles[0], x1=xs[1], y1=ys[1], x2=xs[2], y2=ys[2])
 
     def diode_parts(self, geometry, name):
-        grouped = {}
-        for r in geometry.rectangles:
-            grouped.setdefault(self.names.get((r.layer, r.datatype)), []).append(r)
+        grouped = self.by_layer(geometry.rectangles)
         kind = 'ptap' if name == 'dio_np' else 'ntap'
         variant = tap_layers(kind, self.layers, self.derived)
         other = tap_layers('ntap' if kind == 'ptap' else 'ptap', self.layers, self.derived)
@@ -246,8 +251,7 @@ class PassiveOracle(GeometryOracle):
         radii = []
         for h1, h2, j1, j2 in ((hole.x1, hole.x2, junction.x1, junction.x2),
                                (hole.y1, hole.y2, junction.y1, junction.y2)):
-            midpoint = Fraction(h1+h2, 2)
-            at = min(max(midpoint, j1), j2)
+            at = min(max(Fraction(h1+h2, 2), j1), j2)
             radii.append(min(at-h1, h2-at))
         return min(radii)*self.dbu
 
@@ -257,9 +261,8 @@ class PassiveOracle(GeometryOracle):
             hole = self.annulus(taps)
         except ValueError as error:
             return [str(error), 'DIODE_TOPOLOGY']
-        errors = []
-        def check(ok, rule):
-            if not ok: errors.append(rule)
+        errors = RuleFailures()
+        check = errors.require
         dimensions = Fraction(p['W'])/self.dbu, Fraction(p['L'])/self.dbu
         check((junction.x2-junction.x1, junction.y2-junction.y1) == dimensions, 'JUNCTION_AREA')
         check(len(grouped[other['implant']]) == 1 and self.covers(grouped[other['implant']][0], junction)
@@ -321,9 +324,8 @@ class PassiveOracle(GeometryOracle):
         return sorted(set(errors))
 
     def mom(self, geometry, p):
-        errors, grouped = [], {}
-        for r in geometry.rectangles:
-            grouped.setdefault(self.names.get((r.layer, r.datatype)), []).append(r)
+        errors, grouped = RuleFailures(), self.by_layer(geometry.rectangles)
+        require = errors.require
         metals = tuple(range(int(p['bottom'][5:]), int(p['top'])+1))
         count, length = int(p['fingers']), Fraction(p['L'])/self.dbu
         expected = {f'metal{i}' for i in metals} | {f'via{i}' for i in metals[:-1]} | {'momcap'}
@@ -340,8 +342,7 @@ class PassiveOracle(GeometryOracle):
         max_width = max(widths.values())
         gap = resolve({'mom_minimum': True}, self.by_id, metals)/self.dbu - max_width
         finger_right = max(count*(widths[layer]+spaces[layer])-spaces[layer] for layer in layers)
-        if (marker.x1, marker.y1, marker.x2, marker.y2) != (0, 0, finger_right, length+gap):
-            errors.append('MOM_MARKER_EXTENT')
+        require((marker.x1, marker.y1, marker.x2, marker.y2) == (0, 0, finger_right, length+gap), 'MOM_MARKER_EXTENT')
         bus_by_layer = {}
         for layer in layers:
             items = grouped[layer]
@@ -351,54 +352,41 @@ class PassiveOracle(GeometryOracle):
             bottom = min(items, key=lambda r: r.y1)
             top = max(items, key=lambda r: r.y2)
             bus_by_layer[layer] = (bottom, top)
-            if any(intersection(marker, bus) is not None for bus in (bottom, top)):
-                errors.append('MOM_MARKER_BUS_OVERLAP')
-            if marker.y1 != bottom.y2 or marker.y2 != top.y1:
-                errors.append('MOM_MARKER_BUS_EDGES')
+            require(all(intersection(marker, bus) is None for bus in (bottom, top)), 'MOM_MARKER_BUS_OVERLAP')
+            require(marker.y1 == bottom.y2 and marker.y2 == top.y1, 'MOM_MARKER_BUS_EDGES')
             fingers = sorted([r for r in items if r not in (bottom, top)], key=lambda r: r.x1)
             if len(fingers) != count:
                 return ['FINGER_COUNT']
             width, space = widths[layer], spaces[layer]
             for bus in (bottom, top):
-                if min(bus.x2-bus.x1, bus.y2-bus.y1) < width:
-                    errors.append('BUS_WIDTH')
+                require(min(bus.x2-bus.x1, bus.y2-bus.y1) >= width, 'BUS_WIDTH')
             for k, finger in enumerate(fingers):
-                if not self.covers(marker, finger):
-                    errors.append('MOM_MARKER_FINGER_COVERAGE')
-                if (finger.x2-finger.x1, finger.y2-finger.y1) != (width, length):
-                    errors.append('FINGER_DIMENSIONS')
+                require(self.covers(marker, finger), 'MOM_MARKER_FINGER_COVERAGE')
+                require((finger.x2-finger.x1, finger.y2-finger.y1) == (width, length), 'FINGER_DIMENSIONS')
                 own, other = (bottom, top) if k % 2 == 0 else (top, bottom)
                 joins = finger.y1 == own.y2 if k % 2 == 0 else finger.y2 == own.y1
-                if not joins or min(finger.x2, own.x2) <= max(finger.x1, own.x1):
-                    errors.append('ALTERNATION')
-                if distance2(finger, other) < space**2:
-                    errors.append('AB_SHORT_OR_SPACE')
+                require(joins and min(finger.x2, own.x2) > max(finger.x1, own.x1), 'ALTERNATION')
+                require(distance2(finger, other) >= space**2, 'AB_SHORT_OR_SPACE')
                 # Independently evaluate every conditional metal-space rule.
                 errors += self.wide_violations(finger, other, layer)
             # Ordered, equal-width fingers have no distant-pair overlap if
             # each consecutive x gap is legal. Every finger overlaps the next
             # in y by at least the largest selected rule width.
             for a, b in zip(fingers, fingers[1:]):
-                if b.x1-a.x2 != space:
-                    errors.append('FINGER_SPACE')
+                require(b.x1-a.x2 == space, 'FINGER_SPACE')
                 errors += self.wide_violations(a, b, layer)
-                if min(a.y2, b.y2)-max(a.y1, b.y1) < max_width:
-                    errors.append('INTERDIGITATION')
-            if distance2(bottom, top) < space**2:
-                errors.append('AB_BUS_SPACE')
+                require(min(a.y2, b.y2)-max(a.y1, b.y1) >= max_width, 'INTERDIGITATION')
+            require(distance2(bottom, top) >= space**2, 'AB_BUS_SPACE')
             errors += self.wide_violations(bottom, top, layer)
         for i in metals[:-1]:
             cut_layer = f'via{i}'
             cuts = grouped[cut_layer]
             if len(cuts) != 2:
                 return ['VIA_COUNT']
-            if any(intersection(marker, cut) is not None for cut in cuts):
-                errors.append('MOM_MARKER_VIA_OVERLAP')
+            require(all(intersection(marker, cut) is None for cut in cuts), 'MOM_MARKER_VIA_OVERLAP')
             size = self.lookup('cut_size', cut_layer)
-            if any((c.x2-c.x1, c.y2-c.y1) != (size, size) for c in cuts):
-                errors.append('VIA_SIZE')
-            if distance2(*cuts) < self.lookup('space', cut_layer)**2:
-                errors.append('VIA_SPACE')
+            require(all((c.x2-c.x1, c.y2-c.y1) == (size, size) for c in cuts), 'VIA_SIZE')
+            require(distance2(*cuts) >= self.lookup('space', cut_layer)**2, 'VIA_SPACE')
             # Exactly one via array connects A and one B, with no via bridging
             # unlike nets on either landing layer (including shared edges).
             for net_index, cut in enumerate(sorted(cuts, key=lambda r: r.y1)):
@@ -407,31 +395,29 @@ class PassiveOracle(GeometryOracle):
                              and layer in r['layers'] and cut_layer in r.get('relative_to', [])]
                     margin = max((self.units(r) for r in rules), default=0)
                     own, other = bus_by_layer[layer][net_index], bus_by_layer[layer][1-net_index]
-                    if not self.covers(own, cut, margin):
-                        errors.append('VIA_ENCLOSURE')
-                    if distance2(other, cut) == 0:
-                        errors.append('VIA_AB_SHORT')
+                    require(self.covers(own, cut, margin), 'VIA_ENCLOSURE')
+                    require(distance2(other, cut) != 0, 'VIA_AB_SHORT')
         for name, index in (('A', 0), ('B', 1)):
-            if geometry.terminals.get(name) != (bus_by_layer[p['bottom']][index],):
-                errors.append('BUS_TERMINAL')
+            require(geometry.terminals.get(name) == (bus_by_layer[p['bottom']][index],), 'BUS_TERMINAL')
         return sorted(set(errors))
 
     def violations(self, geometry, name, p):
+        checks = dict(res_poly=self.resistor, var_nmos=self.varactor, cap_mom=self.mom)
         errors = self.common(geometry, name, p)
-        if name == 'res_poly':
-            errors += self.resistor(geometry, p)
-        elif name == 'var_nmos':
-            errors += self.varactor(geometry, p)
-        elif name == 'cap_mom':
-            errors += self.mom(geometry, p)
-        else:
-            errors += self.diode(geometry, name, p)
+        errors.extend(checks[name](geometry, p) if name in checks else self.diode(geometry, name, p))
         return sorted(set(errors))
 
 
 class PassiveTests(unittest.TestCase):
     @classmethod
-    def setUpClass(cls): cls.oracle=PassiveOracle()
+    def setUpClass(cls):
+        cls.oracle = PassiveOracle()
+
+    def copy_geometry_inputs(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ('tech', 'devices'):
+            shutil.copytree(ROOT/name, root/name)
+        return root
 
     def test_ranges(self):
         for name, api in APIS.items():
@@ -452,8 +438,7 @@ class PassiveTests(unittest.TestCase):
                     ('short_y', replace(marker, y2=marker.y2-grid), 'MOM_MARKER_FINGER_COVERAGE'),
                     ('bus_a', replace(marker, y1=marker.y1-grid), 'MOM_MARKER_BUS_OVERLAP'),
                     ('bus_b', replace(marker, y2=marker.y2+grid), 'MOM_MARKER_BUS_OVERLAP'),
-                    ('missing', None, 'MOM_LAYERS'),
-                    ('wrong_gds', replace(marker, layer=239), 'MOM_LAYERS'),
+                    ('missing', None, 'MOM_LAYERS'), ('wrong_gds', replace(marker, layer=239), 'MOM_LAYERS'),
                     ('wrong_datatype', replace(marker, datatype=1), 'MOM_LAYERS')):
                 shapes = tuple(mutated if r == marker else r for r in geometry.rectangles
                                if r != marker or mutated is not None)
@@ -465,31 +450,28 @@ class PassiveTests(unittest.TestCase):
             self.assertIn('MOM_MARKER_COUNT', self.oracle.mom(duplicate, p))
 
     def test_mom_marker_reads_tech_identity(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in ('tech', 'devices'):
-                shutil.copytree(ROOT/name, root/name)
-            path = root/'tech/layers.json'
-            layers = json.loads(path.read_text())
-            next(layer for layer in layers['layers'] if layer['name'] == 'momcap')['gds_layer'] = 132
-            path.write_text(json.dumps(layers))
-            p = dict(bottom='metal1', top=5, fingers=3, L=1000)
-            original = cap_mom(**p)
-            changed = cap_mom(**p, root=root)
-            old_pair = self.oracle.layers['momcap']
-            physical = tuple(r for r in original.rectangles if (r.layer, r.datatype) != old_pair)
-            self.assertEqual(changed.rectangles[:-1], physical)
-            self.assertEqual(changed.terminals, original.terminals)
-            self.assertEqual(changed.rectangles[-1], replace(original.rectangles[-1], layer=132))
-            self.assertEqual(PassiveOracle(root).violations(changed, 'cap_mom', p), [])
-            # The ID layer is not a GRID.1 rule subject; exact structural grid
-            # validation still rejects an off-grid coordinate on every axis.
-            for axis in ('x1', 'y1', 'x2', 'y2'):
-                marker = original.rectangles[-1]
-                off_grid = replace(marker, **{axis: getattr(marker, axis)+1})
-                bad = replace(original, rectangles=original.rectangles[:-1]+(off_grid,))
-                with self.subTest(axis=axis):
-                    self.assertIn('GRID.1', self.oracle.violations(bad, 'cap_mom', p))
+        root = self.copy_geometry_inputs()
+        path = root/'tech/layers.json'
+        layers = json.loads(path.read_text())
+        next(layer for layer in layers['layers'] if layer['name'] == 'momcap')['gds_layer'] = 132
+        path.write_text(json.dumps(layers))
+        p = dict(bottom='metal1', top=5, fingers=3, L=1000)
+        original = cap_mom(**p)
+        changed = cap_mom(**p, root=root)
+        old_pair = self.oracle.layers['momcap']
+        physical = tuple(r for r in original.rectangles if (r.layer, r.datatype) != old_pair)
+        self.assertEqual(changed.rectangles[:-1], physical)
+        self.assertEqual(changed.terminals, original.terminals)
+        self.assertEqual(changed.rectangles[-1], replace(original.rectangles[-1], layer=132))
+        self.assertEqual(PassiveOracle(root).violations(changed, 'cap_mom', p), [])
+        # The ID layer is not a GRID.1 rule subject; exact structural grid
+        # validation still rejects an off-grid coordinate on every axis.
+        for axis in ('x1', 'y1', 'x2', 'y2'):
+            marker = original.rectangles[-1]
+            off_grid = replace(marker, **{axis: getattr(marker, axis)+1})
+            bad = replace(original, rectangles=original.rectangles[:-1]+(off_grid,))
+            with self.subTest(axis=axis):
+                self.assertIn('GRID.1', self.oracle.violations(bad, 'cap_mom', p))
 
     def test_fail_closed(self):
         for name, api in APIS.items():
@@ -497,16 +479,17 @@ class PassiveTests(unittest.TestCase):
                 specs = resolved_specs(name, category)
                 base = dict(category, **{k: low for k, (_, low, _, _) in specs.items()})
                 for key, (kind, low, high, grid) in specs.items():
-                    for value in (low-grid, high+grid, low+Fraction(1, 2), True, None, '1', float('nan'), float('inf'), -float('inf')):
+                    for value in (low-grid, high+grid, low+Fraction(1, 2), True, None, '1',
+                                  float('nan'), float('inf'), -float('inf')):
                         with self.subTest(device=name, key=key, value=value, **category), self.assertRaises(ValueError):
                             api(**dict(base, **{key: value}))
                 with self.assertRaises(TypeError):
                     api(**dict(base, unknown=1))
-            with self.assertRaises(TypeError):
-                api()
+            self.assertRaises(TypeError, api)
         good = samples('cap_mom')[0]
-        for key, values in {'bottom': ('metal0', 'metal5', 'metal6', 'poly', 'metal1,metal3', [1, 3], None, True, float('nan')),
-                            'top': (0, 1, 6, 2.5, True, None, '2', float('nan'), float('inf'))}.items():
+        invalid = {'bottom': ('metal0', 'metal5', 'metal6', 'poly', 'metal1,metal3', [1, 3], None, True, float('nan')),
+                   'top': (0, 1, 6, 2.5, True, None, '2', float('nan'), float('inf'))}
+        for key, values in invalid.items():
             for value in values:
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     cap_mom(**dict(good, **{key: value}))
@@ -520,31 +503,25 @@ class PassiveTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             cap_mom(**dict(good, layers=['metal1', 'metal3']))
 
-
     def test_symbolic_source_dependency(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            for name in ('tech','devices'):
-                shutil.copytree(ROOT/name,root/name)
-            path=root/'devices/nfet_core.json'
-            contract=json.loads(path.read_text())
-            contract['parameters']['W']['max']=1000
-            path.write_text(json.dumps(contract))
-            self.assertTrue(var_nmos(W=1000,L=50,NF=1,root=root).rectangles)
-            with self.assertRaises(ValueError):var_nmos(W=1002.5,L=50,NF=1,root=root)
-            rules_path = root/'tech/rules.json'
-            technology = json.loads(rules_path.read_text())
-            metal_rule = next(r for r in technology['rules'] if r['id'] == 'METAL2.1')
-            metal_rule['value'] += 5  # a different legal on-grid input, no production rule edit
-            rules_path.write_text(json.dumps(technology))
-            rules = {r['id']: r for r in technology['rules']}
-            minimum = resolve({'mom_minimum': True}, rules, (1, 2))
-            p = dict(bottom='metal1', top=2, fingers=2, L=minimum)
-            geometry = cap_mom(**p, root=root)
-            self.assertEqual(PassiveOracle(root).violations(geometry, 'cap_mom', p), [])
-            with self.assertRaises(ValueError):
-                cap_mom(**dict(p, L=minimum-Fraction(5, 2)), root=root)
-
+        root = self.copy_geometry_inputs()
+        path=root/'devices/nfet_core.json'
+        contract=json.loads(path.read_text())
+        contract['parameters']['W']['max']=1000
+        path.write_text(json.dumps(contract))
+        self.assertTrue(var_nmos(W=1000,L=50,NF=1,root=root).rectangles)
+        self.assertRaises(ValueError, var_nmos, W=1002.5, L=50, NF=1, root=root)
+        rules_path = root/'tech/rules.json'
+        technology = json.loads(rules_path.read_text())
+        metal_rule = next(r for r in technology['rules'] if r['id'] == 'METAL2.1')
+        metal_rule['value'] += 5  # a different legal on-grid input, no production rule edit
+        rules_path.write_text(json.dumps(technology))
+        rules = {r['id']: r for r in technology['rules']}
+        minimum = resolve({'mom_minimum': True}, rules, (1, 2))
+        p = dict(bottom='metal1', top=2, fingers=2, L=minimum)
+        self.assertEqual(PassiveOracle(root).violations(cap_mom(**p, root=root), 'cap_mom', p), [])
+        with self.assertRaises(ValueError):
+            cap_mom(**dict(p, L=minimum-Fraction(5, 2)), root=root)
 
     def test_diode_exact_reach_and_construction_controls(self):
         from generators.pcells.passive import DiodeInputs, _diode_geometry
@@ -556,8 +533,7 @@ class PassiveTests(unittest.TestCase):
         self.assertEqual(high, 39840)
         for name in ('dio_np','dio_pn'):
             for point in samples(name):
-                g = APIS[name](**point)
-                self.assertLessEqual(self.oracle.exact_tap_reach(g,name), bound['reach_nm'])
+                self.assertLessEqual(self.oracle.exact_tap_reach(APIS[name](**point),name), bound['reach_nm'])
             p = dict(W=high,L=100000)
             good = APIS[name](**p)
             self.assertEqual(self.oracle.exact_tap_reach(good,name), high/2+bound['gap_nm'])
@@ -568,7 +544,7 @@ class PassiveTests(unittest.TestCase):
             self.assertIn('ACTIVE.2',self.oracle.diode(bad_gap,name,p))
             _, variant, other, junction, taps = self.oracle.diode_parts(good,name)
             opened = replace(good,rectangles=tuple(r for r in good.rectangles if r != taps[0]))
-            with self.assertRaises(ValueError): self.oracle.exact_tap_reach(opened,name)
+            self.assertRaises(ValueError, self.oracle.exact_tap_reach, opened, name)
             wrong = replace(good,rectangles=tuple(replace(r,layer=self.oracle.layers[other['implant']][0])
                       if (r.layer,r.datatype)==self.oracle.layers[variant['implant']] else r for r in good.rectangles))
             self.assertIn('POLARITY_LAYERS',self.oracle.diode(wrong,name,p))
@@ -578,37 +554,38 @@ class PassiveTests(unittest.TestCase):
             # Bridge ring to the junction with a drawn metal shape, independently
             # of terminal metadata, so the union must become one component.
             metals = [r for r in good.rectangles if (r.layer,r.datatype)==self.oracle.layers['metal1']]
-            jm = metals[0]; left = min(metals[1:],key=lambda r:r.x1)
+            jm = metals[0]
+            left = min(metals[1:],key=lambda r:r.x1)
             bridge = replace(jm,x1=left.x1,x2=jm.x2)
             short = replace(good,rectangles=good.rectangles+(bridge,))
             self.assertIn('AK_SHORT',self.oracle.diode(short,name,p))
         # A gap with a missing middle segment must be refused even if all four
         # nominal sides are still represented by rectangles.
-        point=dict(W=low,L=low);good=dio_np(**point)
+        point=dict(W=low,L=low)
+        good=dio_np(**point)
         _,_,_,_,taps=self.oracle.diode_parts(good,'dio_np')
         cut = replace(taps[0],x1=taps[0].x1+grid)
         with self.assertRaises(ValueError): self.oracle.annulus([cut,*taps[1:]])
 
     def test_diode_bound_source_dependency(self):
         from generators.pcells.passive import DiodeInputs
-        with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            for name in ('tech','devices'): shutil.copytree(ROOT/name,root/name)
-            path=root/'tech/rules.json'; original=json.loads(path.read_text())
-            for rule_id,value,expected in (('PRJ.WELL.TAP.1',10000,19840),('ACTIVE.2',100,39800)):
-                document=json.loads(json.dumps(original))
-                next(r for r in document['rules'] if r['id']==rule_id)['value']=value
-                path.write_text(json.dumps(document))
-                inputs=DiodeInputs(root)
-                self.assertEqual(inputs.resolve({'tap_reach_maximum':True}),expected)
-                p=dict(W=expected,L=100000)
-                self.assertEqual(PassiveOracle(root).violations(dio_np(**p,root=root),'dio_np',p),[])
-                with self.assertRaises(ValueError):dio_np(**dict(p,W=expected+Fraction(5,2)),root=root)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ('tech','devices'): shutil.copytree(ROOT/name,root/name)
+        path=root/'tech/rules.json'
+        original=json.loads(path.read_text())
+        for rule_id,value,expected in (('PRJ.WELL.TAP.1',10000,19840),('ACTIVE.2',100,39800)):
             document=json.loads(json.dumps(original))
-            next(r for r in document['rules'] if r['id']=='PRJ.WELL.TAP.1')['value']=100
+            next(r for r in document['rules'] if r['id']==rule_id)['value']=value
             path.write_text(json.dumps(document))
-            for api in (dio_np,dio_pn):
-                with self.assertRaisesRegex(ValueError,'Empty diode range'):api(W=115,L=115,root=root)
+            self.assertEqual(DiodeInputs(root).resolve({'tap_reach_maximum':True}),expected)
+            p=dict(W=expected,L=100000)
+            self.assertEqual(PassiveOracle(root).violations(dio_np(**p,root=root),'dio_np',p),[])
+            with self.assertRaises(ValueError):dio_np(**dict(p,W=expected+Fraction(5,2)),root=root)
+        document=json.loads(json.dumps(original))
+        next(r for r in document['rules'] if r['id']=='PRJ.WELL.TAP.1')['value']=100
+        path.write_text(json.dumps(document))
+        for api in (dio_np,dio_pn):
+            self.assertRaisesRegex(ValueError, 'Empty diode range', api, W=115, L=115, root=root)
 
     def test_native_harness_registration_and_controls(self):
         from checks.pcells.passive.cases import placement, EXPECTED
@@ -632,33 +609,35 @@ class PassiveTests(unittest.TestCase):
                 self.assertTrue(all(x1<r.x1+dx<r.x2+dx<x2 and y1<r.y1+dy<r.y2+dy<y2
                                     for r in case['geometry'].rectangles))
             if family=='diode':
-                for case in cases:
-                    if case['kind']=='cause':
-                        self.assertGreater(self.oracle.exact_tap_reach(case['geometry'],case['device']),20000)
+                for case in (case for case in cases if case['kind'] == 'cause'):
+                    self.assertGreater(self.oracle.exact_tap_reach(case['geometry'], case['device']), 20000)
                 # Synthetic markers exercise attribution/set checks without
                 # importing or pretending to run the KLayout application.
                 first=locations[0]
                 marker={'rule':'ACTIVE.2','values':['box: (1,1;2,2)']}
                 table,density,violations=classify([marker],locations)
                 self.assertEqual(table['observed'][first['case_id']],['ACTIVE.2'])
-                with self.assertRaises(AssertionError):exact_sets([marker],locations)
-                with self.assertRaises(AssertionError):classify([dict(marker,values=['box: (-2,-2;-1,-1)'])],locations)
+                self.assertRaises(AssertionError, exact_sets, [marker], locations)
+                outside = dict(marker, values=['box: (-2,-2;-1,-1)'])
+                self.assertRaises(AssertionError, classify, [outside], locations)
                 # All ten metals are sparse in one isolated first-tile window.
-                box=first['bbox_um']; value='box: (%s,%s;%s,%s)'%tuple(float(v) for v in box)
+                box=first['bbox_um']
+                value='box: (%s,%s;%s,%s)'%tuple(float(v) for v in box)
                 warnings=[dict(rule='PRJ.DENSITY.1',values=[value]) for _ in range(10)]
                 d=density_by_layer(warnings,cases,locations,inputs)
                 self.assertEqual(sum(d['per_rule_layer_counts']['PRJ.DENSITY.1'].values()),10)
                 with self.assertRaises(AssertionError):density_by_layer(warnings[:-1],cases,locations,inputs)
         self.assertEqual(registered,set(EXPECTED))
-        self.assertEqual(union_area([(0,0,10,10),(5,5,15,15)],(0,0,15,15)),175)
-        self.assertEqual(union_area([(0,0,10,10),(0,0,10,10)],(5,5,15,15)),25)
+        for rectangles, window, area in (([(0, 0, 10, 10), (5, 5, 15, 15)], (0, 0, 15, 15), 175),
+                                          ([(0, 0, 10, 10)]*2, (5, 5, 15, 15), 25)):
+            self.assertEqual(union_area(rectangles, window), area)
         # Split jobs partition the exact same positive index set and controls.
-        low=all_cases('mom-low'); high=all_cases('mom-high')
-        self.assertEqual(sum(c['kind']=='positive' for c in low),252)
-        self.assertEqual(sum(c['kind']=='positive' for c in high),378)
+        low, high = map(all_cases, ('mom-low', 'mom-high'))
+        for cases, expected in ((low, 252), (high, 378)):
+            self.assertEqual(sum(case['kind'] == 'positive' for case in cases), expected)
         self.assertFalse({c['case_id'] for c in low}&{c['case_id'] for c in high})
         self.assertEqual({c['case_id'] for c in low+high}, {c['case_id'] for c in all_cases('mom')})
-        with self.assertRaises(ValueError):all_cases('unknown')
+        self.assertRaises(ValueError, all_cases, 'unknown')
 
     def test_native_writer_exact_integer_dbu_adapter(self):
         from checks.pcells.passive.cases import FAMILIES, placement, write_layout, _integer_dbu
@@ -675,13 +654,14 @@ class PassiveTests(unittest.TestCase):
                 _integer_dbu(bad,inputs.grid)
 
         def check_writer(cases):
-            expected_locations,expected_tiling=placement(cases,inputs)
+            expected_locations, expected_tiling = placement(cases, inputs)
             expected_boxes=iter((case['case_id'],(r.layer,r.datatype),
                                  tuple(Fraction(v) for v in (r.x1,r.y1,r.x2,r.y2)))
                                 for case in cases for r in case['geometry'].rectangles)
             expected_instances=iter((index,tuple(location['offset_dbu']))
                                     for index,location in enumerate(expected_locations,1))
-            writes=[]; actual_box_count=0; created=[]
+            writes, created = [], []
+            actual_box_count = 0
             class Sink:
                 def __init__(self,cell,layer):self.cell,self.layer=cell,layer
                 def insert(self,box):
@@ -694,9 +674,13 @@ class PassiveTests(unittest.TestCase):
                 def shapes(self,layer):return Sink(self.name,layer)
                 def insert(self,instance):test.assertEqual(instance,next(expected_instances))
             class Layout:
-                def __init__(self):self.cells=[];created.append(self)
+                def __init__(self):
+                    self.cells=[]
+                    created.append(self)
                 def create_cell(self,name):
-                    cell=Cell(name,len(self.cells));self.cells.append(cell);return cell
+                    cell=Cell(name,len(self.cells))
+                    self.cells.append(cell)
+                    return cell
                 def layer(self,layer,datatype):return layer,datatype
                 def write(self,path):
                     test.assertIsNone(next(expected_boxes,None))
@@ -708,10 +692,11 @@ class PassiveTests(unittest.TestCase):
                 if any(type(value) is not int for value in coordinates):
                     raise TypeError('Strict fake native constructor requires Python ints')
                 return coordinates
-            db=ModuleType('klayout.db')
-            db.Layout=Layout;db.Box=integer_constructor;db.Trans=integer_constructor
-            db.CellInstArray=lambda index,trans:(index,trans)
-            package=ModuleType('klayout');package.__path__=[];package.db=db
+            db = ModuleType('klayout.db')
+            db.__dict__.update(Layout=Layout, Box=integer_constructor, Trans=integer_constructor,
+                               CellInstArray=lambda index, trans: (index, trans))
+            package = ModuleType('klayout')
+            package.__dict__.update(__path__=[], db=db)
             with patch.dict(sys.modules,{'klayout':package,'klayout.db':db}):
                 locations,tiling=write_layout(cases,Path('not-written.gds'),inputs)
             test.assertEqual(locations,expected_locations)
@@ -729,13 +714,15 @@ class PassiveTests(unittest.TestCase):
         for axis in ('x1','y1','x2','y2'):
             for delta in (Fraction(1,2),1):
                 rectangle=replace(first,**{axis:getattr(first,axis)+delta})
-                bad=dict(case,geometry=replace(case['geometry'],rectangles=(rectangle,*case['geometry'].rectangles[1:])))
+                geometry = case['geometry']
+                bad = dict(case, geometry=replace(geometry, rectangles=(rectangle, *geometry.rectangles[1:])))
                 with self.subTest(axis=axis,delta=delta),self.assertRaises(ValueError):check_writer([bad])
 
     def test_varactor_missing_well_rule_entailment(self):
         from checks.pcells.passive.cases import all_cases
         case=next(c for c in all_cases('res_var') if c['case_id']=='N_varactor_nwell')
-        good=var_nmos(**case['parameters']); bad=case['geometry']
+        good=var_nmos(**case['parameters'])
+        bad=case['geometry']
         layers=json.loads((ROOT/'tech/layers.json').read_text())
         derived={d['name']:d['expression'] for d in layers['derived']}
         well_names=derived['well'].split(' OR ')
@@ -756,9 +743,11 @@ class PassiveTests(unittest.TestCase):
             failed=[]
             for rule in self.oracle.rules:
                 if rule['kind']=='inside' and rule.get('relative_to')==['well']:
-                    subject_names=rule['layers']; margin=0
+                    subject_names=rule['layers']
+                    margin=0
                 elif (rule['kind']=='enclosure' and rule['layers']==['well'] and rule.get('relative_to')==['active']):
-                    subject_names=rule['relative_to']; margin=self.oracle.units(rule)
+                    subject_names=rule['relative_to']
+                    margin=self.oracle.units(rule)
                 else:continue
                 subjects={self.oracle.layers[name] for name in subject_names}
                 rectangles=[r for r in geometry.rectangles if (r.layer,r.datatype) in subjects]
@@ -795,11 +784,14 @@ class PassiveTests(unittest.TestCase):
             self.assertEqual(contract['parameters']['L']['max'], 100000)
 
     def test_negative_controls(self):
-        p=dict(W=100,L=500);g=res_poly(**p)
-        shapes=list(g.rectangles);idx=next(i for i,r in enumerate(shapes) if (r.layer,r.datatype)==self.oracle.layers['polyres'])
+        p=dict(W=100,L=500)
+        g=res_poly(**p)
+        shapes=list(g.rectangles)
+        idx=next(i for i,r in enumerate(shapes) if (r.layer,r.datatype)==self.oracle.layers['polyres'])
         shapes[idx]=replace(shapes[idx],y1=shapes[idx].y1+self.oracle.grid)
         self.assertIn('PRJ.POLYRES.1',self.oracle.resistor(replace(g,rectangles=tuple(shapes)),p))
-        p=dict(W=90,L=50,NF=2);g=var_nmos(**p)
+        p=dict(W=90,L=50,NF=2)
+        g=var_nmos(**p)
         shapes=tuple(r for r in g.rectangles if (r.layer,r.datatype)!=self.oracle.layers['nwell'])
         self.assertIn('NWELL',self.oracle.varactor(replace(g,rectangles=shapes),p))
         p = samples('dio_np')[0]
@@ -815,7 +807,8 @@ class PassiveTests(unittest.TestCase):
         bad = tuple(replace(r, x1=r.x1-self.oracle.grid, x2=r.x2-self.oracle.grid)
                     if r == finger else r for r in geometry.rectangles)
         self.assertIn('FINGER_SPACE', self.oracle.violations(replace(geometry, rectangles=bad), 'cap_mom', p))
-        top = max((r for r in geometry.rectangles if (r.layer, r.datatype) == self.oracle.layers['metal1']), key=lambda r: r.y2)
+        metal = self.oracle.layers['metal1']
+        top = max((r for r in geometry.rectangles if (r.layer, r.datatype) == metal), key=lambda r: r.y2)
         finger = sorted(fingers, key=lambda r: r.x1)[0]
         bad = tuple(replace(r, y2=top.y1) if r == finger else r for r in geometry.rectangles)
         self.assertIn('AB_SHORT_OR_SPACE', self.oracle.violations(replace(geometry, rectangles=bad), 'cap_mom', p))

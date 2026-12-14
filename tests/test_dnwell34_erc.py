@@ -103,6 +103,24 @@ class SubstrateErcTest(unittest.TestCase):
             receipt = self.run_erc(name, tubs=(example.TUB, box), taps=example.TAPS + (tap,))
             self.assertEqual([i.split()[1::2] for i in self.cut(receipt) if i.startswith('substrate_short')], [[pair, 'psub']])
 
+    def test_surrounded_first_tub_leaves_a_cut_on_another_tub(self):
+        import klayout.db as db
+        inner_tub = (150000, 150000, 200000, 200000)
+        moat = ((139800, 149800, 149800, 200200), (200200, 149800, 210200, 200200),
+                (150000, 139800, 200000, 149800), (150000, 200200, 200000, 210200))
+        taps = (('VSSA_INNER', 175000, 175000), ('VSSA_MOAT', 175000, 145000), ('VSSIO', 480000, 40000))
+        path = Path(self.scratch)/'moat.gds'
+        example.build(path, tubs=(inner_tub, *moat), taps=taps)
+        regions, labels, limits = erc.load(path)
+        # Try the surrounded tub first, independent of KLayout's polygon order.
+        tubs = sorted(regions['dnwell_iso'].each(), key=lambda p: p.bbox() != db.Box(*inner_tub))
+        regions['dnwell_iso'] = db.Region(tubs)
+        with patch.object(erc, 'load', return_value=(regions, labels, limits)):
+            rep = erc.check(path)
+        self.assertEqual((rep['verdict'], rep['findings']), ('PASS', []), rep)
+        self.assertTrue(all(c['passed'] for c in rep['negative_controls']), rep)
+        self.assertIn('substrate_short VSSA_MOAT/VSSIO', rep['negative_controls'][0]['observed'])
+
     def test_joined_nwell_rings_let_the_cut_open_its_own_tub_through_the_barrier_and_not_the_neighbour(self):
         near = dict(tubs=(example.TUB, (270100, 210000, 280100, 320000)), tap=(275100, 265000), boxes=[(269700, 264000, 270400, 266000)],
                     cut=['ring_gap 279700,260000,280100,270000'], short='274600,39500,480500,265500')  # 100 nm apart: only the far edge opens

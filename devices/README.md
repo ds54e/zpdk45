@@ -24,6 +24,13 @@ junction dimensions. Tap and via contracts describe interconnect geometry.
 Their availability as data does not imply that every layout or electrical
 view has been implemented.
 
+The 4.0 installed kit keeps `devices/res_poly.json` byte for byte, including
+its historical pending `PROJECT_VALUE` note on sheet resistance. The shipped
+`res_poly` model uses the generic `poly` sheet resistance of 7.8 ohm/sq from
+`tech/stack.json` as a placeholder. The source leaves the silicide status
+unspecified. A dedicated, version-gated silicide-blocked `polyres` sheet
+resistance is deferred to v7.0.
+
 | Device | Terminals | Drawn parameters |
 | --- | --- | --- |
 | [Thick-oxide nMOS](thkox/nfet_thkox.json) | D, G, S, B. Tie B to ground in simulation. | W, L in nm, NF and M each 1 |
@@ -52,10 +59,15 @@ default tied placement. If the device reference lists separate-body
 placement, you can wire the source and body independently. The installed
 KLayout design-rule checks cover the thick-oxide marker around IO
 transistors. Mixed layout-versus-schematic comparison (LVS) compares saved
-masks with four-pin CDL in drain, gate, source and body order. Routed LVS
-and parasitic extraction (PEX) refuse thick-oxide layouts whatever the body
-placement.
+masks with four-pin CDL in drain, gate, source and body order.
+
+Starting with kit 1.4, routed LVS (`--routed-netlist`) and cell parasitic
+extraction (PEX) with `zpdk45_pex.py --cell` support isolated, on-grid
+rectangular thick-oxide units. The legacy `zpdk45_pex.py --design` mode
+still refuses thick-oxide devices.
+
 See the device reference for the selected kit's placement choices.
 [nMOS device reference](../docs/guide/reference/devices.md#nfet_thkox) ·
 [pMOS device reference](../docs/guide/reference/devices.md#pfet_thkox)
-See the placement and mixed LVS steps in the [thick-oxide placement guide](../docs/guide/thick-oxide.md).
+See the [thick-oxide placement guide](../docs/guide/thick-oxide.md) for
+placement, LVS and extraction steps.

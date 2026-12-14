@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Paired DC offset from the linear threshold gradient across GDS channels."""
 
+from dataclasses import replace
 from fractions import Fraction
 from math import isfinite
+from numbers import Real
 import os
 from pathlib import Path
 import re
@@ -31,16 +33,38 @@ MODEL = ROOT / "models/lib/v40/zpdk45_v40_corner.lib"
 ABS_V = 1e-9
 SCALE = 1000
 MAX_UNIT_DVT_V = 2e-6
+CORNERS = ("tt", "ss", "ff", "sf", "fs")
+TEMP_RANGE_C = (-40.0, 125.0)
 
 
-def _spice_offsets(shifts, W, L, NF, device, ngspice):
+def _temperature(corner, temp_c):
+    """Return the temperature as a float; refuse conditions that must not reach a SPICE deck."""
+    if type(corner) is not str or corner not in CORNERS:
+        raise ValueError(f"Expected corner to be one of {', '.join(CORNERS)}")
+    low, high = TEMP_RANGE_C
+    refusal = f"Expected temp_c to be a real number from {low:g} to {high:g} C"
+    if isinstance(temp_c, bool) or not isinstance(temp_c, Real):
+        raise ValueError(refusal)
+    try:
+        # Check the input before rounding, then the converted number that the deck will receive.
+        inside = bool(low <= temp_c <= high)
+        value = float(temp_c)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(refusal) from exc
+    if not (inside and isfinite(value) and low <= value <= high):
+        raise ValueError(refusal)
+    return value
+
+
+def _spice_offsets(shifts, W, L, NF, device, ngspice, *, corner="tt", temp_c=27.0):
     """Sweep differential input for equal drain currents with a shared tail."""
+    temp_c = _temperature(corner, temp_c)
     pmos = device == "pfet_core"
     body, drain, bias, sense = (1, .2, .4, -1) if pmos else (0, .8, .6, 1)
-    # Project test biases at 27 C. Per-finger injection resolves intra-unit gradients.
+    # Project test biases for all corners and temperatures. Per-finger injection resolves intra-unit gradients.
     tail = sense * 8e-6 * NF * float(W) / 800
-    deck = ["Linear-gradient differential pair", f'.lib "{MODEL}" tt',
-            ".temp 27", ".options reltol=1e-10 abstol=1e-15 vntol=1e-12",
+    deck = ["Linear-gradient differential pair", f'.lib "{MODEL}" {corner}',
+            f".temp {temp_c:.17g}", ".options reltol=1e-10 abstol=1e-15 vntol=1e-12",
             f"Vda da 0 {drain}", f"Vdb db 0 {drain}", f"Vbody b 0 {body}",
             "Vdiff diff 0 0", f"Bga ga 0 v={bias}+0.5*v(diff)",
             f"Bgb gb 0 v={bias}-0.5*v(diff)", f"Itail s b {tail:.17g}"]
@@ -96,6 +120,9 @@ def _agrees(actual, expected, tolerance):
 
 
 def _verdict(record, verdict, summary, **fields):
+    record = dict(record)
+    # The simulated conditions end every summary; this working entry is not a receipt field.
+    summary += record.pop("conditions", "")
     return _validate_receipt(record | {"verdict": verdict, "summary": summary} | fields)
 
 
@@ -142,11 +169,44 @@ def _unsupported_gradient(receipt, summary):
                             "or the gradient until max_i |g*x_i| <= 2.0 uV and the reference passes."])
 
 
-def matching_card(gds, *, W, L, NF=1, device="nfet_core", gx=.75, gy=0, ngspice=None):
-    """Rate shifts up to 2.0 uV per channel at 1x (2.0 mV at 1000x) with passing controls."""
+def _check_controls(controls, receipt, metric_suffix, control_id):
+    abba, aabb = controls["ABBA"], controls["AABB"]
+    large_control = aabb["vos_spice_1000x_v"]
+    expected_large = SCALE * aabb["dvt_closed_v"]
+    aabb_ok = (control_id is None or expected_large != 0) and _agrees(large_control, expected_large, .02)
+    # ABBA retains even-order curvature because the outer and inner units have different variance.
+    abba_bound = .005 * abs(large_control) if expected_large else ABS_V
+    reference_ok = (abba["dx_m"] == abba["dy_m"] == 0
+                    and abs(abba["dvt_injected_v"]) <= ABS_V and abs(abba["vos_spice_1x_v"]) <= ABS_V
+                    and abs(abba["vos_spice_1000x_v"]) <= abba_bound and aabb_ok)
+    ref_ratio = abs(abba["vos_spice_1000x_v"] / large_control) if large_control else 0
+    for pattern, values in controls.items():
+        receipt["metrics"].update({f"{pattern.lower()}{metric_suffix}_{key}": value
+                                   for key, value in values.items()})
+    if control_id:
+        receipt["negative_controls"].append({
+            "control_id": control_id, "expected": expected_large,
+            "observed": large_control, "passed": aabb_ok})
+    return reference_ok, ref_ratio, abba_bound
+
+
+def matching_card(gds, *, W, L, NF=1, device="nfet_core", gx=.75, gy=0, ngspice=None, corner="tt",
+                  temp_c=27.0):
+    """Rate shifts up to 2.0 uV per channel at 1x (2.0 mV at 1000x) with passing controls.
+
+    The DC probes use the requested transistor corner and temperature with the declared gradient.
+    Curvature grows as the temperature falls, so some sizes that pass at 27 C are UNSUPPORTED when cold.
+    """
     receipt = {"schema_version": 1, "case_id": "diff_pair_cc", "domain": "analog",
                "consumer_gate": "ngspice DC offset", "metrics": {}, "limit_ids": [], "levers": [],
                "indistinguishable_candidates": [], "next_best_probe": None, "negative_controls": []}
+    try:
+        temp_c = _temperature(corner, temp_c)
+    except ValueError as exc:
+        return _verdict(receipt, "UNSUPPORTED", str(exc), limit_ids=[GRADIENT_LIMIT_ID],
+                        levers=["Choose a listed transistor corner and a temperature in the range"])
+    receipt["metrics"]["temp_c"] = temp_c
+    receipt["conditions"] = f" (corner {corner}, {temp_c:.17g} C)"
     try:
         if device not in SVT_DEVICES:
             raise ValueError("Expected nfet_core or pfet_core")
@@ -154,62 +214,81 @@ def matching_card(gds, *, W, L, NF=1, device="nfet_core", gx=.75, gy=0, ngspice=
     except ValueError as exc:
         return _verdict(receipt, "UNSUPPORTED", str(exc), limit_ids=[LIMIT_ID],
                         levers=["Choose core MOS dimensions on the declared range and grid"])
+    try:
+        if not all(not isinstance(g, bool) and isinstance(g, (int, float, Fraction))
+                   and isfinite(float(g)) for g in (gx, gy)):
+            raise ValueError("Invalid gradient")
+        gradient = tuple(Fraction(str(g)) for g in (gx, gy))
+    except (TypeError, ValueError, OverflowError):
+        return _verdict(receipt, "UNSUPPORTED", "Expected finite numeric gx and gy",
+                        limit_ids=[GRADIENT_LIMIT_ID], levers=["Choose finite gradient components in V/m"])
 
     params = dict(W=W, L=L, NF=NF, device=device)
+    conditions = dict(corner=corner, temp_c=temp_c)
+    components = {"x": gradient[0]}
+    if gradient[1]:
+        components["y"] = gradient[1]
+    control_geometry = {axis: {} for axis in components}
     try:
-        gradient = tuple(Fraction(str(g)) for g in (gx, gy))
         receipt["metrics"].update(w_nm=float(W), l_nm=float(L), nf=int(NF),
                                   gx_v_per_m=float(gradient[0]), gy_v_per_m=float(gradient[1]))
         gates, routing = read_gds(gds, **params)
         measured, shifts = _gradient_geometry(gates, gradient)
         receipt["metrics"].update(measured, **routing)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "pair.gds"
+            for pattern in ("AABB", "ABBA"):
+                write_gds(path, **params, pattern=pattern)
+                gates, _ = read_gds(path, **params)
+                for axis, pair in control_geometry.items():
+                    # The generated row has no Y extent. Rotate its channel centers for the Y probe.
+                    oriented = gates if axis == "x" else {
+                        unit: tuple(replace(gate, x_m=-gate.y_m, y_m=gate.x_m) for gate in group)
+                        for unit, group in gates.items()}
+                    geometry, injected_shifts = _gradient_geometry(oriented, gradient)
+                    pair[pattern] = geometry, injected_shifts
+                    measured["max_unit_dvt_v"] = max(measured["max_unit_dvt_v"], geometry["max_unit_dvt_v"])
+                    receipt["metrics"]["max_unit_dvt_v"] = measured["max_unit_dvt_v"]
         ngspice = ngspice or executable("ngspice")
         version = subprocess.run([ngspice, "--version"], capture_output=True, text=True,
                                  timeout=10, check=True, env=single_thread_env())
         if not re.search(r"\bngspice-44\.2\s*:", version.stdout):
             raise ValueError("Expected ngspice-44.2")
-        build = ROOT / "build"
-        build.mkdir(exist_ok=True)
-        with TemporaryDirectory(dir=build) as temp:
-            path = Path(temp) / "pair.gds"
-            controls = {}
-            for pattern in ("ABBA", "AABB"):
-                write_gds(path, **params, pattern=pattern)
-                gates, _ = read_gds(path, **params)
-                geometry, injected_shifts = _gradient_geometry(gates, gradient)
-                controls[pattern] = geometry | _spice_offsets(injected_shifts, **params, ngspice=ngspice)
+        controls = {}
+        for axis, pair in control_geometry.items():
+            try:
+                controls[axis] = {pattern: geometry | _spice_offsets(
+                    injected_shifts, **params, ngspice=ngspice, **conditions)
+                    for pattern, (geometry, injected_shifts) in pair.items()}
+            except KeyError as exc:
+                return _unsupported_gradient(receipt, f"Missing ngspice reference measurement {exc}")
     except (OSError, RuntimeError, ImportError, subprocess.SubprocessError, ValueError, KeyError, ArithmeticError) as exc:
         if not _in_envelope(receipt["metrics"].get("max_unit_dvt_v", 0), True):
             return _unsupported_gradient(receipt, f"Gradient exceeds the envelope and the reference ratio is unavailable: {exc}")
         return _inconclusive(receipt, exc)
 
-    abba, aabb = controls["ABBA"], controls["AABB"]
     closed = measured["dvt_closed_v"]
-    large_control = aabb["vos_spice_1000x_v"]
-    expected_large = SCALE * aabb["dvt_closed_v"]
-    aabb_ok = _agrees(large_control, expected_large, .02)
-    # ABBA retains even-order curvature because the outer and inner units have different variance.
-    abba_bound = .005 * abs(large_control) if expected_large else ABS_V
-    reference_ok = (abba["dx_m"] == abba["dy_m"] == 0
-                    and abs(abba["dvt_injected_v"]) <= ABS_V and abs(abba["vos_spice_1x_v"]) <= ABS_V
-                    and abs(abba["vos_spice_1000x_v"]) <= abba_bound and aabb_ok)
-    ref_ratio = abs(abba["vos_spice_1000x_v"] / large_control) if large_control else 0
+    primary = "x" if gradient[0] or not gradient[1] else "y"
+    reference_ok, ref_ratio = True, 0
+    for axis, pair in controls.items():
+        suffix = "" if axis == primary else f"_{axis}"
+        control_id = f"AABB{suffix.upper()}_1000x" if components[axis] else None
+        axis_ok, ratio, bound = _check_controls(pair, receipt, suffix, control_id)
+        reference_ok &= axis_ok
+        ref_ratio = max(ref_ratio, ratio)
+        if axis == primary:
+            abba_bound = bound
     receipt["metrics"].update(ref_ratio_1000x=ref_ratio, controls_pass=int(reference_ok))
-    for pattern, values in controls.items():
-        receipt["metrics"].update({f"{pattern.lower()}_{key}": value for key, value in values.items()})
-    if expected_large:
-        receipt["negative_controls"].append({
-            "control_id": "AABB_1000x", "expected": expected_large,
-            "observed": large_control, "passed": aabb_ok})
     if not _in_envelope(measured["max_unit_dvt_v"], reference_ok):
         return _unsupported_gradient(receipt, "Requested gradient or reference is outside the rated envelope")
     try:
-        measured.update(_spice_offsets(shifts, **params, ngspice=ngspice))
+        measured.update(_spice_offsets(shifts, **params, ngspice=ngspice, **conditions))
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, OverflowError) as exc:
         return _inconclusive(receipt, exc)
     parity = (abs(closed - measured["dvt_injected_v"]) <= ABS_V
               and _agrees(measured["vos_spice_1x_v"], closed, .02))
     common = measured["dx_m"] == measured["dy_m"] == 0
+    abba = controls["x"]["ABBA"]
     differential = measured["vos_spice_1000x_v"] - abba["vos_spice_1000x_v"]
     parity &= (abs(measured["vos_spice_1000x_v"]) <= abba_bound if common
                else _agrees(differential, SCALE * closed, .025))

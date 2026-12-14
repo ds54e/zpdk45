@@ -24,7 +24,7 @@ tools-check:
 	python3 env/check_tools.py --prefix "$(TOOLS_PREFIX)" --lock "$(TOOLS_LOCK)"
 
 check-fast: python-check
-	TOOLS_PREFIX="$(TOOLS_PREFIX)" "$(PYTHON)" tests/run_tests.py --mode fast
+	$(CHECK_PYTHON) tests/run_tests.py --mode fast
 
 check-in-container:
 	python3 env/check_in_container.py

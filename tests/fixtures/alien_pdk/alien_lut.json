@@ -1,0 +1,8 @@
+{
+  "description": "Synthetic design-table descriptor of a fictional process; it holds no measured data.",
+  "process": "alien_std",
+  "devices": ["aln_nfet_rvt", "aln_pfet_rvt"],
+  "rails": {"supply": "VPWR", "ground": "VGND", "nwell": "VPB", "pwell": "VNB"},
+  "axes": {"gm_over_id_per_v": [5.0, 15.0], "length_um": [0.1, 0.2]},
+  "current_density_a_per_m": [[40.0, 18.0], [6.0, 2.5]]
+}

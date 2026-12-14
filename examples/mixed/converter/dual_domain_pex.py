@@ -19,8 +19,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
-if __name__ == '__main__':
-    require_python()
+if __name__ == '__main__': require_python()
 
 from checks.common import ROOT, single_thread_env, write_json
 from checks.models.grid.readers import convergence
@@ -41,8 +40,7 @@ RING_PADS = ('IO_IN_IO', 'IO_OUT_IO')
 RING_RAILS = ('VSSIO', 'VDDIO')
 RING_OUT = tuple(rail + '_ring_out' for rail in RING_RAILS)
 CONTROLLER_TAP = 'ctrl_'
-# KLayout's application embeds Python 3.9. Its macro only imports the wire
-# readers; assembly and check helpers run in the pinned standalone Python.
+# KLayout's Python 3.9 macro imports only wire readers. Assembly and checks use the pinned standalone Python.
 if sys.version_info >= (3, 12):
     from checks.io import active as io_check, routed_prototype
     from checks.io.dual_domain_switching import LIBRARIES, pinned_ngspice, stage_models
@@ -63,41 +61,31 @@ SCALE = {'': 1., 'f': 1e-15, 'p': 1e-12, 'n': 1e-9, 'u': 1e-6, 'm': 1e-3,
          'k': 1e3, 'meg': 1e6, 'g': 1e9, 't': 1e12}
 SPICE_VALUE = re.compile(rf'({NUMBER})(meg|[fpnumkgt])?(?:ohms?|farads?|f)?$', re.I)
 
-
 class PhysicalError(AssertionError):
     """An open, short or parasitic reconciliation failure."""
-
 
 def native_timeout(section_limit):
     # Keep the PEX command's serial allowance for up to three solves per section.
     return 60 + 10 * section_limit
 
-
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
-
 
 def strict_json(path):
     def unique(pairs):
         result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError('Duplicate JSON object key')
+        if len(result) != len(pairs): raise ValueError('Duplicate JSON object key')
         return result
-
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
-
 
 def definitions(text):
     circuits, directives = netlist_ref.subcircuits(text)
-    if directives:
-        raise ValueError('The extracted hierarchy contains external or top-level directives')
+    if directives: raise ValueError('The extracted hierarchy contains external or top-level directives')
     return circuits
-
 
 def block(name, pins, body):
     return '\n'.join((f'.subckt {name} ' + ' '.join(pins),
                       *(' '.join(words) for words in body), f'.ends {name}', ''))
-
 
 @dataclass(frozen=True)
 class Element:
@@ -110,8 +98,7 @@ class Element:
     def read(cls, words):
         name, a, b, token = words
         match = SPICE_VALUE.fullmatch(token)
-        if not match:
-            raise ValueError(f'{name}: invalid SPICE SI value {token}')
+        if not match: raise ValueError(f'{name}: invalid SPICE SI value {token}')
         value = float(match[1]) * SCALE[(match[2] or '').lower()]
         if not math.isfinite(value) or value <= 0 or a.casefold() == b.casefold():
             raise PhysicalError(f'{name}: nonpositive, nonfinite or coincident-node element')
@@ -121,25 +108,20 @@ class Element:
     def pair(self):
         return tuple(sorted((self.a, self.b)))
 
-
 def elements(body):
     resistors, capacitors, names, pairs = [], [], set(), set()
     for words in body:
         name = words[0].casefold()
-        if name in names:
-            raise PhysicalError(f'Duplicate element {name}')
+        if name in names: raise PhysicalError(f'Duplicate element {name}')
         names.add(name)
         if name.startswith(('r', 'c')):
             element = Element.read(words)
-            if name.startswith('r'):
-                resistors.append(element)
+            if name.startswith('r'): resistors.append(element)
             else:
-                if element.pair in pairs:
-                    raise PhysicalError(f'Duplicate capacitor pair {element.pair}')
+                if element.pair in pairs: raise PhysicalError(f'Duplicate capacitor pair {element.pair}')
                 pairs.add(element.pair)
                 capacitors.append(element)
     return resistors, capacitors
-
 
 def canonical_block(name, pins, body):
     """Order native wire nodes by weighted connectivity and device terminals."""
@@ -176,7 +158,6 @@ def canonical_block(name, pins, body):
         def alias(node):
             key = node.casefold()
             return aliases.get(key, spellings.get(key, node))
-
         cards = [[words[0], *(alias(node) for node in words[1:end]), *words[end:]] for words, end in terminals]
         for kind, wires in (('R', resistors), ('C', caps)):
             rows = sorted((*sorted((alias(wire.a), alias(wire.b))), format(wire.value, '.12g')) for wire in wires)
@@ -185,12 +166,9 @@ def canonical_block(name, pins, body):
 
     def refine(colors, boundary):
         while True:
-            updated = rank({node: (color, tuple(sorted((weight, colors[other])
-                                                        for weight, other in neighbors[node]
-                                                        if other in colors)), boundary.get(node, ()))
-                            for node, color in colors.items()})
-            if updated == colors:
-                return colors
+            updated = rank({node: (color, tuple(sorted((weight, colors[other]) for weight, other in neighbors[node]
+                            if other in colors)), boundary.get(node, ())) for node, color in colors.items()})
+            if updated == colors: return colors
             colors = updated
 
     def canonical_order(colors, boundary, signature):
@@ -218,13 +196,10 @@ def canonical_block(name, pins, body):
             for component in components:
                 def component_signature(order):
                     indices = {node: i for i, node in enumerate(order)}
-                    return tuple((colors[node], local_boundary[node],
-                                  tuple(sorted((w, indices[v]) for w, v in neighbors[node] if v in indices)))
-                                 for node in order)
-
-                local_boundary = {node: (boundary.get(node, ()),
-                                         tuple(sorted((w, singles[v]) for w, v in neighbors[node] if v in singles)))
-                                  for node in component}
+                    return tuple((colors[node], local_boundary[node], tuple(sorted((w, indices[v]) for w,
+                                    v in neighbors[node] if v in indices))) for node in order)
+                local_boundary = {node: (boundary.get(node, ()), tuple(sorted((w, singles[v]) for w,
+                                v in neighbors[node] if v in singles))) for node in component}
                 keys = rank({node: (colors[node], local_boundary[node]) for node in component})
                 order = canonical_order(keys, local_boundary, component_signature)
                 ordered.append((component_signature(order), order))
@@ -240,11 +215,9 @@ def canonical_block(name, pins, body):
         return min((canonical_order(rank({node: (color, node == chosen) for node, color in colors.items()}),
                                     boundary, signature) for chosen in candidates.values()), key=signature)
 
-    initial = rank({node: (tuple(sorted(bindings[node])),
-                           tuple(sorted((weight, other) for weight, other in neighbors[node] if other not in internal)))
-                    for node in internal})
+    initial = rank({node: (tuple(sorted(bindings[node])), tuple(sorted((weight, other) for weight,
+                    other in neighbors[node] if other not in internal))) for node in internal})
     return serialize(canonical_order(initial, {}, serialize))
-
 
 def collapses(resistors, anchors):
     """Return the named owner of each resistance-connected piece of wire."""
@@ -256,7 +229,6 @@ def collapses(resistors, anchors):
             parents[node] = parents[parents[node]]
             node = parents[node]
         return node
-
     for r in resistors:
         parents[root(r.a)] = root(r.b)
     owners = {}
@@ -268,28 +240,23 @@ def collapses(resistors, anchors):
         owners[component] = node
     return {node: owners.get(root(node), root(node)) for node in parents}
 
-
 def equal_pairs(first, second):
     # The KLayout macro's Python predates zip(strict=True).
     missing = object()
     for a, b in zip_longest(first, second, fillvalue=missing):
-        if a is missing or b is missing:
-            raise ValueError('Mismatched positional terminal counts')
+        if a is missing or b is missing: raise ValueError('Mismatched positional terminal counts')
         yield a, b
-
 
 def schematic_calls(body, aliases):
     return Counter(tuple(aliases.get(w.casefold(), w.casefold()) for w in words[1:-1]) +
                    (words[-1].casefold(),) for words in body if words[0].lower().startswith('x'))
-
 
 def reconcile_top(text):
     """Compare ordered device bindings after collapsing only positive wire R."""
     circuits = definitions(text)
     _, pins, body = circuits[die.TOP.lower()]
     _, ref_pins, ref = definitions(SCHEMATIC_CDL.read_text())[die.TOP.lower()]
-    if tuple(pins) != die.PORT_ORDER or pins != ref_pins:
-        raise ValueError('Unexpected top-level port order')
+    if tuple(pins) != die.PORT_ORDER or pins != ref_pins: raise ValueError('Unexpected top-level port order')
     resistors, caps = elements(body)
     pad_bridges, projected = [], []
     controller_taps = set()
@@ -321,8 +288,7 @@ def reconcile_top(text):
         projected.append([*words[:-len(RING_OUT)-1], words[-1]])
     aliases = collapses([*resistors, *pad_bridges], (*pins, *PROBES.values(), '0'))
     owners = {pin.casefold() for pin in (*pins, *PROBES.values(), '0')}
-    if set(aliases.values()) - owners:
-        raise PhysicalError('Unbound top-level resistive branch')
+    if set(aliases.values()) - owners: raise PhysicalError('Unbound top-level resistive branch')
     cap_nodes = {node for cap in caps for node in cap.pair}
     if controller_taps & aliases.keys() or controller_taps - cap_nodes:
         raise PhysicalError('Invalid top-level controller coupling tap')
@@ -340,12 +306,9 @@ def reconcile_top(text):
             target = circuits.get(words[-1].lower())
             if target is None or len(target[1]) != len(words) - 2:
                 raise ValueError(f'{words[0]}: missing or invalid subcircuit call')
-        elif kind not in ('r', 'c'):
-            raise ValueError(f'{words[0]}: invalid top-level element')
-    if cap_nodes - (aliases.keys() | controller_taps):
-        raise PhysicalError('Unbound top-level capacitor terminal')
+        elif kind not in ('r', 'c'): raise ValueError(f'{words[0]}: invalid top-level element')
+    if cap_nodes - (aliases.keys() | controller_taps): raise PhysicalError('Unbound top-level capacitor terminal')
     return circuits
-
 
 def reconcile_leaf(actual, expected):
     """Validate the controller and comparator against their source device bindings."""
@@ -363,29 +326,24 @@ def reconcile_leaf(actual, expected):
         aliases = collapses(resistance, anchors)
         matches = schematic_calls(devices, aliases) == schematic_calls(schematic, {})
     else:
-        if taps:
-            raise ValueError(f'{name}: extracted leaf ports changed')
+        if taps: raise ValueError(f'{name}: extracted leaf ports changed')
         raw, _ = netlist_ref.parse(block(name, pins, schematic), name)
         reduced, _ = netlist_ref.parse(block(name, pins, devices), name)
         anchors = {net for net, in raw['expected_nets']} | {'0'}
         aliases = collapses(resistance, anchors)
 
         def bindings(spec, nodes):
-            return Counter((d['device'], tuple(d['parameters'].items()),
-                            tuple(nodes.get(net.casefold(), net.casefold()) for net in d['terminals'].values()))
-                           for d in spec['devices'])
-
+            return Counter((d['device'], tuple(d['parameters'].items()), tuple(nodes.get(net.casefold(),
+                            net.casefold()) for net in d['terminals'].values())) for d in spec['devices'])
         matches = bindings(raw, {}) == bindings(reduced, aliases)
     if (not matches or set(aliases.values()) - {n.casefold() for n in anchors}
             or any(node not in aliases for cap in caps for node in (cap.a, cap.b))):
         raise PhysicalError(f'{name}: parasitic collapse changed a device binding or left an unbound wire')
 
-
 def rc_totals(circuits):
     """Count parasitics with each subcircuit's physical instance multiplicity."""
     def walk(name, stack):
-        if name in stack:
-            raise ValueError('Recursive extracted hierarchy')
+        if name in stack: raise ValueError('Recursive extracted hierarchy')
         _, _, body = circuits[name]
         resistors, caps = elements(body)
         for words in body:
@@ -395,22 +353,16 @@ def rc_totals(circuits):
                 resistors.extend(rs)
                 caps.extend(cs)
         return resistors, caps
-
     resistors, caps = walk(die.TOP.lower(), ())
     return dict(resistor_count=len(resistors), capacitor_count=len(caps),
-                wire_R_sum_ohm=math.fsum(r.value for r in resistors),
-                wire_C_sum_F=math.fsum(c.value for c in caps))
-
+        wire_R_sum_ohm=math.fsum(r.value for r in resistors), wire_C_sum_F=math.fsum(c.value for c in caps))
 
 def command(argv, log, *, timeout=native_timeout(SECTION_LIMIT), cwd=ROOT, pdk=None, extra_env=None):
     env = {**os.environ, 'QT_QPA_PLATFORM': 'offscreen', 'PYTHONDONTWRITEBYTECODE': '1', **(extra_env or {})}
-    if pdk is not None:
-        env.update(PDK_ROOT=str(pdk.parent), PDK=pdk.name)
-    run = subprocess.run(list(map(str, argv)), env=env, cwd=cwd, timeout=timeout,
-                         capture_output=True, text=True)
+    if pdk is not None: env.update(PDK_ROOT=str(pdk.parent), PDK=pdk.name)
+    run = subprocess.run(list(map(str, argv)), env=env, cwd=cwd, timeout=timeout, capture_output=True, text=True)
     log.write_text(run.stdout + run.stderr)
     return run
-
 
 def load_die(directory):
     receipt = json.loads((directory/'placement.json').read_bytes())
@@ -422,13 +374,11 @@ def load_die(directory):
         raise ValueError('Unexpected assembled converter top, ports or probes')
     return receipt
 
-
 def save_layout(layout, destination):
     db = extract._pya()
     options = db.SaveLayoutOptions()
     options.gds2_write_timestamps = False
     layout.write(str(destination), options)
-
 
 def labels(layout, cell, inputs):
     result = defaultdict(list)
@@ -441,7 +391,6 @@ def labels(layout, cell, inputs):
                         result[shape.text.string].append((name, shape.text.x, shape.text.y))
     return result
 
-
 def metal_masks(layout, cell, tech, *, recursive=False):
     db = extract._pya()
     result = {}
@@ -451,7 +400,6 @@ def metal_masks(layout, cell, tech, *, recursive=False):
             shapes = cell.begin_shapes_rec(idx) if recursive else cell.shapes(idx)
             result[name] = db.Region(shapes).flatten().merged()
     return result
-
 
 def contacts_by_net(geo, placements):
     db = extract._pya()
@@ -463,7 +411,6 @@ def contacts_by_net(geo, placements):
             raise PhysicalError(f'Open route at {key} on {layer}') from exc
         ports[net].append(spice_writer.Port(key, net, layer, rect))
     return ports
-
 
 def split_nets(geo, ports, tech):
     """Ask KLayout to recover components and check every used terminal."""
@@ -479,13 +426,11 @@ def split_nets(geo, ports, tech):
         nets = layout_rc.named_regions(masks, anchors, tech, vias=vias)
         for net, accesses in ports.items():
             for port in accesses:
-                spice_writer.validate_port(port, lambda layer, rect:
-                    layer in nets[net] and (extract._pya().Region(extract._pya().Box(*rect))
-                                            - nets[net][layer]).is_empty())
+                spice_writer.validate_port(port, lambda layer, rect: layer in nets[net]
+                    and (extract._pya().Region(extract._pya().Box(*rect)) - nets[net][layer]).is_empty())
     except ValueError as exc:
         raise PhysicalError(f'Open or shorted metal path: {exc}') from exc
     return nets
-
 
 def solve_route_fields(request, store):
     """Solve physical cross sections of the partitioned masks at their actual size."""
@@ -497,26 +442,20 @@ def solve_route_fields(request, store):
     class PartitionCoefficients(Coefficients):
         @staticmethod
         def _anchors(width, minimum):
-            # A longitudinal cross section can cut a landing at a jog, or the
-            # ownership boundary inside otherwise valid GDS metal. Solve that
-            # section at its measured width without snapping it to a wire rule.
-            # The wide seams also need a direct solve when the measured width
-            # exceeds the range of the library's large-width extrapolation.
-            if 0 < width < minimum or width > 512 * minimum:
-                return [(width, 1.)]
+            # A longitudinal cut can cross a jog landing or an ownership boundary inside valid GDS metal.
+            # Solve at the measured width without snapping to a wire rule. Solve wide seams directly
+            # when their width exceeds the library's extrapolation range.
+            if 0 < width < minimum or width > 512 * minimum: return [(width, 1.)]
             return Coefficients._anchors(width, minimum)
 
         def environment(self, layer, lower='substrate', upper='open'):
             rule, entry, env = super().environment(layer, lower, upper)
-            # A partition can expose short positive gaps at polygon corners.
-            # The extracted layout stays subject to its original spacing rules.
+            # Partition corners can expose short positive gaps. The original layout spacing rules still apply.
             return {**rule, 'minimum_spacing': 0}, entry, env
-
     provider = PartitionCoefficients(section_limit=request['section_limit'])
     jobs = min(6, job_budget())
     store = SectionStore(store)
-    if 'excluded' not in request:
-        return solve_layout.calculate(request, provider, jobs, store)
+    if 'excluded' not in request: return solve_layout.calculate(request, provider, jobs, store)
 
     from generators.pex import capacitance
 
@@ -534,23 +473,19 @@ def solve_route_fields(request, store):
             axis = edge.axis
             return any(r[axis] < mid < r[axis+2] and
                        (r[1-axis] < edge.coordinate <= r[3-axis] if edge.normal > 0 else
-                        r[1-axis] <= edge.coordinate < r[3-axis])
-                       for r in self.masks[edge.layer, edge.net])
+                        r[1-axis] <= edge.coordinate < r[3-axis]) for r in self.masks[edge.layer, edge.net])
 
-    # Keep every conductor visible to the field, including the other owner's
-    # half of a reciprocal pair. Integrate only this owner's physical area
-    # and edges, so a cut inside a continuous wire contributes no end fringe.
+    # Keep all conductors visible to the field, including the other owner's half of a reciprocal pair.
+    # Integrate only this owner's area and edges so a cut inside a continuous wire adds no end fringe.
     ownership = FieldOwnership(request['excluded'])
     shapes, _, substrate, order, device_regions = solve_layout.geometry(request, provider)
-    # The solver already slices at tiled conductor boundaries. Supply only
-    # missing ownership cuts via rectangles outside the conductor envelope.
+    # Tiled conductor boundaries already split the solve. Add only missing ownership cuts outside the envelope.
     if shapes:
         x = max(s.rect[2] for s in shapes) + 1
         y = max(s.rect[3] for s in shapes) + 1
         tiles = capacitance.grouped_geometry(shapes, order, device_regions)
         xs, ys = (sorted({v for s in request['excluded'] for v in s['rect'][axis::2]} -
-                         {v for group in tiles.values() for s in group for v in s.rect[axis::2]})
-                  for axis in (0, 1))
+                {v for group in tiles.values() for s in group for v in s.rect[axis::2]}) for axis in (0, 1))
         cuts = [(a, y, b, y+1) for a, b in zip(xs, [*xs[1:], x])]
         cuts.extend((x, a, x+1, b) for a, b in zip(ys, [*ys[1:], y]))
         device_regions = [*device_regions, *cuts]
@@ -562,18 +497,15 @@ def solve_route_fields(request, store):
     report.update(provider.report())
     return dict(caps=caps, report=report)
 
-
 def numerical_fields(request_path, output_path, store):
     result = solve_route_fields(json.loads(Path(request_path).read_bytes()), Path(store))
     write_json(Path(output_path), result)
-
 
 def field_caps(nets, tech, store, corner, substrate, partition=None, *, excluded=None):
     db = extract._pya()
     request = spice_writer.region_request(nets, db.Region(), 0, tech, substrate, ROOT, SECTION_LIMIT)
     request['shapes'].sort(key=lambda s: (s['net'], s['layer'], s['rect']))
-    if partition is None:
-        solved, = spice_writer.solve_field_requests([request], ROOT, store)
+    if partition is None: solved, = spice_writer.solve_field_requests([request], ROOT, store)
     else:
         if excluded is not None:
             request['excluded'] = spice_writer.region_request(excluded, db.Region(), 0, tech, substrate)['shapes']
@@ -584,20 +516,15 @@ def field_caps(nets, tech, store, corner, substrate, partition=None, *, excluded
                  'import sys; numerical_fields(*sys.argv[1:])')
         log = partition.with_suffix('.field.log')
         run = command([python, '-c', field, inputs, output, store], log,
-                      timeout=native_timeout(request['section_limit']),
-                      extra_env=single_thread_env({}))
-        if run.returncode:
-            raise ValueError(f'Field extraction failed. See {log}')
+                      timeout=native_timeout(request['section_limit']), extra_env=single_thread_env({}))
+        if run.returncode: raise ValueError(f'Field extraction failed. See {log}')
         solved = json.loads(output.read_bytes())
     notices = solved['report']['notices']
     if partition is not None:
-        # These diagnostics describe the stock extrapolation. The partition
-        # provider directly solves every width beyond that range.
+        # These diagnostics describe stock extrapolation. The partition provider solves past that range directly.
         notices = [note for note in notices if not note.endswith('width beyond verified extrapolation range')]
-    if notices:
-        raise ValueError('Field extraction: ' + ', '.join(notices))
+    if notices: raise ValueError('Field extraction: ' + ', '.join(notices))
     return layout_rc.scale_capacitances(solved['caps'], corner)
-
 
 def stitch_caps(partitions):
     pairs = defaultdict(list)
@@ -605,12 +532,10 @@ def stitch_caps(partitions):
         seen = set()
         for cap in caps:
             pair = tuple(sorted((cap['a'], cap['b'])))
-            if pair in seen:
-                raise PhysicalError(f'Duplicate capacitor pair in one field owner {pair}')
+            if pair in seen: raise PhysicalError(f'Duplicate capacitor pair in one field owner {pair}')
             seen.add(pair)
             pairs[pair].append(cap['farads'])
     return [dict(a=a, b=b, farads=math.fsum(values)) for (a, b), values in sorted(pairs.items())]
-
 
 def partition_fields(nets, owners, tech, store, corner, substrate):
     """Solve each owner's contributions in a common conductor environment."""
@@ -618,15 +543,12 @@ def partition_fields(nets, owners, tech, store, corner, substrate):
                  for path, excluded in owners.items()}
     return stitch_caps(extracted.values()), extracted
 
-
 def networks_for(nets, ports, tech, *, split_rails=False):
     try:
         return {name: (partition_network if split_rails and name in RING_RAILS else spice_writer.native_network)(
-            nets[name], accesses, tech)
-                for name, accesses in ports.items()}
+            nets[name], accesses, tech) for name, accesses in ports.items()}
     except (extract.OpenCircuit, ValueError) as exc:
         raise PhysicalError(f'Open or invalid native resistance path: {exc}') from exc
-
 
 def resistance_graph(geo, ports, tech):
     db = extract._pya()
@@ -637,24 +559,19 @@ def resistance_graph(geo, ports, tech):
         layer = tech['layers'][port.layer]['id']
         keys[port.key] = (layer, len(native_ports[layer]))
         native_ports[layer].append(db.Polygon(db.Box(*port.rect)))
-    network = db.RNetExtractor(tech['dbu_nm']/1000).extract(
-        extract.native_technology(tech), {tech['layers'][n]['id']: r for n, r in geo.items()},
-        {}, dict(native_ports))
+    network = db.RNetExtractor(tech['dbu_nm']/1000).extract(extract.native_technology(tech),
+        {tech['layers'][n]['id']: r for n, r in geo.items()}, {}, dict(native_ports))
     nodes = list(network.each_node())
     by_port = {(n.layer(), n.port_index()): n.object_id() for n in nodes if n.type() == db.RNode.PolygonPort}
     if any(key not in by_port for key in keys.values()):
         raise extract.OpenCircuit('native network omitted a ring port')
     return network, nodes, {key: by_port[port] for key, port in keys.items()}
 
-
 def partition_network(geo, ports, tech):
     """Extract disconnected parent rail pieces that are joined by pad leaves."""
     network, nodes, by_port = resistance_graph(geo, ports, tech)
-    return spice_writer.merge_network(
-        [n.object_id() for n in nodes],
-        [(e.a().object_id(), e.b().object_id(), e.resistance()) for e in network.each_element()],
-        by_port)
-
+    return spice_writer.merge_network([n.object_id() for n in nodes],
+        [(e.a().object_id(), e.b().object_id(), e.resistance()) for e in network.each_element()], by_port)
 
 def wire_cards(networks):
     """Keep the first physical access as the named net and export other taps."""
@@ -663,13 +580,11 @@ def wire_cards(networks):
         anchor = next(iter(ports.values()))
         names = {anchor: net}
         for node in sorted({v for a, b, _ in edges for v in (a, b)} | set(ports.values())):
-            if node != anchor:
-                names[node] = f'px_{index}_{node}'
+            if node != anchor: names[node] = f'px_{index}_{node}'
         aliases.update({key: names[node] for key, node in ports.items()})
         for a, b, value in edges:
             resistors.append([f'R{len(resistors)}', names[a], names[b], f'{value:.17e}'])
     return resistors, aliases
-
 
 def route_boxes(receipt, top, tech):
     """Reconcile receipt geometry to actual direct shapes, including cut multiplicity."""
@@ -686,26 +601,20 @@ def route_boxes(receipt, top, tech):
         actual = Counter(layout_ports._box_tuple(shape.box) for shape in shapes)
         if actual != expected.get(layer, Counter()):
             raise PhysicalError(f'Open or changed top-level route geometry on {layer}')
-    return {layer: db.Region([db.Box(*box) for box in boxes]).merged()
-            for layer, boxes in expected.items()}
-
+    return {layer: db.Region([db.Box(*box) for box in boxes]).merged() for layer, boxes in expected.items()}
 
 def add_masks(dest, source):
     for layer, region in source.items():
-        if layer in dest:
-            dest[layer] += region
+        if layer in dest: dest[layer] += region
         else:
             dest[layer] = region.dup()
-
 
 def subtract_masks(masks, owned):
     return {layer: (region - owned[layer]).merged() if layer in owned else region
             for layer, region in masks.items()}
 
-
 def mask_intersection(masks, owned):
     return {layer: (region & owned[layer]).merged() for layer, region in masks.items() if layer in owned}
-
 
 def merge_net_masks(nets, other):
     merged = dict(nets)
@@ -714,7 +623,6 @@ def merge_net_masks(nets, other):
         add_masks(combined, masks)
         merged[net] = {layer: region.merged() for layer, region in combined.items()}
     return merged
-
 
 def pad_seams(nets):
     """Return each rail's two edge planes and the access rectangle on either side."""
@@ -730,13 +638,11 @@ def pad_seams(nets):
             outside = db.Box(x, inside.bottom, x - direction*2, inside.top)
             yield rail, pin, inside, outside
 
-
 def top_seam_ports(seams, ports):
     aliases = {}
     for (rail, rect), members in sorted(seams.items()):
         key = 'px_ring_' + '_'.join(map(str, (*rect, rail)))
-        # Two adjacent active pads share this node directly. A single pad
-        # edge must abut the parent metal over the same cross section.
+        # Adjacent active pads share this node. A lone pad edge must abut parent metal over the same cross section.
         if len(members) == 1:
             (_, outside), = members
             ports[rail].append(spice_writer.Port(key, rail, RAIL_METAL, layout_ports._box_tuple(outside)))
@@ -745,7 +651,6 @@ def top_seam_ports(seams, ports):
         aliases.update((pin, key) for pin, _ in members)
     return aliases
 
-
 def top_routes(layout, top, receipt, circuits, tech, inputs, active_cells):
     """Bind the inter-block wires to the actual leaf landing and plate accesses."""
     db = extract._pya()
@@ -753,14 +658,11 @@ def top_routes(layout, top, receipt, circuits, tech, inputs, active_cells):
     if dict(labels(layout, top, inputs)) != {p: [tuple(a)] for p, a in receipt['anchors'].items()}:
         raise ValueError('Assembled die labels differ from its placement receipt')
     actual = Counter((i.cell.name, i.trans.angle, i.trans.disp.x, i.trans.disp.y) for i in top.each_inst())
-    expected = Counter((p['cell'], int(p['orientation'][1:])//90, *p['origin'])
-                       for p in receipt['placements'])
-    if actual != expected:
-        raise ValueError('Assembled die instances differ from the placement receipt')
+    expected = Counter((p['cell'], int(p['orientation'][1:])//90, *p['origin']) for p in receipt['placements'])
+    if actual != expected: raise ValueError('Assembled die instances differ from the placement receipt')
     name, pins, body = circuits[top.name.lower()]
     place = {p['instance']: p for p in receipt['placements']}
-    # The assembled CDL retains the hierarchical pad and block connections.
-    # Supply plates, passive ring metal and analog clamps are owned here.
+    # Keep pad and block hierarchy in the CDL. This level owns supply plates, passive ring metal and analog clamps.
     points, excluded, pad_rails, seams = {}, {}, {}, defaultdict(list)
     for inst, pad in place.items():
         cell = pad['cell']
@@ -768,13 +670,11 @@ def top_routes(layout, top, receipt, circuits, tech, inputs, active_cells):
         master = layout.cell(cell)
         geometry = metal_masks(layout, master, tech, recursive=True)
         moved = {layer: region.transformed(transform) for layer, region in geometry.items()}
-        if cell.startswith('IO_') and cell not in active_cells:
-            add_masks(geo, moved)
+        if cell.startswith('IO_') and cell not in active_cells: add_masks(geo, moved)
         else:
             add_masks(excluded, moved)
             if cell in RING_PADS:
-                # Include pad rails to discover top connectivity. The pad
-                # deck exclusively owns those masks for resistance and C.
+                # Include pad rails for top connectivity. The pad deck alone owns those masks for R and C.
                 master_labels = [(net, net, *anchors[0])
                                  for net, anchors in labels(layout, master, inputs).items()]
                 master_ports = contacts_by_net(geometry, master_labels)
@@ -792,12 +692,10 @@ def top_routes(layout, top, receipt, circuits, tech, inputs, active_cells):
             net = receipt['nets'][key]
             if cell in RING_PADS and pin in ('PAD', *RING_RAILS):
                 continue  # The plate and pad rails are in the extracted pad subcircuit.
-            if len(anchors) > 1 and cell == 'ramp_ctrl':
-                anchor = sorted(anchors)[len(anchors)//2]
+            if len(anchors) > 1 and cell == 'ramp_ctrl': anchor = sorted(anchors)[len(anchors)//2]
             else:
                 anchor = min(anchors, key=lambda a: int(a[0].removeprefix('metal')))
             points[key] = net, key, *anchor
-
     # Circuit pin names must agree with the independently generated bindings.
     connection_ports = []
     for words in body:
@@ -805,10 +703,8 @@ def top_routes(layout, top, receipt, circuits, tech, inputs, active_cells):
         target = circuits[words[-1].lower()]
         for pin, net in equal_pairs(target[1], words[1:-1]):
             key = f'{inst}.{pin}'
-            if net != receipt['nets'][key]:
-                raise ValueError(f'CDL and placement disagree at {key}')
-            if key in points:
-                connection_ports.append(points[key])
+            if net != receipt['nets'][key]: raise ValueError(f'CDL and placement disagree at {key}')
+            if key in points: connection_ports.append(points[key])
     anchors = [(net, f'pin.{net}', *anchor) for net, anchor in receipt['anchors'].items()
                if net in receipt['routes']]
     ports = contacts_by_net(geo, [*anchors, *connection_ports])
@@ -818,13 +714,11 @@ def top_routes(layout, top, receipt, circuits, tech, inputs, active_cells):
     joins = top_seam_ports(seams, ports)
     return (name, pins, body), resistance, ports, fields, joins
 
-
 def controller_placements(path, cell, units):
     """Recover instance identities from the routed DEF and bind them to GDS transforms."""
     text = path.read_text()
     def_units, = re.findall(r'(?m)^UNITS DISTANCE MICRONS (\d+) ;$', text)
-    if int(def_units) * units != 1000:
-        raise ValueError('Controller DEF and GDS use different database units')
+    if int(def_units) * units != 1000: raise ValueError('Controller DEF and GDS use different database units')
     section = text.split('\nCOMPONENTS ', 1)[1].split('\nEND COMPONENTS', 1)[0]
     transforms = {}
     instances = defaultdict(list)
@@ -837,8 +731,7 @@ def controller_placements(path, cell, units):
         name, master, x, y, orientation = match.groups()
         candidates = [i for (key, lx, ly), group in instances.items() if key == master
                       and abs(lx-int(x)) <= 2 and abs(ly-int(y)) <= 2 for i in group]
-        if len(candidates) != 1:
-            raise ValueError(f'Controller DEF placement does not resolve in GDS: {name}')
+        if len(candidates) != 1: raise ValueError(f'Controller DEF placement does not resolve in GDS: {name}')
         instance, = candidates
         angles = {'N': (0, False), 'FS': (0, True), 'FN': (2, True), 'S': (2, False)}
         if (instance.trans.angle, instance.trans.is_mirror()) != angles[orientation]:
@@ -847,7 +740,6 @@ def controller_placements(path, cell, units):
     if len(transforms) != sum(map(len, instances.values())):
         raise ValueError('Incomplete routed controller placement map')
     return transforms
-
 
 def controller_routes(path, def_path, circuits, tech, inputs):
     db = extract._pya()
@@ -860,15 +752,13 @@ def controller_routes(path, def_path, circuits, tech, inputs):
     pin_geometry = {}
     for i in top.each_inst():
         if i.cell.name.startswith(ROUTE_VIA_PREFIX):
-            add_masks(geo, {k: v.transformed(i.trans)
-                            for k, v in metal_masks(layout, i.cell, tech).items()})
+            add_masks(geo, {k: v.transformed(i.trans) for k, v in metal_masks(layout, i.cell, tech).items()})
     anchors = labels(layout, top, inputs)
     points = [(pin, f'pin.{pin}', *sorted(anchors[pin])[len(anchors[pin])//2]) for pin in pins]
     for words in body:
         key, master = words[0], words[-1]
         instance = placements.pop(key)
-        if master != instance.cell.name:
-            raise ValueError(f'Controller physical master differs for {key}')
+        if master != instance.cell.name: raise ValueError(f'Controller physical master differs for {key}')
         if master not in pin_geometry:
             metal = metal_masks(layout, instance.cell, tech)
             pin_geometry[master] = {}
@@ -880,19 +770,17 @@ def controller_routes(path, def_path, circuits, tech, inputs):
             point = instance.trans*db.Point(x, y)
             add_masks(geo, {layer: region.transformed(instance.trans)})
             points.append((net, f'{key}.{pin}', layer, point.x, point.y))
-    if placements:
-        raise ValueError('Unused controller placements')
+    if placements: raise ValueError('Unused controller placements')
     ports = contacts_by_net(geo, points)
     nets = split_nets(geo, ports, tech)
     return (name, pins, body), nets, ports, nets
-
 
 def route_owner_field(nets, excluded, tech, store, corner, substrate, path):
     """Keep whole ambient polygons that can enter any owned field section."""
     db = extract._pya()
     conductors = {net: {layer: region for layer, region in masks.items()
                         if tech['layers'][layer]['type'] == 'conductor' and not region.is_empty()}
-                  for net, masks in nets.items()}
+        for net, masks in nets.items()}
     active, extent = {}, db.Region()
     for net, masks in conductors.items():
         add_masks(active, subtract_masks(masks, excluded.get(net, {})))
@@ -903,8 +791,7 @@ def route_owner_field(nets, excluded, tech, store, corner, substrate, path):
     for region in active.values():
         projection += region
     projection.merge()
-    # Vertical planes overlap the owned XY projection. Lateral neighbors
-    # share an X or Y coordinate on the same layer, including across large gaps.
+    # Vertical planes overlap the owned XY projection. Same-layer neighbors share X or Y even across large gaps.
     windows = {}
     for layer, region in active.items():
         window = projection.dup()
@@ -917,7 +804,6 @@ def route_owner_field(nets, excluded, tech, store, corner, substrate, path):
                for net, masks in conductors.items()}
     skipped = {net: mask_intersection(masks, excluded.get(net, {})) for net, masks in ambient.items()}
     return field_caps(ambient, tech, store, corner, substrate, path, excluded=skipped)
-
 
 def die_route_fields(work, top, controller_nets, controller_pins, top_pins, transform, tech, store, corner):
     """Keep both route owners visible and emit a single capacitor per physical pair."""
@@ -936,21 +822,17 @@ def die_route_fields(work, top, controller_nets, controller_pins, top_pins, tran
     controller_excluded = {net: subtract_masks(masks, moved.get(net, {})) for net, masks in top_nets.items()}
     controller_caps = route_owner_field(ambient, controller_excluded, tech, store, corner, shared['VSS'],
                                         work/'controller')
-
-    # Area belongs to the upper conductor. The solver already weights each
-    # facing edge by one half. Add the owner contributions before placement.
+    # Area belongs to the upper conductor. The solver halves each facing edge. Sum both owners before placement.
     top_pairs = {(cap['a'], cap['b']) for cap in top_caps}
     coupled, local = [], []
     for cap in controller_caps:
         a, b = cap['a'], cap['b']
-        if (a, b) in top_pairs or a not in local_names or b not in local_names:
-            coupled.append(cap)
+        if (a, b) in top_pairs or a not in local_names or b not in local_names: coupled.append(cap)
         else:
             local.append(dict(cap, a=local_names[a], b=local_names[b]))
     top_caps = stitch_caps((top_caps, coupled))
     taps = sorted({internal[node] for cap in top_caps for node in (cap['a'], cap['b']) if node in internal})
     return top_caps, local, taps
-
 
 def route_block(circuit, networks, caps, *, top=False, joins=None, taps=()):
     name, pins, body = circuit
@@ -961,10 +843,8 @@ def route_block(circuit, networks, caps, *, top=False, joins=None, taps=()):
         calls = []
         for words, keys in body:
             nodes = [aliases.get(key, net) for key, net in equal_pairs(keys, words[1:-1])]
-            if words[-1] in RING_PADS:
-                nodes.extend(aliases[f'{words[0][1:]}.{pin}'] for pin in RING_OUT)
-            if words[-1].lower() == 'ramp_ctrl':
-                nodes.extend(CONTROLLER_TAP + pin for pin in taps)
+            if words[-1] in RING_PADS: nodes.extend(aliases[f'{words[0][1:]}.{pin}'] for pin in RING_OUT)
+            if words[-1].lower() == 'ramp_ctrl': nodes.extend(CONTROLLER_TAP + pin for pin in taps)
             calls.append([words[0], *nodes, words[-1]])
     else:
         calls = [[words[0], *(aliases[key] for key in keys), words[-1]] for words, keys in body]
@@ -972,12 +852,10 @@ def route_block(circuit, networks, caps, *, top=False, joins=None, taps=()):
     capacitors = [line.split() for line in spice_writer.capacitor_lines(caps)]
     return canonical_block(name, pins, [*calls, *resistors, *capacitors])
 
-
 def with_keys(circuit, definitions, *, top=False):
     name, pins, body = circuit
     return name, pins, [(words, [f'{words[0][1:] if top else words[0]}.{pin}'
                                 for pin in definitions[words[-1].lower()][1]]) for words in body]
-
 
 def comparator_devices(db, masks, nets, inputs, spec, oxide):
     """Keep actual tap contacts when multiple comparator MOS share a well."""
@@ -988,7 +866,6 @@ def comparator_devices(db, masks, nets, inputs, spec, oxide):
         island = active.overlapping(db.Region(gate))
         local = {**masks, 'active': (island + taps).merged()}
         yield from routed_io.drawn_devices(db, local, nets, inputs, spec, oxide)
-
 
 def comparator_native(gds, cdl, corner, kit, store, stock_caps):
     if stock_caps is not None:
@@ -1019,11 +896,9 @@ def comparator_native(gds, cdl, corner, kit, store, stock_caps):
         text = layout_rc.render(bindings, networks, caps, corner, kit)
     return canonical_block(*definitions(text)['comparator'])
 
-
 def same_master(db, first, second):
     """Compare the used masks and labels without the layouts' unused layer tables."""
-    if first is None or second is None or first.layout().dbu != second.layout().dbu:
-        return False
+    if first is None or second is None or first.layout().dbu != second.layout().dbu: return False
 
     def masks(cell):
         result = {}
@@ -1034,17 +909,14 @@ def same_master(db, first, second):
                 entries = Counter()
                 while not iterator.at_end():
                     shape = iterator.shape()
-                    if shape.is_text():
-                        entries[str(shape.text.transformed(iterator.trans()))] += 1
+                    if shape.is_text(): entries[str(shape.text.transformed(iterator.trans()))] += 1
                     iterator.next()
                 area = db.Region(cell.begin_shapes_rec(index)).flatten()
                 result[info.layer, info.datatype] = (area, entries)
         return result
 
     a, b = masks(first), masks(second)
-    return a.keys() == b.keys() and all(a[key][1] == b[key][1] and (a[key][0] ^ b[key][0]).is_empty()
-                                        for key in a)
-
+    return a.keys() == b.keys() and all(a[key][1] == b[key][1] and (a[key][0] ^ b[key][0]).is_empty() for key in a)
 
 def validate_comparator_routes(layout, receipt, inputs, tech):
     """Check newly routed metal against the override's internal nodes as well."""
@@ -1058,14 +930,12 @@ def validate_comparator_routes(layout, receipt, inputs, tech):
     transform = db.Trans(int(placement['orientation'][1:])//90, False, *placement['origin']).inverted()
     for net, shapes in receipt['routes'].items():
         for layer, coords in shapes:
-            if tech['layers'][layer]['type'] != 'conductor':
-                continue
+            if tech['layers'][layer]['type'] != 'conductor': continue
             area = db.Region(db.Box(*coords).transformed(transform))
             for terminal, metal in nets.items():
                 bound = receipt['nets'].get(f'{placement["instance"]}.{terminal}')
                 if bound != net and layer in metal and not metal[layer].interacting(area).is_empty():
                     raise PhysicalError(f'{net}: escape touches comparator node {terminal} on {layer}')
-
 
 def pad_geometry(name, gds, cdl, kit, tech):
     db = extract._pya()
@@ -1078,7 +948,6 @@ def pad_geometry(name, gds, cdl, kit, tech):
     devices = routed_io.bind_devices(routed_io.drawn_devices(db, masks, nets, Inputs(kit), spec, oxide),
                                      schematic.specification['devices'], spec)
     return masks, anchors, nets, devices, schematic
-
 
 def pad_native(name, gds, cdl, kit, store, corners):
     db = extract._pya()
@@ -1109,13 +978,11 @@ def pad_native(name, gds, cdl, kit, store, corners):
         body = [[rename.get(word, word) for word in words] for words in body]
         yield selector, canonical_block(cell, pins, body)
 
-
 def native_die(work, kit, gds, cdl, receipt, sources, store, active_cells, selectors):
     db = extract._pya()
     pdk = Inputs(kit)
     identities = {selector: {name: partition_identity(name, selector, paths)
-                             for name, paths in sources['partitions'].items()}
-                  for selector in selectors}
+                             for name, paths in sources['partitions'].items()} for selector in selectors}
     circuits = definitions(cdl.read_text())
     layout = db.Layout()
     layout.read(str(gds))
@@ -1127,10 +994,8 @@ def native_die(work, kit, gds, cdl, receipt, sources, store, active_cells, selec
 
     def publish(name, selector, text):
         receipts[selector][name] = write_partition(work, identities[selector][name], text)
-
     top = top_routes(layout, layout.top_cell(), receipt, circuits, tech, pdk, active_cells)
-    if not sources['standard_comparator']:
-        validate_comparator_routes(layout, receipt, pdk, tech)
+    if not sources['standard_comparator']: validate_comparator_routes(layout, receipt, pdk, tech)
     for name, path in sources['master_gds'].items():
         master = db.Layout()
         master.read(path)
@@ -1145,8 +1010,7 @@ def native_die(work, kit, gds, cdl, receipt, sources, store, active_cells, selec
     top_caps, ctrl_caps, taps = die_route_fields(
         work, top_fields, ctrl_fields, ctrl_circuit[1], controller_call[1:-1], transform, tech, store, typ)
     corners = {selector: layout_rc.selected_corner(kit, CORNERS[selector]) for selector in selectors}
-    for label, circuit, nets, ports, caps in (
-            ('top', top_circuit, top_nets, top_ports, top_caps),
+    for label, circuit, nets, ports, caps in (('top', top_circuit, top_nets, top_ports, top_caps),
             ('controller', ctrl_circuit, ctrl_nets, ctrl_ports, ctrl_caps)):
         is_top = label == 'top'
         keyed = with_keys(circuit, circuits, top=is_top)
@@ -1170,7 +1034,6 @@ def native_die(work, kit, gds, cdl, receipt, sources, store, active_cells, selec
         publish('comparator', selector, comparator_native(comparator_gds, comparator_cdl, corner, kit, store, caps))
     return receipts
 
-
 def coupon_masks(work, broken, alternate):
     """Save identical flat and hierarchical masks, with a series splice on A."""
     db = extract._pya()
@@ -1178,12 +1041,9 @@ def coupon_masks(work, broken, alternate):
     # DBU dimensions are project values. The long splice is clear of the bend
     # and vias so both resistance extractions use the same square-counting width.
     gap = 300 if alternate else 0
-    geometry = {
-        'left': [('metal1', (0, 0, 100000, 200))],
-        'right': [('metal1', (100000, 0, 200000, 200)), ('metal1', (199800, 0, 200000, 20000)),
-                  ('metal1', (40000, 500+gap, 100000, 700+gap)),
-                  ('metal2', (199700, 19700, 200100, 20100)), ('metal3', (199700, 19700, 220000, 20100))],
-    }
+    geometry = {'left': [('metal1', (0, 0, 100000, 200))], 'right': [('metal1', (100000, 0, 200000, 200)),
+            ('metal1', (199800, 0, 200000, 20000)), ('metal1', (40000, 500+gap, 100000, 700+gap)),
+            ('metal2', (199700, 19700, 200100, 20100)), ('metal3', (199700, 19700, 220000, 20100))]}
     for name in ('via1', 'via2'):
         half = int(tech['layers'][name]['cut_size_nm']/tech['dbu_nm'])//2
         geometry['right'].append((name, (199900-half, 19850-half, 199900+half, 19850+half)))
@@ -1193,8 +1053,7 @@ def coupon_masks(work, broken, alternate):
         top = layout.create_cell('PEX_COUPON')
         for name, shapes in geometry.items():
             part = top if flat else layout.create_cell(name)
-            if not flat:
-                top.insert(db.CellInstArray(part.cell_index(), db.Trans()))
+            if not flat: top.insert(db.CellInstArray(part.cell_index(), db.Trans()))
             for layer, coords in shapes:
                 part.shapes(layout.layer(*tech['layers'][layer]['gds'])).insert(db.Box(*coords))
         path = work['directory']/('flat.gds' if flat else 'partitioned.gds')
@@ -1209,7 +1068,6 @@ def coupon_masks(work, broken, alternate):
             cut.delete()
             save_layout(snapshot, path.with_stem(path.stem + '-open'))
     return tech
-
 
 def pad_coupon(kit, tech, gds, cdl):
     db = extract._pya()
@@ -1236,7 +1094,6 @@ def pad_coupon(kit, tech, gds, cdl):
     target, = [point['layer'] for point in device.values() if point['net'] == rail]
     return ohms(flat, source, tap, target), ohms(parent, source, outside) + ohms(pad, inside, tap, target)
 
-
 def coupon_native(folder, kit, store, broken, alternate, pad):
     db = extract._pya()
     typ = layout_rc.selected_corner(kit, 'typ')
@@ -1261,8 +1118,7 @@ def coupon_native(folder, kit, store, broken, alternate, pad):
                 resistors.extend(value for a, b, value in network['a'][0])
         else:
             resistors = [value for a, b, value in flat['a'][0]]
-        if mode == 'flat':
-            caps = field_caps(nets, tech, store, typ, '0')
+        if mode == 'flat': caps = field_caps(nets, tech, store, typ, '0')
         else:
             parts = {part: metal_masks(layout, layout.cell(part), tech) for part in ('left', 'right')}
             owners = {folder/part: {net: mask_intersection(masks, parts[other]) for net, masks in nets.items()}
@@ -1278,7 +1134,6 @@ def coupon_native(folder, kit, store, broken, alternate, pad):
         rows[mode]['ring_to_device_R_ohm'] = value
     return rows
 
-
 def run_native(work, pdk, **job):
     """Run the same wire extractor as the PEX command in pinned KLayout."""
     request, script, result = (work/name for name in ('request.json', 'native.py', 'native.json'))
@@ -1286,8 +1141,7 @@ def run_native(work, pdk, **job):
     script.write_text(f'import sys\nsys.path.insert(0, {str(ROOT)!r})\n'
                       'from examples.mixed.converter.dual_domain_pex import native\nnative(request)\n')
     tool = executable('klayout')
-    if job['mode'] == 'coupon':
-        field_passes = 3
+    if job['mode'] == 'coupon': field_passes = 3
     else:
         comparators = 1 if job['sources']['standard_comparator'] else len(job['selectors'])
         field_passes = 2 + len(RING_PADS) + comparators
@@ -1296,17 +1150,13 @@ def run_native(work, pdk, **job):
     if run.returncode or not result.is_file():
         raise RuntimeError(f'Native extraction failed. See {work/"native.log"}')
     data = strict_json(result)
-    if data['status'] == 1:
-        raise PhysicalError(data['error'])
-    if data['status'] == 2:
-        raise ValueError(data['error'] + f'  See {work/"native.log"}')
+    if data['status'] == 1: raise PhysicalError(data['error'])
+    if data['status'] == 2: raise ValueError(data['error'] + f'  See {work/"native.log"}')
     return data['result']
-
 
 def native(request):
     import pya
     import traceback
-
     job = json.loads(Path(request).read_bytes())
     work, kit, store = (Path(job[key]) for key in ('work', 'kit', 'store'))
     try:
@@ -1322,7 +1172,6 @@ def native(request):
         data = dict(status=1 if isinstance(exc, PhysicalError) else 2, error=str(exc))
     write_json(Path(job['result']), data)
 
-
 def compare_caps(expected, candidate):
     _, baseline = elements(expected)
     _, caps = elements(candidate)
@@ -1332,7 +1181,6 @@ def compare_caps(expected, candidate):
     for pair, value in first.items():
         if abs(value - second[pair]) > .01 * value:
             raise PhysicalError(f'Capacitance value or units differ for {pair}')
-
 
 def coupon(work, pdk, store, *, broken=False, alternate=False):
     work.mkdir()
@@ -1345,31 +1193,25 @@ def coupon(work, pdk, store, *, broken=False, alternate=False):
     compare_caps(flat['caps'], partitioned['caps'])
     deltas = {}
     for key in ('series_R_ohm', 'ground_C_F', 'coupling_C_F', 'ring_to_device_R_ohm'):
-        if flat[key] <= 0 or partitioned[key] <= 0:
-            raise PhysicalError(f'Coupon is missing positive {key}')
+        if flat[key] <= 0 or partitioned[key] <= 0: raise PhysicalError(f'Coupon is missing positive {key}')
         deltas[key] = 100*abs(partitioned[key]/flat[key] - 1)
-        if deltas[key] > 1:
-            raise PhysicalError(f'Coupon {key} differs by {deltas[key]:.9g}%')
+        if deltas[key] > 1: raise PhysicalError(f'Coupon {key} differs by {deltas[key]:.9g}%')
     return dict(rows, delta_percent=deltas)
-
 
 def verify_route(path, receipt, expected, *, gds, cdl=None):
     """Refuse stale inputs or substitution before any simulator is started."""
     data = path.read_bytes()
     spice_digest = sha256(data).hexdigest()
-    if (receipt != expected or receipt['spice_sha256'] != spice_digest
-            or receipt['gds_sha256'] != digest(gds)
+    if (receipt != expected or receipt['spice_sha256'] != spice_digest or receipt['gds_sha256'] != digest(gds)
             or cdl is not None and (receipt['cdl_sha256'] != digest(cdl)
                                     or receipt['die_pex_sha256'] != spice_digest)):
         raise ValueError('RC provenance mismatch (layout, schematic, corner or SPICE digest)')
     return data.decode('utf-8')
 
-
 def partition_identity(name, selector, paths):
     gds, cdl, *extra = map(Path, paths)
     return dict(partition=name, rc_corner=selector, stack_corner=CORNERS[selector],
                 gds_sha256=digest(gds), cdl_sha256=digest(cdl), route_sha256=[digest(path) for path in extra])
-
 
 def write_partition(work, identity, text):
     data = text.encode('utf-8')
@@ -1377,19 +1219,15 @@ def write_partition(work, identity, text):
     (work/corner/f'{name}.spice').write_bytes(data)
     return dict(identity, spice_sha256=sha256(data).hexdigest())
 
-
 def read_partition(work, name, selector, paths, receipt):
     path = work/selector/f'{name}.spice'
     data = path.read_bytes()
     expected = dict(partition_identity(name, selector, paths), spice_sha256=sha256(data).hexdigest())
-    if expected != receipt:
-        raise ValueError(f'{selector}/{name}: native partition provenance mismatch')
+    if expected != receipt: raise ValueError(f'{selector}/{name}: native partition provenance mismatch')
     circuits = definitions(data.decode())
     cell = {'top': die.TOP.lower(), 'controller': 'ramp_ctrl'}.get(name, name.lower())
-    if circuits.keys() != {cell}:
-        raise ValueError(f'{selector}/{name}: unexpected native partition definitions')
+    if circuits.keys() != {cell}: raise ValueError(f'{selector}/{name}: unexpected native partition definitions')
     return circuits
-
 
 def audit_io_leaf(circuit, name, cdl):
     if conditioned_io(name, cdl):
@@ -1403,8 +1241,7 @@ def audit_io_leaf(circuit, name, cdl):
     schematic_pins = definitions(cdl)[name.lower()][1]
     cell, pins, body = circuit
     expected_pins = [*schematic_pins, *(RING_OUT if name in RING_PADS else ())]
-    if pins != expected_pins:
-        raise PhysicalError(f'{name}: unexpected extracted leaf ports')
+    if pins != expected_pins: raise PhysicalError(f'{name}: unexpected extracted leaf ports')
     resistors, _ = elements(body)
     anchors = {net for net, in schematic['expected_nets']}
     collapses(resistors, anchors | {'0'})
@@ -1413,10 +1250,8 @@ def audit_io_leaf(circuit, name, cdl):
     except (AssertionError, ValueError) as exc:
         raise PhysicalError(f'{name}: extracted leaf failed topology reconciliation: {exc}') from exc
 
-
 def conditioned_io(name, cdl):
     return name in io_slew_cells.NAMES and definitions(cdl) == definitions(io_slew_cells.cards(name))
-
 
 def audit_conditioned_io(circuit, name, cdl):
     """Reconcile every physical segment and its ordered terminals after wire collapse."""
@@ -1427,7 +1262,6 @@ def audit_conditioned_io(circuit, name, cdl):
     def parameters(row):
         assignments = (token.split('=', 1) for token in row[1:] if '=' in token)
         return sorted((key.casefold(), netlist_ref.number(value)) for key, value in assignments)
-
     # LVS normalization discards MOS junction areas and perimeters.
     reference_parameters = {}
     for row in reference_cards:
@@ -1439,10 +1273,8 @@ def audit_conditioned_io(circuit, name, cdl):
         raise PhysicalError(f'{name}: invalid extracted device parameter') from exc
     if extracted_parameters != reference_parameters:
         raise PhysicalError(f'{name}: extracted device parameters differ from CDL')
-
     expected, ignored = netlist_ref.parse(cdl, name)
-    if ignored:
-        raise ValueError(f'{name}: unexpected CDL cards')
+    if ignored: raise ValueError(f'{name}: unexpected CDL cards')
     if cell != name or pins != [*schematic_pins, *(RING_OUT if name in RING_PADS else ())]:
         raise PhysicalError(f'{name}: unexpected extracted leaf ports')
     wire, caps = elements(body)
@@ -1461,7 +1293,6 @@ def audit_conditioned_io(circuit, name, cdl):
     if ignored or signature(actual['devices'], aliases, '') != signature(expected['devices'], {}, 'x_'):
         raise PhysicalError(f'{name}: extracted leaf changed a device, dimensions or terminal binding')
 
-
 def produce_io_spice(gds, name, cdl, destination, selector, store, *assignments):
     """Bind the raw native deck while it is still in the producer's staging directory."""
     destination = Path(destination)
@@ -1473,14 +1304,12 @@ def produce_io_spice(gds, name, cdl, destination, selector, store, *assignments)
         staged.replace(destination)
     print(json.dumps(report, sort_keys=True, allow_nan=False))
 
-
 def io_spice(work, pdk, sources, selector, store):
     receipts = {}
     producer = ('from examples.mixed.converter.dual_domain_pex import produce_io_spice; '
                 'import sys; produce_io_spice(*sys.argv[1:])')
     for name in ACTIVE:
-        if name in RING_PADS:
-            continue
+        if name in RING_PADS: continue
         gds, cdl = map(Path, sources[name])
         destination = work/selector/f'{name}.spice'
         identity = partition_identity(name, selector, sources[name])
@@ -1492,8 +1321,7 @@ def io_spice(work, pdk, sources, selector, store):
         points = [f'{net}={ref}' for net, ref in fields.items() if net != ref]
         argv = [sys.executable, '-c', producer, gds, name, cdl, destination, selector, store, *points]
         run = command(argv, destination.with_suffix('.pex.log'), pdk=pdk)
-        if run.returncode:
-            raise ValueError(f'{name}: PEX failed, see {destination.with_suffix(".pex.log")}')
+        if run.returncode: raise ValueError(f'{name}: PEX failed, see {destination.with_suffix(".pex.log")}')
         report = json.loads(run.stdout)
         raw = destination.read_bytes()
         if (report['layout_sha256'] != identity['gds_sha256'] or report['reference_sha256'] != identity['cdl_sha256']
@@ -1506,7 +1334,6 @@ def io_spice(work, pdk, sources, selector, store):
         receipts[name] = write_partition(work, identity, canonical_block(*circuit))
     return receipts
 
-
 def comparator_routes(spec):
     """Fan same-row compact pins out above M1, to independent M6 columns."""
     escapes = []
@@ -1515,27 +1342,22 @@ def comparator_routes(spec):
             for side, index in (('from', 0), ('to', -1)):
                 if path[side].startswith('comparator.') and path['segments'][index] == 'metal1':
                     escapes.append((net, path, index))
-    if not escapes:
-        return spec
+    if not escapes: return spec
     left = min(path['points'][index][0] for _, path, index in escapes) - 22000
     rows = Counter()
     for column_index, (net, path, index) in enumerate(
             sorted(escapes, key=lambda item: item[1]['points'][item[2]][::-1])):
         _, y = path['points'][index]
         rows[y] += 1
-        if rows[y] > 4:
-            raise PhysicalError('Too many compact comparator pins on one routing row')
-        # A higher, right-hand escape passes above lower pin stacks and stops
-        # to the right of their M6 risers.
+        if rows[y] > 4: raise PhysicalError('Too many compact comparator pins on one routing row')
+        # A higher, right-hand escape passes above lower pin stacks and stops to the right of their M6 risers.
         column = left + 2000 * column_index
-        if index == 0:
-            path['points'][1:3] = [[column, y], [column, path['points'][2][1]]]
+        if index == 0: path['points'][1:3] = [[column, y], [column, path['points'][2][1]]]
         else:
             path['points'][-3:-1] = [[column, path['points'][-3][1]], [column, y]]
         path['segments'][index] = f'metal{rows[y] + 1}'
         net['width_multiple'] = 1
     return spec
-
 
 def prepare(work, pdk, die_dir, comparator_gds, comparator_spice):
     if bool(comparator_gds) != bool(comparator_spice):
@@ -1552,8 +1374,7 @@ def prepare(work, pdk, die_dir, comparator_gds, comparator_spice):
     leaves = work/'leaves'
     leaves.mkdir()
     library = die.build_leaves(leaves, pdk)
-    stock_comparator = comparator_gds is None or (
-        digest(comparator_gds) == digest(leaves/'comparator.gds')
+    stock_comparator = comparator_gds is None or (digest(comparator_gds) == digest(leaves/'comparator.gds')
         and digest(comparator_spice) == digest(leaves/'comparator.cdl'))
     if comparator_gds is not None:
         shutil.copyfile(comparator_gds, leaves/'comparator.gds')
@@ -1564,10 +1385,8 @@ def prepare(work, pdk, die_dir, comparator_gds, comparator_spice):
         die.assemble(spec if stock_comparator else comparator_routes(spec), leaves, library, die_dir)
     receipt = load_die(die_dir)
     active_library = library/'libs.ref'/active.LIBRARY
-    if any(receipt['masters'][name] != dict(
-        gds=digest(active_library/'gds'/f'{name}.gds'),
-        cdl=digest(active_library/'cdl'/f'{name}.cdl'),
-    ) for name in io_slew_cells.NAMES):
+    if any(receipt['masters'][name] != dict(gds=digest(active_library/'gds'/f'{name}.gds'),
+        cdl=digest(active_library/'cdl'/f'{name}.cdl')) for name in io_slew_cells.NAMES):
         io_slew_cells.install(library)
     pairs = dict(COMPARATOR=(leaves/'comparator.gds', leaves/'comparator.cdl'),
                  ramp_ctrl=(leaves/'flow/merged.gds', leaves/'flow/routed.cdl'))
@@ -1581,20 +1400,15 @@ def prepare(work, pdk, die_dir, comparator_gds, comparator_spice):
             raise ValueError(f'{name}: stale master GDS or CDL digest')
     return die_dir, receipt, pairs, stock_comparator
 
-
 def ngspice_op(tool, model_dir, text, work):
     pins = ' '.join(die.PORT_ORDER)
     probes = [f'v(xtop.{node})' for node in PROBES.values()]
-    bench = '\n'.join([
-        'Four-rail converter extracted operating point',
-        *(f'.lib "{model_dir / name}" {section}' for name, section in LIBRARIES),
-        text, f'XTOP {pins} {die.TOP}', '.temp 25',
-        'VCORE VDDC VSSC 1.0', 'VIO VDDIO VSSIO 1.8', 'VCORE_RET VSSC 0 0', 'VIO_RET VSSIO 0 0',
-        'VVIN vin VSSC 0.5', 'VRAMP vramp VSSC 0.4', 'IREF VDDC ibias 5u',
-        'VCLK clk VSSIO 0', 'VRST rst_n VSSIO 0', 'VSTART start VSSIO 0',
-        '.control', 'set wr_singlescale', 'op', 'wrdata op.dat ' + ' '.join(probes),
-        'quit', '.endc', '.end', '',
-    ])
+    bench = '\n'.join(['Four-rail converter extracted operating point',
+            *(f'.lib "{model_dir / name}" {section}' for name, section in LIBRARIES),
+            text, f'XTOP {pins} {die.TOP}', '.temp 25', 'VCORE VDDC VSSC 1.0', 'VIO VDDIO VSSIO 1.8',
+            'VCORE_RET VSSC 0 0', 'VIO_RET VSSIO 0 0', 'VVIN vin VSSC 0.5', 'VRAMP vramp VSSC 0.4',
+            'IREF VDDC ibias 5u', 'VCLK clk VSSIO 0', 'VRST rst_n VSSIO 0', 'VSTART start VSSIO 0', '.control',
+            'set wr_singlescale', 'op', 'wrdata op.dat ' + ' '.join(probes), 'quit', '.endc', '.end', ''])
     (work/'op.cir').write_text(bench)
     op = work/'op.dat'
     op.unlink(missing_ok=True)
@@ -1615,8 +1429,7 @@ def ngspice_op(tool, model_dir, text, work):
         if not re.search(r'singular matrix|(?:failed to|did not|not) converge|no convergence|'
                          r'convergence (?:failure|failed)|timestep too small|(?:gmin|source) stepping failed|'
                          r'iteration limit|(?:operating point(?: analysis)?|dc solution|dc simulation) '
-                         r'(?:failed|aborted)',
-                         log, re.I):
+                         r'(?:failed|aborted)', log, re.I):
             raise RuntimeError(f'ngspice did not complete the operating-point command. See {work/"ngspice.log"}')
         raise PhysicalError(f'ngspice DC operating point failed. See {work/"ngspice.log"}')
     values = list(map(float, op.read_text().split()))
@@ -1624,21 +1437,17 @@ def ngspice_op(tool, model_dir, text, work):
         raise PhysicalError('ngspice did not report one finite operating point for every probe')
     return report
 
-
 def verified_op(path, receipt, expected, *, gds, cdl, tool, models, work):
     text = verify_route(path, receipt, expected, gds=gds, cdl=cdl)
     return ngspice_op(tool, models, text, work)
 
-
 def assemble_corner(work, selector, partitions, receipts, unstitched):
     retained = dict(unstitched)
-    if receipts.keys() != partitions.keys():
-        raise ValueError(f'{selector}: incomplete native partition receipts')
+    if receipts.keys() != partitions.keys(): raise ValueError(f'{selector}: incomplete native partition receipts')
     for name, sources in partitions.items():
         circuits = read_partition(work, name, selector, sources, receipts[name])
         retained.update(circuits)
-        if name in ACTIVE:
-            audit_io_leaf(circuits[name.lower()], name, Path(sources[1]).read_text())
+        if name in ACTIVE: audit_io_leaf(circuits[name.lower()], name, Path(sources[1]).read_text())
     for cell, (_, pins, body) in retained.items():
         if cell.startswith('io_') and cell.upper() not in ACTIVE:
             resistors, _ = elements(body)
@@ -1647,17 +1456,14 @@ def assemble_corner(work, selector, partitions, receipts, unstitched):
         reconcile_leaf(retained[name], unstitched[name])
     return corner_cdl('\n'.join(block(*retained[name]) for name in sorted(retained)), 'tt')
 
-
 def extract_die(work, pdk, *, die_dir=None, comparator_gds=None, comparator_spice=None,
                 store=None, selectors=tuple(CORNERS)):
     store = store or work/'sections'
     die_dir, receipt, sources, stock_comparator = prepare(work, pdk, die_dir, comparator_gds, comparator_spice)
     _, models, digests = stage_models(pdk, work)
-    if digests['zpdk45_thkox.lib'] != THKOX:
-        raise ValueError('Unexpected frozen thick-oxide model digest')
+    if digests['zpdk45_thkox.lib'] != THKOX: raise ValueError('Unexpected frozen thick-oxide model digest')
     tool, version = pinned_ngspice()
-    if version != '44.2':
-        raise ValueError('ngspice 44.2 is required')
+    if version != '44.2': raise ValueError('ngspice 44.2 is required')
     if digest(pdk/'env/tools.lock.json') != digest(LOCK):
         raise ValueError('Installed kit tool lock differs from the extractor tool lock')
     for selector in selectors:
@@ -1671,7 +1477,6 @@ def extract_die(work, pdk, *, die_dir=None, comparator_gds=None, comparator_spic
                  controller_def=str(controller_def), standard_comparator=stock_comparator, partitions=partitions)
     native_receipts = run_native(work, pdk, mode='die', gds=str(gds), cdl=str(cdl), receipt=receipt,
                                  sources=paths, store=str(store), active_cells=ACTIVE, selectors=selectors)
-
     output = {}
     unstitched = definitions((die_dir/die.CDL).read_text())
     for selector in selectors:
@@ -1696,7 +1501,6 @@ def extract_die(work, pdk, *, die_dir=None, comparator_gds=None, comparator_spic
                                 operating_point=op)
     return output
 
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
@@ -1707,8 +1511,7 @@ def main(argv=None):
     parser.add_argument('--comparator-spice', type=Path, help='Matching subcircuit for --comparator-gds')
     args = parser.parse_args(argv)
     output = args.out.resolve()
-    if output.exists():
-        parser.error('Output already exists')
+    if output.exists(): parser.error('Output already exists')
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(mkdtemp(dir=output.parent, prefix='converter-pex-'))
     selectors = tuple(CORNERS) if args.rc_corner is None else (args.rc_corner,)
@@ -1731,6 +1534,4 @@ def main(argv=None):
         return 2
     return 0
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

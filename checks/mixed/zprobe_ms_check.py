@@ -136,6 +136,12 @@ def _classify(receipt, profiles, opposing_paths, lo, hi, limit):
         metric = f'{key}_attribution_v' if key in OFF else key
         receipt['metrics'][metric] = _interval([end for row in matches for end in row[key].values()])
     band = _magnitude(dict(lower=lo, upper=hi))
+    worst_uncancelled = sum(_magnitude(receipt['metrics'][f'{p}_attribution_v'])['upper'] for p in OFF)
+    if band['upper'] <= limit and worst_uncancelled <= limit:
+        receipt.update(verdict='PASS',
+                       summary='Active disturbance and all pathway contributions are within the limit.',
+                       levers=[])
+        return
     summary = 'The observation leaves multiple possibilities.'
     if len(leaders) > 1:
         candidates = sorted(leaders)

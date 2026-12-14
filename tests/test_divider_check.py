@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Reset timing controls for the programmable divider check."""
+from itertools import product
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -16,28 +18,23 @@ from checks.digital import routed
 from checks.digital.divider import check as divider
 from checks.digital.divider.check import reset_paths, reset_timing_met
 
-
-ROUTED_HOLD_FAILURE = (
-    'SUMMARY max\nworst slack max 1.787120223\ntns max 0.0\n'
-    'SUMMARY min\nworst slack min -0.027056145\ntns min -0.12923792\n'
-    'LIMIT_SLEW_BEGIN\nLIMIT_SLEW_END\n'
-    'LIMIT_CAPACITANCE_BEGIN\nLIMIT_CAPACITANCE_END\nTIMING_COMPLETE\n'
-)
-
+ROUTED_HOLD_FAILURE = ('SUMMARY max\nworst slack max 1.787120223\ntns max 0.0\n'
+    'SUMMARY min\nworst slack min -0.027056145\ntns min -0.12923792\n' 'LIMIT_SLEW_BEGIN\nLIMIT_SLEW_END\n'
+    'LIMIT_CAPACITANCE_BEGIN\nLIMIT_CAPACITANCE_END\nTIMING_COMPLETE\n')
 
 def section(check, mode, slack):
-    return (f'RESET_{check}_BEGIN\n'
-            'Startpoint: rst_n (input port clocked by clk)\n'
-            f'Endpoint: ff ({check} check against rising-edge clock clk)\n'
-            f'Path Group: asynchronous\nPath Type: {mode}\n'
-            f'{slack} slack (MET)\n'
-            f'RESET_{check}_END\n')
+    return (f'RESET_{check}_BEGIN\n' 'Startpoint: rst_n (input port clocked by clk)\n'
+        f'Endpoint: ff ({check} check against rising-edge clock clk)\n'
+        f'Path Group: asynchronous\nPath Type: {mode}\n' f'{slack} slack (MET)\n' f'RESET_{check}_END\n')
 
+@contextmanager
+def temporary_path():
+    with tempfile.TemporaryDirectory() as directory:
+        yield Path(directory)
 
 class DividerResetTests(unittest.TestCase):
     def test_reset_acceptance_requires_both_path_types_at_every_endpoint(self):
-        recovery = section('recovery', 'max', '2.0')
-        removal = section('removal', 'min', '0.005')
+        recovery, removal = section('recovery', 'max', '2.0'), section('removal', 'min', '0.005')
         good = reset_paths(recovery + removal)
         self.assertEqual(good, {'recovery': {'ff': 2.0}, 'removal': {'ff': 0.005}})
         self.assertTrue(reset_timing_met(good, {'ff'}))
@@ -55,24 +52,19 @@ class DividerResetTests(unittest.TestCase):
                                   ('-0.000000000', 'insufficient precision to record the violation')):
                 message = rf'Reset {check} endpoint ff reports VIOLATED .*{reason}'
                 with self.subTest(check=check, slack=slack), self.assertRaisesRegex(ValueError, message):
-                    changed = report.replace(f'{original} slack (MET)', f'{slack} slack (VIOLATED)')
-                    reset_paths(changed)
+                    reset_paths(report.replace(f'{original} slack (MET)', f'{slack} slack (VIOLATED)'))
 
     def test_zero_met_and_negative_violated_slack_reach_timing_verdict(self):
         report = section('recovery', 'max', '2.0') + section('removal', 'min', '0.005')
-        for check, original in (('recovery', '2.0'), ('removal', '0.005')):
-            for slack, verdict, met in (('0.000000000', 'MET', True),
-                                        ('-0.000000000', 'MET', True),
-                                        ('-0.005000000', 'VIOLATED', False)):
-                with self.subTest(check=check, slack=slack, verdict=verdict):
-                    changed = report.replace(f'{original} slack (MET)', f'{slack} slack ({verdict})')
-                    paths = reset_paths(changed)
-                    self.assertEqual(paths[check], {'ff': float(slack)})
-                    self.assertEqual(reset_timing_met(paths, {'ff'}), met)
+        for (check, original), (slack, verdict, met) in product((('recovery', '2.0'), ('removal', '0.005')),
+            (('0.000000000', 'MET', True), ('-0.000000000', 'MET', True), ('-0.005000000', 'VIOLATED', False))):
+            with self.subTest(check=check, slack=slack, verdict=verdict):
+                paths = reset_paths(report.replace(f'{original} slack (MET)', f'{slack} slack ({verdict})'))
+                self.assertEqual(paths[check], {'ff': float(slack)})
+                self.assertEqual(reset_timing_met(paths, {'ff'}), met)
 
     def test_malformed_reset_reports_are_rejected(self):
-        recovery = section('recovery', 'max', '2.0')
-        removal = section('removal', 'min', '0.005')
+        recovery, removal = section('recovery', 'max', '2.0'), section('removal', 'min', '0.005')
         for bad in (removal.replace('rst_n', 'other_input'), removal.replace('removal check', 'hold check'),
                     removal.replace('Path Type: min', 'Path Type: max'), removal.replace('0.005', '1e999'),
                     removal.replace('RESET_removal_END', ''), removal.replace('0.005 slack (MET)\n', '')):
@@ -80,8 +72,7 @@ class DividerResetTests(unittest.TestCase):
                 reset_paths(recovery + bad)
 
     def test_duplicate_reset_report_names_endpoint_and_path_type(self):
-        recovery = section('recovery', 'max', '2.0')
-        removal = section('removal', 'min', '0.005')
+        recovery, removal = section('recovery', 'max', '2.0'), section('removal', 'min', '0.005')
         path = removal.split('BEGIN\n', 1)[1].split('RESET_removal_END', 1)[0]
         duplicate = removal.replace('RESET_removal_END', path+'RESET_removal_END')
         with self.assertRaisesRegex(ValueError, r'Reset removal endpoint ff appears more than once.*rising and falling'):
@@ -89,10 +80,8 @@ class DividerResetTests(unittest.TestCase):
 
     def test_typical_reset_failure_reports_recovery_and_removal_slack(self):
         cells = {f'ff{i}': {'type': 'DFFR_X1'} for i in range(5)}
-        paths = {check: dict.fromkeys(cells, slack)
-                 for check, slack in (('recovery', -0.01), ('removal', -0.02))}
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
+        paths = {check: dict.fromkeys(cells, slack) for check, slack in (('recovery', -0.01), ('removal', -0.02))}
+        with temporary_path() as work:
             runner = SimpleNamespace(out=work)
             (work/'synth.json').write_text(json.dumps({'modules': {'custom': {'cells': cells}}}))
             with (patch.object(divider, 'verify', return_value=({}, {})),
@@ -104,15 +93,12 @@ class DividerResetTests(unittest.TestCase):
         cells = {f'ff{i}': {'type': 'DFFR_X1'} for i in range(5)}
         clean = {check: dict.fromkeys(cells, 0.01) for check in ('recovery', 'removal')}
         untimed = {'recovery': {}, 'removal': {}}
-
         def run_flow(top, verilog, sdc, output, pdk, jobs, *, repair_hold):
             self.assertEqual((top, verilog, sdc, repair_hold), ('custom', [source], constraints, False))
             output.mkdir()
             (output/'timing-tt.log').write_text(ROUTED_HOLD_FAILURE)
             (output/'physical.json').write_text('{}')
-
-        with tempfile.TemporaryDirectory() as directory:
-            work = Path(directory)
+        with temporary_path() as work:
             runner = SimpleNamespace(out=work)
             source, constraints = work/'design.v', work/'constraints.sdc'
             (work/'synth.json').write_text(json.dumps({'modules': {'custom': {'cells': cells}}}))
@@ -130,13 +116,11 @@ class DividerResetTests(unittest.TestCase):
             self.assertLess(controls['hold_disabled']['hold_slack_ns'], 0)
 
     def test_unbuilt_check_reports_could_not_run(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        with temporary_path() as root:
             report = root/'result.json'
-            with (patch.object(common, 'BUILD', root/'checks'),
-                  patch.object(routed, 'ROOT', root),
-                  patch('sys.argv', ['check.py', '--out', str(report)]),
-                  patch('sys.stdout', new_callable=io.StringIO)):
+            with (patch.object(common, 'BUILD', root/'checks'), patch.object(routed, 'ROOT', root),
+                patch('sys.argv', ['check.py', '--out', str(report)]),
+                patch('sys.stdout', new_callable=io.StringIO)):
                 self.assertEqual(common.main('digital/divider', divider.run), 2)
             result = json.loads(report.read_text())
             self.assertEqual(result['status'], 'could not run')
@@ -152,25 +136,22 @@ class DividerResetTests(unittest.TestCase):
                 (flow/'physical.json').write_text('{"unwired_nets": 0}')
                 (flow/'tool-versions.json').write_text('{}')
                 (flow/'detailed-route.log').write_text('ROUTE_DRVS 0\nTotal wire length = 100 um.\n')
-                (flow/'power-grid.log').write_text(''.join(
-                    f'POWER_GRID_OK {net}\n[INFO PSM-0040] All shapes on net {net} are connected.\n'
-                    for net in ('VDD', 'VSS')))
+                (flow/'power-grid.log').write_text(''.join(f'POWER_GRID_OK {
+                        net}\n[INFO PSM-0040] All shapes on net {net} are connected.\n' for net in ('VDD', 'VSS')))
                 for corner in ('tt', 'ss', 'ff'):
                     report = ROUTED_HOLD_FAILURE if corner == 'tt' and not lvs_fails else clean
                     (flow/f'timing-{corner}.log').write_text(report)
                 spef = flow/'nominal.spef'
                 spef.write_text('nominal')
                 (flow/'flow.json').write_text(json.dumps({'stages': [
-                    {'name': f'timing-{corner}', 'wall_seconds': 1.5,
-                     'inputs': {str(spef): routed.sha(spef)}}
+                    {'name': f'timing-{corner}', 'wall_seconds': 1.5, 'inputs': {str(spef): routed.sha(spef)}}
                     for corner in ('tt', 'ss', 'ff')]}))
             if name == 'lvs':
                 (work/'lvs.rpt').write_text('')
             return subprocess.CompletedProcess(argv, 2 if name == 'lvs' and lvs_fails else 0)
 
         for lvs_fails in (False, True):
-            with self.subTest(lvs_fails=lvs_fails), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
+            with self.subTest(lvs_fails=lvs_fails), temporary_path() as root:
                 rc = root/'build/pdk/libs.tech/openroad/rc.tcl'
                 rc.parent.mkdir(parents=True)
                 rc.touch()
@@ -182,12 +163,9 @@ class DividerResetTests(unittest.TestCase):
                 rules = {'PRJ.WELL.TAP.1': 0, 'PRJ.WELL.TAP.2': 0}
                 deck.write_text(''.join(f'layer.output("{rule}")\n' for rule in rules))
                 controls = Mock(return_value={'fixture': True})
-                with patch.multiple(routed, ROOT=root, command=command,
-                                    executable=lambda name: '/bin/sh',
-                                    load_tech=lambda: {},
-                                    report_counts=lambda *_: (rules, set()),
-                                    output_rules=lambda _: [{'id': rule} for rule in rules],
-                                    read_netgen_report=lambda *_: {'matches': True}):
+                with patch.multiple(routed, ROOT=root, command=command, executable=lambda name: '/bin/sh',
+                    load_tech=lambda: {}, report_counts=lambda *_: (rules, set()), output_rules=lambda _: [
+                        {'id': rule} for rule in rules], read_netgen_report=lambda *_: {'matches': True}):
                     with self.assertRaises(CheckFailure) as caught:
                         routed.run_example(root, 'divider', controls, [])
                 counts = caught.exception.counts

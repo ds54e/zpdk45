@@ -26,44 +26,19 @@ from generators.digital.flow.physical import namespaced_cdl, write_cdl
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER, RECEIVER = 'u1/Y', 'u2/A'
 
-ROUTED_SPEF = '''*SPEF "IEEE 1481-1998"
-*DESIGN "t"
-*DATE ""
-*VENDOR "ZPDK45"
-*PROGRAM "ZPDK45"
-*VERSION "1"
-*DESIGN_FLOW "PIN_CAP NONE"
-*DIVIDER /
-*DELIMITER :
-*BUS_DELIMITER [ ]
-*T_UNIT 1 PS
-*C_UNIT 1 FF
-*R_UNIT 1 OHM
-*L_UNIT 1 HENRY
-// ZPDK45_ROUTED {}
-*D_NET a 3.5
-*CONN
-*I u1:Y O *D INV
-*I u2:A I *D INV
-*CAP
-1 u1:Y 1
-2 u2:A 2
-3 u2:A u4:A 0.5
-*RES
-1 u1:Y u2:A 10
-*END
-*D_NET b 1.5
-*CONN
-*I u3:Y O *D INV
-*I u4:A I *D INV
-*CAP
-1 u3:Y 0.5
-2 u4:A 0.5
-3 u4:A u2:A 0.5
-*RES
-1 u3:Y u4:A 20
-*END
-'''
+SPEF_HEADER = ('*SPEF "IEEE 1481-1998"', '*DESIGN "t"', '*DATE ""', '*VENDOR "ZPDK45"', '*PROGRAM "ZPDK45"',
+    '*VERSION "1"', '*DESIGN_FLOW "PIN_CAP NONE"', '*DIVIDER /', '*DELIMITER :', '*BUS_DELIMITER [ ]',
+    '*T_UNIT 1 PS', '*C_UNIT 1 FF', '*R_UNIT 1 OHM', '*L_UNIT 1 HENRY', '// ZPDK45_ROUTED {}')
+
+
+def routed_net(name, total, driver, receiver, driver_cap, receiver_cap, mutual, ohms):
+    return (f'*D_NET {name} {total}', '*CONN', f'*I {driver} O *D INV', f'*I {receiver} I *D INV', '*CAP',
+            f'1 {driver} {driver_cap}', f'2 {receiver} {receiver_cap}', f'3 {receiver} {mutual} 0.5',
+            '*RES', f'1 {driver} {receiver} {ohms}', '*END')
+
+
+ROUTED_SPEF = '\n'.join((*SPEF_HEADER, *routed_net('a', 3.5, 'u1:Y', 'u2:A', 1, 2, 'u4:A', 10),
+                         *routed_net('b', 1.5, 'u3:Y', 'u4:A', 0.5, 0.5, 'u2:A', 20), ''))
 
 
 UNCOUPLED = object()
@@ -71,11 +46,9 @@ UNCOUPLED = object()
 
 def coupled_fixture(coupling=UNCOUPLED):
     """A two-terminal routed net with one resistor, as the slice builder consumes it."""
-    wire = CoupledWire(terminals={DRIVER: 'O', RECEIVER: 'I'}, masters={},
-                       capacitors={DRIVER: 1., RECEIVER: 2.}, resistors=[(DRIVER, RECEIVER, 10.)],
-                       coupling={} if coupling is UNCOUPLED else coupling)
-    design = SimpleNamespace(signal=lambda terminal: 'n1',
-                             instances={'u2': SimpleNamespace(master='INV')})
+    wire = CoupledWire(terminals={DRIVER: 'O', RECEIVER: 'I'}, masters={}, capacitors={DRIVER: 1., RECEIVER: 2.},
+                       resistors=[(DRIVER, RECEIVER, 10.)], coupling={} if coupling is UNCOUPLED else coupling)
+    design = SimpleNamespace(signal=lambda terminal: 'n1', instances={'u2': SimpleNamespace(master='INV')})
     liberty = SimpleNamespace(pin_load_ff=lambda master, pin, rising: 3.)
     spef = SimpleNamespace(wires={'n1': wire})
     terminals = {DRIVER: 'output', RECEIVER: 'input'}
@@ -93,6 +66,36 @@ def audited_network(spef, net='a', *, masters=('u1', 'u2'), load_ff=3., kinds=No
     network = make_network(design, liberty, spef, {net: kinds}, DRIVER, True, retained.copy(), {})
     audit_network(network, design, liberty, spef, kinds, retained, {})
     return network
+
+
+def json_copy(value):
+    return json.loads(json.dumps(value))
+
+
+def mode_of(record):
+    return record['modes']['ideal clocks']
+
+
+def phases_of(record):
+    return mode_of(record)['capture_phases']
+
+
+def update_at(record, path, value):
+    for key in path[:-1]:
+        record = record[key]
+    if value is MISSING:
+        del record[path[-1]]
+    else:
+        record[path[-1]] = value
+
+
+MISSING = object()
+
+
+def card_paths(sta_card, record):
+    with tempfile.TemporaryDirectory() as directory:
+        write_comparison(directory, record)
+        return sta_card.comparison_paths(directory, 'sram_ctrl')
 
 
 def write_comparison(directory, record):
@@ -125,11 +128,9 @@ class CouplingFromExtractionTests(unittest.TestCase):
         from checks.digital.paths.physical import Wire
         wire = Wire(terminals={DRIVER: 'O', RECEIVER: 'I'}, capacitors={DRIVER: 1., RECEIVER: 2.},
                     resistors=[(DRIVER, RECEIVER, 10.)])
-        design = SimpleNamespace(signal=lambda terminal: 'n1',
-                                 instances={'u2': SimpleNamespace(master='INV')})
-        network = make_network(design, SimpleNamespace(pin_load_ff=lambda *_: 3.),
-                               SimpleNamespace(wires={'n1': wire}), {'n1': {DRIVER: 'output', RECEIVER: 'input'}},
-                               DRIVER, True, {RECEIVER}, {})
+        design = SimpleNamespace(signal=lambda terminal: 'n1', instances={'u2': SimpleNamespace(master='INV')})
+        network = make_network(design, SimpleNamespace(pin_load_ff=lambda *_: 3.), SimpleNamespace(wires={'n1': wire}),
+            {'n1': {DRIVER: 'output', RECEIVER: 'input'}}, DRIVER, True, {RECEIVER}, {})
         self.assertEqual(network.coupling_caps, {})
 
     def test_extracted_coupling_is_audited_and_loads_the_measured_deck_once(self):
@@ -138,7 +139,7 @@ class CouplingFromExtractionTests(unittest.TestCase):
         audit_network(network, *rest)
         self.assertEqual(network.coupling_caps, {RECEIVER: 0.5, DRIVER: 0.})
         self.assertEqual(network.total_ff, 6.5)
-        record = json.loads(json.dumps(dict(asdict(network), retained=sorted(network.retained))))
+        record = json_copy(dict(asdict(network), retained=sorted(network.retained)))
         self.assertTrue(all(math.isfinite(ff) and ff >= 0 for ff in record['coupling_caps'].values()))
         for lumped in (False, True):
             with self.subTest(lumped=lumped):
@@ -157,13 +158,11 @@ class CouplingFromExtractionTests(unittest.TestCase):
         self.assertNotEqual(first.lines, second.lines)
 
     def test_invalid_extracted_coupling_is_rejected(self):
-        for label, value in (('nan', math.nan), ('inf', math.inf), ('negative infinity', -math.inf),
-                             ('negative', -0.1), ('text', '0.5'), ('boolean', True), ('none', None),
-                             ('overflowing integer', 10**401)):
+        for label, value in (('nan', math.nan), ('inf', math.inf), ('negative infinity', -math.inf), ('negative',
+            -0.1), ('text', '0.5'), ('boolean', True), ('none', None), ('overflowing integer', 10**401)):
             with self.subTest(label), self.assertRaisesRegex(ValueError, 'Invalid coupling'):
                 coupled_fixture({RECEIVER: value})
-        with self.assertRaisesRegex(ValueError, 'unknown node'):
-            coupled_fixture({'u9/A': 1.})
+        self.assertRaisesRegex(ValueError, 'unknown node', coupled_fixture, {'u9/A': 1.})
 
     def test_coupling_record_must_be_a_dict(self):
         for record in (None, [1.], '1', 1.):
@@ -177,40 +176,49 @@ class CouplingFromExtractionTests(unittest.TestCase):
         # The field is checked as the extraction gave it: no conversion may repair it.
         for label, record in (('empty list', []), ('pair list', [(RECEIVER, 0.5)]), ('none', None),
                               ('text', '0.5'), ('number', 1.)):
-            with self.subTest(label), self.assertRaisesRegex(ValueError, 'must map nodes'):
-                coupled_fixture(record)
+            with self.subTest(label):
+                self.assertRaisesRegex(ValueError, 'must map nodes', coupled_fixture, record)
+
+    def changed_coupling(self, extracted, changed):
+        network, rest = coupled_fixture(extracted)
+        network.coupling_caps = changed
+        return network, *rest
 
     def test_audit_rejects_a_network_that_differs_from_the_extraction(self):
         for label, caps in (('nan', {RECEIVER: math.nan}), ('negative', {RECEIVER: -1.}),
                             ('changed', {RECEIVER: 0.6}), ('extra node', {RECEIVER: 0.5, DRIVER: 0.1}),
                             ('lost', {}), ('null', None), ('list', [0.5]), ('huge', {RECEIVER: 10**401})):
-            network, rest = coupled_fixture({RECEIVER: 0.5})
-            network.coupling_caps = caps
-            with self.subTest(label), self.assertRaises(ValueError):
-                audit_network(network, *rest)
-        network, rest = coupled_fixture()
-        network.coupling_caps = {RECEIVER: 0.5}
-        with self.assertRaises(ValueError):
-            audit_network(network, *rest)
-        network, rest = coupled_fixture()
-        network.coupling_caps = None
-        with self.assertRaisesRegex(ValueError, 'must map nodes'):
-            audit_network(network, *rest)
+            with self.subTest(label):
+                self.assertRaises(ValueError, audit_network, *self.changed_coupling({RECEIVER: 0.5}, caps))
+        self.assertRaises(ValueError, audit_network, *self.changed_coupling(UNCOUPLED, {RECEIVER: 0.5}))
+        self.assertRaisesRegex(ValueError, 'must map nodes', audit_network, *self.changed_coupling(UNCOUPLED, None))
 
     def test_network_without_the_field_still_builds(self):
-        network = Network('n', 'u/Y', True, set(), [], {}, [], False)
-        self.assertEqual(network.coupling_caps, {})
+        self.assertEqual(Network('n', 'u/Y', True, set(), [], {}, [], False).coupling_caps, {})
 
 
 class RoutedSpefTests(unittest.TestCase):
+    @staticmethod
+    def spef_without_driver_cap(body='1 u2:A 2\n2 u2:A u4:A 0.5'):
+        return ROUTED_SPEF.replace('1 u1:Y 1\n2 u2:A 2\n3 u2:A u4:A 0.5', body).replace('*D_NET a 3.5', '*D_NET a 2.5')
+
+    def check_new_driver_cap(self, text):
+        spef = compare.RoutedSpef(text)
+        self.assertNotIn(DRIVER, spef.wires['a'].capacitors)
+        loaded = compare.RoutedSpef(spef.with_load('a', DRIVER, 4.))
+        wire = loaded.wires['a']
+        self.assertEqual(wire.capacitors[DRIVER], 4.)
+        return spef, loaded, wire
+
+    def check_wire(self, wire, **expected):
+        for field, value in expected.items():
+            self.assertEqual(getattr(wire, field), value, field)
+
     def test_reads_ground_coupling_resistors_and_terminals_from_one_file(self):
         spef = compare.RoutedSpef(ROUTED_SPEF)
         wire = spef.wires['a']
-        self.assertEqual(wire.terminals, {DRIVER: 'O', RECEIVER: 'I'})
-        self.assertEqual(wire.masters, {DRIVER: 'INV', RECEIVER: 'INV'})
-        self.assertEqual(wire.capacitors, {DRIVER: 1., RECEIVER: 2.})
-        self.assertEqual(wire.coupling, {RECEIVER: 0.5})
-        self.assertEqual(wire.resistors, [(DRIVER, RECEIVER, 10.)])
+        self.check_wire(wire, terminals={DRIVER: 'O', RECEIVER: 'I'}, masters={DRIVER: 'INV', RECEIVER: 'INV'},
+            capacitors={DRIVER: 1., RECEIVER: 2.}, coupling={RECEIVER: 0.5}, resistors=[(DRIVER, RECEIVER, 10.)])
         self.assertEqual(spef.wires['b'].coupling, {'u4/A': 0.5})
 
     def test_network_from_the_extraction_carries_nonzero_coupling(self):
@@ -228,50 +236,35 @@ class RoutedSpefTests(unittest.TestCase):
         self.assertEqual(loaded.wires['b'].capacitors, spef.wires['b'].capacitors)
         self.assertIn('*D_NET a 7.5', loaded.text)
         # A terminal without a ground capacitor gets a new numbered row.
-        bare = ROUTED_SPEF.replace('1 u1:Y 1\n2 u2:A 2\n3 u2:A u4:A 0.5', '1 u2:A 2\n2 u2:A u4:A 0.5'
-                                   ).replace('*D_NET a 3.5', '*D_NET a 2.5')
-        added = compare.RoutedSpef(compare.RoutedSpef(bare).with_load('a', DRIVER, 1.5))
+        added = compare.RoutedSpef(compare.RoutedSpef(self.spef_without_driver_cap()).with_load('a', DRIVER, 1.5))
         self.assertEqual(added.wires['a'].capacitors[DRIVER], 1.5)
 
     def test_added_load_numbers_the_new_capacitor_by_records_not_by_lines(self):
         # A blank line between records does not count: the reader numbers element records only.
         # The driver has no ground capacitor here, so the load is a new record.
-        plain = '1 u1:Y 1\n2 u2:A 2\n3 u2:A u4:A 0.5'
         bodies = {'blank between': '1 u2:A 2\n\n2 u2:A u4:A 0.5',
-                  'blank first': '\n1 u2:A 2\n2 u2:A u4:A 0.5',
-                  'blank last': '1 u2:A 2\n2 u2:A u4:A 0.5\n',
-                  'several blanks': '\n1 u2:A 2\n\n\n2 u2:A u4:A 0.5\n\n',
-                  'no blank': '1 u2:A 2\n2 u2:A u4:A 0.5'}
+                  'blank first': '\n1 u2:A 2\n2 u2:A u4:A 0.5', 'blank last': '1 u2:A 2\n2 u2:A u4:A 0.5\n',
+                  'several blanks': '\n1 u2:A 2\n\n\n2 u2:A u4:A 0.5\n\n', 'no blank': '1 u2:A 2\n2 u2:A u4:A 0.5'}
         for label, body in bodies.items():
             with self.subTest(label):
-                text = ROUTED_SPEF.replace(plain, body).replace('*D_NET a 3.5', '*D_NET a 2.5')
-                spef = compare.RoutedSpef(text)
-                self.assertNotIn(DRIVER, spef.wires['a'].capacitors)
-                loaded = compare.RoutedSpef(spef.with_load('a', DRIVER, 4.))
-                self.assertEqual(loaded.wires['a'].capacitors[DRIVER], 4.)
-                self.assertEqual(loaded.wires['a'].coupling, {RECEIVER: 0.5})
+                spef, loaded, wire = self.check_new_driver_cap(self.spef_without_driver_cap(body))
+                self.assertEqual(wire.coupling, {RECEIVER: 0.5})
                 self.assertEqual(loaded.wires['b'].coupling, spef.wires['b'].coupling)
 
     def test_added_load_finds_a_terminal_whose_connection_row_uses_tabs(self):
         # The reader splits connection rows on any whitespace, so the replay must as well.
         # The driver has no ground capacitor here, so the load is a new record found by its row.
-        plain = '1 u1:Y 1\n2 u2:A 2\n3 u2:A u4:A 0.5'
-        bare = ROUTED_SPEF.replace(plain, '1 u2:A 2\n2 u2:A u4:A 0.5').replace('*D_NET a 3.5', '*D_NET a 2.5')
+        bare = self.spef_without_driver_cap()
         row = '*I u1:Y O *D INV'
-        for label, tabbed in {'tab after the keyword': '*I\tu1:Y O *D INV',
-                              'tabs between all fields': '*I\tu1:Y\tO\t*D\tINV',
-                              'several spaces': '*I   u1:Y O *D INV'}.items():
+        for label, tabbed in {'tab after the keyword': '*I\tu1:Y O *D INV', 'tabs between all fields':
+                              '*I\tu1:Y\tO\t*D\tINV', 'several spaces': '*I   u1:Y O *D INV'}.items():
             with self.subTest(label):
-                spef = compare.RoutedSpef(bare.replace(row, tabbed))
-                self.assertNotIn(DRIVER, spef.wires['a'].capacitors)
-                loaded = compare.RoutedSpef(spef.with_load('a', DRIVER, 4.))
-                self.assertEqual(loaded.wires['a'].capacitors[DRIVER], 4.)
-                self.assertEqual(loaded.wires['a'].capacitors[RECEIVER], 2.)
-                self.assertEqual(loaded.wires['a'].coupling, {RECEIVER: 0.5})
+                _, _, wire = self.check_new_driver_cap(bare.replace(row, tabbed))
+                self.assertEqual(wire.capacitors[RECEIVER], 2.)
+                self.assertEqual(wire.coupling, {RECEIVER: 0.5})
         # A port row (`*P`) with a tab is found the same way.
         head, tail = bare.split('*D_NET b')
-        port = head.replace(row, '*P\tclk O').replace('u1:Y', 'clk') + '*D_NET b' + tail
-        spef = compare.RoutedSpef(port)
+        spef = compare.RoutedSpef((head.replace(row, '*P\tclk O').replace('u1:Y', 'clk') + '*D_NET b' + tail))
         self.assertEqual(compare.RoutedSpef(spef.with_load('a', 'clk', 4.)).wires['a'].capacitors['clk'], 4.)
         # A terminal that no connection row names is still refused.
         with self.assertRaisesRegex(ValueError, 'No SPEF terminal'):
@@ -279,8 +272,7 @@ class RoutedSpefTests(unittest.TestCase):
 
     def test_added_load_finds_a_later_net_whose_header_uses_tabs_or_leading_blanks(self):
         # The reader splits `*D_NET` headers on any whitespace, so the replay must find the section.
-        for label, header in {'tab after the keyword': '*D_NET\tb 1.5',
-                              'leading blanks': '  *D_NET b 1.5',
+        for label, header in {'tab after the keyword': '*D_NET\tb 1.5', 'leading blanks': '  *D_NET b 1.5',
                               'leading tab and tabs between': '\t*D_NET\tb\t1.5'}.items():
             with self.subTest(label):
                 spef = compare.RoutedSpef(ROUTED_SPEF.replace('*D_NET b 1.5', header))
@@ -294,30 +286,26 @@ class RoutedSpefTests(unittest.TestCase):
     def test_added_load_rejects_bad_requests(self):
         spef = compare.RoutedSpef(ROUTED_SPEF)
         for value in (0, -1., math.nan, math.inf, 10**401, '1'):
-            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'finite and positive'):
-                spef.with_load('a', DRIVER, value)
-        with self.assertRaisesRegex(ValueError, 'No SPEF section'):
-            spef.with_load('missing', DRIVER, 1.)
-        with self.assertRaisesRegex(ValueError, 'No SPEF terminal'):
-            spef.with_load('a', 'u9/Y', 1.)
+            with self.subTest(value=value):
+                self.assertRaisesRegex(ValueError, 'finite and positive', spef.with_load, 'a', DRIVER, value)
+        self.assertRaisesRegex(ValueError, 'No SPEF section', spef.with_load, 'missing', DRIVER, 1.)
+        self.assertRaisesRegex(ValueError, 'No SPEF terminal', spef.with_load, 'a', 'u9/Y', 1.)
 
     def test_malformed_or_inconsistent_spef_is_rejected(self):
-        for label, text in (('lost reciprocal', ROUTED_SPEF.replace('3 u4:A u2:A 0.5', '3 u4:A 0.5')
-                             .replace('*D_NET b 1.5', '*D_NET b 1.0')),
-                            ('wrong total', ROUTED_SPEF.replace('*D_NET a 3.5', '*D_NET a 4.5')),
-                            ('nan', ROUTED_SPEF.replace('2 u2:A 2', '2 u2:A nan')),
-                            ('empty', ROUTED_SPEF.split('*D_NET')[0])):
-            with self.subTest(label), self.assertRaises(ValueError):
-                compare.RoutedSpef(text)
+        for label, text in (('lost reciprocal',
+            ROUTED_SPEF.replace('3 u4:A u2:A 0.5', '3 u4:A 0.5') .replace('*D_NET b 1.5', '*D_NET b 1.0')),
+            ('wrong total', ROUTED_SPEF.replace('*D_NET a 3.5', '*D_NET a 4.5')),
+            ('nan', ROUTED_SPEF.replace('2 u2:A 2', '2 u2:A nan')), ('empty', ROUTED_SPEF.split('*D_NET')[0])):
+            with self.subTest(label):
+                self.assertRaises(ValueError, compare.RoutedSpef, text)
 
     def test_zero_ohm_terminal_alias_is_one_electrical_node(self):
         alias = ROUTED_SPEF.replace('1 u1:Y u2:A 10', '1 u1:Y u2:A 0')
         wire = compare.RoutedSpef(alias).wires['a']
         self.assertEqual(wire.resistors, [(DRIVER, RECEIVER, 0.)])
         # Both terminals keep their identity, ground capacitance and coupling.
-        self.assertEqual(wire.terminals, {DRIVER: 'O', RECEIVER: 'I'})
-        self.assertEqual(wire.capacitors, {DRIVER: 1., RECEIVER: 2.})
-        self.assertEqual(wire.coupling, {RECEIVER: 0.5})
+        self.check_wire(wire, terminals={DRIVER: 'O', RECEIVER: 'I'},
+                        capacitors={DRIVER: 1., RECEIVER: 2.}, coupling={RECEIVER: 0.5})
         network = audited_network(compare.RoutedSpef(alias))
         self.assertEqual(network.total_ff, 1. + 2. + 0.5 + 3.)
         for lumped in (False, True):
@@ -365,8 +353,7 @@ MACRO_LIBERTY = LIBERTY % '''type (bus2) { base_type : array; data_type : bit; b
   }'''
 STD_CDL = '.subckt INV A Y VDD VSS\nM1 Y A VSS VSS nmos\n.ends INV\n'
 MACRO_CDL = ('.subckt SRAMX CLK CS A[1] A[0] DOUT[1] DOUT[0] VDD VSS\n'
-             'X1 CLK CS VDD VSS BIT\n.ends SRAMX\n'
-             '.subckt BIT A B VDD VSS\nM1 A B VSS VSS nmos\n.ends BIT\n')
+             'X1 CLK CS VDD VSS BIT\n.ends SRAMX\n' '.subckt BIT A B VDD VSS\nM1 A B VSS VSS nmos\n.ends BIT\n')
 
 
 class MacroInputsTests(unittest.TestCase):
@@ -377,9 +364,8 @@ class MacroInputsTests(unittest.TestCase):
         macro = Path(directory)/'SRAMX.cdl'
         macro.write_text(MACRO_CDL)
         cells = {'sram': 'SRAMX', 'u1': 'INV'}
-        pins = {'sram': {'CLK': 'clk', 'CS': 'cs', 'A[1]': 'a1', 'A[0]': 'a0', 'DOUT[1]': 'd1',
-                         'DOUT[0]': 'd0', 'VDD': 'VDD', 'VSS': 'VSS'},
-                'u1': {'A': 'cs', 'Y': 'd1', 'VDD': 'VDD', 'VSS': 'VSS'}}
+        pins = {'sram': {'CLK': 'clk', 'CS': 'cs', 'A[1]': 'a1', 'A[0]': 'a0', 'DOUT[1]': 'd1', 'DOUT[0]': 'd0',
+                         'VDD': 'VDD', 'VSS': 'VSS'}, 'u1': {'A': 'cs', 'Y': 'd1', 'VDD': 'VDD', 'VSS': 'VSS'}}
         ports = [('clk',), ('cs',), ('a1',), ('a0',), ('d0',)]
         target = Path(directory)/'routed.cdl'
         write_cdl('top', cells, pins, ports, library, target, [macro])
@@ -389,8 +375,7 @@ class MacroInputsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             text, std, macro = self.routed_cdl(directory)
             # Only the standard-cell definitions: the former producer input.
-            with self.assertRaisesRegex(ValueError, 'Malformed routed CDL hierarchy'):
-                read_cdl(text, 'top', std)
+            self.assertRaisesRegex(ValueError, 'Malformed routed CDL hierarchy', read_cdl, text, 'top', std)
             design = read_cdl(text, 'top', compare.installed_cdl(std, [macro]))
             self.assertEqual({name: inst.master for name, inst in design.instances.items()},
                              {'sram': 'SRAMX', 'u1': 'INV'})
@@ -405,10 +390,8 @@ class MacroInputsTests(unittest.TestCase):
         self.assertAlmostEqual(liberty.pin_load_ff('INV', 'A', False), 1.)
         with self.assertRaises(KeyError):
             liberty.pin_load_ff('INV', 'Y', True)  # a standard cell keeps its strict lookup
-        with self.assertRaisesRegex(ValueError, 'Unknown Liberty pin'):
-            liberty.pin('SRAMX', 'A[2]')
-        with self.assertRaisesRegex(ValueError, 'repeats the cell'):
-            compare.merged_liberty([STD_LIBERTY, STD_LIBERTY])
+        self.assertRaisesRegex(ValueError, 'Unknown Liberty pin', liberty.pin, 'SRAMX', 'A[2]')
+        self.assertRaisesRegex(ValueError, 'repeats the cell', compare.merged_liberty, [STD_LIBERTY, STD_LIBERTY])
         with self.assertRaisesRegex(ValueError, 'Unknown bus type'):
             compare.merged_liberty([STD_LIBERTY, MACRO_LIBERTY.replace(
                 'bus_type : bus2; direction : output', 'bus_type : bus9; direction : output')])
@@ -420,19 +403,16 @@ class MacroInputsTests(unittest.TestCase):
                 mock.patch.object(spef_handoff, 'verify_handoff',
                                   side_effect=ValueError('Handoff file SHA-256 differs')) as verify:
             flow, pdk = Path(directory)/'sram_ctrl', Path(directory)/'pdk'
-            with self.assertRaisesRegex(ValueError, 'SHA-256 differs'):
-                compare.routed_inputs('sram_ctrl', flow, pdk)
+            self.assertRaisesRegex(ValueError, 'SHA-256 differs', compare.routed_inputs, 'sram_ctrl', flow, pdk)
             verify.assert_called_once_with(flow, pdk)
 
 
 class PathSelectionTests(unittest.TestCase):
     def path(self, arrival):
         point = lambda time, slew: SimpleNamespace(time_ps=time, slew_ps=slew)
-        return SimpleNamespace(
-            launch_clock=[point(89., 43.)], capture_clock=[point(89., 43.)],
-            data=[point(150., 70.), point(arrival + 89., 50.)], period_ps=2000.,
-            origin_ps=0., capture_origin_ps=0., capture_latency_ps=89.,
-            arrival_ps=arrival + 89.)
+        return SimpleNamespace(launch_clock=[point(89., 43.)], capture_clock=[point(89., 43.)],
+                               data=[point(150., 70.), point(arrival + 89., 50.)], period_ps=2000.,
+                               origin_ps=0., capture_origin_ps=0., capture_latency_ps=89., arrival_ps=arrival + 89.)
 
     def test_low_phase_needs_a_path_longer_than_the_capture_pulse(self):
         self.assertFalse(compare.low_phase_reachable(self.path(60.)))
@@ -450,27 +430,61 @@ class MeasuredRecordTests(unittest.TestCase):
         audit = card_audit(network)
         run = dict(distributed=dict(rows=[{'metric': 'Data delay', 'sta_ps': 10., 'spice_ps': 10.5}]),
                    arrival_interval=arrival_interval(90., 110., 100.))
-        return dict(design='sram_ctrl', status='measured',
-                    timing_path=dict(launch_clock=[], capture_clock=[], data=[
-                        dict(pin=DRIVER, master='INV', rising=True)]),
-                    modes={'ideal clocks': dict(capture_phases={'high': run, 'low': json.loads(json.dumps(run))},
-                                                network_audit=[audit])})
+        return dict(design='sram_ctrl', status='measured', timing_path=dict(launch_clock=[],
+            capture_clock=[], data=[dict(pin=DRIVER, master='INV', rising=True)]),
+            modes={'ideal clocks': dict(capture_phases={'high': run, 'low': json_copy(run)}, network_audit=[audit])})
 
     def test_a_complete_record_has_no_problems(self):
         self.assertEqual(compare.measured_record_problems(self.record()), [])
 
+    def test_driver_resistance_preserves_root_coupling_in_the_card(self):
+        sta_card = require_sta_card(self)
+        record = self.record()
+        audit, = mode_of(record)['network_audit']
+        audit.update(driver_r_ohm=250., coupling_caps={DRIVER: 5.})
+        path, _ = card_paths(sta_card, record)
+        net, = path['networks']
+        sta_card.check_networks(path['path_id'], [net])
+        self.assertEqual(net['driver_r_ohm'], 250.)
+        self.assertGreater(sta_card.rc_delay(net, coupling=True) - sta_card.rc_delay(net, coupling=False), 0.)
+        self.assertIs(sta_card.wire_rc_witness(path, 'cc_zero'), True)
+        self.assertEqual(sta_card.control_observed([path], 'cc_zero'), 'FAIL')
+        for invalid in (-1., True):
+            audit['driver_r_ohm'] = invalid
+            with self.subTest(driver=invalid), self.assertRaisesRegex(ValueError, 'network values must be finite'):
+                sta_card.check_networks(path['path_id'], card_paths(sta_card, record)[0]['networks'])
+
+    def test_ideal_driver_with_local_and_downstream_sinks(self):
+        sta_card = require_sta_card(self)
+        record = self.record()
+        mode_of(record)['network_audit'][0].update(driver_r_ohm=0., resistors=[[DRIVER, RECEIVER, 250.]],
+            loads=[dict(terminal=node, ff=3.) for node in (DRIVER, RECEIVER)], wire_caps={RECEIVER: 2.}, coupling_caps={RECEIVER: 2.})
+        measured = card_paths(sta_card, record)
+        net, = measured[0]['networks']
+        self.assertEqual(net['sinks'], [DRIVER, RECEIVER])
+        sta_card.check_networks('sram_ctrl', [net])
+        self.assertAlmostEqual(sta_card.rc_delay(net), math.log(2) * 250. * (7. + 1e-6) * 1e-3, places=12)
+        card = sta_card.sta_card(paths=sta_card.fixture_paths()[:-1] + measured, mode='measured-comparison')
+        self.assertEqual(card['verdict'], 'INCONCLUSIVE')
+        for sinks in ([DRIVER], [DRIVER, RECEIVER, 'ghost']):
+            self.assertRaises(ValueError, sta_card.check_networks, 'sram_ctrl', [dict(net, sinks=sinks)])
+            self.assertRaises(ValueError, sta_card.rc_delay, dict(net, sinks=sinks))
+        for sinks in ([DRIVER, 'ghost'], [DRIVER, RECEIVER, 'ghost'], [DRIVER, RECEIVER]):
+            with self.subTest(sinks=sinks), self.assertRaisesRegex(ValueError, 'resistors do not reach'):
+                sta_card.rc_delay(dict(net, sinks=sinks, resistors=[*net['resistors'], ['ghost', 'x', 250.]],
+                                       node_caps_ff={DRIVER: 1., RECEIVER: 5., 'ghost': 1., 'x': 2.}, coupling_ff={}))
+
     def test_a_path_as_read_from_a_report_passes_before_any_json_round_trip(self):
         point = lambda pin, master, rising, time: Point(pin, master, rising, time, 10., 20., None)
-        path = TimingPath('clk', (point('u0/CLK', 'DFF', True, 89.),),
-                          (point('u0/Q', 'DFF', True, 140.), point('u1/D', 'DFF', True, 200.)),
-                          (point('u1/CLK', 'DFF', True, 2089.),), 0., 2000., 50., 0., 100.)
+        path = TimingPath('clk', (point('u0/CLK', 'DFF', True, 89.),), (point('u0/Q', 'DFF', True, 140.),
+            point('u1/D', 'DFF', True, 200.)), (point('u1/CLK', 'DFF', True, 2089.),), 0., 2000., 50., 0., 100.)
         self.assertIsInstance(path.data, tuple)
         record = self.record()
         record.update(timing_path=compare.path_record(path), worst_setup_path=compare.path_record(path))
         for key in ('launch_clock', 'data', 'capture_clock'):
             self.assertIsInstance(record['timing_path'][key], list, key)
         self.assertEqual(compare.measured_record_problems(record), [])
-        self.assertEqual(compare.measured_record_problems(json.loads(json.dumps(record))), [])
+        self.assertEqual(compare.measured_record_problems(json_copy(record)), [])
         # The point checks stay: an emptied data list and a pinless point are still refused.
         record['timing_path']['data'] = []
         self.assertTrue(compare.measured_record_problems(record))
@@ -478,100 +492,69 @@ class MeasuredRecordTests(unittest.TestCase):
         record['timing_path']['data'][0]['pin'] = ''
         self.assertTrue(compare.measured_record_problems(record))
         # A raw tuple sequence from asdict is not accepted as a record.
-        raw = asdict(path)
-        self.assertTrue(compare.path_point_problems(raw))
+        self.assertTrue(compare.path_point_problems(asdict(path)))
+
+    def paired_problems(self, change):
+        record = self.record()
+        change(record)
+        return compare.measured_record_problems(record, paired=True)
+
+    def reject_paired_edits(self, cases):
+        for label, path, value in cases:
+            with self.subTest(label):
+                self.assertTrue(self.paired_problems(lambda record: update_at(record, path, value)), label)
 
     def test_empty_or_vacuous_records_never_pass(self):
-        def edit(change, **options):
-            record = self.record()
-            change(record)
-            return compare.measured_record_problems(record, **options)
-
-        cases = {
-            'no modes': lambda r: r.update(modes={}),
-            'no data points': lambda r: r.update(timing_path={'data': []}),
-            'no timing path': lambda r: r.pop('timing_path'),
-            'no networks': lambda r: r['modes']['ideal clocks'].update(network_audit=[]),
-            'null coupling': lambda r: r['modes']['ideal clocks']['network_audit'][0].update(coupling_caps=None),
-            'no phases': lambda r: r['modes']['ideal clocks'].update(capture_phases={}),
-            'no rows': lambda r: r['modes']['ideal clocks']['capture_phases']['high'].update(
-                distributed=dict(rows=[])),
-            'no interval': lambda r: r['modes']['ideal clocks']['capture_phases']['low'].pop('arrival_interval'),
-        }
-        for label, change in cases.items():
-            with self.subTest(label):
-                self.assertTrue(edit(change, paired=True), label)
+        mode = ('modes', 'ideal clocks')
+        cases = (('no modes', ('modes',), {}), ('no data points', ('timing_path',), {'data': []}),
+            ('no timing path', ('timing_path',), MISSING), ('no networks', (*mode, 'network_audit'), []),
+            ('null coupling', (*mode, 'network_audit', 0, 'coupling_caps'), None), ('no phases',
+            (*mode, 'capture_phases'), {}), ('no rows', (*mode, 'capture_phases', 'high', 'distributed'),
+            {'rows': []}), ('no interval', (*mode, 'capture_phases', 'low', 'arrival_interval'), MISSING))
+        self.reject_paired_edits(cases)
         self.assertTrue(compare.measured_record_problems({}))
         self.assertTrue(compare.measured_record_problems({}, paired=True))
 
     def test_empty_or_malformed_points_and_rows_are_not_evidence(self):
-        def edit(change):
-            record = self.record()
-            change(record)
-            return compare.measured_record_problems(record, paired=True)
-
-        phases = lambda r: r['modes']['ideal clocks']['capture_phases']
-        bad = {
-            'empty data point': lambda r: r['timing_path'].update(data=[{}]),
-            'data point without master': lambda r: r['timing_path']['data'][0].pop('master'),
-            'data point blank pin': lambda r: r['timing_path']['data'][0].update(pin=''),
-            'data pin with a blank': lambda r: r['timing_path']['data'][0].update(pin='u1 /Y'),
-            'text edge': lambda r: r['timing_path']['data'][0].update(rising='yes'),
-            'numeric edge': lambda r: r['timing_path']['data'][0].update(rising=1),
-            'null point': lambda r: r['timing_path'].update(data=[None]),
-            'empty launch point': lambda r: r['timing_path'].update(launch_clock=[{}]),
-            'empty capture point': lambda r: r['timing_path'].update(capture_clock=[{}]),
-            'point list not a list': lambda r: r['timing_path'].update(capture_clock={}),
-            'timing path not a record': lambda r: r.update(timing_path=[1]),
-            'empty metric row': lambda r: phases(r)['high'].update(distributed=dict(rows=[{}])),
-            'null metric row': lambda r: phases(r)['low'].update(distributed=dict(rows=[None])),
-            'row without a name': lambda r: phases(r)['low']['distributed']['rows'][0].pop('metric'),
-            'row without spice': lambda r: phases(r)['low']['distributed']['rows'][0].pop('spice_ps'),
-            'row nan spice': lambda r: phases(r)['high']['distributed']['rows'][0].update(spice_ps=math.nan),
-            'row infinite sta': lambda r: phases(r)['high']['distributed']['rows'][0].update(sta_ps=math.inf),
-            'row text sta': lambda r: phases(r)['high']['distributed']['rows'][0].update(sta_ps='1'),
-            'one empty row among good ones': lambda r: phases(r)['high']['distributed']['rows'].append({}),
-            'rows not a list': lambda r: phases(r)['high'].update(distributed=dict(rows={'metric': 'x'}))}
-        for label, change in bad.items():
+        path = ('timing_path',)
+        data, point = (*path, 'data'), (*path, 'data', 0)
+        high, low = (('modes', 'ideal clocks', 'capture_phases', p, 'distributed', 'rows') for p in ('high', 'low'))
+        bad = (('empty data point', data, [{}]), ('data point without master', (*point, 'master'), MISSING),
+            ('data point blank pin', (*point, 'pin'), ''), ('data pin with a blank', (*point, 'pin'), 'u1 /Y'),
+            ('text edge', (*point, 'rising'), 'yes'), ('numeric edge', (*point, 'rising'), 1), ('null point',
+            data, [None]), ('empty launch point', (*path, 'launch_clock'), [{}]), ('empty capture point',
+            (*path, 'capture_clock'), [{}]), ('point list not a list', (*path, 'capture_clock'), {}),
+            ('timing path not a record', path, [1]), ('empty metric row', high[:-1], {'rows': [{}]}),
+            ('null metric row', low[:-1], {'rows': [None]}), ('row without a name', (*low, 0, 'metric'), MISSING),
+            ('row without spice', (*low, 0, 'spice_ps'), MISSING), ('row nan spice', (*high, 0, 'spice_ps'), math.nan),
+            ('row infinite sta', (*high, 0, 'sta_ps'), math.inf), ('row text sta', (*high, 0, 'sta_ps'), '1'))
+        self.reject_paired_edits(bad)
+        label = 'one empty row among good ones'
+        with self.subTest(label):
+            problems = self.paired_problems(lambda r: phases_of(r)['high']['distributed']['rows'].append({}))
+            self.assertTrue(problems, label)
+        self.reject_paired_edits((('rows not a list', high[:-1], {'rows': {'metric': 'x'}}),))
+        for label, change in {'launch and capture points': lambda r: r['timing_path'].update(
+            launch_clock=[dict(pin='u0/CLK', master='DFF', rising=True)],
+            capture_clock=[dict(pin='u9/CLK', master='DFF', rising=False)]), 'no clock lists': lambda r: None}.items():
             with self.subTest(label):
-                self.assertTrue(edit(change), label)
-        for label, change in {
-                'launch and capture points': lambda r: r['timing_path'].update(
-                    launch_clock=[dict(pin='u0/CLK', master='DFF', rising=True)],
-                    capture_clock=[dict(pin='u9/CLK', master='DFF', rising=False)]),
-                'no clock lists': lambda r: None}.items():
-            with self.subTest(label):
-                self.assertEqual(edit(change), [], label)
+                self.assertEqual(self.paired_problems(change), [], label)
 
     def test_paired_records_need_a_populated_finite_ordered_interval(self):
-        def edit(change, **options):
-            record = self.record()
-            change(record['modes']['ideal clocks']['capture_phases'])
-            return compare.measured_record_problems(record, **options)
-
-        bad = {
-            'empty interval': lambda p: p['high'].update(arrival_interval={}),
-            'missing early': lambda p: p['low']['arrival_interval'].pop('early_ps'),
-            'missing spice': lambda p: p['low']['arrival_interval'].pop('spice_ps'),
-            'nan late': lambda p: p['low']['arrival_interval'].update(late_ps=math.nan),
-            'infinite spice': lambda p: p['high']['arrival_interval'].update(spice_ps=math.inf),
-            'text early': lambda p: p['high']['arrival_interval'].update(early_ps='90'),
-            'boolean early': lambda p: p['high']['arrival_interval'].update(early_ps=True),
-            'overflowing int': lambda p: p['high']['arrival_interval'].update(late_ps=10**401),
-            'early above late': lambda p: p['high']['arrival_interval'].update(early_ps=120.),
-            'not a record': lambda p: p['low'].update(arrival_interval=[90., 110.]),
-            'no interval': lambda p: p['low'].pop('arrival_interval'),
-        }
-        for label, change in bad.items():
-            with self.subTest(label):
-                self.assertTrue(edit(change, paired=True), label)
-        self.assertEqual(edit(lambda p: None, paired=True), [])
+        low, high = (('modes', 'ideal clocks', 'capture_phases', p, 'arrival_interval') for p in ('low', 'high'))
+        bad = (('empty interval', high, {}), ('missing early', (*low, 'early_ps'), MISSING), ('missing spice',
+            (*low, 'spice_ps'), MISSING), ('nan late', (*low, 'late_ps'), math.nan), ('infinite spice',
+            (*high, 'spice_ps'), math.inf), ('text early', (*high, 'early_ps'), '90'), ('boolean early',
+            (*high, 'early_ps'), True), ('overflowing int', (*high, 'late_ps'), 10**401), ('early above late',
+            (*high, 'early_ps'), 120.), ('not a record', low, [90., 110.]), ('no interval', low, MISSING))
+        self.reject_paired_edits(bad)
+        self.assertEqual(self.paired_problems(lambda record: phases_of(record)), [])
 
     def test_both_capture_phases_are_required(self):
         for missing in ('high', 'low'):
             with self.subTest(missing=missing):
                 record = self.record()
-                del record['modes']['ideal clocks']['capture_phases'][missing]
+                del phases_of(record)[missing]
                 for paired in (False, True):
                     problems = compare.measured_record_problems(record, paired=paired)
                     self.assertTrue(any(missing in problem for problem in problems), problems)
@@ -579,24 +562,23 @@ class MeasuredRecordTests(unittest.TestCase):
     def test_single_view_record_has_no_interval_and_still_passes(self):
         # The single-view setup comparison (one Liberty view) never builds an interval.
         record = self.record()
-        for run in record['modes']['ideal clocks']['capture_phases'].values():
+        for run in phases_of(record).values():
             del run['arrival_interval']
         self.assertEqual(compare.measured_record_problems(record), [])
         self.assertEqual(compare.measured_record_problems(record, paired=False), [])
         self.assertTrue(compare.measured_record_problems(record, paired=True))
         # The rest of the guard is not relaxed for a single view.
-        record['modes']['ideal clocks']['capture_phases']['low']['distributed'] = dict(rows=[])
+        phases_of(record)['low']['distributed'] = dict(rows=[])
         self.assertTrue(compare.measured_record_problems(record))
         # An interval that is present is checked even without a pair.
         record = self.record()
-        record['modes']['ideal clocks']['capture_phases']['low']['arrival_interval'] = {}
+        phases_of(record)['low']['arrival_interval'] = {}
         self.assertTrue(compare.measured_record_problems(record))
 
     def test_record_matches_the_card_consumer_contract(self):
-        record = json.loads(json.dumps(dict(
-            self.record(), macro_boundary_paths=compare.macro_boundary_records(
-                [dict(path_id='b', early_ps=1., late_ps=2., rows=['row_near', 'row_far'])]))))
-        net = record['modes']['ideal clocks']['network_audit'][0]
+        record = json.loads(json.dumps(dict(self.record(), macro_boundary_paths=compare.macro_boundary_records(
+            [dict(path_id='b', early_ps=1., late_ps=2., rows=['row_near', 'row_far'])]))))
+        net = mode_of(record)['network_audit'][0]
         caps = dict(net['wire_caps'])
         for load in net['loads']:
             caps[load['terminal']] = caps.get(load['terminal'], 0.) + load['ff']
@@ -605,12 +587,8 @@ class MeasuredRecordTests(unittest.TestCase):
         self.assertEqual(net['resistors'], [[DRIVER, RECEIVER, 10.]])
         self.assertEqual(caps[RECEIVER], 5.)
         self.assertTrue(record['timing_path']['data'])
-        if importlib.util.find_spec('checks.digital.sta_card') is None:
-            self.skipTest('the STA card is not in this tree')
-        from checks.digital import sta_card
-        with tempfile.TemporaryDirectory() as directory:
-            write_comparison(directory, record)
-            paths = sta_card.comparison_paths(directory, 'sram_ctrl')
+        sta_card = require_sta_card(self)
+        paths = card_paths(sta_card, record)
         self.assertEqual(sorted(p['boundary'] for p in paths), [False, False, True])
         measured = [p for p in paths if not p['boundary']]
         self.assertEqual(len({p['physical_id'] for p in measured}), 1)
@@ -627,19 +605,37 @@ class MeasuredRecordTests(unittest.TestCase):
 class ZeroOhmAliasCardTests(unittest.TestCase):
     """A zero-ohm terminal alias reaches the STA card as an equivalent network it can solve."""
 
+    def record_paths(self, sta_card, network):
+        record = MeasuredRecordTests().record()
+        mode_of(record)['network_audit'] = [network]
+        return card_paths(sta_card, record)
+
+    def rejected_mutations(self, record, cases, *, full=None, paired=False):
+        for label, change in cases:
+            changed = json_copy(record)
+            change(changed)
+            with self.subTest(label):
+                self.assertTrue(compare.network_problems(changed), label)
+                if paired:
+                    mode = full if full is not None else MeasuredRecordTests().record()
+                    mode_of(mode)['network_audit'] = [changed]
+                    self.assertTrue(compare.measured_record_problems(mode, paired=True), label)
+
+    def alias_record(self, **options):
+        return json_copy(card_audit(self.alias_network(**options)))
+
     def alias_network(self, *, far=True):
         """u1/Y and u2/A coincide (0 ohm); a third receiver u3/A hangs off them through 10 ohm."""
         resistors = [(DRIVER, RECEIVER, 0.)] + ([(RECEIVER, 'u3/A', 10.)] if far else [])
         terminals = {DRIVER: 'O', RECEIVER: 'I', **({'u3/A': 'I'} if far else {})}
-        wire = CoupledWire(terminals=terminals, masters={}, resistors=resistors,
-                           capacitors={DRIVER: 1., RECEIVER: 2., **({'u3/A': 1.} if far else {})},
-                           coupling={RECEIVER: 0.5, **({'u3/A': 0.25} if far else {})})
+        wire = CoupledWire(terminals=terminals, masters={}, resistors=resistors, capacitors={DRIVER: 1., RECEIVER: 2.,
+            **({'u3/A': 1.} if far else {})}, coupling={RECEIVER: 0.5, **({'u3/A': 0.25} if far else {})})
         kinds = {DRIVER: 'output', RECEIVER: 'input', **({'u3/A': 'input'} if far else {})}
         return audited_network(SimpleNamespace(wires={'a': wire}), masters=('u1', 'u2', 'u3'), kinds=kinds)
 
     def test_the_record_joins_the_alias_and_keeps_every_capacitance(self):
         network = self.alias_network()
-        record = json.loads(json.dumps(card_audit(network)))
+        record = json_copy(card_audit(network))
         self.assertEqual(record['resistors'], [[DRIVER, 'u3/A', 10.]])
         self.assertEqual(record['wire_caps'], {DRIVER: 3., 'u3/A': 1.})
         self.assertEqual(record['coupling_caps'], {DRIVER: 0.5, 'u3/A': 0.25})
@@ -647,8 +643,7 @@ class ZeroOhmAliasCardTests(unittest.TestCase):
         self.assertEqual([(load['receiver'], load['ff']) for load in record['root_loads']], [(RECEIVER, 3.)])
         self.assertEqual(record['total_liberty_ff'], network.total_ff)
         self.assertEqual(sum(record['wire_caps'].values()) + sum(record['coupling_caps'].values())
-                         + sum(load['ff'] for load in (*record['loads'], *record['root_loads'])),
-                         network.total_ff)
+                         + sum(load['ff'] for load in (*record['loads'], *record['root_loads'])), network.total_ff)
         self.assertEqual(compare.network_problems(record), [])
 
     def test_a_network_with_no_alias_is_recorded_as_it_is(self):
@@ -658,105 +653,75 @@ class ZeroOhmAliasCardTests(unittest.TestCase):
         self.assertEqual(record['root_loads'], [])
         self.assertEqual([load['terminal'] for load in record['loads']], [RECEIVER])
 
-    def test_a_raw_zero_ohm_edge_or_a_bad_number_is_not_a_card_record(self):
-        record = json.loads(json.dumps(card_audit(self.alias_network())))
+    def checked_record(self, record):
         self.assertEqual(compare.network_problems(record), [])
-        for label, change in {
-                'zero ohm': lambda r: r['resistors'].append([DRIVER, 'u3/A', 0.]),
-                'negative ohm': lambda r: r['resistors'].append([DRIVER, 'u3/A', -1.]),
-                'nan ohm': lambda r: r['resistors'].append([DRIVER, 'u3/A', math.nan]),
-                'short row': lambda r: r['resistors'].append([DRIVER, 'u3/A']),
-                'nan cap': lambda r: r['wire_caps'].update({DRIVER: math.nan}),
-                'inf coupling': lambda r: r['coupling_caps'].update({DRIVER: math.inf}),
-                'negative load': lambda r: r['loads'][0].update(ff=-1.),
-                'no coupling': lambda r: r.update(coupling_caps=None),
-                'self loop': lambda r: r['resistors'].append([DRIVER, DRIVER, 0.001]),
-                'loop on a sink': lambda r: r['resistors'].append(['u3/A', 'u3/A', 5.])}.items():
-            changed = json.loads(json.dumps(record))
-            change(changed)
-            with self.subTest(label):
-                self.assertTrue(compare.network_problems(changed), label)
+        return record
+
+    @staticmethod
+    def field_edits(path, changes):
+        for label, key, value in changes:
+            yield label, lambda record, at=(*path, key), v=value: update_at(record, at, v)
+
+    def test_a_raw_zero_ohm_edge_or_a_bad_number_is_not_a_card_record(self):
+        record = self.checked_record(self.alias_record())
+        resistors = (('zero ohm', [DRIVER, 'u3/A', 0.]), ('negative ohm', [DRIVER, 'u3/A', -1.]),
+                     ('nan ohm', [DRIVER, 'u3/A', math.nan]), ('short row', [DRIVER, 'u3/A']),
+                     ('self loop', [DRIVER, DRIVER, 0.001]), ('loop on a sink', ['u3/A', 'u3/A', 5.]))
+        self.rejected_mutations(record, [
+            *((label, lambda r, row=row: r['resistors'].append(row)) for label, row in resistors),
+            *self.field_edits(('wire_caps',), [('nan cap', DRIVER, math.nan)]),
+            *self.field_edits(('coupling_caps',), [('inf coupling', DRIVER, math.inf)]),
+            *self.field_edits(('loads', 0), [('negative load', 'ff', -1.)]),
+            *self.field_edits((), [('no coupling', 'coupling_caps', None)])])
         self.assertTrue(compare.network_problems('x'))
 
     def test_an_empty_or_malformed_network_is_not_a_card_record(self):
         # The card reads these fields directly: a missing or mistyped one crashed it at import.
-        record = json.loads(json.dumps(card_audit(self.alias_network())))
-        self.assertEqual(compare.network_problems(record), [])
-        bad = {
-            'only a coupling field': lambda r: [r.pop(k) for k in list(r) if k != 'coupling_caps'],
-            'empty record': lambda r: r.clear(),
-            'no driver': lambda r: r.pop('driver'),
-            'blank driver': lambda r: r.update(driver=''),
-            'driver not text': lambda r: r.update(driver=3),
-            'no loads': lambda r: r.pop('loads'),
-            'loads null': lambda r: r.update(loads=None),
-            'loads not a list': lambda r: r.update(loads={}),
-            'null load': lambda r: r.update(loads=[None]),
-            'load without terminal': lambda r: r['loads'][0].pop('terminal'),
-            'load blank terminal': lambda r: r['loads'][0].update(terminal=''),
-            'load without ff': lambda r: r['loads'][0].pop('ff'),
-            'load text ff': lambda r: r['loads'][0].update(ff='1'),
-            'sink at the driver': lambda r: r['loads'][0].update(terminal=DRIVER),
-            'root load away from the driver': lambda r: r.update(root_loads=[dict(r['loads'][0])]),
-            'null root load': lambda r: r.update(root_loads=[None]),
-            'root loads not a list': lambda r: r.update(root_loads=3),
-            'no wire caps': lambda r: r.pop('wire_caps'),
-            'wire caps list': lambda r: r.update(wire_caps=[]),
-            'wire cap bool': lambda r: r['wire_caps'].update({DRIVER: True}),
-            'wire cap negative': lambda r: r['wire_caps'].update({DRIVER: -1.}),
-            'no resistors': lambda r: r.pop('resistors'),
-            'resistors null': lambda r: r.update(resistors=None),
-            'resistor not a row': lambda r: r.update(resistors=[None]),
-            'resistor unnamed end': lambda r: r.update(resistors=[[DRIVER, 3, 1.]]),
-            'coupling list': lambda r: r.update(coupling_caps=[]),
-            'coupling negative': lambda r: r['coupling_caps'].update({DRIVER: -.5})}
-        for label, change in bad.items():
-            changed = json.loads(json.dumps(record))
-            change(changed)
-            with self.subTest(label):
-                self.assertTrue(compare.network_problems(changed), label)
-                full = MeasuredRecordTests().record()
-                full['modes']['ideal clocks']['network_audit'] = [changed]
-                self.assertTrue(compare.measured_record_problems(full, paired=True), label)
-        # Valid shapes stay valid: no coupling, no resistor (all receivers at the driver), no root loads.
-        for label, change in {'empty coupling': lambda r: r.update(coupling_caps={}),
-                              'no resistors left': lambda r: r.update(resistors=[], loads=[], wire_caps={DRIVER: 4.},
-                                                            coupling_caps={DRIVER: .5}),
-                              'no root loads field': lambda r: r.pop('root_loads')}.items():
-            changed = json.loads(json.dumps(record))
-            change(changed)
+        record = self.checked_record(self.alias_record())
+        fields = (
+            *((f'no {key}', key, MISSING) for key in ('driver', 'loads', 'wire_caps', 'resistors')),
+            ('blank driver', 'driver', ''), ('driver not text', 'driver', 3), ('loads null', 'loads', None),
+            ('loads not a list', 'loads', {}), ('null load', 'loads', [None]), ('wire caps list', 'wire_caps', []),
+            ('null root load', 'root_loads', [None]), ('root loads not a list', 'root_loads', 3),
+            ('resistors null', 'resistors', None), ('resistor not a row', 'resistors', [None]),
+            ('resistor unnamed end', 'resistors', [[DRIVER, 3, 1.]]), ('coupling list', 'coupling_caps', []))
+        loads = (('load without terminal', 'terminal', MISSING), ('load blank terminal', 'terminal', ''),
+                 ('load without ff', 'ff', MISSING), ('load text ff', 'ff', '1'),
+                 ('sink at the driver', 'terminal', DRIVER))
+        self.rejected_mutations(record, [
+            ('only a coupling field', lambda r: [r.pop(k) for k in list(r) if k != 'coupling_caps']),
+            ('empty record', dict.clear), *self.field_edits((), fields), *self.field_edits(('loads', 0), loads),
+            ('root load away from the driver', lambda r: r.update(root_loads=[dict(r['loads'][0])])),
+            *self.field_edits(('wire_caps',), [('wire cap bool', DRIVER, True), ('wire cap negative', DRIVER, -1.)]),
+            *self.field_edits(('coupling_caps',), [('coupling negative', DRIVER, -.5)]),
+        ], paired=True)
+        good = (('empty coupling', dict(record, coupling_caps={})),
+            ('no resistors left', dict(record, resistors=[], loads=[],
+                                      wire_caps={DRIVER: 4.}, coupling_caps={DRIVER: .5})),
+                ('no root loads field', {key: value for key, value in record.items() if key != 'root_loads'}))
+        for label, changed in good:
             with self.subTest(label):
                 self.assertEqual(compare.network_problems(changed), [])
 
     def test_a_broken_rc_graph_is_not_a_card_record(self):
         # The card solves the tree from the driver through the resistors: a sink or a capacitor that
         # no resistor path reaches changes the delay silently (no edge: 0 ps) or fails the card.
-        record = json.loads(json.dumps(card_audit(coupled_fixture({RECEIVER: 0.5})[0])))
-        self.assertEqual(compare.network_problems(record), [])
+        record = self.checked_record(json_copy(card_audit(coupled_fixture({RECEIVER: 0.5})[0])))
         full = MeasuredRecordTests().record()
-        bad = {
-            'resistor removed': lambda r: r.update(resistors=[]),
-            'receiver end moved to a new node': lambda r: r.update(resistors=[[DRIVER, 'u9/A', 10.]]),
-            'detached component': lambda r: r['resistors'].append(['x1', 'x2', 5.]),
-            'cap on an unjoined node': lambda r: r['wire_caps'].update({'x1': 1.}),
-            'coupling on an unjoined node': lambda r: r['coupling_caps'].update({'x1': .5}),
-            'resistor not on the driver': lambda r: r.update(resistors=[['u9/A', RECEIVER, 10.]])}
-        for label, change in bad.items():
-            changed = json.loads(json.dumps(record))
-            change(changed)
-            with self.subTest(label):
-                self.assertTrue(compare.network_problems(changed), label)
-                full['modes']['ideal clocks']['network_audit'] = [changed]
-                self.assertTrue(compare.measured_record_problems(full, paired=True), label)
+        bad = (*self.field_edits((), [('resistor removed', 'resistors', []),
+                    ('receiver end moved to a new node', 'resistors', [[DRIVER, 'u9/A', 10.]])]),
+               ('detached component', lambda r: r['resistors'].append(['x1', 'x2', 5.])),
+               ('cap on an unjoined node', lambda r: r['wire_caps'].update({'x1': 1.})),
+               ('coupling on an unjoined node', lambda r: r['coupling_caps'].update({'x1': .5})),
+               ('resistor not on the driver', lambda r: r.update(resistors=[['u9/A', RECEIVER, 10.]])))
+        self.rejected_mutations(record, bad, paired=True, full=full)
         # Valid: a chain, a fully contracted net with its load at the driver, an unannotated net.
-        chain = json.loads(json.dumps(record))
+        chain = json_copy(record)
         chain['resistors'] = [[DRIVER, 'm1', 4.], ['m1', RECEIVER, 6.]]
         chain['wire_caps']['m1'] = .5
-        contracted = json.loads(json.dumps(record))
-        contracted.update(resistors=[], loads=[], wire_caps={DRIVER: 3.}, coupling_caps={},
+        contracted = dict(record, resistors=[], loads=[], wire_caps={DRIVER: 3.}, coupling_caps={},
                           root_loads=[dict(record['loads'][0], terminal=DRIVER)])
-        lumped = json.loads(json.dumps(record))
-        lumped.update(annotated=False, resistors=[], wire_caps={}, coupling_caps={})
+        lumped = dict(record, annotated=False, resistors=[], wire_caps={}, coupling_caps={})
         for label, good in {'chain': chain, 'contracted': contracted, 'lumped placement net': lumped}.items():
             with self.subTest(label):
                 self.assertEqual(compare.network_problems(good), [], label)
@@ -769,7 +734,7 @@ class ZeroOhmAliasCardTests(unittest.TestCase):
                            resistors=[(DRIVER, RECEIVER, 0.), (RECEIVER, RECEIVER, 0.001)],
                            capacitors={RECEIVER: 3.}, coupling={})
         network = audited_network(SimpleNamespace(wires={'a': wire}), load_ff=0.)
-        record = json.loads(json.dumps(card_audit(network)))
+        record = json_copy(card_audit(network))
         self.assertEqual(record['resistors'], [])
         self.assertEqual(record['wire_caps'], {DRIVER: 3.})
         self.assertEqual(record['loads'], [])
@@ -779,33 +744,21 @@ class ZeroOhmAliasCardTests(unittest.TestCase):
         circuit = Circuit()
         circuit.emit_network(network, lumped=False)
         self.assertFalse([line for line in circuit.lines if line.startswith('R')])
-        if importlib.util.find_spec('checks.digital.sta_card') is None:
-            self.skipTest('the STA card is not in this tree')
-        from checks.digital import sta_card
-        with tempfile.TemporaryDirectory() as directory:
-            full = MeasuredRecordTests().record()
-            full['modes']['ideal clocks']['network_audit'] = [record]
-            write_comparison(directory, full)
-            for path in sta_card.comparison_paths(directory, 'sram_ctrl'):
-                sta_card.check_networks('sram_ctrl', path['networks'])
-                self.assertEqual(sta_card.shift_ps(path, 'wire_r_1p3x'), 0.)
-                self.assertEqual(sta_card.shift_ps(path, 'cc_zero'), 0.)
+        sta_card = require_sta_card(self)
+        for path in self.record_paths(sta_card, record):
+            sta_card.check_networks('sram_ctrl', path['networks'])
+            for control in ('wire_r_1p3x', 'cc_zero'):
+                self.assertEqual(sta_card.shift_ps(path, control), 0.)
 
     def test_the_card_runs_both_controls_on_the_alias(self):
-        if importlib.util.find_spec('checks.digital.sta_card') is None:
-            self.skipTest('the STA card is not in this tree')
-        from checks.digital import sta_card
+        sta_card = require_sta_card(self)
         for far in (True, False):
-            with self.subTest(far=far), tempfile.TemporaryDirectory() as directory:
-                record = MeasuredRecordTests().record()
-                record['modes']['ideal clocks']['network_audit'] = [json.loads(json.dumps(card_audit(self.alias_network(far=far))))]
-                write_comparison(directory, record)
-                paths = sta_card.comparison_paths(directory, 'sram_ctrl')
+            with self.subTest(far=far):
+                paths = self.record_paths(sta_card, self.alias_record(far=far))
                 self.assertEqual(len(paths), 2)
                 for path in paths:
                     sta_card.check_networks('sram_ctrl', path['networks'])
-                    wire_r = sta_card.shift_ps(path, 'wire_r_1p3x')
-                    coupling = sta_card.shift_ps(path, 'cc_zero')
+                    wire_r, coupling = sta_card.shift_ps(path, 'wire_r_1p3x'), sta_card.shift_ps(path, 'cc_zero')
                     self.assertTrue(math.isfinite(wire_r) and math.isfinite(coupling))
                     if far:
                         self.assertGreater(wire_r, 0.)
@@ -816,19 +769,23 @@ class ZeroOhmAliasCardTests(unittest.TestCase):
 
     def test_the_raw_alias_edge_still_stops_the_card(self):
         # The control: the unjoined edge is what failed before, so the fixture exercises the fix.
-        if importlib.util.find_spec('checks.digital.sta_card') is None:
-            self.skipTest('the STA card is not in this tree')
-        from checks.digital import sta_card
+        sta_card = require_sta_card(self)
         network = self.alias_network()
         raw = dict(sta_card_net(network))
         with self.assertRaisesRegex(ValueError, 'must be positive'):
             sta_card.rc_delay(dict(raw, resistors=[list(r) for r in network.resistors]), 1.3)
 
 
+def require_sta_card(test):
+    if importlib.util.find_spec('checks.digital.sta_card') is None:
+        test.skipTest('the STA card is not in this tree')
+    from checks.digital import sta_card
+    return sta_card
+
+
 def sta_card_net(network):
     return dict(root=network.driver, driver_r_ohm=0.0, sinks=[load.terminal for load in network.loads],
-                resistors=[], node_caps_ff=dict(network.wire_caps),
-                coupling_ff=dict(network.coupling_caps))
+                resistors=[], node_caps_ff=dict(network.wire_caps), coupling_ff=dict(network.coupling_caps))
 
 
 class AddedLoadReplayTests(unittest.TestCase):
@@ -848,26 +805,27 @@ class AddedLoadReplayTests(unittest.TestCase):
         (root/'flow').mkdir()
         return root/'pdk', views, macro, root/'flow'
 
+    def replay_inputs(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        pdk, views, macro, flow = self.setup(directory)
+        args = (pdk, views, None, flow)
+        return args, macro, compare.timing_base(*args, 'nominal.spef', macro=macro)
+
     def test_loaded_replay_reads_the_same_views_as_the_nominal_one(self):
-        with tempfile.TemporaryDirectory() as directory:
-            pdk, views, macro, flow = self.setup(directory)
-            nominal = compare.timing_base(pdk, views, None, flow, 'nominal.spef', macro=macro)
-            loaded = compare.added_load_base(pdk, views, None, flow, 'loaded.spef', nominal, macro)
+        args, macro, nominal = self.replay_inputs()
+        loaded = compare.added_load_base(*args, 'loaded.spef', nominal, macro)
         self.assertEqual(len(compare.liberty_commands(nominal)), 6)
         self.assertEqual(compare.liberty_commands(loaded), compare.liberty_commands(nominal))
         self.assertIn('loaded.spef', loaded)
         self.assertNotIn('nominal.spef', loaded)
 
     def test_a_replay_without_the_macro_views_is_refused(self):
-        with tempfile.TemporaryDirectory() as directory:
-            pdk, views, macro, flow = self.setup(directory)
-            nominal = compare.timing_base(pdk, views, None, flow, 'nominal.spef', macro=macro)
-            dropped = compare.timing_base(pdk, views, None, flow, 'loaded.spef')
-            self.assertEqual(len(compare.liberty_commands(dropped)), 2)
+        args, macro, nominal = self.replay_inputs()
+        dropped = compare.timing_base(*args, 'loaded.spef')
+        self.assertEqual(len(compare.liberty_commands(dropped)), 2)
+        for base, views in ((dropped, macro), (nominal, None)):
             with self.assertRaisesRegex(ValueError, 'same Liberty views'):
-                compare.added_load_base(pdk, views, None, flow, 'loaded.spef', dropped, macro)
-            with self.assertRaisesRegex(ValueError, 'same Liberty views'):
-                compare.added_load_base(pdk, views, None, flow, 'loaded.spef', nominal, None)
+                compare.added_load_base(*args, 'loaded.spef', base, views)
 
     def test_the_comparison_builds_its_replay_through_the_checked_helper(self):
         import inspect
@@ -884,8 +842,7 @@ class ComparisonDesignTests(unittest.TestCase):
         self.assertEqual(compare.COMPARE_DESIGNS, (*compare.DESIGNS, 'ramp_ctrl', 'sram_ctrl'))
         for design in compare.FLOW_ROOT_DESIGNS:
             self.assertNotIn(design, compare.DESIGNS)
-            source = ROOT/'examples/digital'/design
-            self.assertTrue((source/f'{design}.sdc').is_file())
+            self.assertTrue(((ROOT/'examples/digital'/design)/f'{design}.sdc').is_file())
 
     def main_error(self, *args):
         stream = io.StringIO()
@@ -898,8 +855,7 @@ class ComparisonDesignTests(unittest.TestCase):
     def test_added_designs_need_existing_flow_outputs(self):
         for design in compare.FLOW_ROOT_DESIGNS:
             self.assertIn('need --flow-root', self.main_error('--design', design))
-            self.assertIn('setup comparison only', self.main_error(
-                '--design', design, '--flow-root', '.', '--hold'))
+            self.assertIn('setup comparison only', self.main_error('--design', design, '--flow-root', '.', '--hold'))
         self.assertIn('invalid choice', self.main_error('--design', 'nonesuch'))
 
     def test_boundary_option_is_scoped_and_the_sidecar_coupling_option_is_gone(self):
@@ -928,15 +884,21 @@ class ComparisonDesignTests(unittest.TestCase):
             leftover = sorted(p.name for p in out.rglob('*') if p.suffix in ('.dat', '.raw'))
         return code, stream.getvalue(), leftover
 
-    def test_early_exits_remove_waveform_scratch(self):
+    def run_boundary(self, text):
         with tempfile.TemporaryDirectory() as directory:
-            bad = Path(directory)/'boundary.json'
-            bad.write_text('[{"path_id": "x", "early_ps": NaN}]')
-            code, message, leftover = self.run_main(
-                '--design', 'sram_ctrl', '--flow-root', directory, '--macro-boundary-paths', str(bad))
+            boundary = Path(directory) / 'boundary.json'
+            boundary.write_text(text)
+            return self.run_main('--design', 'sram_ctrl', '--flow-root', directory,
+                                 '--macro-boundary-paths', str(boundary))
+
+    def assert_boundary_error(self, text, diagnostic):
+        code, message, leftover = self.run_boundary(text)
         self.assertEqual(code, 2)
-        self.assertIn('invalid constant NaN', message)
+        self.assertIn(diagnostic, message)
         self.assertEqual(leftover, [])
+
+    def test_early_exits_remove_waveform_scratch(self):
+        self.assert_boundary_error('[{"path_id": "x", "early_ps": NaN}]', 'invalid constant NaN')
 
     def test_failure_inside_the_comparison_also_removes_waveform_scratch(self):
         with tempfile.TemporaryDirectory() as directory, \
@@ -956,14 +918,8 @@ class ComparisonDesignTests(unittest.TestCase):
             self.assertTrue((out/'keep.dat').exists())
 
     def test_overflow_in_an_input_is_a_normal_input_error(self):
-        with tempfile.TemporaryDirectory() as directory:
-            bad = Path(directory)/'boundary.json'
-            bad.write_text('[{"path_id": "x", "early_ps": 1, "late_ps": %s, "rows": ["a", "b"]}]' % (10**401))
-            code, message, leftover = self.run_main(
-                '--design', 'sram_ctrl', '--flow-root', directory, '--macro-boundary-paths', str(bad))
-        self.assertEqual(code, 2)
-        self.assertIn('finite', message)
-        self.assertEqual(leftover, [])
+        text = '[{"path_id": "x", "early_ps": 1, "late_ps": %s, "rows": ["a", "b"]}]' % (10**401)
+        self.assert_boundary_error(text, 'finite')
 
     def test_json_inputs_are_strict(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -976,63 +932,48 @@ class ComparisonDesignTests(unittest.TestCase):
                     path.write_bytes(b'\xff\xfe')
                 else:
                     path.write_text(text)
-                with self.subTest(label), self.assertRaisesRegex(ValueError, 'Cannot read'):
-                    compare.read_json_file(path, 'record')
+                with self.subTest(label):
+                    self.assertRaisesRegex(ValueError, 'Cannot read', compare.read_json_file, path, 'record')
             for label, path in (('missing', base/'none.json'), ('directory', base)):
-                with self.subTest(label), self.assertRaisesRegex(ValueError, 'Cannot read'):
-                    compare.read_json_file(path, 'record')
+                with self.subTest(label):
+                    self.assertRaisesRegex(ValueError, 'Cannot read', compare.read_json_file, path, 'record')
             good = base/'good.json'
             good.write_text('{"a": [1, 2.5]}')
             self.assertEqual(compare.read_json_file(good, 'record'), {'a': [1, 2.5]})
             link = base/'link.json'
             link.symlink_to(good)
-            with self.assertRaisesRegex(ValueError, 'not a regular file'):
-                compare.read_json_file(link, 'record')
+            self.assertRaisesRegex(ValueError, 'not a regular file', compare.read_json_file, link, 'record')
 
     def test_macro_boundary_records(self):
-        rows = ['row_near', 'row_far']
-        item = dict(path_id='sram/read', early_ps=100, late_ps=200.5, rows=rows)
+        item = dict(path_id='sram/read', early_ps=100, late_ps=200.5, rows=['row_near', 'row_far'])
         records = compare.macro_boundary_records([item, dict(item, path_id='sram/write', spice_ps=180)])
         self.assertEqual([r['path_id'] for r in records], ['sram/read', 'sram/write'])
         self.assertNotIn('spice_ps', records[0])
         self.assertEqual(records[1]['spice_ps'], 180.)
-        self.assertEqual(json.loads(json.dumps(records)), records)
+        self.assertEqual(json_copy(records), records)
 
     def test_invalid_macro_boundary_records_are_rejected(self):
         item = dict(path_id='p', early_ps=1., late_ps=2., rows=['row_near'])
-        bad = [([], 'nonempty'), ({}, 'nonempty'), (None, 'nonempty'), ([1], 'object'),
-               ([dict(item, path_id='')], 'path_id'), ([item, item], 'unique'),
-               ([dict(item, early_ps=3.)], 'early <= late'),
-               ([dict(item, late_ps=math.nan)], 'finite'),
-               ([dict(item, early_ps=-math.inf)], 'finite'),
-               ([dict(item, early_ps=True)], 'finite'),
-               ([dict(item, late_ps=10**401)], 'finite'),
-               ([dict(item, spice_ps=math.inf)], 'spice_ps'),
-               ([dict(item, spice_ps='1')], 'spice_ps'),
-               ([dict(item, spice_ps=10**401)], 'spice_ps'),
-               ([dict(item, rows=[])], 'row condition'), ([{k: v for k, v in item.items() if k != 'rows'}], 'row condition'),
-               ([dict(item, rows=[{}])], 'row condition'), ([dict(item, rows=[{'metric': 'x'}])], 'row condition'),
-               ([dict(item, rows=[''])], 'row condition'), ([dict(item, rows=[1])], 'row condition'),
-               ([dict(item, rows=['a', 'a'])], 'row condition'),
-               ([dict(item, rows=['row_near', ' '])], 'row condition'),
-               ([dict(item, rows=[' ', '\t'])], 'row condition'),
-               ([dict(item, rows=['row_near', 'row_near '])], 'row condition'),
-               ([dict(item, rows=[' row_near'])], 'row condition'),
-               ([dict(item, rows=['row\nnear'])], 'row condition'),
-               ([dict(item, rows=['row_near', '\u200b'])], 'row condition')]
+        rows = ([], None, [{}], [{'metric': 'x'}], [''], [1], ['a', 'a'], ['row_near', ' '], [' ', '\t'],
+                ['row_near', 'row_near '], [' row_near'], ['row\nnear'], ['row_near', '\u200b'])
+        times = (dict(late_ps=math.nan), dict(early_ps=-math.inf), dict(early_ps=True), dict(late_ps=10**401))
+        bad = [([], 'nonempty'), ({}, 'nonempty'), (None, 'nonempty'),
+            ([1], 'object'), ([dict(item, path_id='')], 'path_id'), ([item, item], 'unique'),
+            ([dict(item, early_ps=3.)], 'early <= late'), *[([item | data], 'finite') for data in times],
+            *[([dict(item, spice_ps=value)], 'spice_ps') for value in (math.inf, '1', 10**401)],
+            *[([dict(item, rows=value) if value is not None else {k: v for k, v in item.items() if k != 'rows'}],
+            'row condition') for value in rows]]
         for items, message in bad:
-            with self.subTest(items=items), self.assertRaisesRegex(ValueError, message):
-                compare.macro_boundary_records(items)
+            with self.subTest(items=items):
+                self.assertRaisesRegex(ValueError, message, compare.macro_boundary_records, items)
 
     def test_one_comparison_file_may_hold_fewer_than_two_open_rows(self):
         # The card counts the open rows of the whole design, over all its comparison files, so
         # each file is judged on its own arcs only: one row per file is valid.
         one = dict(path_id='a', early_ps=1., late_ps=2., rows=['row_near'])
-        for label, items in {
-                'one row on one arc': [one],
-                'the same row on two arcs': [one, dict(one, path_id='b')],
-                'only measured arcs': [dict(one, spice_ps=1.5, rows=['row_near'])],
-                'two rows on one arc': [dict(one, rows=['row_near', 'row_far'])]}.items():
+        for label, items in {'one row on one arc': [one], 'the same row on two arcs': [one, dict(one, path_id='b')],
+                             'only measured arcs': [dict(one, spice_ps=1.5, rows=['row_near'])],
+                             'two rows on one arc': [dict(one, rows=['row_near', 'row_far'])]}.items():
             with self.subTest(label):
                 self.assertEqual(len(compare.macro_boundary_records(items)), len(items))
         # Two files, one unresolved row each, are two valid records of one design.
@@ -1055,12 +996,8 @@ class ComparisonDesignTests(unittest.TestCase):
         self.assertEqual([r['path_id'] for r in records], ids)
 
     def test_the_cli_refuses_a_colliding_boundary_id_and_leaves_no_scratch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            bad = Path(directory)/'boundary.json'
-            bad.write_text(json.dumps([dict(path_id='ideal clocks/high', early_ps=1., late_ps=2.,
-                                            rows=['row_near', 'row_far'])]))
-            code, message, leftover = self.run_main(
-                '--design', 'sram_ctrl', '--flow-root', directory, '--macro-boundary-paths', str(bad))
+        item = dict(path_id='ideal clocks/high', early_ps=1., late_ps=2., rows=['row_near', 'row_far'])
+        code, message, leftover = self.run_boundary(json.dumps([item]))
         self.assertEqual((code, leftover), (2, []))
         self.assertIn('collides', message)
 

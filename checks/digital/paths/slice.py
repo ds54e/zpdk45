@@ -5,7 +5,7 @@
 from dataclasses import asdict, dataclass, field
 import math
 
-from .physical import Wire, checked_wire
+from .physical import Wire, checked_wire, reject_if
 from .vector import side_pins
 
 
@@ -44,8 +44,7 @@ class Network:
 
     @property
     def total_ff(self):
-        return (sum(self.wire_caps.values()) + sum(self.coupling_caps.values())
-                + sum(load.ff for load in self.loads))
+        return (sum(self.wire_caps.values()) + sum(self.coupling_caps.values()) + sum(load.ff for load in self.loads))
 
 
 def receiver_load(liberty, design, terminal, direction, rising, retained, port_loads):
@@ -139,6 +138,8 @@ def audit_network(network, design, liberty, spef, terminals, retained, port_load
 
 def validate_path_wiring(design, path, liberty):
     """Check every STA point, cell traversal and wire traversal against the CDL."""
+    end = path.data[-1]
+    reject_if(end.instance and end.port != 'D', f'Capture endpoint must be D: {end.pin}')
     for points in (path.launch_clock, (*path.launch_clock[-1:], *path.data), path.capture_clock):
         for point in points:
             if not point.instance:
@@ -175,8 +176,7 @@ def joined_nodes(network):
     The route writer emits a zero-ohm resistor for coincident terminals. The representative is the
     driver for the driver's group and the smallest name otherwise, so the mapping is stable.
     """
-    nodes = {network.driver, *network.wire_caps, *network.coupling_caps,
-             *(load.terminal for load in network.loads)}
+    nodes = {network.driver, *network.wire_caps, *network.coupling_caps, *(load.terminal for load in network.loads)}
     nodes.update(end for a, b, _ in network.resistors for end in (a, b))
     parents = {node: node for node in nodes}
 
@@ -227,10 +227,8 @@ def card_audit(network):
     sinks, root_loads = [], []
     for load in network.loads:
         node = joined[load.terminal]
-        (root_loads if node == root else sinks).append(load_record(load, terminal=node,
-                                                                    receiver=load.terminal))
-    return dict(net=network.net, driver=network.driver, rising=network.rising,
-                retained=sorted(network.retained),
+        (root_loads if node == root else sinks).append(load_record(load, terminal=node, receiver=load.terminal))
+    return dict(net=network.net, driver=network.driver, rising=network.rising, retained=sorted(network.retained),
                 resistors=[[joined[a], joined[b], ohms] for a, b, ohms in network.resistors
                            if joined[a] != joined[b]],
                 wire_caps=summed(network.wire_caps), loads=sinks, root_loads=root_loads,
@@ -253,8 +251,7 @@ class Circuit:
         # for coincident terminals): they share one SPICE node and keep their own identity.
         joined = joined_nodes(network)
         root = self.node((namespace, network.net, joined[network.driver]))
-        actual = {node: root if lumped or not network.annotated
-                  else self.node((namespace, network.net, joined[node]))
+        actual = {node: root if lumped or not network.annotated else self.node((namespace, network.net, joined[node]))
                   for node in sorted(joined)}
         if not lumped:
             for a, b, ohms in network.resistors:
@@ -284,21 +281,42 @@ class Circuit:
         self.lines.append(f'V{len(self.lines)} {node} 0 {waveform}')
 
 
+def scan_select_can_tie_low(design, nets, net, *, undriven):
+    """Trace an omitted scan driver through noninverting buffers to a low tie."""
+    seen = set()
+    while net != 'VDD' and net not in seen:
+        seen.add(net)
+        drivers = [pin for pin, kind in nets.get(net, {}).items() if kind == 'output']
+        if not drivers:
+            return net == 'VSS' or undriven
+        if len(drivers) != 1:
+            return False
+        name, pin = drivers[0].rsplit('/', 1)
+        cell = design.instances[name]
+        if pin == 'Y' and cell.master == 'TIELO':
+            return True
+        if pin != 'Y' or cell.master not in ('BUF_X1', 'BUF_X2', 'BUF_X4', 'BUF_X8',
+                                              'CLKBUF_X1', 'CLKBUF_X2', 'CLKBUF_X4'):
+            return False
+        # An undriven SE can default low, but a buffer input must be proven low.
+        net, undriven = cell.pins['A'], False
+    return False
+
+
 def prepare(design, path, liberty, spef, port_loads, nets, *, clock_branch):
     """Map timed pin-to-pin links to electrical networks with complete fanout."""
     validate_path_wiring(design, path, liberty)
     launch_clk, capture_clk = path.launch_clock[-1].pin, path.capture_clock[-1].pin
     launch, capture = path.data[0].instance, path.data[-1].instance
-    if launch == capture:
-        raise ValueError('A physical self-capture path requires a different slice stimulus')
+    reject_if(launch == capture, 'A physical self-capture path requires a different slice stimulus')
     capture_q = f'{capture}/Q'
     output_edges = {point.pin: point.rising for point in path.data if point.load_ff is not None}
+    data_drivers = {design.signal(pin): pin for pin in output_edges}
     output_edges[capture_q] = path.data[-1].rising
     sequences = [path.data]
     if clock_branch:
         sequences += [path.launch_clock, path.capture_clock]
-        output_edges.update({point.pin: point.rising
-                             for sequence in sequences[1:] for point in sequence
+        output_edges.update({point.pin: point.rising for sequence in sequences[1:] for point in sequence
                              if point.load_ff is not None})
     links = {pin: set() for pin in output_edges}
     for sequence in sequences:
@@ -308,6 +326,11 @@ def prepare(design, path, liberty, spef, port_loads, nets, *, clock_branch):
             if a.pin not in links:
                 raise ValueError(f'Missing reported output capacitance at {a.pin}')
             links[a.pin].add(b.pin)
+    instances = {point.instance for point in path.data} | {p.instance for seq in sequences[1:] for p in seq if p.instance}
+    for instance in instances:
+        driver = data_drivers.get(design.instances[instance].pins.get('SI'))
+        if driver is not None:
+            links[driver].add(f'{instance}/SI')
     networks = {}
     for pin, rising in output_edges.items():
         network = make_network(design, liberty, spef, nets, pin, rising, links[pin], port_loads)
@@ -325,8 +348,7 @@ def prepare(design, path, liberty, spef, port_loads, nets, *, clock_branch):
     # original driving network, as a Liberty load instead of a transistor load.
     cells = {}
     sources = {}
-    terminals = {pin: driver for driver, network in networks.items()
-                 for pin in (driver, *network.retained)}
+    terminals = {pin: driver for driver, network in networks.items() for pin in (driver, *network.retained)}
     if clock_branch:
         root = path.launch_clock[0].pin
         sources[root] = 'clock root'
@@ -338,17 +360,25 @@ def prepare(design, path, liberty, spef, port_loads, nets, *, clock_branch):
     for arc in path.data_arcs[1:]:
         for pin, net in side_pins(design, arc).items():
             sources[f'{arc.sink.instance}/{pin}'] = 'side:' + net
-    for instance in sorted({point.instance for point in path.data}
-                           | {p.instance for seq in sequences[1:] for p in seq if p.instance}):
+    side_sources = set(sources.values())
+    for instance in sorted(instances):
         inst = design.instances[instance]
-        for pin in inst.pins:
+        for pin, net in inst.pins.items():
+            terminal = f'{instance}/{pin}'
             if pin == 'RN':
-                sources[f'{instance}/{pin}'] = 'released reset'
+                sources[terminal] = 'released reset'
             elif pin not in ('VDD', 'VSS'):
-                terminal = f'{instance}/{pin}'
                 attached = terminal in terminals
+                side = f'side:{net}'
+                if pin == 'SI' and not attached and side in side_sources:
+                    sources[terminal] = side
                 source = terminal in sources
-                if attached + source != 1:
+                if pin == 'SE':
+                    undriven = net not in design.ports and side not in side_sources
+                    reject_if(attached or source or net in data_drivers
+                              or not scan_select_can_tie_low(design, nets, net, undriven=undriven),
+                              f'Slice scan select must be tied low at {terminal}')
+                elif attached + source != 1 and (pin != 'SI' or attached or source):
                     raise ValueError(f'Expected one slice connection for {terminal}')
         cells[instance] = inst.master, design.pin_order[inst.master]
     return PathSlice(networks, cells, sources, capture_q)
@@ -365,6 +395,8 @@ def embed(slice_, *, lumped):
         if source != 'clock root':
             nodes[terminal] = circuit.node(('source', source))
     for instance, (master, order) in slice_.cells.items():
-        circuit.cell(master, tuple(pin if pin in ('VDD', 'VSS') else nodes[f'{instance}/{pin}']
-                                   for pin in order))
+        for pin in ('SI', 'SE'):
+            if pin in order:
+                nodes.setdefault(f'{instance}/{pin}', 'VSS')
+        circuit.cell(master, tuple(pin if pin in ('VDD', 'VSS') else nodes[f'{instance}/{pin}'] for pin in order))
     return circuit, nodes

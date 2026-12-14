@@ -59,10 +59,8 @@ INSTALLED_SPIRAL_DRAW = dedent('''\
 
 
 def draw_installed_spiral(bundle):
-    return subprocess.run(
-        [sys.executable, '-I', '-S', '-B', '-c', INSTALLED_SPIRAL_DRAW, DEVICE],
-        cwd=bundle, capture_output=True, text=True, timeout=30,
-    )
+    return subprocess.run([sys.executable, '-I', '-S', '-B', '-c', INSTALLED_SPIRAL_DRAW, DEVICE],
+        cwd=bundle, capture_output=True, text=True, timeout=30)
 
 
 def bounds(rectangle):
@@ -70,8 +68,7 @@ def bounds(rectangle):
 
 
 def touches(a, b, *, cut=False):
-    overlap_x = min(a.x2, b.x2) - max(a.x1, b.x1)
-    overlap_y = min(a.y2, b.y2) - max(a.y1, b.y1)
+    overlap_x, overlap_y = min(a.x2, b.x2) - max(a.x1, b.x1), min(a.y2, b.y2) - max(a.y1, b.y1)
     return min(overlap_x, overlap_y) > 0 if cut else min(overlap_x, overlap_y) >= 0
 
 
@@ -83,8 +80,8 @@ def winding_path(rectangles, layers, terminals):
     nodes = [r for r in rectangles if (r.layer, r.datatype) in drawings]
     if sum(node.layer == via for node in nodes) != 1:
         raise ValueError('expected one via9 landing')
-    graph = {n: set() for n in range(len(nodes))}
-    legs = [{m9, via}, {m10, via}]
+    graph = {index: set() for index in range(len(nodes))}
+    legs = ({m9, via}, {m10, via})
     for (i, a), (j, b) in combinations(enumerate(nodes), 2):
         via_contact = {a.layer, b.layer} in legs
         if (a.layer == b.layer or via_contact) and touches(a, b, cut=via_contact):
@@ -100,8 +97,7 @@ def winding_path(rectangles, layers, terminals):
     if any(len(neighbors) > 2 or (i in ports and len(neighbors) > 1)
            for i, neighbors in graph.items()):
         raise ValueError('winding path has a branch or short')
-    seen = set()
-    remaining = [ports[0]]
+    seen, remaining = set(), [ports[0]]
     while remaining:
         i = remaining.pop()
         if i not in seen:
@@ -113,27 +109,18 @@ def winding_path(rectangles, layers, terminals):
 
 
 SPIRAL_CLAUSES = {
-    'field correction': (
-        r'A field solution',
-        r'A field solution for a uniform-sheet right-angle bend gives about '
+    'field correction': (r'A field solution', r'A field solution for a uniform-sheet right-angle bend gives about '
         r'−((?:0|[1-9][0-9]*)\.[0-9]{2}) squares relative to the same centreline count\.(?= |$)',
-    ),
-    'elbow contribution': (
-        r'The elbow term',
+    ), 'elbow contribution': (r'The elbow term',
         r"The elbow term accounts for up to about (0|[1-9][0-9]*)% of the model's DC resistance\.(?= |$)",
-    ),
-    'resistance reduction': (
-        r'Using the field correction',
+    ), 'resistance reduction': (r'Using the field correction',
         r'Using the field correction would lower the modeled DC resistance by up to about '
-        r'(0|[1-9][0-9]*)% of the model value(?=,|\.(?: |$))',
-    ),
-}
+        r'(0|[1-9][0-9]*)% of the model value(?=,|\.(?: |$))')}
 
 
 def spiral_paragraph(page):
     # Remove comment-only lines without inserting paragraph breaks.
-    visible = re.sub(r'^[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)+(?:\n|$)|<!--.*?-->',
-                     '', page, flags=re.M | re.S)
+    visible = re.sub(r'^[ \t]*(?:<!--(?:(?!-->).)*-->[ \t]*)+(?:\n|$)|<!--.*?-->', '', page, flags=re.M | re.S)
     paragraphs = []
     for block in re.split(r'^[ \t]*$|^ {0,3}#{1,6}(?:[ \t].*)?$', visible, flags=re.M):
         # A Setext underline makes the text above it a heading.
@@ -179,12 +166,9 @@ def spiral_claim_failures(page, witness_factor, bound_factor):
     correction, elbow, reduction = spiral_claims(page)
     witness_failures, bound_failures = {}, {}
     for label, printed, squares in (
-        ('elbow contribution', elbow, ELBOW_EXCESS),
-        ('resistance reduction', reduction, ELBOW_EXCESS - correction),
-    ):
+        ('elbow contribution', elbow, ELBOW_EXCESS), ('resistance reduction', reduction, ELBOW_EXCESS - correction)):
         lower, upper = printed - 0.5, printed + 0.5
-        witness_share = squares * witness_factor
-        bound_share = squares * bound_factor
+        witness_share, bound_share = squares * witness_factor, squares * bound_factor
         if not lower <= witness_share < upper:
             witness_failures[label] = f'legal witness gives {witness_share:.4f}% outside [{lower:g}%, {upper:g}%)'
         if not bound_share < upper:
@@ -234,10 +218,8 @@ class InductorPCellTests(unittest.TestCase):
             spiral_claims(f'{paragraph}\n\n{lead} Other text.')
 
         for label, claim, old, new in (
-            ('field correction', field, '−0.44', '-0.44'),
-            ('elbow contribution', elbow, '6%', '6 %'),
-            ('resistance reduction', reduction, 'model value', 'corrected value'),
-        ):
+            ('field correction', field, '−0.44', '-0.44'), ('elbow contribution', elbow, '6%', '6 %'),
+            ('resistance reduction', reduction, 'model value', 'corrected value')):
             with self.subTest(claim=label):
                 malformed = claim.replace(old, new)
                 with self.assertRaisesRegex(ValueError, f'expected one {label} claim, found 2'):
@@ -256,8 +238,7 @@ class InductorPCellTests(unittest.TestCase):
         via = self.layers['via9']
         via_drawing = via['gds_layer'], via['purposes']['drawing']
         via_row, = (row['name'] for row in data.stack.values() if row.get('via_layer') == 'via9')
-        rs10 = data.quantity('metal10', 'sheet_res_ohm_sq')
-        rs9 = data.quantity('metal9', 'sheet_res_ohm_sq')
+        rs10, rs9 = data.quantity('metal10', 'sheet_res_ohm_sq'), data.quantity('metal9', 'sheet_res_ohm_sq')
         via_ohm = data.quantity(via_row, 'via_res_ohm')
         self.assertGreater(ELBOW_EXCESS, 0)
 
@@ -283,10 +264,8 @@ class InductorPCellTests(unittest.TestCase):
         self.assertEqual(spiral_claim_failures(page, witness_factor, bound_factor), ({}, {}))
 
         paragraph = spiral_paragraph(page)
-        for old, new, label in (
-            ('−0.44 squares', '−0.49 squares', 'resistance reduction'),
-            ('about 6%', 'about 5%', 'elbow contribution'),
-        ):
+        for old, new, label in (('−0.44 squares', '−0.49 squares', 'resistance reduction'),
+            ('about 6%', 'about 5%', 'elbow contribution')):
             with self.subTest(altered=label):
                 self.assertEqual(paragraph.count(old), 1)
                 altered = paragraph.replace(old, new)
@@ -296,22 +275,19 @@ class InductorPCellTests(unittest.TestCase):
         self.assertEqual(spiral_claim_failures(page, witness_factor, bound_factor), ({}, {}))
 
     def check_geometry(self, parameters):
-        g = ind_spiral(**parameters)
-        dbu = float(self.inputs.dbu_nm)
+        g, dbu = ind_spiral(**parameters), float(self.inputs.dbu_nm)
         span, w, s = [round(parameters[key] / dbu) for key in ('DOUT', 'W', 'S')]
         n = parameters['N']
         shapes = {name: [r for r in g.rectangles if
                          (r.layer, r.datatype) == (layer['gds_layer'], layer['purposes']['drawing'])]
                   for name, layer in self.layers.items()}
-        self.assertEqual(len(shapes['metal10']), 4 * n)
-        self.assertEqual(len(shapes['metal9']), 1)
-        self.assertEqual(len(shapes['inductor']), 1)
+        for layer, count in (('metal10', 4 * n), ('metal9', 1), ('inductor', 1)):
+            self.assertEqual(len(shapes[layer]), count, layer)
         (marker,) = shapes['inductor']
         self.assertEqual(bounds(marker), (0, 0, span, span))
-        self.assertEqual(min(r.x1 for r in shapes['metal10']), -w // 2)
-        self.assertEqual(min(r.y1 for r in shapes['metal10']), 0)
-        self.assertEqual(max(r.x2 for r in shapes['metal10']), span)
-        self.assertEqual(max(r.y2 for r in shapes['metal10']), span)
+        for bound, coordinate, expected in ((min, 'x1', -w // 2), (min, 'y1', 0),
+                                            (max, 'x2', span), (max, 'y2', span)):
+            self.assertEqual(bound(getattr(run, coordinate) for run in shapes['metal10']), expected, coordinate)
         self.assertTrue(all(not (coordinate % self.inputs.grid)
                             for r in g.rectangles for coordinate in bounds(r)))
         self.assertEqual(winding_path(g.rectangles, self.layers, g.terminals), 4 * n + 2)
@@ -356,34 +332,29 @@ class InductorPCellTests(unittest.TestCase):
 
         (cut,) = shapes['via9']
         size = self.inputs.value('cut_size', 'via9')
-        last_run = shapes['metal10'][-1]
-        underpass = shapes['metal9'][0]
-        cx = last_run.x1 + w // 2
-        cy = last_run.y1 + w // 2
+        last_run, underpass = shapes['metal10'][-1], shapes['metal9'][0]
+        cx, cy = last_run.x1 + w // 2, last_run.y1 + w // 2
         self.assertEqual(bounds(cut), (cx - size / 2, cy - size / 2, cx + size / 2, cy + size / 2))
         for layer, r in (('metal10', last_run), ('metal9', underpass)):
             landing = self.inputs.landing(layer, [('via9', bounds(cut))])
-            self.assertLessEqual(r.x1, landing[0])
-            self.assertLessEqual(r.y1, landing[1])
-            self.assertGreaterEqual(r.x2, landing[2])
-            self.assertGreaterEqual(r.y2, landing[3])
+            for actual, required in zip(bounds(r)[:2], landing[:2], strict=True):
+                self.assertLessEqual(actual, required)
+            for actual, required in zip(bounds(r)[2:], landing[2:], strict=True):
+                self.assertGreaterEqual(actual, required)
 
     def test_negative_dimensions_stop_all_entry_points_before_shapes(self):
-        lib = api.register(DB, ROOT)
-        declaration = lib.declarations[DEVICE]
+        declaration = api.register(DB, ROOT).declarations[DEVICE]
         for row in self.rows:
             if not row.reason:
                 continue
             with self.subTest(row=row.name, reason=row.reason):
-                with self.assertRaisesRegex(ValueError, row.reason):
-                    ind_spiral(**row.parameters)
+                self.assertRaisesRegex(ValueError, row.reason, ind_spiral, **row.parameters)
                 with self.assertRaisesRegex(ValueError, row.reason):
                     api.create(Layout(), DEVICE, row.parameters)
                 declaration.layout, declaration.cell = Layout(), Cell()
                 for key, value in row.parameters.items():
                     setattr(declaration, key, value)
-                with self.assertRaisesRegex(ValueError, row.reason):
-                    declaration.produce_impl()
+                self.assertRaisesRegex(ValueError, row.reason, declaration.produce_impl)
                 self.assertEqual(declaration.cell.rectangles, [])
 
     def test_cut_size_rule_refusal_is_distinct_from_opening(self):
@@ -394,41 +365,39 @@ class InductorPCellTests(unittest.TestCase):
             return result + 2 * inputs.grid if (kind, layer) == ('cut_size', 'via9') else result
 
         with patch.object(Inputs, 'value', larger_cut):
-            with self.assertRaisesRegex(ValueError, 'cannot contain the via9 landing'):
-                ind_spiral(**self.default)
+            self.assertRaisesRegex(ValueError, 'cannot contain the via9 landing', ind_spiral, **self.default)
 
     def test_winding_detects_missing_via_and_bridged_turns(self):
         g = ind_spiral(**self.default)
         cut = self.layers['via9']['gds_layer']
         missing = tuple(r for r in g.rectangles if r.layer != cut)
-        with self.assertRaisesRegex(ValueError, 'expected one via9 landing'):
-            winding_path(missing, self.layers, g.terminals)
+        self.assertRaisesRegex(ValueError, 'expected one via9 landing', winding_path, missing, self.layers, g.terminals)
         outer, inner = g.rectangles[0], g.rectangles[4]
         width = outer.y2 - outer.y1
-        bridge = replace(outer, x1=inner.x1 + 2 * width, x2=inner.x1 + 3 * width,
-                         y1=outer.y1, y2=inner.y2)
+        bridge = replace(outer, x1=inner.x1 + 2 * width, x2=inner.x1 + 3 * width, y1=outer.y1, y2=inner.y2)
         with self.assertRaisesRegex(ValueError, 'branch or short'):
             winding_path(g.rectangles + (bridge,), self.layers, g.terminals)
 
-    def test_winding_detects_open_underpass(self):
+    def checked_default_winding(self):
         g = ind_spiral(**self.default)
         self.assertEqual(winding_path(g.rectangles, self.layers, g.terminals), 4 * self.default['N'] + 2)
+        return g
+
+    def test_winding_detects_open_underpass(self):
+        g = self.checked_default_winding()
         underpass, via = g.rectangles[-5:-3]
         shortened = replace(underpass, x2=via.x1 - int(self.inputs.grid))
         broken = tuple(shortened if r == underpass else r for r in g.rectangles)
-        with self.assertRaisesRegex(ValueError, '^winding path is open$'):
-            winding_path(broken, self.layers, g.terminals)
+        self.assertRaisesRegex(ValueError, '^winding path is open$', winding_path, broken, self.layers, g.terminals)
 
     def test_winding_detects_port_touching_two_runs(self):
-        g = ind_spiral(**self.default)
-        self.assertEqual(winding_path(g.rectangles, self.layers, g.terminals), 4 * self.default['N'] + 2)
+        g = self.checked_default_winding()
         outer, inner = g.rectangles[0], g.rectangles[4]
         (pin,) = g.terminals['A']
         grid = int(self.inputs.grid)
         width = inner.y2 - inner.y1
         # Overlap both bottom runs at a point clear of either left bend.
-        moved = replace(pin, x1=inner.x1 + 2 * width, x2=inner.x1 + 3 * width,
-                        y1=outer.y2 - grid, y2=inner.y1 + grid)
+        moved = replace(pin, x1=inner.x1 + 2 * width, x2=inner.x1 + 3 * width, y1=outer.y2 - grid, y2=inner.y1 + grid)
         self.assertEqual([r for r in g.rectangles if (r.layer, r.datatype) == (outer.layer, outer.datatype)
                           and touches(moved, r, cut=True)], [outer, inner])
         rectangles = tuple(moved if r == pin else r for r in g.rectangles)
@@ -437,6 +406,11 @@ class InductorPCellTests(unittest.TestCase):
 
     def test_segment_model_consumes_the_layout_path(self):
         self.assertGreater(inductance_h(ind_spiral(**self.default).segments), 0)
+
+    def assert_reader_failure(self, bundle, diagnostic):
+        result = draw_installed_spiral(bundle)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr.rstrip().rsplit('\n', 1)[-1], diagnostic, result.stderr)
 
     def test_installed_readers_draw_default_spiral(self):
         build = ROOT / 'build'
@@ -462,13 +436,9 @@ class InductorPCellTests(unittest.TestCase):
             lines.insert(function.body[0].lineno - 1, '    import numpy\n')
             spiral.write_text(''.join(lines))
 
-            for bundle, missing in ((missing_geometry, 'generators.inductor.geometry'),
-                                    (with_numpy, 'numpy')):
+            for bundle, missing in ((missing_geometry, 'generators.inductor.geometry'), (with_numpy, 'numpy')):
                 with self.subTest(missing=missing):
-                    result = draw_installed_spiral(bundle)
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertEqual(result.stderr.rstrip().rsplit('\n', 1)[-1],
-                                     f"ModuleNotFoundError: No module named '{missing}'", result.stderr)
+                    self.assert_reader_failure(bundle, f"ModuleNotFoundError: No module named '{missing}'")
 
             with self.subTest(missing='via9 declaration'):
                 missing_via9 = scratch / 'missing-via9'
@@ -478,19 +448,15 @@ class InductorPCellTests(unittest.TestCase):
                 contract['layers'].remove('via9')
                 contract_path.write_text(json.dumps(contract, indent=2) + '\n')
 
-                result = draw_installed_spiral(missing_via9)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertEqual(result.stderr.rstrip().rsplit('\n', 1)[-1],
-                                 f'AssertionError: {DEVICE} is missing the via9 layer declaration',
-                                 result.stderr)
+                self.assert_reader_failure(missing_via9,
+                                           f'AssertionError: {DEVICE} is missing the via9 layer declaration')
 
             result = draw_installed_spiral(clean)
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_klayout_import_tree_parses_as_python_39(self):
         files = sorted((ROOT / 'generators/pcells').glob('*.py'))
-        files.extend(ROOT / name for name in (
-            'generators/inductor/geometry.py', 'generators/pex/__init__.py',
+        files.extend(ROOT / name for name in ('generators/inductor/geometry.py', 'generators/pex/__init__.py',
             'generators/pex/rules.py', 'env/python_requirement.py'))
         for path in files:
             with self.subTest(path=path.name):

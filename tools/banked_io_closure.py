@@ -34,7 +34,6 @@ from generators.symbols import io as io_symbols
 from tools import zpdk45_drc
 from tools.shard_plan import atomic_file, canonical, output_lock, parse_json, sha256
 
-
 ACTIVE = Path('libs.ref') / active.LIBRARY
 TECH_LEF = Path('libs.tech/lef/zpdk45.tech.lef')
 SYMBOLS = Path('libs.tech/xschem/zpdk45')
@@ -56,11 +55,8 @@ COMPACT_PROBE = (60, 35)
 # Native adapters and the OpenMP environment are scoped to one in-process run.
 _RUN_LOCK = Lock()
 
-
 def require(condition, diagnostic):
-    if not condition:
-        raise ValueError(diagnostic)
-
+    if not condition: raise ValueError(diagnostic)
 
 def safe_path(path):
     """Inspect both lexical paths before allowing filesystem resolution."""
@@ -73,46 +69,37 @@ def safe_path(path):
     require(resolved == normalized, 'path changed during resolution')
     return resolved
 
-
 def input_file(path):
     path = safe_path(path)
     require(path.is_file(), f'expected a regular input file: {path.name}')
     return path
-
 
 def ready_output(path):
     if path.exists():
         require(path.is_dir() and not any(path.iterdir()), '--out must be absent or an empty directory')
     return path
 
-
 def read_object(path):
     return json_object(path.read_bytes(), path.name)
-
 
 def json_object(payload, label):
     value = parse_json(payload)
     require(type(value) is dict, f'{label}: expected a JSON object')
     return value
 
-
 def write_json(path, value):
     with atomic_file(path) as pending:
         pending.write(canonical(value) + b'\n')
 
-
 def digest(path):
     return sha256(path.read_bytes())
-
 
 def view_file(library, cell, view):
     directory = library.parents[1] / SYMBOLS if view == 'xschem' else library / view
     return directory / f'{cell}.{VIEWS[view]}'
 
-
 def master_digests(library, views=VIEWS):
     return {cell: {view: digest(view_file(library, cell, view)) for view in views} for cell in lib.ROLES}
-
 
 def file_digests(directory):
     require(not directory.is_symlink(), f'symlink in retained files: {directory.name}')
@@ -120,22 +107,18 @@ def file_digests(directory):
     for path in sorted(directory.rglob('*')):
         relative = path.relative_to(directory).as_posix()
         require(not path.is_symlink(), f'symlink in retained files: {relative}')
-        if path.is_file():
-            observed[relative] = digest(path)
+        if path.is_file(): observed[relative] = digest(path)
     return observed
-
 
 def require_files(directory, expected, label):
     observed = file_digests(directory)
     changed = sorted(path for path in expected.keys() | observed.keys() if expected.get(path) != observed.get(path))
     require(not changed, f'{label}: file digest drift: {changed}')
 
-
 def require_digests(stage, expected, observed):
     for cell, views in observed.items():
         for view, actual in views.items():
             require(actual == expected[cell][view], f'{stage} {cell} {view}: master digest drift')
-
 
 def stage_selection(kit, version, pdk=None):
     """Install the IO views for one harness release selection."""
@@ -148,8 +131,7 @@ def stage_selection(kit, version, pdk=None):
         require(supplied == technology, '--pdk technology LEF differs from the generated technology')
         technology = supplied
     (kit / TECH_LEF).write_bytes(technology)
-    if version == EARLIER_RELEASE:
-        return
+    if version == EARLIER_RELEASE: return
     active.install(kit)
     segmented.emit(kit / 'libs.ref' / segmented.LIBRARY)
     # active.install emits the analog symbol. The physical specimen needs a terminal witness.
@@ -157,23 +139,18 @@ def stage_selection(kit, version, pdk=None):
     witness = io_symbols._symbol(active.SPECS[filler], filler, io_symbols.PINS)
     (kit / SYMBOLS / f'{filler}.sym').write_text(witness, encoding='utf-8')
 
-
 def stage_kit(kit, pdk):
     stage_selection(kit, contract.RELEASE, pdk)
     return master_digests(kit / ACTIVE)
 
-
 def native_command(argv, log, **kwargs):
     """Preserve native command output and report logs outside the checkout."""
-    if Path(log).is_relative_to(ROOT):
-        return command(argv, log, **kwargs)
+    if Path(log).is_relative_to(ROOT): return command(argv, log, **kwargs)
     result = subprocess.run([str(arg) for arg in argv], capture_output=True, text=True,
                             env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}, **kwargs)
     Path(log).write_text(result.stdout + '\n' + result.stderr)
-    if result.returncode:
-        raise RuntimeError(f'Native command failed; see {log}')
+    if result.returncode: raise RuntimeError(f'Native command failed; see {log}')
     return result
-
 
 def die_stage(work, kit, expected):
     work.mkdir()
@@ -187,7 +164,6 @@ def die_stage(work, kit, expected):
     require(reference_masters.keys() == lib.ROLES.keys() - {BIDIR}, 'die: unexpected reference die masters')
     require_digests('die reference', expected, reference_masters)
     require_digests('die reference library', expected, master_digests(work / 'kit' / ACTIVE))
-
     description = read_object(work / 'chip.json')
     pad, = (pad for pad in description['pads'] if pad['instance'] == 's2')
     pad.update(instance='bidir', cell=BIDIR, port='BIDIR_PAD')
@@ -207,7 +183,6 @@ def die_stage(work, kit, expected):
     metrics = dict(drc_violations=result['drc_violations'], lvs_match=result['lvs_match'],
                    five_master_drc_violations=sum(drc.values()), controls=len(controls))
     return manifest, metrics, file_digests(work)
-
 
 def openroad_stage(work, kit, expected):
     work.mkdir()
@@ -247,7 +222,6 @@ def openroad_stage(work, kit, expected):
                    density_warnings=drc['density'], controls=len(controls))
     return result, metrics, file_digests(work)
 
-
 def verilog_stage(work, kit, expected):
     work.mkdir()
     install_models = banked_verilog.install_models
@@ -286,7 +260,6 @@ def verilog_stage(work, kit, expected):
                                            'floating_cycles', 'high_z_cycles', 'unknown_drive_cycles')}
     return result, dict(metrics, views=len(result['views'])), file_digests(work)
 
-
 def require_native_inputs(work, rings):
     """Rehash the retained inputs against the pins captured by the native stages."""
     openroad = work / 'placement' / ACTIVE
@@ -294,7 +267,6 @@ def require_native_inputs(work, rings):
                     master_digests(openroad, ('gds', 'lef')))
     require(digest(openroad / 'lef' / f'{active.LIBRARY}.lef') == rings['placement']['combined_lef_sha256'],
             'placement: combined active LEF digest drift at publication')
-
     verilog_work = work / 'verilog'
     library = verilog_work / ACTIVE
     require_digests('verilog publication rehash', rings['verilog']['active_digests'],
@@ -302,7 +274,6 @@ def require_native_inputs(work, rings):
     for source in (verilog_work / 'models.v', library / 'verilog' / f'{active.LIBRARY}.v'):
         require(digest(source) == rings['verilog']['combined_verilog_sha256'],
                 f'verilog: combined Verilog digest drift at publication: {source.relative_to(verilog_work)}')
-
 
 def verilog_readback(kit, work):
     work.mkdir()
@@ -326,25 +297,19 @@ def verilog_readback(kit, work):
         add('IO_OUT_IO', {'A': a}, {'PAD': tx})
         add(BIDIR, dict(A=a, OE=oe, external='z' if oe == '1' else outside), dict(PAD=pad, Y=y))
     for a, oe, pad, y in floating:
-        if oe == '0' and a in ('0', '1'):
-            add(BIDIR, dict(A=a, OE=oe, external='z'), dict(PAD=pad, Y=y))
-    return {cell: dict(sha256=sha256(models[cell]),
-                       vectors=[dict(inputs=dict(inputs), outputs=outputs) for inputs, outputs in rows.items()])
-            for cell, rows in observed.items()}
-
+        if oe == '0' and a in ('0', '1'): add(BIDIR, dict(A=a, OE=oe, external='z'), dict(PAD=pad, Y=y))
+    return {cell: dict(sha256=sha256(models[cell]), vectors=[dict(inputs=dict(inputs), outputs=outputs) for inputs,
+                outputs in rows.items()]) for cell, rows in observed.items()}
 
 def compact_timing(index, metric, slew, load):
     """Analytic project values for the synthetic compact grid, in ps."""
     return 100 + 10 * index + 4 * lib.METRICS.index(metric) + 2 * slew + load
 
-
 def compact_characterization(work, expected, lock):
     cfg = lib.Conditions()
-    provenance = dict(
-        frozen_sha=cfg.frozen_sha, thkox_sha256=lib.THKOX_SHA256, rc_corner=cfg.rc_corner,
+    provenance = dict(frozen_sha=cfg.frozen_sha, thkox_sha256=lib.THKOX_SHA256, rc_corner=cfg.rc_corner,
         core_corner=cfg.core_corner, ngspice_version='synthetic_compact_grid', tool_lock_sha256=lock,
-        decks={cell: dict(layout_sha256=expected[cell]['gds']) for cell in lib.ROLES},
-    )
+        decks={cell: dict(layout_sha256=expected[cell]['gds']) for cell in lib.ROLES})
     aux = dict(capacitance_ff=2, rise_energy_fj=4, fall_energy_fj=5, peak_thin_voltage_v=1)
 
     def compact_sweep(_context, _work, grid, shard_index, shard_count):
@@ -360,7 +325,6 @@ def compact_characterization(work, expected, lock):
     record['liberty_mode'] = 'synthetic_compact_grid'
     write_json(work / 'characterization.json', record)
     return path.read_bytes(), record
-
 
 def compact_observations(bidir):
     slew, load = lib.SMOKE_GRID
@@ -378,7 +342,6 @@ def compact_observations(bidir):
     sta = dict(extracted, outside=refused, bidir={'tt': {BIDIR: bidir}})
     return {'extracted': extracted, 'sta': sta}
 
-
 @dataclass(frozen=True)
 class PexInputs:
     liberty: bytes
@@ -387,7 +350,6 @@ class PexInputs:
     probes: list
     reports: dict
 
-
 def pex_inputs(liberty, characterization, extracted, sta):
     """Read trusted receipt descriptors and the separately produced report bytes."""
     characterization_bytes = input_file(characterization).read_bytes()
@@ -395,9 +357,8 @@ def pex_inputs(liberty, characterization, extracted, sta):
     provenance = record.get('provenance')
     require(type(provenance) is dict, 'characterization provenance: expected an object')
     require(record.get('liberty_mode', 'real_pex') == 'real_pex'
-            and provenance.get('ngspice_version') == lib.NGSPICE_VERSION
-            and provenance.get('thkox_sha256') == lib.THKOX_SHA256,
-            'real PEX mode requires the pinned ngspice characterization')
+        and provenance.get('ngspice_version') == lib.NGSPICE_VERSION and provenance.get(
+            'thkox_sha256') == lib.THKOX_SHA256, 'real PEX mode requires the pinned ngspice characterization')
     decks = provenance.get('decks')
     require(type(decks) is dict, 'characterization decks: expected an object')
     require(decks.keys() == lib.ROLES.keys(), 'real PEX mode requires all active extraction decks')
@@ -422,8 +383,7 @@ def pex_inputs(liberty, characterization, extracted, sta):
     for kind, path in (('extracted', extracted), ('sta', sta)):
         path = input_file(path)
         fields = {'report', 'sha256', 'exit_code'}
-        if kind == 'extracted':
-            fields.update(('run_id', 'held_out', 'characterization_sha256'))
+        if kind == 'extracted': fields.update(('run_id', 'held_out', 'characterization_sha256'))
         descriptor = contract._fields(read_object(path), f'{kind} descriptor', fields)
         if kind == 'extracted':
             run_id = contract._name(descriptor['run_id'], 'recipient run')
@@ -442,11 +402,9 @@ def pex_inputs(liberty, characterization, extracted, sta):
         reports[kind] = contract.IoLibertyReportReceipt(payload, pin, report['tool_lock_sha256'], 0)
     return PexInputs(input_file(liberty).read_bytes(), record, run_id, probes, reports)
 
-
 def receipt(anchors, kind, data):
     payload = bridge.report_payload(anchors, kind, data)
     return contract.IoLibertyReportReceipt(payload, sha256(payload), anchors.tool_lock_sha256, 0)
-
 
 def composite_plan(record, views, rings, kit, pex):
     require(rings.keys() == set(STAGES), 'liberty: incomplete ring receipt inventory')
@@ -455,22 +413,17 @@ def composite_plan(record, views, rings, kit, pex):
     # absolute-only interior bound is no larger than the off-grid bound.
     grid = dict(absolute=0.5, relative=0) if pex else exact
     interpolation = dict(absolute=ABSOLUTE_PS, relative=0) if pex else exact
-    return bridge.build_composite_plan(
-        record, views, ring_receipts=rings, held_out=pex.probes if pex else [COMPACT_PROBE],
-        earlier_release=EARLIER_RELEASE, new_rows=list(STAGE_ROWS.values()),
+    return bridge.build_composite_plan(record, views, ring_receipts=rings, held_out=pex.probes if pex else [
+            COMPACT_PROBE], earlier_release=EARLIER_RELEASE, new_rows=list(STAGE_ROWS.values()),
         legacy_views=[[str(path), digest(kit / path)] for path in (TECH_LEF, LEGACY_MODEL)],
         additional_views=[str(view_file(ACTIVE, cell, 'spice')) for cell in lib.ROLES],
-        threshold_bound_v=0, sta_bound_ps=grid, grid_bound_ps=grid, interpolation_bound_ps=interpolation,
-    )
-
+        threshold_bound_v=0, sta_bound_ps=grid, grid_bound_ps=grid, interpolation_bound_ps=interpolation)
 
 def status_row(directory, stage):
     write_json(directory / f'{stage}.json', {'rows': [STAGE_ROWS[stage]]})
 
-
 def selection_views(kit):
     return [[path, pin] for path, pin in sorted(file_digests(kit).items())]
-
 
 def status_rows(status):
     rows = []
@@ -481,10 +434,8 @@ def status_rows(status):
         rows.extend(observed)
     return rows
 
-
 def observe_selection(kit, status):
     return dict(views=selection_views(kit), rows=status_rows(status))
-
 
 def release_stage(work, kit, expected, rings, readback, pex):
     work.mkdir()
@@ -512,11 +463,9 @@ def release_stage(work, kit, expected, rings, readback, pex):
     run_id = pex.run_id if pex else 'banked-io-compact-grid'
     anchors = contract.IoLibertyReleaseAnchors(run_id, lock, canonical(plan), canonical(installed), {})
     observations = dict(release_selection=selection)
-    if not pex:
-        observations.update(compact_observations(readback[BIDIR]['vectors']))
+    if not pex: observations.update(compact_observations(readback[BIDIR]['vectors']))
     external = {kind: receipt(anchors, kind, data) for kind, data in observations.items()}
-    if pex:
-        external.update(pex.reports)
+    if pex: external.update(pex.reports)
     bundle = bridge.build_bundle(anchors, record, views, liberty, external)
     anchors = replace(anchors, report_sha256={kind: report.sha256 for kind, report in bundle.reports.items()})
     bundle = replace(bundle, anchors=anchors)
@@ -528,16 +477,13 @@ def release_stage(work, kit, expected, rings, readback, pex):
     write_json(work / 'release-selection.json', selection)
     return bundle, verdict, lib_path
 
-
 def refused(probe, diagnostic):
     try:
         probe()
     except ValueError as error:
-        if diagnostic not in str(error):
-            raise
+        if diagnostic not in str(error): raise
         return str(error)
     raise ValueError(f'negative control escaped: {diagnostic}')
-
 
 def ring_controls(rings, expected):
     def one(stage, field, cell, view, diagnostic):
@@ -546,25 +492,18 @@ def ring_controls(rings, expected):
         original = master[view]
         master[view] = ('1' if original[0] == '0' else '0') + original[1:]
         return refused(lambda: bridge.check_ring_integration_receipts(changed, expected), diagnostic)
-
     failed = deepcopy(rings)
     failed['verilog']['status'] = 'fail'
     incomplete = deepcopy(rings)
     del incomplete['die']['masters'][BIDIR]
-    return {
-        'die_bidir_gds': one('die', 'masters', BIDIR, 'gds', f'die {BIDIR} gds: view digest mismatch'),
+    return {'die_bidir_gds': one('die', 'masters', BIDIR, 'gds', f'die {BIDIR} gds: view digest mismatch'),
         'placement_output_lef': one('placement', 'active_digests', 'IO_OUT_IO', 'lef',
-                                    'placement IO_OUT_IO lef: view digest mismatch'),
-        'verilog_view_and_status': {
-            'verilog': one('verilog', 'active_digests', 'IO_UP', 'verilog',
-                           'verilog IO_UP verilog: view digest mismatch'),
+            'placement IO_OUT_IO lef: view digest mismatch'), 'verilog_view_and_status': {'verilog': one('verilog',
+                'active_digests', 'IO_UP', 'verilog', 'verilog IO_UP verilog: view digest mismatch'),
             'status': refused(lambda: bridge.check_ring_integration_receipts(failed, expected),
-                              'verilog: ring receipt did not pass'),
-        },
+                'verilog: ring receipt did not pass')},
         'die_four_masters': refused(lambda: bridge.check_ring_integration_receipts(incomplete, expected),
-                                    f'die {BIDIR} master digests: expected an object'),
-    }
-
+            f'die {BIDIR} master digests: expected an object')}
 
 def composite_controls(bundle):
     altered = json_object(bundle.reports['liberty'].payload, 'Liberty report')['data']
@@ -577,7 +516,6 @@ def composite_controls(bundle):
     require(result.status == 1 and f'{BIDIR} PAD: input_rise threshold differs' in result.diagnostic,
             f'Liberty threshold control returned status {result.status}: {result.diagnostic}')
     threshold = asdict(result)
-
     plan = json_object(bundle.anchors.plan, 'plan')
     plan['cells'][BIDIR]['components'].remove('IO_DOWN')
     broken = replace(bundle, anchors=replace(bundle.anchors, plan=canonical(plan)))
@@ -585,7 +523,6 @@ def composite_controls(bundle):
     require(result.status == 2 and result.diagnostic == f'{BIDIR}: incorrect composite shifter roles',
             f'Liberty component control returned status {result.status}: {result.diagnostic}')
     return dict(composite_threshold=threshold, composite_components=asdict(result))
-
 
 def path_controls(work, out, kit, expected):
     work.mkdir()
@@ -607,19 +544,15 @@ def path_controls(work, out, kit, expected):
     with patch.object(banked_active_ring, 'Ring', altered_ring):
         drift = refused(lambda: openroad_stage(work / 'drift', kit, expected),
                         f'placement before {BIDIR} gds: master digest drift')
-    partial = subprocess.run(
-        [sys.executable, '-m', 'tools.banked_io_closure', '--out', str(out), '--liberty', 'partial.lib'],
-        cwd=ROOT, capture_output=True, text=True, timeout=30,
-    )
+    partial = subprocess.run([sys.executable, '-m', 'tools.banked_io_closure',
+            '--out', str(out), '--liberty', 'partial.lib'], cwd=ROOT, capture_output=True, text=True, timeout=30)
     reason = ''.join(partial.stderr.splitlines()[-1:])
     require(partial.returncode == 2 and 'real PEX mode requires all four Liberty input flags' in reason,
             'partial Liberty flags were not rejected at CLI validation')
     return dict(symlink=symlink, drift=drift, partial_liberty=dict(exit_code=partial.returncode, diagnostic=reason))
 
-
 def validate_output(out):
     return ready_output(safe_path(out))
-
 
 def run(out, *, pdk=None, pex=None, run_controls=False):
     """Run all native stages and publish one complete output directory on pass."""
@@ -629,11 +562,9 @@ def run(out, *, pdk=None, pex=None, run_controls=False):
         pdk = safe_path(pdk)
         input_file(pdk / TECH_LEF)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with (_RUN_LOCK, patch.dict(os.environ),
-          patch.object(banked_verilog, 'command', native_command),
+    with (_RUN_LOCK, patch.dict(os.environ), patch.object(banked_verilog, 'command', native_command),
           patch.object(banked_active_ring, 'command', native_command),
-          patch.object(native, 'command', native_command),
-          patch.object(verilog, 'command', native_command),
+          patch.object(native, 'command', native_command), patch.object(verilog, 'command', native_command),
           TemporaryDirectory(prefix=f'.{out.name}-', dir=out.parent) as directory):
         for key in ('OMP_THREAD_LIMIT', 'OMP_NUM_THREADS'):
             os.environ.pop(key, None)
@@ -661,10 +592,8 @@ def run(out, *, pdk=None, pex=None, run_controls=False):
                        tool_lock_sha256=bundle.anchors.tool_lock_sha256, stages=metrics)
         metrics['liberty'] = dict(verify_status=verdict.status, diagnostic=verdict.diagnostic)
         if run_controls:
-            summary['negative_controls'] = (
-                ring_controls(rings, expected) | composite_controls(bundle)
-                | {'cli_and_master_paths': path_controls(work / 'controls', work / 'partial-out', kit, expected)}
-            )
+            summary['negative_controls'] = (ring_controls(rings, expected) | composite_controls(bundle)
+                | {'cli_and_master_paths': path_controls(work / 'controls', work / 'partial-out', kit, expected)})
         installed = dict(parse_json(bundle.anchors.installed)[contract.RELEASE])
         retained['kit'] = staged_files | {liberty_file: installed[liberty_file]}
         retained['liberty/earlier-kit'] = dict(parse_json(bundle.anchors.installed)[EARLIER_RELEASE])
@@ -685,7 +614,6 @@ def run(out, *, pdk=None, pex=None, run_controls=False):
             work.rename(out)
     return summary
 
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, prog='python -m tools.banked_io_closure')
     parser.add_argument('--out', type=Path, required=True, help='absent or empty destination directory')
@@ -701,13 +629,11 @@ def main(argv=None):
     parser.add_argument('--run-controls', action='store_true', help='exercise six closure-level fault groups')
     args = parser.parse_args(argv)
     paths = (args.liberty, args.characterization, args.extracted, args.sta)
-    if any(paths) and not all(paths):
-        parser.error('real PEX mode requires all four Liberty input flags')
+    if any(paths) and not all(paths): parser.error('real PEX mode requires all four Liberty input flags')
     try:
         out = validate_output(args.out)
         pdk = safe_path(args.pdk) if args.pdk is not None else None
-        if pdk is not None:
-            input_file(pdk / TECH_LEF)
+        if pdk is not None: input_file(pdk / TECH_LEF)
         pex = pex_inputs(*paths) if args.liberty is not None else None
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f'Banked IO closure input refused: {error}', file=sys.stderr)
@@ -722,6 +648,4 @@ def main(argv=None):
     print(f'Banked IO closure passed with {timing_mode} timing. Receipts in {out}')
     return 0
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

@@ -4,6 +4,7 @@
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from functools import partial
 import io
 from itertools import chain, repeat
 import json
@@ -23,9 +24,14 @@ from tests import run_tests
 from tests.hvt_fit_fixture import assert_detached_tree_reaped, assert_reaped, detached_sleeping_tree
 from tests.job_budget_guard import fixed_limits
 
+patch_checks = partial(patch.object, run_all)
+patch_runner = partial(patch.object, run_tests)
+
 BUDGETS = (*range(1, 13), 16, 20, 64)
 INVALID = ('', '0', '-1', 'abc', '1.5', '65', ' 2', '2 ', '+2', '1e1', '٢', '9' * 5000)
 
+def load_fixture_json(path):
+    return json.loads(path.read_text())
 
 class StandInExecutor:
     """Execute synchronously while recording reserved process capacity."""
@@ -56,21 +62,20 @@ class StandInExecutor:
     def shutdown(self, *, wait, cancel_futures):
         self.shutdown_options = wait, cancel_futures
 
-
 @contextmanager
-def private_runner(root, mode, *argv, **replacements):
+def private_runner(root, mode, *argv, jobs=None, **replacements):
     """Aim the runner's entry point at a private root, restore its temporary directory and capture its output."""
+    if jobs is not None:
+        replacements['plan'] = Mock(return_value=jobs)
     with (patch.object(tempfile, 'tempdir', tempfile.tempdir), patch.multiple(run_tests, ROOT=root, **replacements),
           patch('sys.argv', ['run_tests.py', '--mode', mode, *argv]), redirect_stdout(io.StringIO()) as output):
         yield output
 
-
 def run_stand_in(root, execute_group, *argv):
     """Run one job through the entry point, without a process pool."""
     with patch.dict(os.environ, ZPDK45_JOBS='1'), private_runner(root, 'fast', *argv,
-            plan=Mock(return_value=[('job', 0, 1)]), execute_group=execute_group, ProcessPoolExecutor=StandInExecutor):
+            jobs=[('job', 0, 1)], execute_group=execute_group, ProcessPoolExecutor=StandInExecutor):
         return run_tests.run()
-
 
 def sleeping_job(group, mode):
     def hang():
@@ -96,11 +101,9 @@ def sleeping_job(group, mode):
             Finalize(None, hang, exitpriority=0)
     return [dict(test=name, shard=index, status='pass', wall_seconds=0)]
 
-
 # Four serial jobs queue for 4*SERIAL_SECONDS in total, above the per-group timeout of 2.25 times
 # one job, so the queue wait alone would trip a timeout that counted from submission.
 SERIAL_SECONDS = 0.4
-
 
 def runner_fixture_job(group, mode):
     (name, index, _), = group
@@ -123,6 +126,44 @@ def runner_fixture_job(group, mode):
     return [dict(test=name, shard=index, status='fail' if name == 'bad' else 'pass',
                  output='deliberate failure' if name == 'bad' else '', wall_seconds=monotonic()-start)]
 
+@contextmanager
+def temporary_path():
+    with tempfile.TemporaryDirectory() as directory:
+        yield Path(directory)
+
+@contextmanager
+def worker_jobs(execute):
+    with (temporary_path() as root, patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=str(root)),
+          patch_runner('execute_group', execute), redirect_stdout(io.StringIO())):
+        yield root
+
+def write_child_result(path, name):
+    common.write_json(path, dict(name=name, status='pass', counts={}, tool_versions={}, wall_seconds=0))
+
+def stop_remaining_children(markers):
+    children = run_all.process_children(os.getpid())
+    pids = {int(marker.read_text()) for marker in markers if marker.exists()}
+    run_all.stop_process_trees(children & pids, reap_roots=True)
+
+def job_result_paths(root):
+    return root/'result.json', root/'result.json.partial'
+
+def check_worker_cleanup(test, root):
+    assert_reaped(test, int((root/'child-pid').read_text()))
+    assert_detached_tree_reaped(test, root/'tree')
+
+def closure_source(name, binding, body, *, imports='', tail=('    configure()', 'run()')):
+    return '\n'.join((imports + 'def run():', *binding.splitlines(), '    def configure():',
+                      f'        nonlocal {name}', *(f'        {line}' for line in body), *tail, ''))
+
+NONLOCAL_CALLS = closure_source('read',
+    '    from checks.common import elastic_job_ceiling as read\n    read = lambda n: n',
+    ('result = read(20)', 'from checks.common import job_budget as read', 'return result'),
+    tail=('    configure()', '    return configure()', 'result = run()'))
+
+def import_after_module_write(*statements):
+    return '\n'.join(('import checks.common as first', *statements, 'first.elastic_job_ceiling = original',
+            'from checks.common import elastic_job_ceiling', 'result = elastic_job_ceiling(20)', ''))
 
 class JobBudgetTests(unittest.TestCase):
     def test_explicit_and_division(self):
@@ -148,28 +189,22 @@ class JobBudgetTests(unittest.TestCase):
     def test_invalid_before_work(self):
         for value in INVALID:
             with (self.subTest(value=value[:20]), patch.dict(os.environ, ZPDK45_JOBS=value),
-                    patch.object(run_all, 'ThreadPoolExecutor') as native,
-                    patch.object(run_tests, 'ProcessPoolExecutor') as pure, patch.object(run_tests, 'plan') as plan,
-                    patch('sys.argv', ['run_tests.py', '--mode', 'fast'])):
+                  patch_checks('ThreadPoolExecutor') as native, patch_runner('ProcessPoolExecutor') as pure,
+                  patch_runner('plan') as plan, patch('sys.argv', ['run_tests.py', '--mode', 'fast'])):
                 for entry in (common.job_budget, lambda: run_all.run([]), run_tests.run):
-                    with self.assertRaisesRegex(ValueError, 'ZPDK45_JOBS'):
-                        entry()
+                    self.assertRaisesRegex(ValueError, 'ZPDK45_JOBS', entry)
                 native.assert_not_called()
                 pure.assert_not_called()
                 plan.assert_not_called()
                 with patch('sys.argv', ['check.py', '--out', 'unused.json']):
                     callback = unittest.mock.Mock()
-                    with self.assertRaisesRegex(ValueError, 'ZPDK45_JOBS'):
-                        common.main('unused', callback)
+                    self.assertRaisesRegex(ValueError, 'ZPDK45_JOBS', common.main, 'unused', callback)
                     callback.assert_not_called()
 
     def test_invalid_budget_is_refused_with_checkout_locked(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with (patch.object(run_all, 'ROOT', root), run_all.checkout_lock(root/'build'),
-                  patch.dict(os.environ, {'ZPDK45_JOBS': 'invalid'}, clear=True)):
-                with self.assertRaisesRegex(ValueError, 'ZPDK45_JOBS'):
-                    run_all.run([])
+        with (temporary_path() as root, patch_checks('ROOT', root), run_all.checkout_lock(root/'build'),
+              patch.dict(os.environ, {'ZPDK45_JOBS': 'invalid'}, clear=True)):
+            self.assertRaisesRegex(ValueError, 'ZPDK45_JOBS', run_all.run, [])
 
     def test_elastic_file_validation(self):
         def to_json(granted, maximum):
@@ -187,11 +222,9 @@ class JobBudgetTests(unittest.TestCase):
                 with self.subTest(raw=raw):
                     path.write_text(raw)
                     for read in (common.elastic_job_ceiling, reader):
-                        with self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV):
-                            read()
+                        self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV, read)
             path.write_bytes(b'\xff')
-            with self.assertRaises(ValueError):
-                reader()
+            self.assertRaises(ValueError, reader)
             path.write_text(to_json(6, 12))
             self.assertEqual(common.elastic_job_ceiling(), 12)
             self.assertEqual(reader(), 6)
@@ -199,17 +232,14 @@ class JobBudgetTests(unittest.TestCase):
             self.assertEqual(reader(), 12)
             for slots, maximum in ((11, 12), (12, 13)):
                 path.write_text(to_json(slots, maximum))
-                with self.assertRaises(ValueError):
-                    reader()
+                self.assertRaises(ValueError, reader)
             target = path.rename(path.with_name('target.json'))
             for destination in (target, target.with_name('missing.json')):
                 path.symlink_to(destination)
                 for read in (common.elastic_job_ceiling, reader):
-                    with self.assertRaises(ValueError):
-                        read()
+                    self.assertRaises(ValueError, read)
                 path.unlink()
-            with self.assertRaises(ValueError):
-                reader()
+            self.assertRaises(ValueError, reader)
 
     def test_directory_grant_refusals_close_the_descriptor(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(
@@ -218,23 +248,20 @@ class JobBudgetTests(unittest.TestCase):
                 with self.subTest(api=read.__name__):
                     before = len(os.listdir('/proc/self/fd'))
                     for _ in range(8):
-                        with self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV):
-                            read()
+                        self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV, read)
                     self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
     def test_aggregate_capacity_and_report(self):
         for budget in BUDGETS:
-            with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
-                root = Path(directory)
+            with self.subTest(budget=budget), temporary_path() as root, ExitStack() as stack:
                 (root/'docs').mkdir()
                 executor = StandInExecutor(max_workers=min(12, budget))
                 stack.enter_context(patch.dict(os.environ, ZPDK45_JOBS=str(budget)))
-                stack.enter_context(patch.object(run_all, 'ROOT', root))
-                stack.enter_context(patch.object(run_all, 'BUILD', root/'results'))
-                factory = stack.enter_context(patch.object(run_all, 'ThreadPoolExecutor', return_value=executor))
-                stack.enter_context(patch.object(run_all, 'unregistered', return_value=[]))
-                stack.enter_context(patch.object(run_all, 'missing_children', return_value=[]))
-                stack.enter_context(patch.object(run_all, 'run_one', side_effect=lambda name, jobs, store, **kwargs:
+                stack.enter_context(patch.multiple(run_all, ROOT=root, BUILD=root/'results'))
+                factory = stack.enter_context(patch_checks('ThreadPoolExecutor', return_value=executor))
+                stack.enter_context(patch.multiple(run_all, unregistered=Mock(return_value=[]),
+                                                   missing_children=Mock(return_value=[])))
+                stack.enter_context(patch_checks('run_one', side_effect=lambda name, jobs, store, **kwargs:
                     dict(name=name, status='pass', counts={})))
                 seconds = 3600 if budget == 1 else 3601
                 stack.enter_context(patch.object(run_all.time, 'monotonic', side_effect=[0, seconds]))
@@ -247,7 +274,7 @@ class JobBudgetTests(unittest.TestCase):
                 page = (root/'results/status.md').read_text()
                 self.assertIn(f'{seconds:.1f} seconds; process budget: {budget}', page)
                 self.assertNotIn('Run time budget', page)
-                record = json.loads((root/'results/results.json').read_text())
+                record = load_fixture_json(root/'results/results.json')
                 self.assertEqual([row['name'] for row in record['results']], run_all.check_order())
                 self.assertEqual(record['process_budget'], budget)
                 self.assertEqual(record['wall_seconds'], seconds)
@@ -313,11 +340,9 @@ class JobBudgetTests(unittest.TestCase):
             with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory:
                 executor = TrackingExecutor(max_workers=budget)
                 shares = dict(zip(names, (*expected, *([1] * len(light))), strict=True))
-                with (patch.object(run_all, 'BUILD', Path(directory)),
-                      patch.object(run_all, 'check_order', return_value=names),
-                      patch.object(run_all, 'ThreadPoolExecutor', return_value=executor),
-                      patch.object(run_all, '_write_slot_grant', side_effect=grant_slots),
-                      patch.object(run_all, 'wait', side_effect=complete_one)):
+                with (patch_checks('BUILD', Path(directory)), patch_checks('check_order', return_value=names),
+                    patch_checks('ThreadPoolExecutor', return_value=executor), patch_checks('_write_slot_grant',
+                        side_effect=grant_slots), patch_checks('wait', side_effect=complete_one)):
                     self.assertEqual(run_all.run_checks(budget), list(shares.values()))
                 self.assertLessEqual(executor.peak, budget)
                 if budget <= 12:
@@ -344,7 +369,7 @@ class JobBudgetTests(unittest.TestCase):
                     if name == timing:
                         path = check.keywords['elastic_slots']
                         self.assertEqual(path.parent, Path(store))
-                        self.assertEqual(json.loads(path.read_text()), dict(granted=share, max=budget))
+                        self.assertEqual(load_fixture_json(path), dict(granted=share, max=budget))
                     future = Future()
                     scheduled[name] = future, check, (name, share, store)
                     return future
@@ -366,7 +391,7 @@ class JobBudgetTests(unittest.TestCase):
                         previous = actual
                         observed.append(actual)
                         _, check, _ = scheduled[timing]
-                        self.assertEqual(json.loads(check.keywords['elastic_slots'].read_text()),
+                        self.assertEqual(load_fixture_json(check.keywords['elastic_slots']),
                                          dict(granted=actual, max=budget))
                     # Finish the other checks first when they fit, with the
                     # core export before its dependent consumes it.
@@ -380,13 +405,11 @@ class JobBudgetTests(unittest.TestCase):
                     if name == functional:
                         self.assertIn(core, completed)
                     return name
-                with (patch.object(run_all, 'BUILD', Path(directory)),
-                      patch.object(run_all, 'CHECKS', dict.fromkeys(names)),
-                      patch.object(run_all, 'check_order', return_value=names),
-                      patch.object(run_all, 'ThreadPoolExecutor') as factory,
-                      patch.object(run_all, 'wait', side_effect=complete_one),
-                      patch.object(run_all, 'run_core_with_export', side_effect=run_one),
-                      patch.object(run_all, 'run_one', side_effect=run_one)):
+                with (patch_checks('BUILD', Path(directory)), patch_checks('CHECKS',
+                        dict.fromkeys(names)), patch_checks('check_order', return_value=names),
+                      patch_checks('ThreadPoolExecutor') as factory, patch_checks('wait', side_effect=complete_one),
+                      patch_checks('run_core_with_export', side_effect=run_one),
+                      patch_checks('run_one', side_effect=run_one)):
                     factory.return_value.__enter__.return_value.submit.side_effect = submit
                     self.assertEqual(run_all.run_checks(budget), list(names))
                 self.assertEqual(observed[-1], budget)
@@ -396,11 +419,10 @@ class JobBudgetTests(unittest.TestCase):
     def test_uniform_shares_disable_elastic_grants(self):
         names = ('sram/timing', 'drc', 'liberty')
         executor = StandInExecutor(max_workers=2)
-        with (tempfile.TemporaryDirectory() as directory, patch.object(run_all, 'BUILD', Path(directory)),
-                patch.object(run_all, 'check_order', return_value=names),
-                patch.object(run_all, 'ThreadPoolExecutor', return_value=executor) as factory,
-                patch.object(run_all, '_write_slot_grant') as grant,
-                patch.object(run_all, 'run_one', side_effect=lambda name, share, store: name)):
+        with (tempfile.TemporaryDirectory() as directory, patch_checks('BUILD', Path(directory)),
+            patch_checks('check_order', return_value=names), patch_checks('ThreadPoolExecutor',
+                return_value=executor) as factory, patch_checks('_write_slot_grant') as grant,
+            patch_checks('run_one', side_effect=lambda name, share, store: name)):
             self.assertEqual(run_all.run_checks(2, per_check=3), list(names))
         factory.assert_called_once_with(max_workers=2)
         self.assertEqual([(name, share) for name, share, _ in executor.calls], [(name, 3) for name in names])
@@ -410,16 +432,15 @@ class JobBudgetTests(unittest.TestCase):
         name = 'sram/timing'
         for budget in BUDGETS:
             share = run_all.check_share(name, budget)
-            with self.subTest(budget=budget), tempfile.TemporaryDirectory() as directory:
-                out = Path(directory)
+            with self.subTest(budget=budget), temporary_path() as out:
                 def child(argv, **kwargs):
                     self.assertEqual(kwargs['env']['ZPDK45_JOBS'], str(share))
                     self.assertEqual(kwargs['timeout'], run_all.section_timeout(name, share))
                     common.write_json(out/(name+'.json'), dict(name=name, status='pass',
                         counts={}, tool_versions={}, wall_seconds=0))
                     return 0
-                with (patch.dict(os.environ, ZPDK45_JOBS=str(budget)), patch.object(run_all, 'BUILD', out),
-                        patch.object(run_all, 'launch_check', side_effect=child), redirect_stdout(io.StringIO())):
+                with (patch.dict(os.environ, ZPDK45_JOBS=str(budget)), patch_checks('BUILD', out),
+                        patch_checks('launch_check', side_effect=child), redirect_stdout(io.StringIO())):
                     self.assertEqual(run_all.run_one(name, share)['status'], 'pass')
 
     def test_elastic_checks(self):
@@ -428,16 +449,13 @@ class JobBudgetTests(unittest.TestCase):
     def test_elastic_checks_allowlist_and_env_strip(self):
         with (tempfile.TemporaryDirectory() as directory,
               patch.dict(os.environ, {common.ELASTIC_SLOTS_ENV: 'inherited'}),
-              patch.object(run_all, 'BUILD', Path(directory)), redirect_stdout(io.StringIO())):
-            root = Path(directory)
-            grant = root/'grant.json'
-
+              patch_checks('BUILD', Path(directory)), redirect_stdout(io.StringIO())):
+            grant = Path(directory)/'grant.json'
             def launch(argv, *, name, env, **kwargs):
                 self.assertEqual(env.get(common.ELASTIC_SLOTS_ENV), expected)
-                common.write_json(Path(argv[-1]), dict(name=name, status='pass', counts={},
-                                                       tool_versions={}, wall_seconds=0))
+                write_child_result(Path(argv[-1]), name)
                 return 0
-            with patch.object(run_all, 'launch_check', side_effect=launch):
+            with patch_checks('launch_check', side_effect=launch):
                 for name in ('drc', 'liberty', 'cells', 'sram/timing', 'full-tests'):
                     for supplied in (None, grant):
                         expected = str(grant) if supplied and name in run_all.ELASTIC_CHECKS else None
@@ -456,20 +474,18 @@ class JobBudgetTests(unittest.TestCase):
         jobs = [release_jobs[0], shards[0], evidence_jobs[0], release_jobs[1],
                 *shards[1:], evidence_jobs[1], other, long_test]
         groups = [[long_test], release_jobs, [shards[0]], evidence_jobs, *[[job] for job in shards[1:]], [other]]
-
         def execute_group(group, mode):
             return [dict(test=name, shard=index, status='pass', wall_seconds=0) for name, index, _ in group]
         for mode, budget in ([('fast', budget) for budget in BUDGETS] + [('full', 8), ('full', 12)]):
-            with (self.subTest(mode=mode, budget=budget), tempfile.TemporaryDirectory() as directory,
+            with (self.subTest(mode=mode, budget=budget), temporary_path() as root,
                   patch.dict(os.environ, ZPDK45_JOBS=str(budget)),
                   patch.object(run_tests.time, 'monotonic', side_effect=chain([0], repeat(400)))):
-                root = Path(directory)
                 scratch = root/'build/tmp'
                 scratch.mkdir(parents=True)
                 scratch.chmod(0o775)
                 executor = StandInExecutor(max_workers=budget)
                 factory, collect = Mock(return_value=executor), Mock(wraps=run_tests.collect_jobs)
-                with private_runner(root, mode, plan=Mock(return_value=jobs), collect_jobs=collect,
+                with private_runner(root, mode, jobs=jobs, collect_jobs=collect,
                                     execute_group=Mock(side_effect=execute_group), ProcessPoolExecutor=factory):
                     self.assertEqual(run_tests.run(), 0)
                 self.assertEqual(scratch.stat().st_mode & 0o777, 0o700)
@@ -477,12 +493,12 @@ class JobBudgetTests(unittest.TestCase):
                 factory.assert_called_once_with(max_workers=budget,
                     mp_context=run_tests.multiprocessing.get_context('fork'), initializer=run_tests.initialize_worker)
                 collect.assert_called_once_with(mode, jobs, budget, run_tests.progress_timeout(mode, budget),
-                                                ceiling=budget, slot_budget=ANY, class_fixtures=set(),
+                                                ceiling=budget, slot_budget=ANY, class_fixtures=set(), failed_tests={},
                                                 partial_out=root/f'build/tests-{mode}.json.partial', stats=ANY)
                 self.assertEqual(executor.shutdown_options, (False, False))
                 self.assertLessEqual(executor.capacity, budget)
                 self.assertEqual(executor.calls, [(group, mode) for group in groups])
-                record = json.loads((root/f'build/tests-{mode}.json').read_text())
+                record = load_fixture_json(root/f'build/tests-{mode}.json')
                 self.assertEqual(record['counts'], dict(tests=7, processes=budget, failed_jobs=0))
                 self.assertCountEqual([(row['test'], row['shard']) for row in record['tests']],
                                       [(name, index) for name, index, _ in jobs])
@@ -492,6 +508,25 @@ class JobBudgetTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 discovered = {name for name, _, _ in run_tests.plan(mode)}
                 self.assertEqual(set(run_tests.START_PRIORITY) - discovered, set())
+
+    def test_partition_preserves_import_failures_and_rejects_drift(self):
+        modules = ('test_pcell_mos', 'test_stdcell_gds')
+        failed = [unittest.loader._FailedTest(name, ImportError(f'broken {name}')) for name in modules]
+        with (temporary_path() as root, patch.dict(os.environ, ZPDK45_JOBS='1'),
+              patch.object(unittest.defaultTestLoader, 'discover', return_value=failed) as discover):
+            for mode in ('fast', 'full'):
+                with self.subTest(mode=mode), private_runner(root, mode, EXTRA_TESTS=root/'extra') as output:
+                    self.assertEqual(run_tests.plan(mode), [(test.id(), 0, 1) for test in failed])
+                    self.assertEqual(run_tests.run(), 1)
+                    rows = load_fixture_json(root/f'build/tests-{mode}.json')['tests']
+                    for test, name, row in zip(failed, modules, rows, strict=True):
+                        self.assertEqual((row['test'], row['status']), (test.id(), 'fail'))
+                        self.assertIn(f'ImportError: broken {name}', row['output'])
+                        self.assertIn(f'ImportError: broken {name}', output.getvalue())
+            discover.return_value = [Mock(id=lambda: 'test_pcell_mos.MOSLayoutTests.test_surviving'), failed[1]]
+            with (private_runner(root, 'fast', EXTRA_TESTS=root/'extra'),
+                  self.assertRaisesRegex(ValueError, 'Test partition refers to missing tests:.*test_drawn_m_range_and_dummies')):
+                run_tests.plan('fast')
 
     def test_completed_fast_verdicts_across_old_boundary(self):
         job = ('fixture', 0, 1)
@@ -505,10 +540,9 @@ class JobBudgetTests(unittest.TestCase):
             self.assertEqual(row['status'], status)
             for elapsed in (299, 301):
                 with (self.subTest(status=status, elapsed=elapsed), tempfile.TemporaryDirectory() as directory,
-                      patch.dict(os.environ, ZPDK45_JOBS='2'),
-                      private_runner(Path(directory), 'fast', ProcessPoolExecutor=StandInExecutor,
-                                     plan=Mock(return_value=[job]), execute_group=Mock(return_value=[row])) as output,
-                      patch.object(run_tests, 'time') as clock):
+                    patch.dict(os.environ, ZPDK45_JOBS='2'), private_runner(Path(directory),
+                        'fast', ProcessPoolExecutor=StandInExecutor, jobs=[job], execute_group=Mock(
+                            return_value=[row])) as output, patch_runner('time') as clock):
                     clock.monotonic.side_effect = chain([0], repeat(elapsed))
                     self.assertEqual(run_tests.run(), int(status == 'fail'))
                     record = json.loads((Path(directory)/'build/tests-fast.json').read_bytes())
@@ -522,15 +556,14 @@ class JobBudgetTests(unittest.TestCase):
             self.assertGreaterEqual(run_tests.progress_timeout(mode, 2), 1800)
             for job in ('last-job', 'shutdown-job'):
                 with (self.subTest(mode=mode, job=job), tempfile.TemporaryDirectory() as directory,
-                      patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
-                      private_runner(Path(directory), mode, execute_group=sleeping_job,
-                                     plan=Mock(return_value=[('first-job', 0, 1), (job, 0, 1)])) as output,
-                      patch.dict(run_tests.LONGEST_GROUP_SECONDS, {mode: 0.5}),
-                      patch.object(run_tests, 'collect_jobs', wraps=run_tests.collect_jobs) as collect):
+                    patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
+                    private_runner(Path(directory), mode, execute_group=sleeping_job, jobs=[('first-job', 0, 1),
+                            (job, 0, 1)]) as output, patch.dict(run_tests.LONGEST_GROUP_SECONDS, {mode: 0.5}),
+                    patch_runner('collect_jobs', wraps=run_tests.collect_jobs) as collect):
                     self.assertEqual(run_tests.run(), 1)
                     root = Path(directory)
                     collect.assert_called_once_with(mode, [('first-job', 0, 1), (job, 0, 1)], 2, 1.5,
-                                                    ceiling=2, slot_budget=ANY, class_fixtures=set(),
+                                                    ceiling=2, slot_budget=ANY, class_fixtures=set(), failed_tests={},
                                                     partial_out=root/f'build/tests-{mode}.json.partial', stats=ANY)
                     result = json.loads((root/f'build/tests-{mode}.json').read_bytes())
                     self.assertEqual(result['status'], 'fail')
@@ -543,20 +576,18 @@ class JobBudgetTests(unittest.TestCase):
                     else:
                         self.assertEqual(rows[job]['status'], 'pass')
                         self.assertIn('hung during shutdown', output.getvalue())
-                    assert_reaped(self, int((root/'child-pid').read_text()))
-                    assert_detached_tree_reaped(self, root/'tree')
+                    check_worker_cleanup(self, root)
 
     def test_full_tests_elastic_admission_grows_without_overcommit(self):
         jobs = [(f'gate-{index}', 0, 1) for index in range(6)]
         poll = 0.2
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        with temporary_path() as root:
             grant = root/'grant.json'
             pool_factory = run_tests.ProcessPoolExecutor
             submissions = []
             published = {}
             run_all._write_slot_grant(grant, 2, 6)
-            with patch.dict(os.environ, {'FIXTURE_JOB_DIRECTORY': directory, common.ELASTIC_SLOTS_ENV: str(grant)}):
+            with patch.dict(os.environ, {'FIXTURE_JOB_DIRECTORY': str(root), common.ELASTIC_SLOTS_ENV: str(grant)}):
                 reader = common.elastic_slot_reader(2, 6)
 
                 def reserve():
@@ -573,7 +604,6 @@ class JobBudgetTests(unittest.TestCase):
                 def factory(**kwargs):
                     pool = pool_factory(**kwargs)
                     submit = pool.submit
-
                     def observe(*args):
                         allowed = reader()
                         future = submit(*args)
@@ -583,8 +613,8 @@ class JobBudgetTests(unittest.TestCase):
                     pool.submit = observe
                     return pool
                 stats = {}
-                with (patch.object(run_tests, 'ProcessPoolExecutor', side_effect=factory),
-                      patch.object(run_tests, 'execute_group', runner_fixture_job), redirect_stdout(io.StringIO())):
+                with (patch_runner('ProcessPoolExecutor', side_effect=factory),
+                      patch_runner('execute_group', runner_fixture_job), redirect_stdout(io.StringIO())):
                     rows, error = run_tests.collect_jobs('full', jobs, 2, 10, ceiling=6, slot_budget=reserve,
                                                          poll_interval=poll, stats=stats)
             self.assertEqual(error, '')
@@ -597,66 +627,62 @@ class JobBudgetTests(unittest.TestCase):
 
     def test_elastic_growth_drains_delayed_idle_credit(self):
         jobs = [('first', 0, 1), *((f'gate-{index}', 0, 1) for index in range(4))]
-        replacement_submitted = Event()
-        credit_released = Event()
+        replacement_submitted, credit_released = Event(), Event()
         worker_counts = []
         submissions = []
         spawned_at = []
         pool_factory = run_tests.ProcessPoolExecutor
-        with tempfile.TemporaryDirectory() as directory:
-            release_workers = Path(directory)/'release'
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        release_workers = Path(directory)/'release'
 
-            def factory(**kwargs):
-                pool = pool_factory(**kwargs)
-                submit = pool.submit
-                spawn = pool._spawn_process
-                release_credit = pool._idle_worker_semaphore.release
+        def factory(**kwargs):
+            pool = pool_factory(**kwargs)
+            submit, spawn = pool.submit, pool._spawn_process
+            release_credit = pool._idle_worker_semaphore.release
+            def delay_credit():
+                # Publish the first completion's credit after the runner
+                # has submitted a replacement group.
+                if replacement_submitted.wait(5):
+                    release_credit()
+                    credit_released.set()
 
-                def delay_credit():
-                    # Publish the first completion's credit after the runner
-                    # has submitted a replacement group.
-                    if replacement_submitted.wait(5):
-                        release_credit()
-                        credit_released.set()
+            def observe(*args):
+                submissions.append(args[1])
+                future = submit(*args)
+                worker_counts.append(len(pool._processes))
+                if len(worker_counts) == 3:
+                    replacement_submitted.set()
+                return future
 
-                def observe(*args):
-                    submissions.append(args[1])
-                    future = submit(*args)
-                    worker_counts.append(len(pool._processes))
-                    if len(worker_counts) == 3:
-                        replacement_submitted.set()
-                    return future
+            def observe_spawn():
+                spawn()
+                spawned_at.append(len(submissions))
+                if len(pool._processes) == 4:
+                    release_workers.touch()
+            pool._idle_worker_semaphore.release = delay_credit
+            pool.submit = observe
+            pool._spawn_process = observe_spawn
+            return pool
 
-                def observe_spawn():
-                    spawn()
-                    spawned_at.append(len(submissions))
-                    if len(pool._processes) == 4:
-                        release_workers.touch()
-                pool._idle_worker_semaphore.release = delay_credit
-                pool.submit = observe
-                pool._spawn_process = observe_spawn
-                return pool
-
-            def reserve():
-                if len(worker_counts) < 3:
-                    return 2
-                self.assertTrue(credit_released.wait(5))
-                return 4
-            with (patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
-                  patch.object(run_tests, 'ProcessPoolExecutor', side_effect=factory),
-                  patch.object(run_tests, 'execute_group', runner_fixture_job), redirect_stdout(io.StringIO())):
-                rows, error = run_tests.collect_jobs('full', jobs, 2, 10, ceiling=4, slot_budget=reserve,
-                                                     group_timeout=7, poll_interval=0.05)
-            self.assertEqual(error, '')
-            self.assertEqual(worker_counts[:3], [1, 2, 2])
-            self.assertEqual(spawned_at, [1, 2, 4, 5])
-            self.assertEqual([row['status'] for row in rows], ['pass'] * len(jobs))
+        def reserve():
+            if len(worker_counts) < 3:
+                return 2
+            self.assertTrue(credit_released.wait(5))
+            return 4
+        with (patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
+              patch_runner('ProcessPoolExecutor', side_effect=factory),
+              patch_runner('execute_group', runner_fixture_job), redirect_stdout(io.StringIO())):
+            rows, error = run_tests.collect_jobs('full', jobs, 2, 10, ceiling=4, slot_budget=reserve,
+                                                 group_timeout=7, poll_interval=0.05)
+        self.assertEqual(error, '')
+        self.assertEqual(worker_counts[:3], [1, 2, 2])
+        self.assertEqual(spawned_at, [1, 2, 4, 5])
+        self.assertEqual([row['status'] for row in rows], ['pass'] * len(jobs))
 
     def test_elastic_growth_spawns_when_credit_arrives_during_submit(self):
         names = ('first', 'parallel-one', 'parallel-two')
         jobs = [(name, 0, 1) for name in names]
-        allow_credit = Event()
-        credit_released = Event()
+        allow_credit, credit_released = Event(), Event()
         submitted = []
         events = []
         pool_factory = run_tests.ProcessPoolExecutor
@@ -667,7 +693,6 @@ class JobBudgetTests(unittest.TestCase):
             release_credit = pool._idle_worker_semaphore.release
             spawn = pool._spawn_process
             wakeup = pool._executor_manager_thread_wakeup.wakeup
-
             def observed_spawn():
                 spawn()
                 events.append('spawn')
@@ -692,7 +717,6 @@ class JobBudgetTests(unittest.TestCase):
                 if name == names[-1]:
                     events.append('submit')
                     add_callback = future.add_done_callback
-
                     def observe_callback(callback):
                         events.append('callback')
                         add_callback(callback)
@@ -705,33 +729,24 @@ class JobBudgetTests(unittest.TestCase):
             return pool
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, 'path', [directory, *sys.path]):
             root = Path(directory)
-            (root/'credit_fixture.py').write_text(dedent("""\
-                import os
-                from pathlib import Path
-                from time import monotonic, sleep
-
-                def execute(group, mode):
-                    (name, index, _), = group
-                    start = monotonic()
-                    if name != 'first':
-                        # Rendezvous with the peer process: neither may finish before
-                        # the other has started, whatever the machine load.
-                        directory = Path(os.environ['FIXTURE_JOB_DIRECTORY'])
-                        (directory / f'ready-{name}').touch()
-                        while not any(path.name != f'ready-{name}' for path in directory.glob('ready-*')):
-                            if monotonic() - start > 5.0:
-                                raise TimeoutError(f'{name} did not see its peer start')
-                            sleep(0.01)
-                        report = directory / name
-                        report.write_text(f'{os.getpid()} {start} {monotonic()}')
-                    return [dict(test=name, shard=index, status='pass', wall_seconds=monotonic()-start)]
-                """))
+            (root/'credit_fixture.py').write_text(('import os\nfrom pathlib import Path\n'
+                    'from time import monotonic, sleep\n\n' 'def execute(group, mode):\n'
+                    '    (name, index, _), = group\n    start = monotonic()\n' "    if name != 'first':\n"
+                    '        # Rendezvous with the peer process: neither may finish before\n'
+                    '        # the other has started, whatever the machine load.\n'
+                    "        directory = Path(os.environ['FIXTURE_JOB_DIRECTORY'])\n"
+                    "        (directory / f'ready-{name}').touch()\n"
+                    "        while not any(path.name != f'ready-{name}' for path in directory.glob('ready-*')):\n"
+                    '            if monotonic() - start > 5.0:\n'
+                    "                raise TimeoutError(f'{name} did not see its peer start')\n"
+                    '            sleep(0.01)\n' '        report = directory / name\n'
+                    "        report.write_text(f'{os.getpid()} {start} {monotonic()}')\n"
+                    "    return [dict(test=name, shard=index, status='pass', wall_seconds=monotonic()-start)]\n"))
             from credit_fixture import execute
             self.addCleanup(sys.modules.pop, 'credit_fixture', None)
             with (patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
-                  patch.object(run_tests, 'ProcessPoolExecutor', side_effect=factory),
-                  patch.object(run_tests, 'initialize_worker', None),
-                  patch.object(run_tests, 'execute_group', execute), redirect_stdout(io.StringIO())):
+                  patch_runner('ProcessPoolExecutor', side_effect=factory), patch_runner('initialize_worker', None),
+                  patch_runner('execute_group', execute), redirect_stdout(io.StringIO())):
                 rows, error = run_tests.collect_jobs('full', jobs, 1, 10, ceiling=2,
                     slot_budget=lambda: 1 if len(submitted) < 2 else 2, group_timeout=10, poll_interval=0.05)
             self.assertEqual(error, '')
@@ -745,14 +760,9 @@ class JobBudgetTests(unittest.TestCase):
 
     def test_full_tests_workers_default_to_fork(self):
         with tempfile.TemporaryDirectory() as directory:
-            (Path(directory)/'worker_start_method.py').write_text(dedent("""\
-                import multiprocessing
-                import unittest
-
-                class StartMethod(unittest.TestCase):
-                    def test_default(self):
-                        self.assertEqual(multiprocessing.get_start_method(), 'fork')
-                """))
+            (Path(directory)/'worker_start_method.py').write_text(('import multiprocessing\nimport unittest\n\n'
+                    'class StartMethod(unittest.TestCase):\n' '    def test_default(self):\n'
+                    "        self.assertEqual(multiprocessing.get_start_method(), 'fork')\n"))
             jobs = [('worker_start_method.StartMethod.test_default', 0, 1)]
             with patch.object(sys, 'path', [directory, *sys.path]), redirect_stdout(io.StringIO()):
                 for mode, ceiling in (('fast', 1), ('full', 2)):
@@ -762,12 +772,10 @@ class JobBudgetTests(unittest.TestCase):
                         self.assertEqual(row['status'], 'pass', row['output'])
 
     def test_full_tests_elastic_refuses_revoked_or_corrupt_grant(self):
-        with (tempfile.TemporaryDirectory() as directory,
-              patch.dict(os.environ, {common.ELASTIC_SLOTS_ENV: directory, 'ZPDK45_JOBS': '2'}),
-              patch.object(run_tests, 'ROOT', Path(directory)), patch.object(run_tests, 'plan') as plan,
-              patch('sys.argv', ['run_tests.py', '--mode', 'full'])):
-            with self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV):
-                run_tests.run()
+        with (tempfile.TemporaryDirectory() as directory, patch.dict(os.environ,
+                {common.ELASTIC_SLOTS_ENV: directory, 'ZPDK45_JOBS': '2'}), patch_runner('ROOT', Path(directory)),
+            patch_runner('plan') as plan, patch('sys.argv', ['run_tests.py', '--mode', 'full'])):
+            self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV, run_tests.run)
             plan.assert_not_called()
             self.assertEqual(list(Path(directory).iterdir()), [])
         for fault in ('reduced', 'ceiling', 'symlink', 'malformed'):
@@ -792,22 +800,19 @@ class JobBudgetTests(unittest.TestCase):
                                 grant.write_text('{')
                         return slots
                     partial = root/'full.json.partial'
-                    with (patch.object(run_tests, 'execute_group', sleeping_job), redirect_stdout(io.StringIO()),
+                    with (patch_runner('execute_group', sleeping_job), redirect_stdout(io.StringIO()),
                           self.assertRaisesRegex(ValueError, common.ELASTIC_SLOTS_ENV)):
                         run_tests.collect_jobs('full', [('last-job', 0, 1)], 2, 10, ceiling=6, slot_budget=reserve,
                                                poll_interval=0.05, partial_out=partial)
-                report = json.loads(partial.read_text())
+                report = load_fixture_json(partial)
                 self.assertEqual(report['status'], 'failing')
                 self.assertEqual(report['failures'][0]['test'], 'last-job')
-                assert_reaped(self, int((root/'child-pid').read_text()))
-                assert_detached_tree_reaped(self, root/'tree')
+                check_worker_cleanup(self, root)
 
     def test_partial_failure_flushed_immediately_and_cleaned_on_finish(self):
         jobs = [('bad', 0, 1), ('gate-slow', 0, 1)]
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out = root/'result.json'
-            partial = root/'result.json.partial'
+        with temporary_path() as root:
+            out, partial = job_result_paths(root)
             partial.write_text('stale failure')
             write_result = run_tests.write_result
             publications = []
@@ -818,7 +823,7 @@ class JobBudgetTests(unittest.TestCase):
                 if path == partial:
                     self.assertFalse((root/'gate-slow').exists())
                     self.assertFalse(out.exists())
-                    snapshot = json.loads(partial.read_text())
+                    snapshot = load_fixture_json(partial)
                     self.assertEqual(snapshot['status'], 'failing')
                     self.assertEqual((snapshot['completed_jobs'], snapshot['total_jobs'], snapshot['failed_jobs']),
                                      (1, 2, 1))
@@ -829,62 +834,47 @@ class JobBudgetTests(unittest.TestCase):
                     self.assertTrue(partial.is_file())
                     self.assertTrue((root/'gate-slow').is_file())
             collect_jobs = run_tests.collect_jobs
-
             def collect(*args, **kwargs):
                 self.assertFalse(partial.exists())
                 return collect_jobs(*args, **kwargs)
-            with (patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
-                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
-                                 execute_group=runner_fixture_job, write_result=Mock(side_effect=observe),
-                                 collect_jobs=Mock(side_effect=collect)) as output):
+            with (patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=str(root)),
+                private_runner(root, 'full', '--out', str(out), jobs=jobs, execute_group=runner_fixture_job,
+                    write_result=Mock(side_effect=observe), collect_jobs=Mock(side_effect=collect)) as output):
                 self.assertEqual(run_tests.run(), 1)
                 self.assertIn('partial-failure: 1 failed (1/2 done); see result.json.partial', output.getvalue())
             self.assertEqual(publications, [partial, out])
             self.assertFalse(partial.exists())
-            self.assertEqual(json.loads(out.read_text())['counts']['failed_jobs'], 1)
+            self.assertEqual(load_fixture_json(out)['counts']['failed_jobs'], 1)
             self.assertEqual(list(root.glob('*.tmp')), [])
 
     def test_partial_failure_retained_on_hang_abort(self):
         jobs = [('last-job', 0, 1), ('unstarted', 0, 1)]
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out = root/'result.json'
-            partial = root/'result.json.partial'
+        with temporary_path() as root:
+            out, partial = job_result_paths(root)
             shutdown = run_tests.shutdown_pool
-
             def observe(*args, abort):
                 self.assertTrue(abort)
-                self.assertIn('last-job [0]', json.loads(partial.read_text())['error'])
+                self.assertIn('last-job [0]', load_fixture_json(partial)['error'])
                 return shutdown(*args, abort=abort)
-            with (patch.dict(os.environ, ZPDK45_JOBS='1', FIXTURE_JOB_DIRECTORY=directory),
-                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
-                                 execute_group=sleeping_job, default_group_timeout=Mock(return_value=0.75),
-                                 shutdown_pool=Mock(side_effect=observe))):
+            with (patch.dict(os.environ, ZPDK45_JOBS='1', FIXTURE_JOB_DIRECTORY=str(root)),
+                  private_runner(root, 'full', '--out', str(out), jobs=jobs, execute_group=sleeping_job,
+                      default_group_timeout=Mock(return_value=0.75), shutdown_pool=Mock(side_effect=observe))):
                 self.assertEqual(run_tests.run(), 1)
-            snapshot = json.loads(partial.read_text())
-            result = json.loads(out.read_text())
+            snapshot, result = load_fixture_json(partial), load_fixture_json(out)
             self.assertEqual(snapshot['error'], result['error'])
             self.assertEqual(snapshot['completed_jobs'], 0)
             self.assertIn('test group hung', result['error'])
             self.assertEqual(result['counts']['failed_jobs'], 2)
             self.assertEqual({row['status'] for row in result['tests']}, {'fail'})
             self.assertIn('not started', result['tests'][1]['output'])
-            assert_reaped(self, int((root/'child-pid').read_text()))
-            assert_detached_tree_reaped(self, root/'tree')
+            check_worker_cleanup(self, root)
 
     def test_hang_abort_preserves_completed_peer_failure(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out = root/'result.json'
-            partial = root/'result.json.partial'
+        with temporary_path() as root:
+            out, partial = job_result_paths(root)
             pool_factory = run_tests.ProcessPoolExecutor
-            (root/'peer_fixture.py').write_text(dedent("""\
-                import unittest
-
-                class Peer(unittest.TestCase):
-                    def test_failure(self):
-                        self.fail('deliberate peer assertion')
-                """))
+            (root/'peer_fixture.py').write_text(('import unittest\n\n' 'class Peer(unittest.TestCase):\n'
+                    '    def test_failure(self):\n' "        self.fail('deliberate peer assertion')\n"))
             peer = 'peer_fixture.Peer.test_failure'
             jobs = [(peer, 0, 1), ('last-job', 0, 1)]
             guard = 0.75
@@ -893,7 +883,6 @@ class JobBudgetTests(unittest.TestCase):
                 pool = pool_factory(**kwargs)
                 submit = pool.submit
                 submitted = []
-
                 def submit_before_timeout(*args):
                     future = submit(*args)
                     if submitted:
@@ -903,74 +892,58 @@ class JobBudgetTests(unittest.TestCase):
                     return future
                 pool.submit = submit_before_timeout
                 return pool
-            with (patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=directory),
-                  patch.object(sys, 'path', [directory, *sys.path]),
-                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
-                                 execute_group=runner_fixture_job, ProcessPoolExecutor=Mock(side_effect=factory),
-                                 default_group_timeout=Mock(return_value=guard))):
+            with (patch.dict(os.environ, ZPDK45_JOBS='2', FIXTURE_JOB_DIRECTORY=str(root)),
+                patch.object(sys, 'path', [str(root), *sys.path]), private_runner(root, 'full', '--out', str(out),
+                    jobs=jobs, execute_group=runner_fixture_job, ProcessPoolExecutor=Mock(side_effect=factory),
+                    default_group_timeout=Mock(return_value=guard))):
                 self.assertEqual(run_tests.run(), 1)
-            snapshot = json.loads(partial.read_text())
-            result = json.loads(out.read_text())
+            snapshot, result = load_fixture_json(partial), load_fixture_json(out)
             self.assertEqual(snapshot['completed_jobs'], 1)
             self.assertEqual(snapshot['failed_jobs'], 2)
             self.assertEqual(snapshot['failures'], [run_tests.failure_details(row) for row in result['tests']])
             failures = {row['test']: row['output'] for row in snapshot['failures']}
             self.assertIn('AssertionError: deliberate peer assertion', failures[peer])
             self.assertIn('test group hung', failures['last-job'])
-            assert_reaped(self, int((root/'child-pid').read_text()))
-            assert_detached_tree_reaped(self, root/'tree')
+            check_worker_cleanup(self, root)
 
     def test_worker_crash_reaps_child_after_last_job(self):
         jobs = [('crash-job', 0, 1)]
-        with (tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
-                patch.object(run_tests, 'execute_group', sleeping_job), redirect_stdout(io.StringIO())):
-            marker = Path(directory)/'child-pid'
-            partial = Path(directory)/'result.json.partial'
+        with worker_jobs(sleeping_job) as root:
+            marker, partial = root/'child-pid', root/'result.json.partial'
             try:
                 (row,), error = run_tests.collect_jobs('full', jobs, 1, 10, poll_interval=0.05, partial_out=partial)
                 self.assertIn('test process pool interrupted', error)
                 self.assertEqual(row['status'], 'fail')
                 self.assertIn('BrokenProcessPool', row['output'])
-                report = json.loads(partial.read_text())
+                report = load_fixture_json(partial)
                 self.assertEqual(report['error'], error)
                 self.assertEqual(report['failures'], [run_tests.failure_details(row)])
                 assert_reaped(self, int(marker.read_text()))
             finally:
                 if marker.exists():
-                    children = run_all.process_children(os.getpid())
-                    run_all.stop_process_trees(children & {int(marker.read_text())}, reap_roots=True)
+                    stop_remaining_children([marker])
 
     def test_normal_worker_shutdown_reaps_adopted_children(self):
         names = ('orphan-job', 'zombie-job')
         jobs = [(name, 0, 1) for name in names]
-        with (tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
-                patch.object(run_tests, 'execute_group', sleeping_job), redirect_stdout(io.StringIO())):
-            markers = [Path(directory)/name for name in names]
+        with worker_jobs(sleeping_job) as root:
+            markers = [root/name for name in names]
             try:
                 rows, error = run_tests.collect_jobs('full', jobs, 1, 10, poll_interval=0.05)
                 self.assertEqual(error, '')
                 self.assertEqual([row['status'] for row in rows], ['pass', 'pass'])
                 assert_reaped(self, *(int(marker.read_text()) for marker in markers))
             finally:
-                children = run_all.process_children(os.getpid())
-                pids = {int(marker.read_text()) for marker in markers if marker.exists()}
-                run_all.stop_process_trees(children & pids, reap_roots=True)
+                stop_remaining_children(markers)
 
     def test_normal_shutdown_reaps_a_grandchild_adopted_after_the_snapshot(self):
         run_all.enable_child_reaping()
         scan = run_all.process_children
         prior = scan(os.getpid())
-        script = dedent('''\
-            import os
-            import sys
-
-            grandchild = os.fork()
-            if grandchild == 0:
-                os._exit(0)
-            os.waitid(os.P_PID, grandchild, os.WEXITED | os.WNOWAIT)
-            print(grandchild, flush=True)
-            sys.stdin.read(1)
-            ''')
+        script = ('import os\nimport sys\n\n' 'grandchild = os.fork()\n'
+            'if grandchild == 0:\n' '    os._exit(0)\n'
+            'os.waitid(os.P_PID, grandchild, os.WEXITED | os.WNOWAIT)\nprint(grandchild, flush=True)\n'
+            'sys.stdin.read(1)\n')
         with subprocess.Popen([sys.executable, '-c', script], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
             grandchild = None
 
@@ -992,10 +965,9 @@ class JobBudgetTests(unittest.TestCase):
             pool._executor_manager_thread = Mock()
             pool._executor_manager_thread.is_alive.return_value = False
             try:
-                with patch.object(run_all, 'process_children', side_effect=reparent_after_snapshot):
+                with patch_checks('process_children', side_effect=reparent_after_snapshot):
                     self.assertEqual(run_tests.shutdown_pool(pool, 5, prior, abort=False), '')
-                with self.assertRaises(ChildProcessError):
-                    os.waitpid(grandchild, os.WNOHANG)
+                self.assertRaises(ChildProcessError, os.waitpid, grandchild, os.WNOHANG)
                 assert_reaped(self, child.pid, grandchild)
             finally:
                 if grandchild is not None:
@@ -1012,16 +984,13 @@ class JobBudgetTests(unittest.TestCase):
                 if self.calls:
                     raise BrokenProcessPool('deliberate process exit')
                 return super().submit(function, group, mode)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+        with temporary_path() as root:
             out = root/'result.json'
             completed = dict(test='complete', shard=0, status='pass', wall_seconds=0)
-            with (patch.dict(os.environ, ZPDK45_JOBS='2'),
-                  private_runner(root, 'full', '--out', str(out), plan=Mock(return_value=jobs),
-                                 execute_group=Mock(return_value=[completed]), ProcessPoolExecutor=BrokenExecutor)):
+            with (patch.dict(os.environ, ZPDK45_JOBS='2'), private_runner(root, 'full', '--out', str(out),
+                    jobs=jobs, execute_group=Mock(return_value=[completed]), ProcessPoolExecutor=BrokenExecutor)):
                 self.assertEqual(run_tests.run(), 1)
-            result = json.loads(out.read_text())
-            partial = json.loads(out.with_suffix('.json.partial').read_text())
+            result, partial = load_fixture_json(out), load_fixture_json(out.with_suffix('.json.partial'))
             self.assertEqual(result['tests'][0], completed)
             self.assertEqual(partial['completed_jobs'], 1)
             self.assertEqual(partial['failures'], [run_tests.failure_details(row) for row in result['tests'][1:]])
@@ -1032,8 +1001,7 @@ class JobBudgetTests(unittest.TestCase):
 
     def test_per_group_hang_detected_while_peers_keep_completing(self):
         jobs = [('last-job', 0, 1), *((f'quick-{index}', 0, 1) for index in range(20))]
-        with (tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
-                patch.object(run_tests, 'execute_group', runner_fixture_job), redirect_stdout(io.StringIO())):
+        with worker_jobs(runner_fixture_job) as root:
             start = monotonic()
             rows, error = run_tests.collect_jobs('full', jobs, 2, 60, group_timeout=0.4, poll_interval=0.05)
             self.assertLess(monotonic()-start, 2)
@@ -1043,14 +1011,11 @@ class JobBudgetTests(unittest.TestCase):
             self.assertGreater(passed, 0)
             self.assertLess(passed, 20)
             self.assertTrue(any('not started' in row['output'] for row in rows))
-            root = Path(directory)
-            assert_reaped(self, int((root/'child-pid').read_text()))
-            assert_detached_tree_reaped(self, root/'tree')
+            check_worker_cleanup(self, root)
 
     def test_queue_wait_does_not_false_trigger_per_group_timeout(self):
         jobs = [(f'serial-{index}', 0, 1) for index in range(4)]
-        with (tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, FIXTURE_JOB_DIRECTORY=directory),
-                patch.object(run_tests, 'execute_group', runner_fixture_job), redirect_stdout(io.StringIO())):
+        with worker_jobs(runner_fixture_job) as root:
             rows, error = run_tests.collect_jobs('full', jobs, 1, 10, group_timeout=0.9, poll_interval=0.05)
         self.assertEqual(error, '')
         self.assertEqual([row['status'] for row in rows], ['pass'] * 4)
@@ -1097,7 +1062,7 @@ class JobBudgetTests(unittest.TestCase):
         by_name = {test.id(): test for test in tests}
         sharded = Fixture('test_first').id()
         jobs = [(test.id(), 0, 1) for test in reversed(tests)] + [(sharded, index, 2) for index in range(2)]
-        with patch.object(run_tests, 'UNGROUPED_CLASSES', frozenset({names[OptOut]})):
+        with patch_runner('UNGROUPED_CLASSES', frozenset({names[OptOut]})):
             fixtures = run_tests.discover_class_fixtures(tests)
             self.assertEqual(fixtures, {names[Fixture], names[Inherited], names[Teardown]})
             groups = run_tests.group_jobs(jobs, class_fixtures=fixtures)
@@ -1147,43 +1112,29 @@ class JobBudgetTests(unittest.TestCase):
             self.assertIn('missing tool', row['output'])
 
     def test_stopped_class_group_runs_remaining_method(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root/'stopped_fixture.py').write_text(dedent("""\
-                import os
-                from pathlib import Path
-                import unittest
-
-                class Stopped(unittest.TestCase):
-                    @classmethod
-                    def setUpClass(cls):
-                        cls.root = Path(os.environ['FIXTURE_JOB_DIRECTORY'])
-
-                    def test_first(self):
-                        self._outcome.result.stop()
-
-                    def test_second(self):
-                        (self.root/'second-ran').touch()
-                        if os.environ['FIXTURE_FAIL_SECOND'] == '1':
-                            self.fail('deliberate failure after stop')
-                """))
+        with temporary_path() as root:
+            (root/'stopped_fixture.py').write_text(('import os\nfrom pathlib import Path\n'
+                    'import unittest\n\n' 'class Stopped(unittest.TestCase):\n' '    @classmethod\n'
+                    '    def setUpClass(cls):\n' "        cls.root = Path(os.environ['FIXTURE_JOB_DIRECTORY'])\n\n"
+                    '    def test_first(self):\n' '        self._outcome.result.stop()\n\n'
+                    '    def test_second(self):\n' "        (self.root/'second-ran').touch()\n"
+                    "        if os.environ['FIXTURE_FAIL_SECOND'] == '1':\n"
+                    "            self.fail('deliberate failure after stop')\n"))
             names = [f'stopped_fixture.Stopped.test_{method}' for method in ('first', 'second')]
             jobs = [(name, 0, 1) for name in names]
-            out = root/'result.json'
-            marker = root/'second-ran'
-
-            def plan(mode, *, class_fixtures):
+            out, marker = root/'result.json', root/'second-ran'
+            def plan(mode, *, class_fixtures, failed_tests):
                 tests = run_tests.flatten(unittest.defaultTestLoader.loadTestsFromNames(names))
                 class_fixtures.update(run_tests.discover_class_fixtures(tests))
                 self.assertEqual(run_tests.group_jobs(jobs, class_fixtures=class_fixtures), [jobs])
                 return jobs
-            with (patch.dict(os.environ, ZPDK45_JOBS='1', FIXTURE_JOB_DIRECTORY=directory),
-                  patch.object(sys, 'path', [directory, *sys.path]), patch.dict(sys.modules),
+            with (patch.dict(os.environ, ZPDK45_JOBS='1', FIXTURE_JOB_DIRECTORY=str(root)),
+                  patch.object(sys, 'path', [str(root), *sys.path]), patch.dict(sys.modules),
                   private_runner(root, 'full', '--out', str(out), plan=Mock(side_effect=plan))):
                 for fail in (1, 0):
                     with self.subTest(fail=fail), patch.dict(os.environ, FIXTURE_FAIL_SECOND=str(fail)):
                         self.assertEqual(run_tests.run(), fail)
-                        first, second = json.loads(out.read_text())['tests']
+                        first, second = load_fixture_json(out)['tests']
                         self.assertEqual(first['status'], 'pass')
                         self.assertEqual(second['status'], 'fail' if fail else 'pass')
                         if fail:
@@ -1208,10 +1159,8 @@ class JobBudgetTests(unittest.TestCase):
 
     def test_umask_permissions_and_repo_clean(self):
         for mask in (0o022, 0o002):
-            with self.subTest(mask=mask), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                out = root/'result.json'
-                partial = root/'result.json.partial'
+            with self.subTest(mask=mask), temporary_path() as root:
+                out, partial = job_result_paths(root)
                 original_umask = os.umask(mask)
                 try:
                     run_tests.write_result(partial, {'z': 1, 'a': 2})
@@ -1239,7 +1188,7 @@ class JobBudgetTests(unittest.TestCase):
                 (elsewhere/'result.json.partial').write_text('unrelated')
                 row = dict(test='job', shard=0, status=status, wall_seconds=0, output='')
                 swap = lambda *_: (parent.rename(root/'moved'), parent.symlink_to(elsewhere)) and [row]
-                with (patch.object(run_tests, 'write_result', wraps=run_tests.write_result) as ordinary,
+                with (patch_runner('write_result', wraps=run_tests.write_result) as ordinary,
                       self.assertRaisesRegex(ValueError, 'Unsafe path')):
                     run_stand_in(root, swap, '--out', path, '--timing-json', path)
                 ordinary.assert_not_called()
@@ -1247,18 +1196,17 @@ class JobBudgetTests(unittest.TestCase):
                                  [('result.json.partial', 'unrelated')])
 
     def test_timing_path_equal_to_the_partial_snapshot_is_refused(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            (root/'link').symlink_to(root)
-            (partial := root/'result.json.partial').write_text('earlier failure')
-            name = str(partial)
-            for argv, variables in ((('--timing-json', name), {}), ((), {'ZPDK45_TEST_TIMING_JSON': name})):
-                job = Mock(return_value=[])
-                with self.subTest(argv=argv), patch.dict(os.environ, variables), redirect_stderr(io.StringIO()) as log:
-                    with self.assertRaisesRegex(SystemExit, '^2$'):
-                        run_stand_in(root, job, '--out', str(root/'link/result.json'), *argv)
-                    self.assertIn('reserved partial result file', log.getvalue())
-                    self.assertEqual((job.call_count, partial.read_text()), (0, 'earlier failure'))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        (root/'link').symlink_to(root)
+        (partial := root/'result.json.partial').write_text('earlier failure')
+        name = str(partial)
+        for argv, variables in ((('--timing-json', name), {}), ((), {'ZPDK45_TEST_TIMING_JSON': name})):
+            job = Mock(return_value=[])
+            with self.subTest(argv=argv), patch.dict(os.environ, variables), redirect_stderr(io.StringIO()) as log:
+                with self.assertRaisesRegex(SystemExit, '^2$'):
+                    run_stand_in(root, job, '--out', str(root/'link/result.json'), *argv)
+                self.assertIn('reserved partial result file', log.getvalue())
+                self.assertEqual((job.call_count, partial.read_text()), (0, 'earlier failure'))
 
     def test_timing_lists_only_recorded_completions(self):
         (crash := Future()).set_exception(BrokenProcessPool('deliberate crash'))
@@ -1270,7 +1218,7 @@ class JobBudgetTests(unittest.TestCase):
         singles = {'Done.test_c': done, 'Broken.test_d': broken}
         jobs = [(name, 0, 1) for name in ('Crashed.test_a', 'Crashed.test_b', *singles)]
         stats = {'finished': {}, 'repeated': set()}
-        with (patch.object(run_tests, 'ProcessPoolExecutor', StandInExecutor), patch.dict(os.environ),
+        with (patch_runner('ProcessPoolExecutor', StandInExecutor), patch.dict(os.environ),
               patch.object(StandInExecutor, 'submit', crashing), redirect_stdout(io.StringIO()),
               patch.object(unittest.defaultTestLoader, 'loadTestsFromName',
                            lambda name: unittest.TestSuite([singles[name]('test_run')]))):
@@ -1354,110 +1302,48 @@ class JobBudgetTests(unittest.TestCase):
                 self.assertEqual(fixed_limits(source), [line])
 
     def test_callable_alias_respects_nonlocal_writes(self):
-        source = dedent('''\
-            from checks.common import elastic_job_ceiling
-
-            def run():
-                read_ceiling = elastic_job_ceiling
-                def configure():
-                    nonlocal read_ceiling
-                    read_ceiling = lambda: 20
-                configure()
-                Pool(read_ceiling())
-            run()
-            ''')
+        source = closure_source('read_ceiling', '    read_ceiling = elastic_job_ceiling',
+            ('read_ceiling = lambda: 20',), imports='from checks.common import elastic_job_ceiling\n\n',
+            tail=('    configure()', '    Pool(read_ceiling())', 'run()'))
         self.assertEqual(fixed_limits(source), [9])
 
     def test_module_attribute_write_through_nonlocal_alias(self):
-        source = dedent('''\
-            import checks.common as first
-            def run():
-                module = None
-                def configure():
-                    nonlocal module
-                    module = first
-                    module.elastic_job_ceiling = lambda: 20
-                configure()
-                Pool(first.elastic_job_ceiling())
-            run()
-            ''')
+        source = closure_source('module', '    module = None', ('module = first',
+                'module.elastic_job_ceiling = lambda: 20'), imports='import checks.common as first\n',
+            tail=('    configure()', '    Pool(first.elastic_job_ceiling())', 'run()'))
         self.assertEqual(fixed_limits(source), [9])
 
     def test_direct_import_into_nonlocal_binding(self):
-        source = dedent('''\
-            def run():
-                read_ceiling = None
-                def configure():
-                    nonlocal read_ceiling
-                    from checks.common import elastic_job_ceiling as read_ceiling
-                    read_ceiling(20)
-                configure()
-            run()
-            ''')
+        source = closure_source('read_ceiling', '    read_ceiling = None',
+            ('from checks.common import elastic_job_ceiling as read_ceiling', 'read_ceiling(20)'))
         self.assertEqual(fixed_limits(source), [6])
         self.assertEqual(fixed_limits(source.replace('read_ceiling(20)', 'Pool(read_ceiling())')), [6])
 
     def test_direct_import_into_nonlocal_binding_then_reassigned(self):
-        source = dedent('''\
-            def run():
-                read_ceiling = None
-                def configure():
-                    nonlocal read_ceiling
-                    from checks.common import elastic_job_ceiling as read_ceiling
-                    read_ceiling = lambda n: n
-                    return read_ceiling(20)
-                return configure()
-            result = run()
-            ''')
+        source = closure_source('read_ceiling', '    read_ceiling = None',
+            ('from checks.common import elastic_job_ceiling as read_ceiling', 'read_ceiling = lambda n: n',
+                'return read_ceiling(20)'), tail=('    return configure()', 'result = run()'))
         self.assertEqual(fixed_limits(source), [])
 
     def test_nonlocal_call_before_import_uses_enclosing_binding(self):
-        source = dedent('''\
-            def run():
-                from checks.common import elastic_job_ceiling as read
-                def configure():
-                    nonlocal read
-                    result = read(20)
-                    from checks.common import job_budget as read
-                    return result
-                return configure()
-            result = run()
-            ''')
+        source = closure_source('read', '    from checks.common import elastic_job_ceiling as read',
+            ('result = read(20)', 'from checks.common import job_budget as read', 'return result'),
+            tail=('    return configure()', 'result = run()'))
         self.assertEqual(fixed_limits(source), [5])
         replacement = source.replace('from checks.common import elastic_job_ceiling as read', 'read = lambda n: n')
         self.assertEqual(fixed_limits(replacement), [])
 
     def test_nonlocal_reassignment_to_module_helper_checks_arity(self):
-        source = dedent('''\
-            import checks.common as common
-            def run():
-                read = None
-                def configure():
-                    nonlocal read
-                    from checks.common import elastic_job_ceiling as read
-                    read = common.job_budget
-                    return read(20)
-                return configure()
-            result = run()
-            ''')
+        source = closure_source('read', '    read = None', ('from checks.common import elastic_job_ceiling as read',
+                'read = common.job_budget', 'return read(20)'),
+            imports='import checks.common as common\n', tail=('    return configure()', 'result = run()'))
         self.assertEqual(fixed_limits(source), [8])
         self.assertEqual(fixed_limits(source.replace('read = common.job_budget', 'read = lambda n: n')), [])
         patched = source.replace('def run():', 'common.job_budget = lambda n: n\ndef run():')
         self.assertEqual(fixed_limits(patched), [])
 
     def test_nonlocal_call_uses_enclosing_reassignment_before_invocation(self):
-        source = dedent('''\
-            def run():
-                from checks.common import elastic_job_ceiling as read
-                read = lambda n: n
-                def configure():
-                    nonlocal read
-                    result = read(20)
-                    from checks.common import job_budget as read
-                    return result
-                return configure()
-            result = run()
-            ''')
+        source = NONLOCAL_CALLS.replace('    configure()\n    return configure()', '    return configure()')
         with self.subTest(binding='replacement'):
             self.assertEqual(fixed_limits(source), [])
         with self.subTest(binding='original import'):
@@ -1470,19 +1356,7 @@ class JobBudgetTests(unittest.TestCase):
             self.assertEqual(fixed_limits(source.replace('read = lambda n: n', 'read = read')), [6])
 
     def test_nonlocal_import_persists_across_calls(self):
-        source = dedent('''\
-            def run():
-                from checks.common import elastic_job_ceiling as read
-                read = lambda n: n
-                def configure():
-                    nonlocal read
-                    result = read(20)
-                    from checks.common import job_budget as read
-                    return result
-                configure()
-                return configure()
-            result = run()
-            ''')
+        source = NONLOCAL_CALLS
         calls = '    configure()\n    return configure()'
         cases = (('two direct calls', calls, [6]), ('one direct call', '    return configure()', []),
             ('enclosing reassignment', '    configure()\n    read = lambda n: n\n    return configure()', []),
@@ -1509,54 +1383,26 @@ class JobBudgetTests(unittest.TestCase):
             self.assertEqual(fixed_limits(early_return), [6])
 
     def test_method_callable_alias_skips_class_namespace(self):
-        source = dedent('''\
-            from checks.common import elastic_job_ceiling
-
-            read_ceiling = lambda: 20
-            class Runner:
-                read_ceiling = elastic_job_ceiling
-                def run(self):
-                    Pool(read_ceiling())
-            Runner().run()
-            ''')
+        source = ('from checks.common import elastic_job_ceiling\n\n' 'read_ceiling = lambda: 20\n'
+            'class Runner:\n' '    read_ceiling = elastic_job_ceiling\n'
+            '    def run(self):\n' '        Pool(read_ceiling())\n' 'Runner().run()\n')
         self.assertEqual(fixed_limits(source), [7])
 
     def test_direct_import_arity_checks_follow_module_rebinding_order(self):
-        cases = (
-            ('''\
-                import checks.common as first
-                from checks.common import elastic_job_ceiling
-                first.elastic_job_ceiling = lambda: 20
-                elastic_job_ceiling(20)
-                ''', [4]),
-            ('''\
-                import checks.common as first
-                first.elastic_job_ceiling = lambda n: n
-                from checks.common import elastic_job_ceiling
-                result = elastic_job_ceiling(20)
-                ''', []),
-            ('''\
-                import checks.common as first
-                original = first.elastic_job_ceiling
-                first.elastic_job_ceiling = lambda n: n
-                first.elastic_job_ceiling = original
-                from checks.common import elastic_job_ceiling
-                result = elastic_job_ceiling(20)
-                ''', [6]),
-        )
+        module = 'import checks.common as first\n'
+        helper = 'from checks.common import elastic_job_ceiling\n'
+        replace = 'first.elastic_job_ceiling = lambda n: n\n'
+        observe = 'result = elastic_job_ceiling(20)\n'
+        cases = ((module + helper + 'first.elastic_job_ceiling = lambda: 20\nelastic_job_ceiling(20)\n', [4]),
+            (module + replace + helper + observe, []), (module + 'original = first.elastic_job_ceiling\n' + replace
+                + 'first.elastic_job_ceiling = original\n' + helper + observe, [6]))
         for source, expected in cases:
             with self.subTest(expected=expected):
-                self.assertEqual(fixed_limits(dedent(source)), expected)
+                self.assertEqual(fixed_limits(source), expected)
 
     def test_direct_import_arity_checks_follow_assignment_expression(self):
-        source = dedent('''\
-            import checks.common as first
-            original = first.elastic_job_ceiling
-            replacement = (original := lambda n: n)
-            first.elastic_job_ceiling = original
-            from checks.common import elastic_job_ceiling
-            result = elastic_job_ceiling(20)
-            ''')
+        source = import_after_module_write('original = first.elastic_job_ceiling',
+            'replacement = (original := lambda n: n)')
         self.assertEqual(fixed_limits(source), [])
         restored = source.replace('original = first.elastic_job_ceiling', 'original = lambda n: n').replace(
             '(original := lambda n: n)', '(original := first.job_budget)')
@@ -1565,14 +1411,8 @@ class JobBudgetTests(unittest.TestCase):
         self.assertEqual(fixed_limits(conditional), [6])
 
     def test_direct_import_arity_checks_follow_nested_assignment_expressions(self):
-        source = dedent('''\
-            import checks.common as first
-            original = first.elastic_job_ceiling
-            replacement = (original := (saved := first.job_budget))
-            first.elastic_job_ceiling = original
-            from checks.common import elastic_job_ceiling
-            result = elastic_job_ceiling(20)
-            ''')
+        source = import_after_module_write('original = first.elastic_job_ceiling',
+            'replacement = (original := (saved := first.job_budget))')
         with self.subTest(binding='budget helper'):
             self.assertEqual(fixed_limits(source), [6])
         with self.subTest(binding='replacement'):
@@ -1584,15 +1424,8 @@ class JobBudgetTests(unittest.TestCase):
             self.assertEqual(fixed_limits(direct), [5])
 
     def test_assignment_evaluates_rhs_before_subscript_target(self):
-        source = dedent('''\
-            import checks.common as first
-            original = first.elastic_job_ceiling
-            table = {}
-            table[original := first.job_budget] = (original := lambda n: n)
-            first.elastic_job_ceiling = original
-            from checks.common import elastic_job_ceiling
-            result = elastic_job_ceiling(20)
-            ''')
+        source = import_after_module_write('original = first.elastic_job_ceiling',
+            'table = {}', 'table[original := first.job_budget] = (original := lambda n: n)')
         assignment = 'table[original := first.job_budget] = (original := lambda n: n)'
         cases = ((assignment, [7]), ('table[original := lambda n: n] = (original := first.job_budget)', []),
             ('table[original := first.job_budget]: object = (original := lambda n: n)', [7]),

@@ -921,6 +921,7 @@ def verify_scan_chain(netlist, *, syntax=None):
         raise ScanChainError('Duplicate scan netlist instance')
 
     drivers, next_flop, gates = {}, {}, {}
+    clock_nets = set()
     for name, master, pins in instances:
         output = 'Q' if master == _SCAN_FF else 'GCK'
         sink = pins[output]
@@ -933,6 +934,10 @@ def verify_scan_chain(netlist, *, syntax=None):
         enable = 'SE' if master == _SCAN_FF else 'TE'
         if pins[enable] != 'SCAN_EN':
             raise ScanChainError(f'{name}.{enable} must be connected to SCAN_EN')
+        clock = 'CLK' if master == _SCAN_FF else 'CK'
+        if pins[clock] in constants:
+            raise ScanChainError(f'{name}.{clock} is tied to a constant')
+        clock_nets.add(pins[clock])
         if master == _SCAN_FF:
             if pins['SI'] in next_flop:
                 raise ScanChainError(f'Scan chain branches at {pins["SI"]}')
@@ -945,6 +950,8 @@ def verify_scan_chain(netlist, *, syntax=None):
     available = constants | drivers.keys() | {net for net, direction in ports.items()
                                               if net != 'SCAN_OUT' and direction != 'output'}
     for name, _, pins in instances:
+        if name in gates and pins['GCK'] not in clock_nets:
+            raise ScanChainError(f'{name}.GCK does not drive a clock input')
         for pin, net in pins.items():
             if net not in available:
                 raise ScanChainError(f'{name}.{pin} floats on {net}')

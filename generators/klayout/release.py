@@ -21,19 +21,20 @@ def version(tag):
 
 
 def selectable_versions(config, *, requested=None):
-    """Check the requested (or active) kit against the released and development pair."""
-    pair = config.get("selectable_versions")
-    if (not isinstance(pair, list) or len(pair) != 2
+    """Check the requested (or active) kit against the supported releases."""
+    tags = config.get("selectable_versions")
+    if (not isinstance(tags, list) or len(tags) < 2
             or not all(isinstance(tag, str) and re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
-                       for tag in pair)
-            or version(pair[0]) >= version(pair[1])):
-        raise ValueError("Expected two canonical selectable_versions in increasing release order")
+                       for tag in tags)
+            or any(version(low) >= version(high) for low, high in zip(tags, tags[1:]))):
+        raise ValueError("Expected at least two canonical selectable_versions in increasing release order")
     tag = config["version"] if requested is None else requested
     if not isinstance(tag, str):
         raise ValueError("Expected a kit version string")
-    if tag not in pair:
-        raise ValueError(f"Kit version {tag!r} is unavailable. Select {pair[0]} or {pair[1]}.")
-    return pair
+    if tag not in tags:
+        choices = ", ".join(tags[:-1]) + f" or {tags[-1]}"
+        raise ValueError(f"Kit version {tag!r} is unavailable. Select {choices}.")
+    return tags
 
 
 def kit_version(directory=ROOT / "tech"):
@@ -251,6 +252,9 @@ class Ownership:
         self.groups = []
         for group in (*config["components"], *config["inherited"]):
             owner = group.get("technology")
+            if "min_release" in group and (owner or "release" in group
+                                           and version(group["release"]) != version(group["min_release"])):
+                raise ValueError(f"min_release {group['min_release']!r} conflicts with another release of its component")
             if owner and owner.endswith(".json"):
                 path = directory / owner
                 policy = read(path if path.exists() else source / owner)
@@ -267,7 +271,7 @@ class Ownership:
                                  if row["name"] == owner)
                 tag = (layer or {}).get("release")
             else:
-                tag = group.get("release")
+                tag = group["min_release"] if "min_release" in group else group.get("release")
             checked_release(tag, owner or "inherited declarations")
             if group in config["components"]:
                 self.groups.append(dict(group, release=tag))
@@ -443,10 +447,11 @@ class Projection:
 
     @property
     def omitted(self):
-        # Only labeled components are described in the published limits.
+        # Labeled components are described in the published limits. A component
+        # with min_release has no label but its installed files are omitted too.
         # Optional development paths are still projected by includes().
         return [group for group in self.ownership.groups
-                if "label" in group and not reached(group["release"], self.version)]
+                if ("label" in group or "min_release" in group) and not reached(group["release"], self.version)]
 
 
 @lru_cache(maxsize=1)
@@ -506,9 +511,9 @@ def later_file(path, groups):
     return any(fnmatchcase(path, pattern) for group in groups for pattern in group["installed"])
 
 
-def installed_text(path, selected=None, *, omitted=None):
+def installed_text(path, selected=None, *, omitted=None, root=None):
     """Project marked fragments in shared installation inputs."""
-    text = (ROOT / path).read_text()
+    text = ((ROOT if root is None else root) / path).read_text()
     if omitted is None:
         omitted = later_components(kit_version() if selected is None else selected)
     for group in omitted:

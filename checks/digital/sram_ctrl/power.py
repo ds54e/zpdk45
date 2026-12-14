@@ -31,8 +31,7 @@ class Trace:
 
     def summary(self):
         bits = [bit for _, bit in self.changes]
-        return dict(rises=bits[1:].count(1), falls=bits[1:].count(0),
-                    initial=bits[0], final=bits[-1])
+        return dict(rises=bits[1:].count(1), falls=bits[1:].count(0), initial=bits[0], final=bits[-1])
 
 
 @dataclass(frozen=True)
@@ -106,8 +105,7 @@ def read_vcd(source, scope, required):
                             'activity', f'Duplicate or non-binary VCD declaration for {bit}')
                     symbols[bit] = location
         else:
-            require(word in ('$date', '$version', '$comment'), 'activity',
-                    f'Unsupported VCD declaration {word}')
+            require(word in ('$date', '$version', '$comment'), 'activity', f'Unsupported VCD declaration {word}')
     require(not payload() and not hierarchy and tick is not None and scope in scopes, 'activity',
             f'VCD scope {"/".join(scope)} or timescale missing')
     require(symbols.keys() == set(required), 'activity',
@@ -202,8 +200,7 @@ def power_table(text, *, instances=False):
     require(text.count('Power (Watts)') == 1, 'power', 'OpenSTA power report lacks watt units')
     watt = rf'[+-]?\d\.\d{{{POWER_DIGITS}}}e[+-]\d+'
     values = r'\s+'.join([f'({watt})'] * 4)
-    pattern = (rf'^\s*{values}\s+(\S+)\s*$' if instances
-               else rf'^(\S+)\s+{values}\s+\d+\.\d+%\s*$')
+    pattern = (rf'^\s*{values}\s+(\S+)\s*$' if instances else rf'^(\S+)\s+{values}\s+\d+\.\d+%\s*$')
     rows = {}
     for line in text.splitlines():
         match = re.fullmatch(pattern, line)
@@ -220,8 +217,7 @@ def power_table(text, *, instances=False):
         row = dict(zip(COMPONENTS, map(Printed.read, parts), strict=True))
         reconcile(row['total'], summed([row[key] for key in COMPONENTS[:3]]), f'{name} component sum')
         rows[name] = row
-    require(rows and (instances or tuple(rows) == NATIVE_GROUPS), 'power',
-            f'Incomplete power table: {list(rows)}')
+    require(rows and (instances or tuple(rows) == NATIVE_GROUPS), 'power', f'Incomplete power table: {list(rows)}')
     return rows
 
 
@@ -243,8 +239,7 @@ def power_sums(design, instances, groups):
 
 
 def coupon_reports(config, terms, nets):
-    pins = {f'{config["memory"]}/{term[key]}' for term in terms
-            for key in ('pin', 'related_pin') if term[key]}
+    pins = {f'{config["memory"]}/{term[key]}' for term in terms for key in ('pin', 'related_pin') if term[key]}
     outputs = {row['driver']: net for net, row in nets.items() if row['driver'] in pins}
     inputs = {pin for row in nets.values() for pin in row['terminals']
               if pin in pins and row['terminals'][pin] == 'input'}
@@ -262,11 +257,9 @@ def commands(top, netlist, views, sdc, spef, nets, config, window, vcd, coupon):
     script += group('activity', f'read_vcd -scope {quote(window["scope"])} {quote(vcd)}',
                     'report_activity_annotation -report_unannotated -report_annotated')
     script += group('power', f'report_power -digits {POWER_DIGITS}')
-    script += group('instances',
-                    'foreach inst [sta::network_leaf_instances] {'
+    script += group('instances', 'foreach inst [sta::network_leaf_instances] {'
                     'puts "[get_full_name $inst]\t[get_property $inst ref_name]"}')
-    script += group('instance-power',
-                    f'report_power -digits {POWER_DIGITS} -instances [sta::network_leaf_instances]')
+    script += group('instance-power', f'report_power -digits {POWER_DIGITS} -instances [sta::network_leaf_instances]')
     pins, outputs = coupon_reports(config, coupon['modes'][window['mode']]['energy'], nets)
     for index, pin in enumerate(pins):
         script += group(f'coupon-slew/{index}', f'report_slews -digits {DIGITS} [zpin {quote(pin)}]')
@@ -305,8 +298,7 @@ def annotated(text):
         found[name] = origin
     missing = negative.split()
     require(counts.keys() <= {'read', 'vcd', 'unannotated'}
-            and counts.get('read') == len(found) == counts.get('vcd', 0)
-            and set(found.values()) <= {'vcd'}
+            and counts.get('read') == len(found) == counts.get('vcd', 0) and set(found.values()) <= {'vcd'}
             and len(missing) == counts.get('unannotated', 0)
             and len(set(missing)) == len(missing) and not set(missing) & found.keys(),
             'activity', 'Native VCD counts, origins and pin list disagree')
@@ -325,8 +317,7 @@ def activity(blocks, nets, config, window, source):
                 f'Missing native VCD annotation on {net}: {sorted(pins - positive.keys())}')
         names.update(pins | {net})
     vcd = read_vcd(source, window['scope'], names)
-    require([vcd.start, vcd.end] == window['interval_ticks']
-            and vcd.tick_s == number(window['tick_seconds']),
+    require([vcd.start, vcd.end] == window['interval_ticks'] and vcd.tick_s == number(window['tick_seconds']),
             'activity', 'VCD interval or timescale differs')
     traces, counts = {}, {}
     for net, expectation in window['expected'].items():
@@ -334,8 +325,7 @@ def activity(blocks, nets, config, window, source):
         require(all(vcd.traces[pin] == trace for pin in nets[net]['terminals']),
                 'activity', f'Routed VCD aliases or terminal histories differ on {net}')
         count = trace.summary()
-        require(count == expectation, 'activity',
-                f'VCD activity on {net}: expected {expectation}, observed {count}')
+        require(count == expectation, 'activity', f'VCD activity on {net}: expected {expectation}, observed {count}')
         traces[net], counts[net] = trace, count
     for pin, value in config['constants'].items():
         require(vcd.traces[pin].changes == ((vcd.start, value),), 'activity',
@@ -489,8 +479,7 @@ def verify_coupon(config, coupon, memory_liberty):
         require(len(active) == 1, 'model coverage', f'Power modes overlap or leave a gap at {state}')
         expected = {coupon_signature(term) for term in active[0]['energy']}
         observed = {entry for entry in actual if predicate(entry[2], state)}
-        require(expected == observed, 'model coverage',
-                f'Exclusive power groups disagree with coupon at {state}')
+        require(expected == observed, 'model coverage', f'Exclusive power groups disagree with coupon at {state}')
     return actual
 
 
@@ -628,8 +617,7 @@ def coupon_edges(config, coupon, mode, nets, blocks, loads, liberty):
             if 'load_pf' in point:
                 coordinates.append(f'load {point["load_pf"]} pF')
             location = ', '.join(coordinates) or 'scalar table'
-            raise Rejected('model coverage',
-                           f'{label} ({when}): Liberty {observed.normalize():.6g} J versus coupon '
+            raise Rejected('model coverage', f'{label} ({when}): Liberty {observed.normalize():.6g} J versus coupon '
                            f'{expected:.6g} J at {location} (allowance {allowance.normalize():.6g} J)')
         result.append(dict(point, table_joules=observed, coupon_joules=expected, allowance_j=allowance))
     return result
@@ -721,8 +709,7 @@ def evaluate(blocks, nets, spef, allowed, config, window, source, views, coupon)
     for name, components in window['positive'].items():
         require(all(groups[name][key].value > 0 for key in components), 'power',
                 f'{name} lacks positive expected {components} in the {window["mode"]} window')
-    coupon_result = macro_power(config, coupon, window, vcd, traces,
-                               instances[config['memory']]['internal'], edges)
+    coupon_result = macro_power(config, coupon, window, vcd, traces, instances[config['memory']]['internal'], edges)
     caps, switching = switching_power(loads, instances, nets, config, vcd, traces)
 
     def values(table):
@@ -757,12 +744,10 @@ def compare_delta(config, baseline, loaded):
                               (instance, base_inst[instance], loaded_inst[instance])):
         a, b = first['switching'], last['switching']
         delta = Printed(b.value - a.value, a.half_digit + b.half_digit)
-        rounding = reconcile(delta, Printed(expected, Decimal(0)), f'{name} added ground load',
-                             band=SWITCHING_BAND)
+        rounding = reconcile(delta, Printed(expected, Decimal(0)), f'{name} added ground load', band=SWITCHING_BAND)
         for key in ('internal', 'leakage'):
             reconcile(last[key], first[key], f'{name} unchanged {key}')
-        results[name] = dict(baseline_w=a.value, loaded_w=b.value, difference_w=delta.value,
-                             allowance_w=rounding)
+        results[name] = dict(baseline_w=a.value, loaded_w=b.value, difference_w=delta.value, allowance_w=rounding)
     for name, row in base_inst.items():
         if name != instance:
             reconcile(loaded_inst[name]['switching'], row['switching'], f'{name} unchanged switching')

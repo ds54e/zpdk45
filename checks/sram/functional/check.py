@@ -34,6 +34,11 @@ CORE_STIMULUS = 'stimulus.json'
 YOSYS_HANG_GUARD_S = 60
 
 
+def _require(condition, message, error=ValueError):
+    if not condition:
+        raise error(message() if callable(message) else message)
+
+
 def core_result_export(result, contract, *, check_name='sram/core'):
     complete = result.get('status') == 'pass' if isinstance(result, dict) else False
     diagnostic = isinstance(result, dict) and check_name != 'sram/core' and result.get('status') == 'fail'
@@ -64,8 +69,7 @@ def core_result_export(result, contract, *, check_name='sram/core'):
 
 
 def require_fresh(path, modified_ns, started_ns):
-    if modified_ns < started_ns:
-        raise ValueError(f'Stale SRAM core export {path.name}: predates the core run')
+    _require(not modified_ns < started_ns, lambda: f'Stale SRAM core export {path.name}: predates the core run')
 
 
 def record_core_export(core, result_path, receipt, started_ns, *, contract=None, check_name='sram/core'):
@@ -95,8 +99,7 @@ def export_bytes(path):
 
 def verified_json(path, digest):
     raw = export_bytes(path)
-    if sha256(raw).hexdigest() != digest:
-        raise ValueError(f'Stale SRAM core export {path.name}: SHA-256 mismatch')
+    _require(sha256(raw).hexdigest() == digest, lambda: f'Stale SRAM core export {path.name}: SHA-256 mismatch')
     return json.loads(raw)
 
 
@@ -105,11 +108,9 @@ def load_core_replay(core, result_path, receipt_path, contract, *, check_name='s
     if not isinstance(receipt, dict) or receipt.get('contract_sha256') != contract.sha256:
         raise ValueError('Stale SRAM core export receipt: contract SHA-256 mismatch')
     result = verified_json(result_path, receipt.get('core_result_sha256'))
-    if receipt.get('check_name', 'sram/core') != check_name:
-        raise ValueError('SRAM core export receipt names a different check')
+    _require(receipt.get('check_name', 'sram/core') == check_name, 'SRAM core export receipt names a different check')
     corners, files = core_result_export(result, contract, check_name=check_name)
-    if receipt.get('files') != files:
-        raise ValueError('SRAM core export receipt differs from producer digests')
+    _require(receipt.get('files') == files, 'SRAM core export receipt differs from producer digests')
 
     export = verified_json(core / CORE_STIMULUS, files[CORE_STIMULUS])
     if export.get('contract_sha256') != contract.sha256 or tuple(export.get('terminals', ())) != contract.terminals:
@@ -133,8 +134,8 @@ def load_core_replay(core, result_path, receipt_path, contract, *, check_name='s
 
 
 def decode_corner(contract, corner, cycles, stimulus_pins, trace, *, allow_failed=False):
-    if len(stimulus_pins) != cycles or len(trace) != cycles:
-        raise ValueError(f'{corner}: expected {cycles} exported cycles')
+    _require(len(stimulus_pins) == cycles and len(trace) == cycles,
+             lambda: f'{corner}: expected {cycles} exported cycles')
     ports = {port['role']: port for port in contract.data['ports_in_order']}
     bits = {role: contract.port_bits[port['name']] for role, port in ports.items()}
     edge_roles = ('select', 'write_enable', 'word_address', 'write_data')
@@ -149,8 +150,7 @@ def decode_corner(contract, corner, cycles, stimulus_pins, trace, *, allow_faile
         if (type(row.get('cycle')) is not int or row['cycle'] != cycle or not isinstance(errors, list)
                 or (errors and not allow_failed)):
             raise ValueError(f'{label}: unordered or failed transistor sample')
-        if len(pins) != len(contract.terminals):
-            raise ValueError(f'{label}: wrong number of stimulus pins')
+        _require(len(pins) == len(contract.terminals), lambda: f'{label}: wrong number of stimulus pins')
         levels = dict(zip(contract.terminals, pins, strict=True))
         edge = row.get('sampled_inputs', ())
         if (any(type(levels[pin]) is not int or levels[pin] != value for pin, value in fixed.items())
@@ -187,11 +187,9 @@ def check_ports(actual, contract):
     ports = contract.data['ports_in_order']
     expected_names = tuple(port['name'] for port in ports)
     missing = [name for name in expected_names if name not in actual]
-    if missing:
-        raise AssertionError(f'Missing port(s): {", ".join(missing)}')
+    _require(not missing, lambda: f'Missing port(s): {", ".join(missing)}', AssertionError)
     extra = [name for name in actual if name not in expected_names]
-    if extra:
-        raise AssertionError(f'Unexpected port(s): {", ".join(extra)}')
+    _require(not extra, lambda: f'Unexpected port(s): {", ".join(extra)}', AssertionError)
     assert tuple(actual) == expected_names, f'Port order: expected {expected_names}, got {tuple(actual)}'
     seen = set()
     for port in ports:

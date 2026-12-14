@@ -8,8 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
 
-if __name__ == '__main__':
-    require_python()
+if __name__ == '__main__': require_python()
 
 import argparse
 from collections import Counter, defaultdict
@@ -75,7 +74,6 @@ REQUIRED_MASTER_DEVICES = {
     'IO_DOWN': CORE_MOS | {'nfet_thkox', 'res_poly'},
 }
 
-
 @dataclass(frozen=True)
 class Slot:
     side: str
@@ -85,7 +83,6 @@ class Slot:
     bank: str
     pitches: int = 1
     pad: dict | None = None
-
 
 def validate_pad(pad, bank):
     fields(pad, 'slot name master plate domain direction', 'net target shifter')
@@ -98,8 +95,7 @@ def validate_pad(pad, bank):
         if (bank, master, plate, domain, net) != ('CORE', 'IO_AUX_CORE', 'AUX', 'CORE', 'AUX'):
             raise ValueError(f"{pad['name']}: invalid intentional open")
     elif master == 'IO_ANA_IO':
-        if (bank, plate, domain) != ('IO', 'ANA', 'ANALOG'):
-            raise ValueError(f"{pad['name']}: invalid analog pad")
+        if (bank, plate, domain) != ('IO', 'ANA', 'ANALOG'): raise ValueError(f"{pad['name']}: invalid analog pad")
         if kind == 'sense':
             if (target, net) != ('ldo.VOUT', 'VDD_ANALOG'):
                 raise ValueError(f"{pad['name']}: VDD_ANALOG sense must reach ldo.VOUT")
@@ -115,7 +111,6 @@ def validate_pad(pad, bank):
     if (('shifter' in pad) != (master in ('IO_IN_IO', 'IO_OUT_IO'))
             or (kind in ('supply', 'open') and target is not None)):
         raise ValueError(f"{pad['name']}: unexpected shifter or target")
-
 
 def ring_slots(plan):
     die = plan['die']
@@ -153,14 +148,11 @@ def ring_slots(plan):
             index += slot.pitches
     if bank != die['northwest_bank'] or transitions != Counter(TRANSITIONS.keys()):
         raise ValueError('The ring needs one breaker in each direction and must close in the original bank')
-    if len({slot.instance.lower() for slot in slots}) != len(slots):
-        raise ValueError('Duplicate ring instance')
+    if len({slot.instance.lower() for slot in slots}) != len(slots): raise ValueError('Duplicate ring instance')
     return slots
-
 
 def shifted_nets(port):
     return port+'_io', port+'_core'
-
 
 def validate_plan(plan):
     fields(plan, 'die domains decoupling supply_pad_counts open_pins internal_nets ring')
@@ -171,9 +163,7 @@ def validate_plan(plan):
     fields(plan['domains'], 'CORE IO ANALOG')
     fields(plan['ring'], 'north east south west')
     for domain, voltage, positive, ret in (
-        ('CORE', 1.0, 'VDDC', 'VSSC'), ('IO', 1.8, 'VDDIO', 'VSSIO'),
-        ('ANALOG', 0.75, 'VDD_ANALOG', 'VSSC'),
-    ):
+        ('CORE', 1.0, 'VDDC', 'VSSC'), ('IO', 1.8, 'VDDIO', 'VSSIO'), ('ANALOG', 0.75, 'VDD_ANALOG', 'VSSC')):
         if plan['domains'].get(domain) != {'volts': voltage, 'positive': positive, 'return': ret}:
             raise ValueError(f'{domain}: voltage and rail assignment is fixed')
     if {net: tuple(pins) for net, pins in plan['internal_nets'].items()} != BLOCK_RAILS:
@@ -192,8 +182,7 @@ def validate_plan(plan):
         raise ValueError('VDD_ANALOG needs exactly one IO_ANA_IO decoupling access at ldo.VOUT')
     opens = {f"{p['name']}.{p['plate']}" for p in pads if p['direction'] == 'open'}
     if opens != plan['open_pins'].keys() or any(
-        not isinstance(reason, str) or not reason.strip() for reason in plan['open_pins'].values()
-    ):
+        not isinstance(reason, str) or not reason.strip() for reason in plan['open_pins'].values()):
         raise ValueError('Each intentional open must have a reason and a reserved plate')
     targets = [pad['target'] for pad in pads if 'target' in pad and pad['direction'] != 'sense']
     if Counter(targets) != Counter(ANALOG_INPUTS | DIGITAL_INPUTS | DIGITAL_OUTPUTS):
@@ -210,28 +199,22 @@ def validate_plan(plan):
             raise ValueError(f"{pad['name']}: pad name collides with a generated level-shifter net")
     return slots
 
-
 def read_plan(path=PLAN):
     with Path(path).open('rb') as stream:
         return tomllib.load(stream)
 
-
 def measured(argv, log, *, cwd=None):
     """Run one tool and record its wait4 peak RSS and elapsed wall time."""
     start = monotonic()
-    with Path(log).open('w') as output, subprocess.Popen(
-        list(map(str, argv)), cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
-        env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'},
-    ) as process:
+    with Path(log).open('w') as output, subprocess.Popen(list(map(str, argv)), cwd=cwd,
+        stdout=output, stderr=subprocess.STDOUT, env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'}) as process:
         _, status, usage = os.wait4(process.pid, 0)
         process.returncode = os.waitstatus_to_exitcode(status)
     return dict(exit=process.returncode, wall_seconds=round(monotonic()-start, 3), peak_rss_kib=usage.ru_maxrss)
 
-
 def stage_local_mom(work, pdk):
     """Draw a local MOM on the regulated net. The external COUT budget stays separate."""
     from examples.analog.layout.build import Layout, write_gds as write_analog_gds
-
     frame = Frame(pdk)
     options = dict(bottom=CORE_METAL, top=3, fingers=8, L=1000)
     geometry = cap_mom(**options, root=pdk)
@@ -244,16 +227,13 @@ def stage_local_mom(work, pdk):
         labels.append((metal['gds_layer'], metal['purposes']['label'], pin, x, y))
     gds, netlist = work/'local_mom.gds', work/'local_mom.cdl'
     write_analog_gds(Layout('LOCAL_MOM', geometry.rectangles, tuple(labels), (), (), ()), gds, root=pdk)
-    netlist.write_text(
-        f'.subckt LOCAL_MOM A B\nXCOUT A B cap_mom bottom={options["bottom"][5:]} '
+    netlist.write_text(f'.subckt LOCAL_MOM A B\nXCOUT A B cap_mom bottom={options["bottom"][5:]} '
         f'top={options["top"]} fingers={options["fingers"]} L={options["L"]}\n.ends LOCAL_MOM\n')
     return gds, netlist
-
 
 def stage_views(work, pdk, *, controller=None):
     from examples.analog.layout import build as analog
     from checks.digital.ramp.check import HOLD_NETS
-
     # The released kit supplies the analog/SRAM leaf circuits. The comparator
     # GDS and banked prototypes use their existing private install entry points.
     comparator = work/'comparator.gds'
@@ -269,31 +249,21 @@ def stage_views(work, pdk, *, controller=None):
     if controller is None:
         controller = work/'controller'
         design = ROOT/'examples/digital/ramp_ctrl'
-        timing = measured([
-            sys.executable, ROOT/'tools/zpdk45_flow.py', '--top', 'ramp_ctrl',
-            '--verilog', design/'ramp_ctrl.v', '--sdc', design/'ramp_ctrl.sdc',
-            *(arg for net in HOLD_NETS for arg in ('--hold-dont-touch', net)),
-            '--pdk', pdk, '--out', controller,
-        ], work/'controller.log')
-        if timing['exit']:
-            raise ValueError('ramp_ctrl flow failed. See controller.log')
+        timing = measured([sys.executable, ROOT/'tools/zpdk45_flow.py', '--top', 'ramp_ctrl', '--verilog',
+                design/'ramp_ctrl.v', '--sdc', design/'ramp_ctrl.sdc', *(arg for net in HOLD_NETS for arg in (
+                        '--hold-dont-touch', net)), '--pdk', pdk, '--out', controller], work/'controller.log')
+        if timing['exit']: raise ValueError('ramp_ctrl flow failed. See controller.log')
     ldo = pdk/'examples/analog/ldo'
     sram = pdk/'libs.ref/zpdk45_sram'
-    sources = {
-        'LDO': (ldo/'layout/ldo.gds', ldo/'netlist/ldo.spice'),
+    sources = {'LDO': (ldo/'layout/ldo.gds', ldo/'netlist/ldo.spice'),
         'COMPARATOR': (comparator, pdk/'examples/analog/netlist/comparator.spice'),
         'ZPDK45_SRAM_4X2': (sram/'gds/ZPDK45_SRAM_4X2.gds', sram/'cdl/ZPDK45_SRAM_4X2.cdl'),
-        'ramp_ctrl': (controller/'merged.gds', controller/'routed.cdl'),
-        'LOCAL_MOM': stage_local_mom(work, pdk),
-    }
-    for directory, masters in (
-        (work/'segmented', segmented.catalog()),
-        (work/'banked/libs.ref'/active.LIBRARY, ('IO_DOWN', 'IO_UP', 'IO_IN_IO', 'IO_OUT_IO')),
-    ):
+        'ramp_ctrl': (controller/'merged.gds', controller/'routed.cdl'), 'LOCAL_MOM': stage_local_mom(work, pdk)}
+    for directory, masters in ((work/'segmented', segmented.catalog()),
+        (work/'banked/libs.ref'/active.LIBRARY, ('IO_DOWN', 'IO_UP', 'IO_IN_IO', 'IO_OUT_IO'))):
         for master in masters:
             sources[master] = (directory/'gds'/f'{master}.gds', directory/'cdl'/f'{master}.cdl')
     return sources, timing
-
 
 def cdl(definitions):
     lines = []
@@ -302,7 +272,6 @@ def cdl(definitions):
         lines.extend(' '.join(words) for words in body)
         lines.append('.ends '+master)
     return '\n'.join((*lines, ''))
-
 
 def read_definitions(path, master):
     """Keep the independently drawn SRAM standard-cell family local to SRAM."""
@@ -325,7 +294,6 @@ def read_definitions(path, master):
         result[cell.lower()] = cell, pins, new_body
     return result, rename
 
-
 def master_device_inventories(schematic, masters):
     """Count reachable primitives per top-level master and require its device classes."""
     if missing := REQUIRED_MASTER_DEVICES.keys() - masters:
@@ -345,24 +313,19 @@ def master_device_inventories(schematic, masters):
         inventories[master] = inventory
     return inventories
 
-
 def write_gds(layout, path):
     import klayout.db as db
-
     options = db.SaveLayoutOptions()
     options.gds2_write_timestamps = False
     layout.write(str(path), options)
-
 
 def sha(path):
     with Path(path).open('rb') as stream:
         return file_digest(stream, 'sha256').hexdigest()
 
-
 class Die:
     def __init__(self, plan, sources):
         import klayout.db as db
-
         self.db = db
         self.frame = Frame()
         self.tech = self.frame.inputs
@@ -403,16 +366,14 @@ class Die:
                 raise ValueError(f'{master}: unexpected source top or database unit')
             if rename:
                 for cell in source.each_cell():
-                    if cell.name != master:
-                        cell.name = rename.get(cell.name.lower(), 'SRAM_'+cell.name)
+                    if cell.name != master: cell.name = rename.get(cell.name.lower(), 'SRAM_'+cell.name)
             cell = self.layout.create_cell(master)
             cell.copy_tree(original)
             self.masters[master] = cell
         return self.masters[master]
 
     def place(self, instance, master, turn, x, y):
-        if instance in self.instances:
-            raise ValueError(f'Duplicate physical instance {instance}')
+        if instance in self.instances: raise ValueError(f'Duplicate physical instance {instance}')
         cell = self.load(master)
         trans = self.db.Trans(turn, False, x, y)
         self.top.insert(self.db.CellInstArray(cell.cell_index(), trans))
@@ -425,8 +386,7 @@ class Die:
                 if shape.is_text() and shape.text.string in ports:
                     point = trans*self.db.Point(shape.text.x, shape.text.y)
                     pins[shape.text.string].append((layer, point.x, point.y))
-        if set(pins) != set(ports):
-            raise ValueError(f'{master}: physical and schematic pins differ')
+        if set(pins) != set(ports): raise ValueError(f'{master}: physical and schematic pins differ')
         for pin, labels in pins.items():
             self.access[f'{instance}.{pin}'] = sorted(labels)
         self.instances[instance] = dict(cell=master, origin=(x, y), orientation=f'R{turn*90}', bounds=bounds)
@@ -437,14 +397,12 @@ class Die:
         self.top.shapes(self.layer(layer, 'label')).insert(self.db.Text(net, x, y))
 
     def bind(self, pin, net, *, route=False, anchor=None):
-        if pin in self.bound:
-            raise ValueError(f'{pin}: multiple logical bindings')
+        if pin in self.bound: raise ValueError(f'{pin}: multiple logical bindings')
         self.bound[pin] = net
         labels = self.access[pin]
         for point in labels:
             self.label(net, point)
-        if route:
-            self.routes_pins[net].append((pin, anchor or labels[0]))
+        if route: self.routes_pins[net].append((pin, anchor or labels[0]))
 
     def place_ring(self):
         pitch = self.frame.pitch
@@ -455,8 +413,7 @@ class Die:
                     'south': (w-at, pitch), 'west': (pitch, at)}[slot.side]
             trans, _ = self.place(slot.instance, slot.master, TURNS[slot.side], x, y)
             rails = (*RAILS[slot.bank],)
-            if slot.master in TRANSITIONS:
-                rails += RAILS[TRANSITIONS[slot.master][1]]
+            if slot.master in TRANSITIONS: rails += RAILS[TRANSITIONS[slot.master][1]]
             for rail in rails:
                 pin = f'{slot.instance}.{rail}'
                 self.bind(pin, rail)
@@ -468,27 +425,21 @@ class Die:
             self.instances[slot.instance].update(side=slot.side, slot=slot.index)
 
     def place_blocks(self):
-        locations = {
-            'controller': ('ramp_ctrl', 3, 300, 320),
-            'comparator': ('COMPARATOR', 1, 630, 169),
-            'sram': ('ZPDK45_SRAM_4X2', 0, 945, 410),
-            'ldo': ('LDO', 0, 740, 375),
-            'local_mom': ('LOCAL_MOM', 0, 760, 375),
-        }
+        locations = {'controller': ('ramp_ctrl', 3, 300, 320), 'comparator': ('COMPARATOR', 1, 630, 169),
+            'sram': ('ZPDK45_SRAM_4X2', 0, 945, 410), 'ldo': ('LDO', 0, 740, 375),
+            'local_mom': ('LOCAL_MOM', 0, 760, 375)}
         boxes = {}
 
         def place(instance, master, turn, x, y):
             _, bounds = self.place(instance, master, turn, self.um(x), self.um(y))
             block_bounds(boxes, instance, bounds, self.die, self.frame.pitch)
             boxes[instance] = bounds
-
         for instance, (master, turn, x, y) in locations.items():
             place(instance, master, turn, x, y)
         downs = Counter()
         ups = Counter()
         for slot in self.slots:
-            if not slot.pad or 'shifter' not in slot.pad:
-                continue
+            if not slot.pad or 'shifter' not in slot.pad: continue
             master = slot.pad['shifter']
             north = slot.side == 'north'
             if master == 'IO_DOWN':
@@ -511,18 +462,15 @@ class Die:
             self.routes_pins[rail].append((pin, anchor))
         for slot in self.slots:
             pad = slot.pad
-            if pad is None or pad['direction'] == 'supply':
-                continue
+            if pad is None or pad['direction'] == 'supply': continue
             port, direction = pad.get('net', slot.instance), pad['direction']
             pin = f"{slot.instance}.{pad['plate']}"
             if direction == 'open':
                 self.bind(pin, port)
                 self.plate_label(slot, port)
             elif pad['master'] == 'IO_ANA_IO':
-                self.bind(pin, port, route=True,
-                          anchor=next(a for a in self.access[pin] if a[0] == CORE_METAL))
-                if direction == 'input':
-                    self.bind(pad['target'], port, route=True)
+                self.bind(pin, port, route=True, anchor=next(a for a in self.access[pin] if a[0] == CORE_METAL))
+                if direction == 'input': self.bind(pad['target'], port, route=True)
             else:
                 self.bind(pin, port)
                 shift = 'shift_'+slot.instance
@@ -550,36 +498,28 @@ class Die:
             # Leave the metal3 return track before changing layers.
             return x, self.um(537 if side == 'north' else 63)
         if instance.startswith('shift_'):
-            # The metal1 pin reaches the shifter's lower edge. Put the
-            # top-level stack outside its closely spaced metal2 internals.
+            # Use the metal1 pin at the lower edge to keep the stack clear of the shifter's metal2 internals.
             return x, y-self.um(1)*3//2
         if instance == 'controller' and port not in ('VDD', 'VSS'):
-            # Stagger the cuts where the metal3 endpoints are closer than
-            # the metal5 channel's via pitch.
+            # Stagger the cuts where the metal3 endpoints are closer than the metal5 channel's via pitch.
             return x, y-self.um(1+int(x//560 % 2))
         if instance == 'controller':
-            # The rotated metal4 straps run horizontally. Give each its
-            # own x coordinate while keeping the cut on the strap.
+            # The rotated metal4 straps run horizontally. Place each cut at a distinct x on its strap.
             return self.um(341 if port == 'VDD' else 337), y
         if instance == 'local_mom':
-            # Rise outside the capacitor marker so the extraction sees only
-            # the interdigitated finger stack across its width.
+            # Rise outside the capacitor marker so extraction across its width sees only the finger stack.
             return self.um(758 if port == 'A' else 763), y
         if instance == 'ldo':
-            # Spread the closely spaced metal2 terminals before rising to
-            # the global vertical metal5 channels.
+            # Spread the closely spaced metal2 terminals before rising to the global vertical metal5 channels.
             x = {'VIN': self.um(738), 'VOUT': self.um(737), 'IBIAS': self.um(751)}.get(port, x)
         return x, y
 
     def route(self):
         vertical, horizontal = 'metal5', 'metal6'
-        # End the metal5 run close to each small gate load on an output
-        # shifter. The metal6 trunk then continues to its driver.
-        short_tracks = dict(zip(
-            ('conv_ramp_en_core', 'conv_done_core', 'conv_d0_core', 'conv_d1_core',
+        # End metal5 near each small output-shifter gate load. The metal6 trunk continues to its driver.
+        short_tracks = dict(zip(('conv_ramp_en_core', 'conv_done_core', 'conv_d0_core', 'conv_d1_core',
              'conv_d2_core', 'conv_d3_core', 'sram_do0_core', 'sram_do1_core', 'conv_clk_core'),
-            (96, 98, 100, 102, 104, 106, 487, 485, 253), strict=True,
-        ))
+            (96, 98, 100, 102, 104, 106, 487, 485, 253), strict=True))
         for index, (net, members) in enumerate(sorted(self.routes_pins.items())):
             track_y = self.um(short_tracks.get(net, 180+3*index))
             xs = []
@@ -587,11 +527,9 @@ class Die:
                 layer, x, y = anchor
                 ex, ey = self.escape(pin, anchor)
                 xs.append(ex)
-                if (x, y) != (ex, ey):
-                    self.routes.path(net, [(x, y), (ex, ey)], [layer], (layer, layer))
+                if (x, y) != (ex, ey): self.routes.path(net, [(x, y), (ex, ey)], [layer], (layer, layer))
                 self.routes.path(net, [(ex, ey), (ex, track_y)], [vertical], (layer, horizontal))
-            self.routes.path(net, [(min(xs), track_y), (max(xs), track_y)],
-                             [horizontal], (horizontal, horizontal))
+            self.routes.path(net, [(min(xs), track_y), (max(xs), track_y)], [horizontal], (horizontal, horizontal))
         for shapes in self.routes.geometry.values():
             for layer, box in shapes:
                 self.top.shapes(self.layer(layer)).insert(self.db.Box(*box))
@@ -622,15 +560,13 @@ class Die:
             devices[subsystem] = dict(instances=sum(count[m] for m in masters),
                                       devices=sum(inventory.values()), by_model=dict(inventory))
         return dict(name=TOP, die_dbu=self.die, dbu_um=self.layout.dbu,
-                    die_um=[n*self.layout.dbu for n in self.die],
-                    slots_by_side=dict(Counter(s.side for s in self.slots if s.index >= 0 for _ in range(s.pitches))),
-                    supply_pad_counts={master: count[master] for master in SUPPLIES},
-                    instances=dict(self.instances), instance_counts=dict(count), subsystems=devices,
-                    master_devices=master_devices,
-                    open_pins=self.plan['open_pins'], bound_pins=self.bound, routes=self.routes.geometry,
-                    route_ends={pin: (anchor[0], *self.escape(pin, anchor))
-                                for members in self.routes_pins.values() for pin, anchor in members})
-
+            die_um=[n*self.layout.dbu for n in self.die],
+            slots_by_side=dict(Counter(s.side for s in self.slots if s.index >= 0 for _ in range(s.pitches))),
+            supply_pad_counts={master: count[master] for master in SUPPLIES}, instances=dict(self.instances),
+            instance_counts=dict(count), subsystems=devices, master_devices=master_devices,
+            open_pins=self.plan['open_pins'], bound_pins=self.bound, routes=self.routes.geometry,
+            route_ends={pin: (anchor[0], *self.escape(pin, anchor))
+                for members in self.routes_pins.values() for pin, anchor in members})
 
 def assemble(plan, sources, out):
     start = monotonic()
@@ -654,15 +590,13 @@ def assemble(plan, sources, out):
     record['assembly_peak_rss_kib'] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return record
 
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--pdk', default=PDK, type=Path)
     parser.add_argument('--controller', type=Path, help='Reuse the routed ramp_ctrl flow outputs')
     args = parser.parse_args()
-    if args.out.exists():
-        parser.error('The output directory already exists')
+    if args.out.exists(): parser.error('The output directory already exists')
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=args.out.parent, prefix='views-') as directory:
         work = Path(directory)
@@ -673,6 +607,4 @@ def main():
         (stage/'placement.json').write_text(json.dumps(record, indent=2, allow_nan=False)+'\n')
         stage.rename(args.out)
 
-
-if __name__ == '__main__':
-    main()
+if __name__ == '__main__': main()

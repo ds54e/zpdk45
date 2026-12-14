@@ -84,6 +84,11 @@ DATA_FRACTIONS = (0, 1, 0, VIH_FRACTION, VIL_FRACTION)
 BIAS_ENDS_NS = (10, 410, 810, 1210, 1610, 2010, 2410)
 
 
+def _require(condition, message, error=ValueError):
+    if not condition:
+        raise error(message() if callable(message) else message)
+
+
 class LimitError(ValueError):
     def __init__(self, criterion, message):
         super().__init__(message)
@@ -118,8 +123,7 @@ def placed(name, prefix, **ports):
     circuit = (CIRCUITS | PADS)[name]
     rails = {rail: rail for bank in CELLS[name].banks for rail in BANKS[bank].rails}
     bindings = rails | ports
-    if bindings.keys() != set(CELLS[name].pin_order):
-        raise ValueError(f'{name}: fixture requires all formal ports')
+    _require(bindings.keys() == set(CELLS[name].pin_order), lambda: f'{name}: fixture requires all formal ports')
     return tuple(replace(device, name=prefix + '_' + device.name,
                          nets=tuple(bindings.get(net, prefix + '_' + net) for net in device.nets))
                  for device in circuit.devices)
@@ -136,8 +140,7 @@ def fixture(name):
     # Reuse the pad generator's diode cards, including their drawn dimensions.
     clamps = tuple(line for line in cdl(pad_layout(PADS[name])).splitlines()
                    if line.startswith('XCLAMP_'))
-    if len(clamps) != len(CELLS[name].clamps):
-        raise ValueError(f'{name}: incomplete pad clamp inventory')
+    _require(len(clamps) == len(CELLS[name].clamps), lambda: f'{name}: incomplete pad clamp inventory')
     loads = (Load('PAD', IO, PAD_LOAD_F),)
     if name == 'IO_IN_IO':
         devices = (*placed(name, 'pad', PAD='PAD', Y='RECEIVER_IO'),
@@ -219,8 +222,7 @@ def make_deck(spec, contracts, model_dir, sources, stop_ns, extra_vectors):
 
 def read_waveform(path, vectors, stop_ns):
     with path.open() as stream:
-        if stream.readline().lower().split() != ['time', *vectors]:
-            raise ValueError('unexpected transient vector header')
+        _require(stream.readline().lower().split() == ['time', *vectors], 'unexpected transient vector header')
         columns = [[] for _ in range(len(vectors) + 1)]
         for line in stream:
             values = list(map(float, line.split()))
@@ -262,8 +264,7 @@ def audit_terminals(spec, axis, traces):
 def settled_windows(axis, ends):
     windows = tuple(slice(bisect_left(axis, end - SETTLE_NS), bisect_right(axis, end))
                     for end in ends)
-    if any(window.start == window.stop for window in windows):
-        raise ValueError('missing settled samples')
+    _require(not any(window.start == window.stop for window in windows), 'missing settled samples')
     return windows
 
 
@@ -503,16 +504,14 @@ def verify_controls(sim, specs, work, results):
     bad_work = work/'outside-load-envelope'
     results['outside_load_envelope'] = expect_rejection(
         'load', 'IO_OUT_IO PAD load', lambda: measure_data(sim, bad_load, bad_work))
-    if bad_work.exists():
-        raise ValueError('load control reached ngspice')
+    _require(not bad_work.exists(), 'load control reached ngspice')
     results['outside_load_envelope']['simulation_started'] = False
 
 
 def stage_models(pdk, work, root=ROOT, *, thkox_ac13=True):
     version = json.loads((pdk/'tech/kit.json').read_bytes())['version']
     selected = json.loads((root/'tech/kit.json').read_bytes())['version']
-    if version != selected:
-        raise ValueError(f'Installed kit version {version} differs from selected kit {selected}')
+    _require(version == selected, lambda: f'Installed kit version {version} differs from selected kit {selected}')
     directory = Path('libs.tech/ngspice')
     digests = {}
     for name, _ in LIBRARIES:
@@ -521,8 +520,7 @@ def stage_models(pdk, work, root=ROOT, *, thkox_ac13=True):
             ac13 = root/'models/fit/thkox/ac13'/name
             data = ac13.read_bytes()
             digest = sha256(data).hexdigest()
-            if digest != THKOX_AC13_SHA256:
-                raise ValueError(f'{name} SHA-256 differs from the frozen loaded AC model')
+            _require(digest == THKOX_AC13_SHA256, lambda: f'{name} SHA-256 differs from the frozen loaded AC model')
             destination = work/path
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)

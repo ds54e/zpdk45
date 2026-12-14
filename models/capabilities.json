@@ -407,6 +407,11 @@
       "doc_path": "docs/limits.md",
       "heading": "Release 5.0 evidence cards"
     },
+    "limit.release-55-evidence-cards": {
+      "anchor": "release-55-evidence-cards",
+      "doc_path": "docs/limits.md",
+      "heading": "Release 5.5 evidence cards"
+    },
     "limit.routed-lvs": {
       "anchor": "routed-lvs",
       "doc_path": "docs/limits.md",

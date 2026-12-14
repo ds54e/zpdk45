@@ -106,7 +106,8 @@ def measure_log(log):
     return values
 
 
-def account(values, voltage, event, slew_ps, load_ff):
+def account(values, voltage, event, slew_ps, load_ff, *, extra_ps=0, idle0_w=None,
+            idle1_w=None, max_idle_excess_w=None):
     bit = int(event.edge == 'fall')
     rail = SETTLE_V_FRACTION * voltage
     endpoints = {'q_start': event.q0, 'q_before': event.q0, 'q_after': event.q1, 'q_end': event.q1,
@@ -120,7 +121,19 @@ def account(values, voltage, event, slew_ps, load_ff):
     if not event.switching and (values['output_min'] < voltage/2 if event.q0
                                 else values['output_max'] > voltage/2):
         raise ValueError('Input-only event crossed the output threshold')
-    leakage = 1e-12*((CENTER_PS-START_PS)*values['idle0'] + (END_PS-CENTER_PS)*values['idle1'])
+    for watts in (idle0_w, idle1_w):
+        if watts is not None and (not isfinite(watts) or watts < 0):
+            raise ValueError('Static leakage must be finite and non-negative')
+    if idle1_w is not None and max_idle_excess_w is not None:
+        if not isfinite(max_idle_excess_w) or max_idle_excess_w < 0:
+            raise ValueError('Supply settling tolerance must be finite and non-negative')
+        excess = abs(values['idle1'] - idle1_w)
+        if not isfinite(excess) or excess > max_idle_excess_w:
+            raise ValueError(f'After-edge supply draw did not settle to static leakage: '
+                             f'idle1={values["idle1"]:.6g}W vs static={idle1_w:.6g}W')
+    base0 = values['idle0'] if idle0_w is None else idle0_w
+    base1 = values['idle1'] if idle1_w is None else idle1_w
+    leakage = 1e-12*((CENTER_PS-START_PS)*base0 + (END_PS + extra_ps - CENTER_PS)*base1)
     external = load_ff*1e-15*voltage*(values['q_after'] - values['q_before']) if event.q1 > event.q0 else 0.
     return dict(event=asdict(event), slew_ps=slew_ps, load_ff=load_ff, gross_j=values['gross'],
                 leakage_j=leakage, external_j=external,

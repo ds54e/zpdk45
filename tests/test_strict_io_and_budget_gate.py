@@ -101,9 +101,8 @@ class FilesystemTests(ScratchTest):
         absent = OSError(errno.ENODATA, 'absent')
         for side_effect in ((named, absent), (absent, named), (absent, shared_default), (valid[:-1], absent),
                             *(OSError(code, 'unavailable') for code in (errno.ENOSYS, errno.EACCES, errno.EIO))):
-            with (self.subTest(side_effect=side_effect), mock.patch.object(os, 'getxattr', side_effect=side_effect),
-                  self.assertRaises(ValueError)):
-                strict_io.private_parent(fd)
+            with self.subTest(side_effect=side_effect), mock.patch.object(os, 'getxattr', side_effect=side_effect):
+                self.assertRaises(ValueError, strict_io.private_parent, fd)
         with mock.patch.object(os, 'getxattr', side_effect=[valid, valid]) as getxattr:
             strict_io.private_parent(fd)
         self.assertEqual(getxattr.call_args_list, [mock.call(fd, 'system.posix_acl_access'),
@@ -211,8 +210,7 @@ class FilesystemTests(ScratchTest):
                 self.assertEqual(len(diagnostics), int(expected is not None), diagnostics)
                 self.assertIn(expected or '', ''.join(diagnostics))
     def test_ast_audit_accepts_checked_calls_and_new_modules(self):
-        path = self.write('sample.py',
-            b'import subprocess as sp\nfrom json import loads as decode\n'
+        path = self.write('sample.py', b'import subprocess as sp\nfrom json import loads as decode\n'
             b'if enabled: raw = online_telemetry()\nelse: raw = offline_telemetry()\ndecode(raw)\n'
             b'try: read()\nexcept FileNotFoundError: pass\noutcome = sp.run(command, check=False)\n'
             b'if enabled: report() if outcome.returncode else read()\nelif outcome.returncode and verbose: report()\n'
@@ -282,18 +280,18 @@ class BudgetTests(ScratchTest):
         for number in range(3):
             self.write(f'tools/v{number}.py', b'\n')
         for prod, verif, stage0, v40 in ((0, 0, 'fail', 'fail'), (50, 90, 'pass', 'fail'),
-                                        (50, 91, 'fail', 'fail'), (110_000, 165_001, 'fail', 'fail'),
-                                        (110_000, 165_000, 'pass', 'pass')):
+            (50, 91, 'fail', 'fail'), (110_000, 165_001, 'fail', 'fail'), (110_000, 165_000, 'pass', 'pass')):
             self.write('tools/budgeted.py', b'\n' * prod)
             self.write('tests/contract.py', b'\n' * verif)
             with self.subTest(prod=prod, verif=verif):
                 self.assertEqual(code_budget_gate.budget_report(self.root)['status'],
-                                 {'stage0': stage0, 'v40': v40, 'v50': 'fail'})
+                                 {'stage0': stage0, 'v40': v40, 'v50': 'fail', 'v55': 'fail'})
         self.write('tools/v3.py', b'')
         too_many_tools = code_budget_gate.budget_report(self.root)
-        self.assertEqual(too_many_tools['status'], {'stage0': 'pass', 'v40': 'fail', 'v50': 'fail'})
+        self.assertEqual(too_many_tools['status'], {'stage0': 'pass', 'v40': 'fail', 'v50': 'fail', 'v55': 'fail'})
         stage0, v40 = ['--enforce', '--stage', 'stage0'], ['--enforce', '--stage', 'v40']
-        for args, result in ((['--report'], 0), (stage0, 0), (v40, 1)):
+        v55 = ['--enforce', '--stage', 'v55']
+        for args, result in ((['--report'], 0), (stage0, 0), (v40, 1), (v55, 1)):
             output = io.BytesIO()
             with (mock.patch.object(code_budget_gate, 'budget_report', return_value=too_many_tools),
                   mock.patch.object(code_budget_gate.sys, 'stdout', SimpleNamespace(buffer=output))):

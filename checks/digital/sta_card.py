@@ -151,12 +151,21 @@ def purge_all(run_dirs):
     return sum(o[0] for o in outcome), sum(o[1] for o in outcome)
 
 
+def reachable_nodes(source, resistors):
+    """Nodes connected to the source by resistor edges."""
+    reached = {source}
+    while new := {y for a, b, _ in resistors for x, y in ((a, b), (b, a)) if x in reached} - reached:
+        reached |= new
+    return reached
+
+
 def rc_delay(network, wire_scale=1.0, coupling=True):
     """50% step delay in ps of an RC tree, the slowest of its sinks.
 
     `network` has the driver node `root`, an optional series `driver_r_ohm`, wire `resistors`
     [node, node, ohm], `node_caps_ff` to ground, `coupling_ff` per node (counted as ground
     capacitance, as the extraction does) and the `sinks`. The step response is exact.
+    A sink at the ideal driver switches at 0 ps.
     """
     root, rdrv = network['root'], network.get('driver_r_ohm', 0.0)
     edges = [(a, b, r * wire_scale) for a, b, r in network['resistors']]
@@ -168,12 +177,16 @@ def rc_delay(network, wire_scale=1.0, coupling=True):
     for node, value in (network.get('coupling_ff', {}) if coupling else {}).items():
         caps[node] = caps.get(node, 0.0) + value
     caps.pop(source, None)  # an ideal driver holds its own node
-    nodes = sorted({node for a, b, _ in edges for node in (a, b)} - {source})
     if not edges:
         return 0.0
+    reached = reachable_nodes(source, edges) - {source}
+    nodes = sorted({node for a, b, _ in edges for node in (a, b)} - {source})
+    sinks = [sink for sink in network['sinks'] if rdrv > 0 or sink != root]
+    if {*nodes, *caps, *sinks} - reached:
+        raise ValueError('a capacitor, resistor or sink lies on a node that the resistors do not reach')
+    if network['sinks'] and not sinks:
+        raise ValueError('an ideal-driver RC network needs a downstream sink')
     index = {node: i for i, node in enumerate(nodes)}
-    if set(caps) - set(index) or set(network['sinks']) - set(index):
-        raise ValueError('a capacitor or sink lies on a node that the resistors do not reach')
     conductance = np.zeros((len(nodes), len(nodes)))
     for a, b, r in edges:
         if not r > 0:
@@ -190,7 +203,7 @@ def rc_delay(network, wire_scale=1.0, coupling=True):
         raise ValueError('the network is not connected to its driver')
     weight = -(modes.T @ scale)
     slowest = 0.0
-    for sink in network['sinks']:
+    for sink in sinks:
         row = modes[index[sink]] / scale[index[sink]] * weight
         low, high = 0.0, 60 / rate[0]
         for _ in range(80):
@@ -319,7 +332,8 @@ def comparison_paths(directory, design):
     The file must be a measured comparison of that design (`design` and `status`). Its timing path is the
     physical path (see `path_structure`): the modes and capture phases are observations of it and share
     its `physical_id`.
-    The extracted network of a mode is its `network_audit`; a net may add `coupling_caps` (node to fF).
+    The extracted network of a mode is its `network_audit`. A net may add `coupling_caps` (node to fF)
+    and `driver_r_ohm` (zero for an ideal driver).
     A file may list `macro_boundary_paths` (path_id, early_ps, late_ps, the open `rows` and, when the
     boundary was measured, `spice_ps`, which is kept and judged like any other arrival).
     """
@@ -343,7 +357,8 @@ def comparison_paths(directory, design):
         physical = f'{design}/' + hashlib.sha256(json.dumps(path_structure(timing), sort_keys=True).encode()).hexdigest()[:16] \
             if modes else None
         for mode, body in modes.items():
-            networks = [dict(root=net['driver'], driver_r_ohm=0.0, sinks=[load['terminal'] for load in net['loads']],
+            networks = [dict(root=net['driver'], driver_r_ohm=net.get('driver_r_ohm', 0.0),
+                             sinks=[load['terminal'] for load in net['loads']],
                              resistors=net['resistors'],
                              node_caps_ff=node_caps(net), wire_caps_ff=net['wire_caps'],
                              **({'coupling_ff': net['coupling_caps']} if 'coupling_caps' in net else {}))
@@ -375,12 +390,13 @@ def check_networks(name, networks):
         values = [driver, *(r[2] for r in resistors if len(r) == 3), *(v for c in caps for v in c.values())]
         if not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values) or any(len(r) != 3 or r[2] == 0 for r in resistors):
             raise ValueError(f'{name}: network values must be finite numbers, not negative, wire resistances positive')
-        reached, solved = {root}, bool(resistors) or driver > 0
-        while new := {y for a, b, _ in resistors for x, y in ((a, b), (b, a)) if x in reached} - reached:
-            reached |= new
+        reached = reachable_nodes(root, resistors)
+        solved = bool(resistors) or driver > 0
         used = {*caps[1], *caps[2], *(caps[0] if solved else ()), *(node for a, b, _ in resistors for node in (a, b))}
-        if used - reached or solved and set(sinks) - (reached if driver > 0 else reached - {root}):
+        if used - reached or solved and set(sinks) - reached:
             raise ValueError(f'{name}: a capacitor, resistor or sink lies on a node that the driver does not reach')
+        if solved and driver == 0 and set(sinks) == {root}:
+            raise ValueError(f'{name}: an ideal-driver RC network needs a downstream sink')
 
 
 def check_paths(paths, tier):

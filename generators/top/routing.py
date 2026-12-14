@@ -40,6 +40,28 @@ class Routing:
                 for layer, (x1, y1, x2, y2) in self.stack(low, high, via_cuts):
                     self.add(net, layer, (x+x1, y+y1, x+x2, y+y2))
 
+    def _centered_landing(self, metal, boxes):
+        cut_layers = {cut for cut, _ in boxes}
+        enclosures = (self.inputs.rule_dbu(rule) for rule in self.inputs.rules
+                      if rule['kind'] in ('enclosure', 'enclosure_two_opposite_sides')
+                      and metal in rule['layers']
+                      and cut_layers.intersection(rule.get('relative_to', ())))
+        margin = int(max(enclosures, default=0))
+        width = int(self.inputs.value('width', metal))
+        grid = int(self.inputs.grid)
+
+        def expand(low, high):
+            deficit = max(0, width - (high - low))
+            # Round toward the right and top by one grid step when needed, as in path().
+            before = deficit // (2 * grid) * grid
+            return low - before, high + (deficit - before)
+
+        x1, x2 = expand(min(box[0] for _, box in boxes) - margin,
+                        max(box[2] for _, box in boxes) + margin)
+        y1, y2 = expand(min(box[1] for _, box in boxes) - margin,
+                        max(box[3] for _, box in boxes) + margin)
+        return x1, y1, x2, y2
+
     def stack(self, low, high, via_cuts=1):
         # Center each row separately so a narrow landing also reaches the
         # waypoint when the next level needs a wider cut.
@@ -64,5 +86,5 @@ class Routing:
                 cuts.append((cut, box))
                 for neighbor in (stack[i-1], stack[i+1]):
                     landings[neighbor['layer']].append((cut, box))
-        return cuts + [(metal, tuple(map(int, self.inputs.landing(metal, boxes))))
+        return cuts + [(metal, self._centered_landing(metal, boxes))
                        for metal, boxes in landings.items()]

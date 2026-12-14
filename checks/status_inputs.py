@@ -11,8 +11,9 @@ import stat
 import tarfile
 import zlib
 from checks.models.noise.verify_source import CACHED_ARCHIVE, verify
-from checks.sram.timing.inputs import INSTALLED, SOURCE, receipt_identities
-from generators.klayout.release import loads_strict
+from checks.sram.timing.inputs import INSTALLED, receipt_identities
+from generators.klayout.release import loads_strict, version
+from generators.sram.liberty_release import release_source
 
 
 SRAM_TIMING_CHECKS = frozenset({'sram/timing', 'sram/timing/samples'})
@@ -190,12 +191,11 @@ def input_digests(root, names, *, marker=None):
     }
 
     marker_path = root/'tech/kit.json'
-    shipped_record = root/SOURCE/'record.json'
     kit_record = root/'build/pdk'/INSTALLED/'record.json'
     noise_record = root/'sources/ngspice-44.2.json'
     cache_dir = Path(os.environ.get('TOOLS_CACHE', root/'build/cache'))
     archive = cache_dir/CACHED_ARCHIVE
-    shared_files = {marker_path, shipped_record, kit_record, noise_record}
+    shared_files = {marker_path, kit_record, noise_record}
     try:
         archive_stat = archive.stat()
     except OSError:
@@ -257,7 +257,15 @@ def input_digests(root, names, *, marker=None):
         return selected_install(root, marker, read_bytes=read_bytes)
 
     @cache
-    def sram_handoff():
+    def selected_sram_source():
+        try:
+            selected = version(loads_strict(shared_bytes(marker_path), source=marker_path)['version'])
+            return None if selected is None else release_source(selected)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    @cache
+    def sram_handoff(shipped_record):
         try:
             for directory in (shipped_record.parent, kit_record.parent):
                 while directory != root:
@@ -283,10 +291,15 @@ def input_digests(root, names, *, marker=None):
             if kit is None:
                 continue
         if name in SRAM_TIMING_CHECKS:
-            handoff = sram_handoff()
+            sram_source = selected_sram_source()
+            if sram_source is None:
+                continue
+            shipped_record = root/sram_source/'record.json'
+            shared_files.add(shipped_record)
+            handoff = sram_handoff(shipped_record)
             if handoff is None:
                 continue
-            paths += (SOURCE,)
+            paths += (sram_source,)
         if name == 'full-tests':
             paths = _full_test_paths(root)
         noise = name == 'models/noise'

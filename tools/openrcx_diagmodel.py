@@ -67,7 +67,6 @@ EXPECTED_RESPONSIVE = {
     'max': _CORNER_PAIRS,
 }
 
-
 @dataclass(frozen=True)
 class CrossSection:
     lower: int
@@ -76,18 +75,14 @@ class CrossSection:
     upper_width: float
     offset: float  # Centerline displacement in nm.
 
-
 def _json_bytes(record):
     return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
-
 
 def _digest(data):
     return sha256(data).hexdigest()
 
-
 def _pitch(tech, lower, upper, lower_width, upper_width):
     return max(lower_width + tech.metals[lower - 1].gaps[0], upper_width + tech.metals[upper - 1].gaps[0])
-
 
 def _sections(tech):
     cutoff = base.ISOLATED_UM * base.NM_PER_UM
@@ -99,11 +94,9 @@ def _sections(tech):
                 yield tuple(CrossSection(lower, upper, width, upper_width, offset)
                             for offset in (0, pitch, 2 * pitch, 5 * pitch, cutoff))
 
-
 @lru_cache(maxsize=4096)
 def _field(tech, section, resolution):
     from generators.pex.field_solver import Rectangle, graded_axis, solve
-
     low, high = (tech.metals[level - 1] for level in (section.lower, section.upper))
     widths = section.lower_width, section.upper_width
     wires = zip((low, high), widths, (0, section.offset), strict=True)
@@ -117,10 +110,8 @@ def _field(tech, section, resolution):
     top = high.top + distance
     bands = []
     for start, stop, eps in tech.bands:
-        if start >= high.top:
-            break
-        if bands and bands[-1][2] == eps:
-            start = bands.pop()[0]
+        if start >= high.top: break
+        if bands and bands[-1][2] == eps: start = bands.pop()[0]
         bands.append((start, min(stop, high.top), eps))
     bands[-1] = (bands[-1][0], top, bands[-1][2])
     xs = [x for rect in rectangles for x in (rect.left, rect.right)]
@@ -140,33 +131,26 @@ def _field(tech, section, resolution):
         raise ValueError(f'Invalid Gauss-law capacitance for {section}')
     return caps
 
-
 def _qualify_capacitance(tech, section):
     coarse = _field(tech, section, 12)
     for resolution in (18, 26, 36, 48, 64):
         refined = _field(tech, section, resolution)
         delta = max(base._cap_delta(a, b) for a, b in zip(coarse, refined, strict=True))
-        if delta <= base.MAX_MESH_DELTA:
-            return refined[0], delta
+        if delta <= base.MAX_MESH_DELTA: return refined[0], delta
         coarse = refined
     raise ValueError(f'DIAGUNDER mesh convergence exceeded for {section}: {delta:.9g}%')
-
 
 def _qualify_section(tech, section):
     cap, delta = _qualify_capacitance(tech, section)
     return cap.mutual, delta
 
-
 def solve_diag_sweep_shard(tech, shard_index, shard_count=DIAG_SWEEP_SHARDS):
-    if not 0 <= shard_index < shard_count:
-        raise ValueError('Invalid diagonal sweep shard index')
+    if not 0 <= shard_index < shard_count: raise ValueError('Invalid diagonal sweep shard index')
     return _diagonal_sweep(tech, shard_index=shard_index, shard_count=shard_count)
-
 
 def _diagonal_sweep(tech, *, shard_index=None, shard_count=DIAG_SWEEP_SHARDS):
     with base._sweep_store() as store:
-        if store is None and shard_index is None:
-            return _diagonal_sweep_local(tech)
+        if store is None and shard_index is None: return _diagonal_sweep_local(tech)
         series = tuple(_sections(tech))
         samples = tuple(section for row in series for section in row)
         qualify = partial(_qualify_capacitance, tech)
@@ -177,10 +161,8 @@ def _diagonal_sweep(tech, *, shard_index=None, shard_count=DIAG_SWEEP_SHARDS):
             caps, delta = base._cooperative_sweep(store, 'diag', tech, samples, qualify, shard_count,
                                                   shard_index=shard_index, extra_paths=(Path(__file__),))
     values = {section: cap.mutual for section, cap in caps.items()}
-    if shard_index is None:
-        _check_sweep_decay(series, values)
+    if shard_index is None: _check_sweep_decay(series, values)
     return values, delta
-
 
 @lru_cache(maxsize=1)
 def _diagonal_sweep_local(tech):
@@ -188,8 +170,7 @@ def _diagonal_sweep_local(tech):
     samples = tuple(section for row in series for section in row)
     qualify = partial(_qualify_section, tech)
     slots = min(5, job_budget() - 1)
-    if slots < 2:
-        solved = list(map(qualify, samples))
+    if slots < 2: solved = list(map(qualify, samples))
     else:
         with ProcessPoolExecutor(max_workers=slots) as pool:
             solved = list(pool.map(qualify, samples, chunksize=4))
@@ -197,29 +178,22 @@ def _diagonal_sweep_local(tech):
     _check_sweep_decay(series, values)
     return values, max(delta for _, delta in solved)
 
-
 def _check_sweep_decay(series, values):
     for row in series:
         _require_decay(tuple(values[section] for section in row))
-
 
 def _require_decay(values):
     if not values or not all(isfinite(c) and c >= 0 for c in values) or any(
             a <= b for a, b in zip(values, values[1:])):
         raise ValueError('DIAGUNDER capacitance must strictly decrease with offset')
 
-
 def _table_distance(section):
-    # OpenRCX looks up the projected edge separation. Its zero row is also
-    # the only available slot for aligned projections in DIAGMODEL ON.
-    if section.offset in (0, base.ISOLATED_UM * base.NM_PER_UM):
-        return section.offset / base.NM_PER_UM
+    # OpenRCX looks up projected edge separation. DIAGMODEL ON has only the zero row for aligned projections.
+    if section.offset in (0, base.ISOLATED_UM * base.NM_PER_UM): return section.offset / base.NM_PER_UM
     return (section.offset - (section.lower_width + section.upper_width) / 2) / base.NM_PER_UM
 
-
 def _add_diagonal(off, tech, factors, values):
-    if off.count(OFF_HEADER) != 1:
-        raise ValueError('Expected exactly one DIAGMODEL OFF header')
+    if off.count(OFF_HEADER) != 1: raise ValueError('Expected exactly one DIAGMODEL OFF header')
     by_layer = defaultdict(list)
     scale = float(factors.interconnect_c_multiplier) * base.FF_PER_NM_PER_F_PER_M
     for row in _sections(tech):
@@ -240,12 +214,10 @@ def _add_diagonal(off, tech, factors, values):
     for level, lines in by_layer.items():
         following = 'Metal 2 RESOVER\n' if level == 1 else f'Metal {level} OVERUNDER\n'
         marker = ('\n' + following).encode('ascii')
-        if data.count(marker) != 1:
-            raise ValueError(f'Cannot place DIAGUNDER tables for metal{level}')
+        if data.count(marker) != 1: raise ValueError(f'Cannot place DIAGUNDER tables for metal{level}')
         diagonal = ('\n' + '\n'.join(lines) + '\n').encode('ascii')
         data = data.replace(marker, diagonal + marker[1:], 1)
     return data
-
 
 def _triple_diagunder(data):
     # Change only the diagonal coefficient in each DIST sample.
@@ -261,7 +233,6 @@ def _triple_diagunder(data):
         output.append(line)
     return b''.join(output)
 
-
 def _models(raw, tech, corner, sweeps):
     (plane, plane_delta), (diagonal, diag_delta) = sweeps
     factors = base._corner(raw, corner)
@@ -272,14 +243,11 @@ def _models(raw, tech, corner, sweeps):
                     **{f'{name}_sha256': _digest(value) for name, value in raw.items()})
     return off, data, manifest
 
-
 def _sweeps(tech):
     return base._qualified_sweep(tech), _diagonal_sweep(tech)
 
-
 def _tools_prefix(value):
     return Path(value or os.environ.get('TOOLS_PREFIX') or Path(sys.executable).parent.parent).resolve()
-
 
 def _openroad(app, args, work):
     env = single_thread_env(extra={'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1'})
@@ -289,15 +257,12 @@ def _openroad(app, args, work):
         raise ValueError(f'OpenROAD refused the extraction:\n{log.strip()}')
     return process.stdout
 
-
 def _pinned_openroad(prefix, work):
     app = base._tool(prefix, 'openroad')
     pin, = (tool['components']['openroad']['version'] for tool in load_lock() if tool['name'] == 'openroad')
     version = _openroad(app, ['-version'], work).strip()
-    if version != pin:
-        raise ValueError(f'Expected pinned OpenROAD {pin}, got {version}')
+    if version != pin: raise ValueError(f'Expected pinned OpenROAD {pin}, got {version}')
     return app, version
-
 
 @dataclass(frozen=True)
 class Coupon:
@@ -313,7 +278,6 @@ class Coupon:
     @property
     def routes(self):
         return self.geometry.routes
-
 
 def _coupons(tech, corner):
     for metal, layer in enumerate(tech.metals, 1):
@@ -336,7 +300,6 @@ def _coupons(tech, corner):
                            for layer, width, y in ((lower, a, 0), (upper, b, section.offset)))
             yield Coupon(base.Coupon(f'm{lower}_m{upper}_{offset}p', routes), 'inter_layer', section, offset)
 
-
 def _diagnostic_coupons(tech):
     lower, upper = tech.metals[:2]
     a, b = lower.widths[0], upper.widths[0]
@@ -353,7 +316,6 @@ def _diagnostic_coupons(tech):
     yield Coupon(base.Coupon('m1_m2_wider_upper', routes), 'wider_upper', section)
     routes = ((replace(first, y=end / 2),), (replace(second, y=end / 2),))
     yield Coupon(base.Coupon('m1_m2_crossing', routes), 'crossing')
-
 
 def _fixtures(tech, coupons, work):
     dbu = tech.dbu_per_nm
@@ -373,7 +335,6 @@ def _fixtures(tech, coupons, work):
             def point(x, y):
                 along, across = origin + round(x * dbu), origin + round(y * dbu)
                 return (along, across) if horizontal else (across, along)
-
             a, z = point(first.left, first.y), point(last.right, last.y)
             lower, upper = (tech.metals[run.level - 1].name for run in (first, last))
             for port, mode, run, layer, xy in (('a', 'INPUT', first, lower, a), ('z', 'OUTPUT', last, upper, z)):
@@ -396,10 +357,8 @@ def _fixtures(tech, coupons, work):
     (work / 'correlation.def').write_text('\n'.join(design) + '\n', encoding='ascii')
     return neighbors
 
-
 def _read_live_spef(text, neighbors):
     from checks.digital.paths.physical import read_spef
-
     aliases, mutual = {}, defaultdict(dict)
     ports = {f'{net}_{suffix}': net for net in neighbors for suffix in ('a', 'z')}
     net, delimiter, in_cap, in_names = None, None, False, False
@@ -409,25 +368,20 @@ def _read_live_spef(text, neighbors):
         name, sep, index = raw.partition(delimiter)
         resolved = aliases.get(name, name)
         return resolved + sep + index, ports.get(resolved, resolved)
-
     for line in text.splitlines():
         fields = line.split()
         if fields and fields[0].startswith('*'):
-            if fields[0] == '*DELIMITER':
-                _, delimiter = fields
-            elif fields[0] == '*NAME_MAP':
-                in_names = True
+            if fields[0] == '*DELIMITER': _, delimiter = fields
+            elif fields[0] == '*NAME_MAP': in_names = True
             elif in_names and re.fullmatch(r'\*\d+', fields[0]):
                 alias, name = fields
-                if alias in aliases:
-                    raise ValueError(f'Duplicate SPEF name: {alias}')
+                if alias in aliases: raise ValueError(f'Duplicate SPEF name: {alias}')
                 aliases[alias] = name
             else:
                 in_names = False
                 in_cap = fields[0] == '*CAP'
                 if fields[0] == '*D_NET':
-                    if delimiter is None:
-                        raise ValueError('Missing SPEF node delimiter')
+                    if delimiter is None: raise ValueError('Missing SPEF node delimiter')
                     _, net = node(fields[1])
         elif in_cap and len(fields) == 4:
             index, left, right, value = fields
@@ -436,11 +390,9 @@ def _read_live_spef(text, neighbors):
             if net not in neighbors or net not in (owner_a, owner_b) or owner_b not in neighbors.get(owner_a, ()):
                 raise ValueError(f'Unexpected SPEF coupling: {left} / {right} on {net}')
             pair = tuple(sorted((a, b)))
-            if net in mutual[pair]:
-                raise ValueError(f'Duplicate SPEF coupling: {pair} on {net}')
+            if net in mutual[pair]: raise ValueError(f'Duplicate SPEF coupling: {pair} on {net}')
             mutual[pair][net] = base._finite(value)
-            # The existing reader validates *D_NET and scales all units. Give
-            # it one incident value per row and retain the original mutuals.
+            # Give the reader one incident value per row to validate *D_NET and scale units. Keep original mutuals.
             line = f'{index} {left if owner_a == net else right} {value}'
         flattened.append(line)
     spef = read_spef('\n'.join(flattened))
@@ -448,8 +400,7 @@ def _read_live_spef(text, neighbors):
         raise ValueError('OpenROAD SPEF net inventory differs from the routed coupons')
     incident = defaultdict(list)
     for pair, ends in mutual.items():
-        if len(ends) != 2 or len(set(ends.values())) != 1:
-            raise ValueError(f'Asymmetric SPEF coupling: {pair}')
+        if len(ends) != 2 or len(set(ends.values())) != 1: raise ValueError(f'Asymmetric SPEF coupling: {pair}')
         for name, value in ends.items():
             incident[name].append(value * spef.cap_scale / base.FF_PER_F)
     results = {}
@@ -463,7 +414,6 @@ def _read_live_spef(text, neighbors):
             raise ValueError(f'Missing positive SPEF resistance or ground capacitance on {name}')
         results[name] = resistance, base.Capacitance(total - cc, cc)
     return results
-
 
 def _extract(app, data, neighbors, work):
     (work / 'correlation.rules').write_bytes(data)
@@ -484,12 +434,10 @@ puts ZPDK45_DIAGMODEL_EXTRACTED
         raise ValueError('OpenROAD did not complete SPEF extraction using the supplied rules')
     return _read_live_spef(spef.read_text(encoding='ascii'), neighbors)
 
-
 def _reference(tech, factors, coupon, net_index):
     route = coupon.routes[net_index]
     scale = float(factors.interconnect_c_multiplier) * base.M_PER_NM
-    if coupon.section is not None:
-        caps = (_field(tech, coupon.section, 24)[net_index],)
+    if coupon.section is not None: caps = (_field(tech, coupon.section, 24)[net_index],)
     else:
         caps = tuple(base._reference_field(base.Section(
             run.width, run.gap, 1 if run.gap is None else 2, tech.environment(run.level, 0, 0))) for run in route)
@@ -501,36 +449,29 @@ def _reference(tech, factors, coupon, net_index):
     return (sheet * float(factors.metal_sheet_r_multiplier) + vias * float(factors.via_r_per_cut_multiplier),
             base.Capacitance(ground, mutual))
 
-
 def _quantities(result):
     r, cap = result
     return dict(r_ohm=r, c_gnd_F=cap.ground, c_c_F=cap.mutual, c_total_F=cap.total)
 
-
 def _comparison(result, references):
     values = _quantities(result)
-    # Percentage error is undefined for spurious coupling against a zero
-    # reference. Preserve its signed absolute error in farads in every row.
+    # A zero reference leaves spurious coupling without a percentage error. Keep its signed error in farads.
     return {**values, 'signed_error_pct': {method: {
         quantity: base._bias(value, ref[quantity]) if ref[quantity] or not value else None
         for quantity, value in values.items()} for method, ref in references.items()},
         'c_c_error_F': {method: values['c_c_F'] - ref['c_c_F'] for method, ref in references.items()}}
 
-
 def _changes(value, baseline):
     return not isclose(value, baseline, abs_tol=SENSITIVITY_F, rel_tol=SENSITIVITY_REL)
-
 
 def _total_gate(sample, off):
     error = abs(sample['signed_error_pct']['fvm']['c_total_F'])
     return (error <= CORRELATION_LIMIT
             and error + SENSITIVITY_REL * 100 < abs(off['signed_error_pct']['fvm']['c_total_F']))
 
-
 def _mutual_gate(sample):
     error = sample['signed_error_pct']['fvm']['c_c_F']
     return error is not None and abs(error) <= MUTUAL_LIMIT
-
 
 def _coupon_metadata(coupon):
     section = coupon.section
@@ -540,7 +481,6 @@ def _coupon_metadata(coupon):
                       offset_nm=section.offset, pitch_multiple=coupon.pitch_multiple,
                       widths_nm=[section.lower_width, section.upper_width])
     return result
-
 
 def _measurements(tech, factors, coupons, off, on, probe, native):
     rows = {}
@@ -552,8 +492,7 @@ def _measurements(tech, factors, coupons, off, on, probe, native):
             ref = {}
             if coupon.context != 'crossing':
                 ref['fvm'] = _quantities(_reference(tech, factors, coupon, index))
-            if coupon.name in native:
-                ref['native'] = _quantities(native[coupon.name][f'n{index}'])
+            if coupon.name in native: ref['native'] = _quantities(native[coupon.name][f'n{index}'])
             measured = dict(off=_comparison(off[key], ref), on=_comparison(on[key], ref),
                             triple=_comparison(probe[key], ref))
             result['nets'][f'n{index}'] = {**ref, **measured}
@@ -562,7 +501,6 @@ def _measurements(tech, factors, coupons, off, on, probe, native):
                                                      result['nets']['n0']['on']['c_c_F'])
     return rows
 
-
 def _responsive_pairs(rows, corner):
     observed = {name for name, row in rows.items() if row['context'] == 'inter_layer' and row['diagunder_sensitive']}
     expected = EXPECTED_RESPONSIVE[corner]
@@ -570,7 +508,6 @@ def _responsive_pairs(rows, corner):
         raise ValueError(f'{corner} DIAGUNDER responsive pairs changed: missing {sorted(expected - observed)}, '
                          f'unexpected {sorted(observed - expected)}')
     return sorted(observed)
-
 
 def _baseline_failures(rows):
     failures = []
@@ -589,14 +526,12 @@ def _baseline_failures(rows):
                     failures.append(f'{name}_{key}: baseline R or C_total bias exceeded')
     return failures
 
-
 def _additive_ground(net):
     on, off, fvm = (net[model] for model in ('on', 'off', 'fvm'))
     error = on['signed_error_pct']['fvm']['c_total_F']
     corrected = _comparison((on['r_ohm'], base.Capacitance(fvm['c_gnd_F'], on['c_c_F'])), {'fvm': fvm})
     return (error > CORRELATION_LIMIT and not _changes(on['c_gnd_F'], off['c_gnd_F'])
             and on['c_gnd_F'] > fvm['c_gnd_F'] and _total_gate(corrected, off))
-
 
 def _interlayer_gates(rows, responsive):
     mutual_failures, total_failures, additive_ground = [], [], []
@@ -605,12 +540,10 @@ def _interlayer_gates(rows, responsive):
         for key, net in rows[name]['nets'].items():
             label = f'{name}_{key}'
             on, off = net['on'], net['off']
-            if not _mutual_gate(on):
-                mutual_failures.append(label)
+            if not _mutual_gate(on): mutual_failures.append(label)
             if not _total_gate(on, off):
                 total_failures.append(label)
-                if _additive_ground(net):
-                    additive_ground.append(label)
+                if _additive_ground(net): additive_ground.append(label)
             a, b = sorted(net[ref]['c_total_F'] for ref in ('fvm', 'native'))
             if a * (1 + CORRELATION_LIMIT / 100) < b * (1 - CORRELATION_LIMIT / 100):
                 incompatible_references.append(label)
@@ -618,12 +551,10 @@ def _interlayer_gates(rows, responsive):
                 total_cap_gate_status=int(bool(total_failures)), total_cap_failures=total_failures,
                 additive_ground_nets=additive_ground, native_fvm_disjoint_total_windows=incompatible_references)
 
-
 def _coverage(rows):
     scope = defaultdict(lambda: dict(sensitive=[], insensitive=[], on_coupling_F=[], triple_coupling_F=[]))
     for name, row in rows.items():
-        if row['context'] != 'inter_layer':
-            continue
+        if row['context'] != 'inter_layer': continue
         label = f"layer_delta_{row['layer_delta']}_offset_{row['pitch_multiple']}p"
         group = scope[label]
         group['sensitive' if row['diagunder_sensitive'] else 'insensitive'].append(name)
@@ -634,7 +565,6 @@ def _coverage(rows):
             group[field] = [min(group[field]), max(group[field])]
     return dict(scope)
 
-
 def _diagnostic_scope(coupons, rows):
     scope = {}
     for coupon in coupons:
@@ -644,11 +574,9 @@ def _diagnostic_scope(coupons, rows):
             section = coupon.section
             edge_overlap = (section.lower_width + section.upper_width) / 2 - section.offset
             result.update(projected_overlap_nm=max(0, edge_overlap), projected_edge_gap_nm=max(0, -edge_overlap))
-        if coupon.context == 'crossing':
-            result['crossing_angle_degrees'] = 90
+        if coupon.context == 'crossing': result['crossing_angle_degrees'] = 90
         scope[coupon.name] = result
     return scope
-
 
 def _physical_controls(rows, responsive):
     cases = [row for row in rows.values() if row['context'] == 'inter_layer']
@@ -662,38 +590,30 @@ def _physical_controls(rows, responsive):
     linear = len(ratios) == len(sensitive) and all(isclose(ratio, 3, rel_tol=SENSITIVITY_REL) for ratio in ratios)
     off_min = {str(delta): min(net['off']['signed_error_pct']['fvm']['c_total_F']
                               for row in cases if row['layer_delta'] == delta and row['diagunder_sensitive']
-                              for net in row['nets'].values())
-               for delta in (1, 2)}
+                              for net in row['nets'].values()) for delta in (1, 2)}
     off_mutual_failures = sum(not _mutual_gate(net['off']) for net in sensitive)
     off_status = int(all(bias <= OFF_CONTROL_LIMIT for bias in off_min.values()))
     return dict(corrupted_diagunder_live=dict(status=triple_status, passed=bool(sensitive) and linear
-                                              and nominal_passes == sum(rejects) == len(sensitive),
-                                              sensitive_nets=len(sensitive), nominal_gate_passed_nets=nominal_passes,
-                                              min_shift_F=min(shifts, default=0), max_shift_F=max(shifts, default=0),
-                                              mutual_ratio=[min(ratios), max(ratios)] if ratios else [],
-                                              triple_fvm_mutual_error_pct=[min(errors), max(errors)],
-                                              gate_failed_nets=sum(rejects)),
-                diagmodel_off_regression_control=dict(status=off_status, worst_fvm_c_total_error_pct=off_min,
-                                                      passed=off_status == 1 and off_mutual_failures == len(sensitive),
-                                                      mutual_gate_failed_nets=off_mutual_failures))
-
+            and nominal_passes == sum(rejects) == len(sensitive), sensitive_nets=len(sensitive),
+            nominal_gate_passed_nets=nominal_passes, min_shift_F=min(shifts, default=0),
+            max_shift_F=max(shifts, default=0), mutual_ratio=[min(ratios), max(ratios)] if ratios else [],
+            triple_fvm_mutual_error_pct=[min(errors), max(errors)], gate_failed_nets=sum(rejects)),
+        diagmodel_off_regression_control=dict(status=off_status, worst_fvm_c_total_error_pct=off_min,
+            passed=off_status == 1 and off_mutual_failures == len(sensitive),
+            mutual_gate_failed_nets=off_mutual_failures))
 
 def _corner_verdict(rows, responsive):
     return dict(responsive_pairs=responsive, baseline_failures=_baseline_failures(rows),
                 live_controls=_physical_controls(rows, responsive), **_interlayer_gates(rows, responsive))
 
-
 def _verdict(reports, controls=None):
     total_status = max(report['total_cap_gate_status'] for report in reports.values())
     other_failure = any(report['baseline_failures'] or report['mutual_cap_gate_status']
-                        or not all(c['passed'] for c in report['live_controls'].values())
-                        for report in reports.values())
+        or not all(c['passed'] for c in report['live_controls'].values()) for report in reports.values())
     if controls is not None:
         other_failure = other_failure or not all(probe['passed'] for probe in controls.values())
-    if other_failure:
-        outcome = 'failed_diagnostic_checks'
-    elif not total_status:
-        outcome = 'qualified'
+    if other_failure: outcome = 'failed_diagnostic_checks'
+    elif not total_status: outcome = 'qualified'
     elif all(report['total_cap_failures'] == report['additive_ground_nets'] for report in reports.values()):
         outcome = 'negative_binary_additive_cgnd'
     else:
@@ -702,11 +622,9 @@ def _verdict(reports, controls=None):
                 mutual_cap_gate_status=max(report['mutual_cap_gate_status'] for report in reports.values()),
                 qualification_outcome=outcome)
 
-
 def run_diag_correlation(*, tools_prefix=None):
     """Run OFF, ON and 3× DIAGUNDER against both references at all three corners."""
     return _correlate(_tools_prefix(tools_prefix))[1]
-
 
 def _correlate(prefix):
     raw = base._inputs()
@@ -738,8 +656,7 @@ def _correlate(prefix):
                                   for model in ('on', 'triple')}
                            for name, row in rows.items() if row['context'] == 'via' for net in row['nets'].values()}
         reports[corner] = dict(openroad_diag_scope={**scope, 'diagnostic_coupons': diagnostic_scope},
-                               known_binary_limitations=dict(
-            no_measurable_response=limits,
+                               known_binary_limitations=dict(no_measurable_response=limits,
             diagnostic_no_measurable_response=[name for name, row in diagnostic_scope.items()
                                                if not row['diagunder_sensitive']],
             via_ground_bias_vs_off_pct=via_ground_bias,
@@ -749,10 +666,8 @@ def _correlate(prefix):
             parser_warnings=0, measurements=rows, **_corner_verdict(rows, responsive),
             off_rules_sha256=_digest(off), on_rules_sha256=_digest(data), triple_rules_sha256=_digest(triple))
         payload[CORNER_RULES[corner]] = data
-        if corner == 'typ':
-            payload[MANIFEST] = _json_bytes(manifest)
+        if corner == 'typ': payload[MANIFEST] = _json_bytes(manifest)
     return payload, dict(openroad_version=version, extraction_version='2.0', corners=reports, **_verdict(reports))
-
 
 def _check_manifest(data, manifest, raw):
     digests = {f'{name}_sha256': _digest(value) for name, value in raw.items()}
@@ -765,16 +680,13 @@ def _check_manifest(data, manifest, raw):
                    for key in mesh_fields)):
         raise ValueError('Invalid DIAGMODEL manifest')
     for key, digest in digests.items():
-        if manifest[key] != digest:
-            raise ValueError(f'stale_manifest_digest: {key}')
+        if manifest[key] != digest: raise ValueError(f'stale_manifest_digest: {key}')
     if data.splitlines()[2:3] != [ON_HEADER.rstrip()] or b' DIAGUNDER\n' not in data:
         raise ValueError('Sealed rules are missing DIAGMODEL ON tables')
-
 
 def _publish(stage, payload):
     for name, data in payload.items():
         write_private_file(stage / name, data)
-
 
 def generate_diagmodel_rules(out, corner='typ', *, tools_prefix=None):
     """Publish a new private directory with one live-checked rules file and its manifest."""
@@ -791,16 +703,13 @@ def generate_diagmodel_rules(out, corner='typ', *, tools_prefix=None):
         _publish(stage, {RULES: data, MANIFEST: _json_bytes(manifest)})
     return manifest
 
-
 def _seal_receipt(payload, result):
     body = dict(schema_version=1, files={key: _digest(value) for key, value in payload.items()}, **result)
     return _json_bytes({**body, 'receipt_sha256': _digest(_json_bytes(body))})
 
-
 def _receipt_fields(record, keys, label):
     if type(record) is not dict or record.keys() != set(keys):
         raise ValueError(f'Invalid DIAGMODEL {label} fields')
-
 
 def _check_receipt_fields(record, expected, label):
     for key, value in expected.items():
@@ -808,22 +717,18 @@ def _check_receipt_fields(record, expected, label):
         if key not in record or _json_bytes(record[key]) != _json_bytes(value):
             raise ValueError(f'DIAGMODEL {label} {key} disagrees with evidence')
 
-
 def _sample_result(sample, label, *, allow_zero_ground=False):
     quantities = ('r_ohm', 'c_gnd_F', 'c_c_F', 'c_total_F')
-    if type(sample) is not dict:
-        raise ValueError(f'Invalid DIAGMODEL sample {label}')
+    if type(sample) is not dict: raise ValueError(f'Invalid DIAGMODEL sample {label}')
     values = [sample.get(key) for key in quantities]
     if any(type(value) not in (int, float) or not isfinite(value) for value in values):
         raise ValueError(f'Invalid DIAGMODEL sample {label} quantities')
     resistance, ground, mutual, total = values
     cap = base.Capacitance(ground, mutual)
-    if (resistance <= 0 or ground < 0 or mutual < 0 or total <= 0
-            or (ground == 0 and (not allow_zero_ground or mutual == 0))
-            or not isclose(total, cap.total, rel_tol=1e-12)):
+    if (resistance <= 0 or ground < 0 or mutual < 0 or total <= 0 or (ground == 0 and (
+                not allow_zero_ground or mutual == 0)) or not isclose(total, cap.total, rel_tol=1e-12)):
         raise ValueError(f'Invalid DIAGMODEL sample {label} resistance or capacitance')
     return resistance, cap
-
 
 def _receipt_measurements(rows, coupons, label, *, diagnostic=False):
     _receipt_fields(rows, (coupon.name for coupon in coupons), f'{label} measurements')
@@ -869,7 +774,6 @@ def _receipt_measurements(rows, coupons, label, *, diagnostic=False):
         ordered[coupon.name] = row
     return ordered
 
-
 def _live_control_summaries(reports):
     controls = {}
     for name in LIVE_CONTROLS:
@@ -878,12 +782,10 @@ def _live_control_summaries(reports):
         controls[name] = dict(status=int(passed), passed=passed, corners=observed)
     return controls
 
-
 def _file_control_summaries(stale, probes):
     hardening_ok = all(status == 2 for status in probes.values())
     return dict(stale_manifest_digest=dict(status=stale, passed=stale == 2),
                 hardening_probes=dict(status=2 if hardening_ok else 0, passed=hardening_ok, probes=probes))
-
 
 def _receipt_controls(controls, reports):
     label = 'controls'
@@ -900,15 +802,13 @@ def _receipt_controls(controls, reports):
     _check_receipt_fields(controls, expected, label)
     return expected
 
-
 def _check_receipt_verdict(body, raw, rules_digests):
     corners = body.get('corners')
     _receipt_fields(corners, base.SELECTORS, 'corners')
     tech = base._technology(raw)
     reports = {}
     for corner, report in corners.items():
-        if type(report) is not dict:
-            raise ValueError(f'Invalid DIAGMODEL {corner} report')
+        if type(report) is not dict: raise ValueError(f'Invalid DIAGMODEL {corner} report')
         if report.get('on_rules_sha256') != rules_digests[corner]:
             raise ValueError(f'DIAGMODEL {corner} on_rules_sha256 disagrees with bundled rules')
         try:
@@ -926,7 +826,6 @@ def _check_receipt_verdict(body, raw, rules_digests):
     controls = _receipt_controls(body['controls'], reports) if 'controls' in body else None
     _check_receipt_fields(body, _verdict(reports, controls), 'receipt')
 
-
 def _verify_bundle(data):
     if data.keys() != RECEIPT_FILES or any(len(content) > FILE_LIMIT for content in data.values()):
         raise ValueError('Unexpected or oversized DIAGMODEL receipt files')
@@ -942,22 +841,18 @@ def _verify_bundle(data):
     digests = {key: _digest(value) for key, value in data.items() if key != RECEIPT}
     if (type(body.get('schema_version')) is not int or body['schema_version'] != 1
             or type(body.get('status')) is not int or body['status'] not in (0, 1)
-            or body.get('extraction_version') != '2.0'
-            or body.get('files') != digests
+            or body.get('extraction_version') != '2.0' or body.get('files') != digests
             or receipt.get('receipt_sha256') != _digest(_json_bytes(body))):
         raise ValueError('Stale or invalid DIAGMODEL receipt seal')
     _check_receipt_verdict(body, raw, {corner: digests[name] for corner, name in CORNER_RULES.items()})
     return receipt
 
-
 def verify_receipt(path):
     """Return a sealed receipt after checking private files, digests and verdicts."""
     with receipt_directory(path) as directory:
-        if set(os.listdir(directory)) != RECEIPT_FILES:
-            raise ValueError('Unexpected DIAGMODEL receipt files')
+        if set(os.listdir(directory)) != RECEIPT_FILES: raise ValueError('Unexpected DIAGMODEL receipt files')
         data = {name: read_file(directory, name, limit=FILE_LIMIT, private=True) for name in sorted(RECEIPT_FILES)}
     return _verify_bundle(data)
-
 
 def _refusal(action, reason=None):
     try:
@@ -966,7 +861,6 @@ def _refusal(action, reason=None):
         return 2 if reason is None or reason in str(error) else 0
     return 0
 
-
 def _file_controls(payload, receipt):
     with TemporaryDirectory(prefix='openrcx-diag-controls-') as name:
         work = Path(name)
@@ -974,7 +868,6 @@ def _file_controls(payload, receipt):
         with stage_output(out) as stage:
             _publish(stage, {**payload, RECEIPT: receipt})
         verify_receipt(out)
-
         original = payload[RULES]
         (out / RULES).write_bytes(bytes([original[0] ^ 1]) + original[1:])
         stale = _refusal(lambda: verify_receipt(out))
@@ -983,7 +876,6 @@ def _file_controls(payload, receipt):
         def attempt_publish(destination):
             with stage_output(destination):
                 pass
-
         link = work / 'link'
         link.symlink_to(out, target_is_directory=True)
         probes = dict(symlink=_refusal(lambda: verify_receipt(link)),
@@ -1008,7 +900,6 @@ def _file_controls(payload, receipt):
             probes[label] = _refusal(lambda: verify_receipt(out), f'{RECEIPT}: {reason}')
     return _file_control_summaries(stale, probes)
 
-
 def capture(out, *, tools_prefix=None, run_controls=False):
     """Publish the three corners' rules and a verified correlation receipt."""
     with stage_output(out) as stage:
@@ -1022,7 +913,6 @@ def capture(out, *, tools_prefix=None, run_controls=False):
         receipt = _verify_bundle(bundle)
         _publish(stage, bundle)
     return receipt
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1046,8 +936,7 @@ def main(argv=None):
         receipt = (capture(args.out, tools_prefix=args.tools_prefix, run_controls=args.run_controls)
                    if args.command == 'capture' else verify_receipt(args.receipt))
         summary = {key: receipt[key] for key in ('status', 'openroad_version', 'receipt_sha256',
-                                                'total_cap_gate_status', 'mutual_cap_gate_status',
-                                                'qualification_outcome') if key in receipt}
+                'total_cap_gate_status', 'mutual_cap_gate_status', 'qualification_outcome') if key in receipt}
         print(json.dumps(summary, sort_keys=True))
         return receipt['status']
     except (ArithmeticError, ImportError, KeyError, OSError, RuntimeError,
@@ -1055,6 +944,4 @@ def main(argv=None):
         print(f'OpenRCX DIAGMODEL: {error}', file=sys.stderr)
         return 2
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

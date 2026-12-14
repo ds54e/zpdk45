@@ -398,7 +398,6 @@ def verify_receipt(receipt, *, max_rel_error=1e-6, root=None):
 def run_harness(out, *, audit_fraction=0.05, half_window_ps=8, all_arcs=False):
     """Run both suites and publish a verified receipt by atomic replacement."""
     out = Path(out)
-    (out / 'receipt.json').unlink(missing_ok=True)
     _half_window(half_window_ps)
     should_audit([], audit_fraction)
     if audit_fraction == 0:

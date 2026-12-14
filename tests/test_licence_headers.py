@@ -249,6 +249,14 @@ class LicenceHeaderTests(unittest.TestCase):
         self.annotated.write_text('{}\n')
         self.reuse.write_text(self.document + fixture_annotation('*.json'))
 
+    def rejected(self, message):
+        with self.assertRaisesRegex(ValueError, message):
+            validate(self.root)
+
+    def annotate(self, *args):
+        """Annotate *.json as usual, then add one more annotation with these arguments."""
+        self.reuse.write_text(self.document + fixture_annotation('*.json') + fixture_annotation(*args))
+
     def test_valid_header_and_annotation(self):
         validate(self.root)
 
@@ -263,8 +271,7 @@ class LicenceHeaderTests(unittest.TestCase):
             with self.subTest(opening=opening):
                 self.source.write_text(opening + self.header + '"""\nprint(1)\n')
                 message = rf'source\.py:{number}: {COPYRIGHT_TAG} outside the SPDX header'
-                with self.assertRaisesRegex(ValueError, message):
-                    validate(self.root)
+                self.rejected(message)
 
     def test_python_tokenizer_errors_are_rejected(self):
         unterminated = 'sample = """\n'
@@ -273,8 +280,7 @@ class LicenceHeaderTests(unittest.TestCase):
                      '\n'*5 + 'x = (\n'):
             with self.subTest(code=code):
                 self.source.write_text(self.header + code)
-                with self.assertRaisesRegex(ValueError, r'source\.py: cannot tokenize Python source'):
-                    validate(self.root)
+                self.rejected(r'source\.py: cannot tokenize Python source')
 
     def test_python_source_encodings_are_supported(self):
         latin1_header = '# coding: latin-1\n' + self.header.replace('# ', '#\xa0', 1)
@@ -289,8 +295,7 @@ class LicenceHeaderTests(unittest.TestCase):
                              (b'', b'sample = "\xff"\n')):
             with self.subTest(prefix=prefix, code=code):
                 self.source.write_bytes(prefix + self.header.encode('ascii') + code)
-                with self.assertRaisesRegex(ValueError, r'source\.py: cannot decode Python source'):
-                    validate(self.root)
+                self.rejected(r'source\.py: cannot decode Python source')
 
     def test_yaml_requires_a_commented_spdx_header(self):
         config = self.root/'librelane.yaml'
@@ -298,12 +303,10 @@ class LicenceHeaderTests(unittest.TestCase):
         validate(self.root)
 
         config.write_text('DESIGN_NAME: my_core\n')
-        with self.assertRaisesRegex(ValueError, r'librelane\.yaml: expected exactly one SPDX statement'):
-            validate(self.root)
+        self.rejected(r'librelane\.yaml: expected exactly one SPDX statement')
 
         config.write_text(f'DESIGN_NAME: "{LICENCE_TAG}: {APACHE}"\n')
-        with self.assertRaisesRegex(ValueError, r'librelane\.yaml:1: .*outside the SPDX header'):
-            validate(self.root)
+        self.rejected(r'librelane\.yaml:1: .*outside the SPDX header')
 
     def test_only_top_level_hidden_directories_are_exempt(self):
         local = self.root/'.local-tool'
@@ -313,8 +316,7 @@ class LicenceHeaderTests(unittest.TestCase):
         docs = self.root/'docs'/'.nested'
         docs.mkdir(parents=True)
         (docs/'page.md').write_text('A repository file needs a licence.\n')
-        with self.assertRaisesRegex(ValueError, r'docs/\.nested/page\.md'):
-            validate(self.root)
+        self.rejected(r'docs/\.nested/page\.md')
 
     def test_missing_partial_or_late_header_is_rejected(self):
         for text, message in (('print(1)\n', 'exactly one SPDX statement'),
@@ -324,8 +326,7 @@ class LicenceHeaderTests(unittest.TestCase):
                               (self.header.replace('# ', ''), 'outside the SPDX header')):
             with self.subTest(text=text):
                 self.source.write_text(text)
-                with self.assertRaisesRegex(ValueError, message):
-                    validate(self.root)
+                self.rejected(message)
 
     def test_spdx_literals_require_ignore_markers(self):
         literal = f'text = "{LICENCE_TAG}: {APACHE}"\n'
@@ -337,42 +338,32 @@ class LicenceHeaderTests(unittest.TestCase):
                                  (self.header + ignored + literal, 6)):
             with self.subTest(line=number):
                 self.source.write_text(contents)
-                with self.assertRaisesRegex(ValueError, f'source.py:{number}: .*outside the SPDX header'):
-                    validate(self.root)
+                self.rejected(f'source.py:{number}: .*outside the SPDX header')
 
         self.source.write_text(self.header + f'# {IGNORE_START}\n' + literal)
-        with self.assertRaisesRegex(ValueError, f'missing {IGNORE_END}'):
-            validate(self.root)
+        self.rejected(f'missing {IGNORE_END}')
 
         self.source.write_text(self.header)
         self.annotated.write_text(json.dumps({'example': f'{LICENCE_TAG}: {APACHE}'}))
-        with self.assertRaisesRegex(ValueError, r'data\.json:1: .*outside the SPDX header'):
-            validate(self.root)
+        self.rejected(r'data\.json:1: .*outside the SPDX header')
 
     def test_uncovered_file_is_rejected(self):
         (self.root/'unexpected.bin').write_bytes(b'\x00')
-        with self.assertRaisesRegex(ValueError, 'unexpected.bin: expected exactly one'):
-            validate(self.root)
+        self.rejected('unexpected.bin: expected exactly one')
 
     def test_overlapping_statements_are_rejected(self):
         for path in ('data.json', 'source.py'):
             with self.subTest(path=path):
-                self.reuse.write_text(self.document + fixture_annotation('*.json')
-                                      + fixture_annotation(path))
-                with self.assertRaisesRegex(ValueError, f'{re.escape(path)}: expected exactly one'):
-                    validate(self.root)
+                self.annotate(path)
+                self.rejected(f'{re.escape(path)}: expected exactly one')
 
     def test_unmatched_annotation_is_rejected(self):
-        self.reuse.write_text(self.document + fixture_annotation('*.json')
-                              + fixture_annotation(['source.py', 'absent.json']))
-        with self.assertRaisesRegex(ValueError, 'Unmatched annotation pattern: absent.json'):
-            validate(self.root)
+        self.annotate(['source.py', 'absent.json'])
+        self.rejected('Unmatched annotation pattern: absent.json')
 
     def test_licence_text_is_exempt_from_annotations(self):
-        self.reuse.write_text(self.document + fixture_annotation('*.json')
-                              + fixture_annotation('LICENSE'))
-        with self.assertRaisesRegex(ValueError, 'Unmatched annotation pattern: LICENSE'):
-            validate(self.root)
+        self.annotate('LICENSE')
+        self.rejected('Unmatched annotation pattern: LICENSE')
 
     def test_annotation_requires_override_precedence(self):
         annotation = fixture_annotation('*.json')
@@ -380,13 +371,11 @@ class LicenceHeaderTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 self.reuse.write_text(self.document + annotation.replace(
                     'precedence = "override"\n', replacement))
-                with self.assertRaisesRegex(ValueError, 'Annotation must have precedence = "override"'):
-                    validate(self.root)
+                self.rejected('Annotation must have precedence = "override"')
 
     def test_missing_licence_text_is_rejected(self):
         (self.root/'LICENSES'/f'{APACHE}.txt').unlink()
-        with self.assertRaisesRegex(ValueError, 'missing licence text for Apache-2.0'):
-            validate(self.root)
+        self.rejected('missing licence text for Apache-2.0')
 
     def test_changed_holder_personal_name_and_email_are_rejected(self):
         email = 'example' + '@' + 'example' + '.org'
@@ -396,12 +385,10 @@ class LicenceHeaderTests(unittest.TestCase):
             with self.subTest(holder=holder):
                 self.reuse.write_text(self.document + fixture_annotation('*.json'))
                 self.source.write_text(self.header.replace(PROJECT, holder))
-                with self.assertRaisesRegex(ValueError, message):
-                    validate(self.root)
+                self.rejected(message)
                 self.source.write_text(self.header)
                 self.reuse.write_text(self.document + fixture_annotation('*.json', holder))
-                with self.assertRaisesRegex(ValueError, message):
-                    validate(self.root)
+                self.rejected(message)
 
     def test_third_party_text_requires_both_licences_and_holders(self):
         path = 'sources/ngspice-44.2-bsim4-oxide.json'
@@ -410,16 +397,11 @@ class LicenceHeaderTests(unittest.TestCase):
         licence, holders = THIRD_PARTY[path]
         licence_file = self.root/'LICENSES'/f'{licence}.txt'
         licence_file.write_text('Third-party licence text\n')
-        prefix = self.document + fixture_annotation('*.json')
-        self.reuse.write_text(prefix + fixture_annotation(path, (PROJECT, *holders),
-                                                          f'{APACHE} AND {licence}'))
+        self.annotate(path, (PROJECT, *holders), f'{APACHE} AND {licence}')
         validate(self.root)
         licence_file.unlink()
-        with self.assertRaisesRegex(ValueError, 'missing licence text for ECL-2.0'):
-            validate(self.root)
-        self.reuse.write_text(prefix + fixture_annotation(path, (PROJECT, *holders), APACHE))
-        with self.assertRaisesRegex(ValueError, 'incorrect SPDX licence expression'):
-            validate(self.root)
-        self.reuse.write_text(prefix + fixture_annotation(path, PROJECT, f'{APACHE} AND {licence}'))
-        with self.assertRaisesRegex(ValueError, 'incorrect SPDX copyright holders'):
-            validate(self.root)
+        self.rejected('missing licence text for ECL-2.0')
+        self.annotate(path, (PROJECT, *holders), APACHE)
+        self.rejected('incorrect SPDX licence expression')
+        self.annotate(path, PROJECT, f'{APACHE} AND {licence}')
+        self.rejected('incorrect SPDX copyright holders')

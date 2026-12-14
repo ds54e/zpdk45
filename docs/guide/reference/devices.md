@@ -23,7 +23,7 @@ The loaded circuit reaches only `V_SB` = +0.582 V for nMOS and −0.542 V
 for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
 Under reverse bias, the sweep checked only the direction and monotonicity of
 the threshold shift, the sign of the body current and an upper bound on
-its magnitude. Body-effect values are unfitted BSIM4 defaults.
+its magnitude. In the release 1.3 AC cards, `k1` is fitted to the reverse-bias rows at `V_SB` = 0, +0.325 and +0.65 V for nMOS (`k1` = 0.13626) and 0, −0.375 and −0.75 V for pMOS (`k1` = 0.20212), with `k2` fixed at 0.
 The simulator’s minimum conductance sets the body current seen in the sweep,
 so these results give no leakage value.
 See the [thick-oxide bias limits](../../limits.md#thick-oxide-transistors).

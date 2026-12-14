@@ -1,0 +1,64 @@
+/* SPDX-FileCopyrightText: 2026 The ZPDK45 contributors */
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Synthetic library of a fictional process: no sigma table at all (outside the audit scope). */
+library (alien_std_tt_1p1v_25c) {
+  delay_model : table_lookup; time_unit : "1ns"; voltage_unit : "1V"; capacitive_load_unit (1,pf);
+  nom_process : 1; nom_voltage : 1.1; nom_temperature : 25;
+  voltage_map (VPWR, 1.1); voltage_map (VPB, 1.1); voltage_map (VGND, 0.0); voltage_map (VNB, 0.0);
+  input_threshold_pct_rise : 50; input_threshold_pct_fall : 50;
+  output_threshold_pct_rise : 50; output_threshold_pct_fall : 50;
+  slew_lower_threshold_pct_rise : 20; slew_lower_threshold_pct_fall : 20;
+  slew_upper_threshold_pct_rise : 80; slew_upper_threshold_pct_fall : 80;
+  lu_table_template (aln_2x2) { variable_1 : input_net_transition; variable_2 : total_output_net_capacitance;
+    index_1 ("0.01, 0.8"); index_2 ("0.001, 0.5"); }
+  cell (ALN_INV_X1) {
+    pg_pin (VPWR) { pg_type : primary_power; voltage_name : VPWR; }
+    pg_pin (VGND) { pg_type : primary_ground; voltage_name : VGND; }
+    pg_pin (VPB) { pg_type : nwell; voltage_name : VPB; }
+    pg_pin (VNB) { pg_type : pwell; voltage_name : VNB; }
+    pin (A) { direction : input; capacitance : 0.0018; }
+    pin (Y) { direction : output; function : "!A";
+      timing () { related_pin : "A"; timing_sense : negative_unate;
+        cell_rise (aln_2x2) { values ("0.031, 0.142", "0.043, 0.154"); }
+        cell_fall (aln_2x2) { values ("0.031, 0.142", "0.043, 0.154"); }
+        rise_transition (aln_2x2) { values ("0.018, 0.151", "0.030, 0.163"); }
+        fall_transition (aln_2x2) { values ("0.018, 0.151", "0.030, 0.163"); }
+      }
+    }
+  }
+  cell (ALN_BUF_X2) {
+    pg_pin (VPWR) { pg_type : primary_power; voltage_name : VPWR; }
+    pg_pin (VGND) { pg_type : primary_ground; voltage_name : VGND; }
+    pg_pin (VPB) { pg_type : nwell; voltage_name : VPB; }
+    pg_pin (VNB) { pg_type : pwell; voltage_name : VNB; }
+    pin (A) { direction : input; capacitance : 0.0018; }
+    pin (X) { direction : output; function : "A";
+      timing () { related_pin : "A"; timing_sense : positive_unate;
+        cell_rise (aln_2x2) { values ("0.047, 0.119", "0.059, 0.131"); }
+        cell_fall (aln_2x2) { values ("0.047, 0.119", "0.059, 0.131"); }
+        rise_transition (aln_2x2) { values ("0.016, 0.094", "0.028, 0.106"); }
+        fall_transition (aln_2x2) { values ("0.016, 0.094", "0.028, 0.106"); }
+      }
+    }
+  }
+  cell (ALN_DFF_X1) {
+    pg_pin (VPWR) { pg_type : primary_power; voltage_name : VPWR; }
+    pg_pin (VGND) { pg_type : primary_ground; voltage_name : VGND; }
+    pg_pin (VPB) { pg_type : nwell; voltage_name : VPB; }
+    pg_pin (VNB) { pg_type : pwell; voltage_name : VNB; }
+    ff (IQ, IQN) { clocked_on : "CK"; next_state : "D"; }
+    pin (D) { direction : input; capacitance : 0.0016;
+      timing () { related_pin : "CK"; timing_type : setup_rising;
+        rise_constraint (scalar) { values ("0.041"); } fall_constraint (scalar) { values ("0.041"); } }
+    }
+    pin (CK) { direction : input; capacitance : 0.0014; clock : true; }
+    pin (Q) { direction : output; function : "IQ";
+      timing () { related_pin : "CK"; timing_type : rising_edge;
+        cell_rise (aln_2x2) { values ("0.083, 0.197", "0.095, 0.209"); }
+        cell_fall (aln_2x2) { values ("0.083, 0.197", "0.095, 0.209"); }
+        rise_transition (aln_2x2) { values ("0.022, 0.133", "0.034, 0.145"); }
+        fall_transition (aln_2x2) { values ("0.022, 0.133", "0.034, 0.145"); }
+      }
+    }
+  }
+}

@@ -101,6 +101,23 @@ print(json.dumps(run(out, pdk)))
     return json.loads(result.stdout)
 
 
+def xor_layer_mismatch(ly, top, expected):
+    """Return nonzero XOR areas in square DBUs, keyed by layer and datatype."""
+    import klayout.db as db
+
+    actual_by_layer = {
+        (info.layer, info.datatype): db.Region(top.begin_shapes_rec(idx))
+        for idx in ly.layer_indexes() for info in (ly.get_info(idx),)
+    }
+    empty = db.Region()
+    mismatches = {}
+    for key in sorted(set(actual_by_layer) | set(expected)):
+        area = (actual_by_layer.get(key, empty) ^ expected.get(key, empty)).area()
+        if area:
+            mismatches[key] = area
+    return mismatches
+
+
 def run(out):
     import klayout.db as db
     hvt_counts = inspect_installed_hvt(out)
@@ -110,7 +127,7 @@ def run(out):
     doc=load_tech()
     deck=generate(out)/'drc/zpdk45.drc'
     rows=sampled_rows(); drc=[]; lvs=[]
-    for row in rows:
+    for sample_index, row in enumerate(rows):
         ly=db.Layout();ly.dbu=float(i.dbu_nm/1000)
         cell=api.create(ly,row['device'],row['parameters'])
         top=ly.create_cell(row['id']);top.insert(db.CellInstArray(cell.cell_index(),db.Trans()))
@@ -118,10 +135,14 @@ def run(out):
         expected={}
         for r in rectangles:
             expected.setdefault((r.layer,r.datatype),db.Region()).insert(db.Box(r.x1,r.y1,r.x2,r.y2))
-        for layer in ly.layer_indexes():
-            info=ly.get_info(layer);actual=db.Region(top.begin_shapes_rec(layer))
-            assert (actual ^ expected.get((info.layer,info.datatype),db.Region())).area()==0, row['id']
-        assert next(iter(expected.values())).area()>0, 'Removed-layer XOR control not detected'
+        mismatches = xor_layer_mismatch(ly, top, expected)
+        assert not mismatches, f"{row['id']}: layer XOR areas {mismatches}"
+        if sample_index == 0:
+            key, region = next((key, region) for key, region in expected.items() if region.area() > 0)
+            altered = ly.dup()
+            altered.delete_layer(altered.find_layer(*key))
+            mismatches = xor_layer_mismatch(altered, altered.cell(top.cell_index()), expected)
+            assert mismatches == {key: region.area()}, 'Removed-layer XOR control not detected'
         body_access=add_context(ly,top,row,rectangles)
         path=out/(row['id']+'.gds');ly.write(str(path));drc.append((row,path,[]))
         if row['parameters'].get('M',1)==1 and 'drawn_m' not in row['parameters']:

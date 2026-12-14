@@ -12,8 +12,7 @@ from tempfile import TemporaryDirectory
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from env.python_requirement import require_python
-if __name__ == '__main__':
-    require_python()
+if __name__ == '__main__': require_python()
 
 from checks.common import ROOT, write_json
 from examples.analog.layout import comparator_compact as compact
@@ -42,10 +41,8 @@ ESCAPES = {
     'CMP': (-10000, 16000),
 }
 
-
 def digest(path):
     return sha256(path.read_bytes()).hexdigest()
-
 
 def comparator_escape(path, origin, frame):
     """Use a short metal6 landing and cross to the die riser on metal7."""
@@ -72,20 +69,17 @@ def comparator_escape(path, origin, frame):
         points.reverse()
         segments.reverse()
 
-
 def description(work, library, *, wires=None):
     spec = die.description(work, library, wires=wires)
     frame = Frame()
     comparator, = [block for block in spec['blocks'] if block['cell'] == 'COMPARATOR']
     comparator['gds'] = COMPACT_GDS
     for net in spec['nets']:
-        if net['name'] == 'cmp':
-            net['width_multiple'] = 1
+        if net['name'] == 'cmp': net['width_multiple'] = 1
         for path in net['paths']:
             if any(path[end].startswith('comparator.') for end in ('from', 'to')):
                 comparator_escape(path, comparator['origin'], frame)
     return spec
-
 
 def build_leaves(work, pdk):
     """Route the controller and write the exact comparator used for both die and PEX."""
@@ -100,11 +94,9 @@ def build_leaves(work, pdk):
     write_json(work/'comparator_placements.json', physical.placements)
     return library
 
-
 def assemble(work, library, out):
     """Publish the die and its portable, digest-pinned PEX inputs together."""
-    if out.exists():
-        raise ValueError(f'Output already exists: {out}')
+    if out.exists(): raise ValueError(f'Output already exists: {out}')
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix='compact-assembly-') as scratch:
         staged = Path(scratch)/'converter'
@@ -118,15 +110,11 @@ def assemble(work, library, out):
         copyfile(work/COMPARATOR_CDL, cdl)
         if record['masters']['COMPARATOR'] != dict(gds=digest(gds), cdl=digest(cdl)):
             raise AssertionError('Comparator handoff differs from the assembled master')
-        write_json(handoff/'handoff.json', dict(
-            schema_version=1, cwd='..', argv=HANDOFF_ARGV,
+        write_json(handoff/'handoff.json', dict(schema_version=1, cwd='..', argv=HANDOFF_ARGV,
             sha256={path.relative_to(staged).as_posix(): digest(path) for path in (
-                staged/'die'/die.GDS, staged/'die'/die.CDL, staged/'die'/'placement.json',
-                leaf, gds, cdl)},
-        ))
+                staged/'die'/die.GDS, staged/'die'/die.CDL, staged/'die'/'placement.json', leaf, gds, cdl)}))
         staged.rename(out)
     return record
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -134,8 +122,7 @@ def main(argv=None):
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     out = args.out.resolve()
-    if out.exists():
-        parser.error(f'Output already exists: {out}')
+    if out.exists(): parser.error(f'Output already exists: {out}')
     build = ROOT/'build'
     build.mkdir(exist_ok=True)
     with TemporaryDirectory(dir=build, prefix='compact-die-leaves-') as scratch:
@@ -144,6 +131,4 @@ def main(argv=None):
         assemble(work, library, out)
     return 0
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

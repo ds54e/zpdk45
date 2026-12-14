@@ -62,6 +62,10 @@ python checks/examples/tank/check.py --out build/checks/examples/tank.json
 
 ## Frequency limits
 
+Before release 6.0, `TANK.gds` connects `cap_mom` through 175 nm `metal1` and
+1×1 via stacks. The drawn capacitor branch adds 98.51 Ω of series resistance,
+exceeding `R_crit = 77.37 Ω` and overdamping the tank (Q falls from 1.80 to 0.32).
+
 At the predicted peak the model's inductive reactance (about 38 Ω) exceeds
 its DC series resistance (21.55 Ω), so the circuit has a clear peak and a
 decaying ring-down; this is not a quality factor of a real coil.

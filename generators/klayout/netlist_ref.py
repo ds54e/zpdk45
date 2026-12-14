@@ -8,6 +8,7 @@ are recorded, never opened. No electrical model file is read.
 import json
 from decimal import Decimal, localcontext
 from fractions import Fraction
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -21,6 +22,17 @@ TOP_LEVEL_HINT = 'EXPECTED_TOP_SUBCKT: set Xschem option top_is_subckt to true'
 IDENT = re.compile(r'[A-Za-z][A-Za-z0-9_]*\Z')
 NUMBER = re.compile(r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(meg|[tgkmunpf])?\Z', re.I)
 SCALES = dict(t=12, g=9, meg=6, k=3, m=-3, u=-6, n=-9, p=-12, f=-15)
+
+
+def reference_kit_version(root=ROOT, *, kit=None):
+    """Use the CLI-selected kit for callers using checkout device contracts."""
+    if kit is None and Path(root) == ROOT:
+        parent, name = os.environ.get('PDK_ROOT'), os.environ.get('PDK')
+        if parent is not None and name is not None:
+            kit = Path(parent)/name
+        elif parent is None and name is None and (ROOT/'build/pdk/tech/kit.json').is_file():
+            kit = ROOT/'build/pdk'
+    return release.kit_version(Path(kit or root)/'tech')
 
 
 def contracts(root=ROOT):
@@ -270,9 +282,14 @@ def parse(text, cell, root=ROOT, *, kit=None):
                 raise ValueError('DUPLICATE_PARAMETER')
             supplied[key] = number(value)
         reconstructed = re.sub(r"[A-Za-z][A-Za-z0-9_]*=(?:'[^']*'|\S+)", '', ' '.join(words[6:])).strip()
-        # MOS junction terms are syntax-checked but not compared by LVS.
-        for key in ('AS', 'AD', 'PS', 'PD'):
-            if key in supplied and supplied.pop(key) < 0:
+        # The guarded wrapper uses four exact -1 values for automatic geometry.
+        junction_keys = ('AS', 'AD', 'PS', 'PD')
+        junction = {key: supplied.pop(key) for key in junction_keys if key in supplied}
+        automatic = (guarded_mos and len(junction) == len(junction_keys)
+                     and all(value == Decimal(-1) for value in junction.values())
+                     and reference_kit_version(root, kit=kit) >= (5, 5))
+        for key, value in junction.items():
+            if value < 0 and not automatic:
                 raise ValueError('NEGATIVE_JUNCTION_PARAMETER: '+key)
         if reconstructed or set(supplied)-set(contract['parameters']):
             raise ValueError('UNSUPPORTED_PARAMETER')
@@ -483,7 +500,7 @@ def parse_hierarchical(text, cell, root=ROOT, *, kit=None):
             call.split()[-1].lower() in {h.lower() for h in headers} for call in calls):
         return parse(text, cell, root, kit=kit)
     flat, ignored = flatten(text, cell, root, kit=kit)
-    spec, _ = parse(flat, cell, root)
+    spec, _ = parse(flat, cell, root, kit=kit)
     return spec, ignored
 
 

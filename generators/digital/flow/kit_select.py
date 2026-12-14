@@ -80,7 +80,7 @@ EULER_V2 = 'euler_v2'
 LEGACY = 'legacy_v45'
 EULER_FIRST = (5, 0)
 # Releases any marker, with or without a selectable pair, may name; raise it when a later release exists.
-KNOWN = ('3.0', '4.0', '4.5', '5.0')
+KNOWN = ('3.0', '4.0', '4.5', '5.0', '5.5')
 LIBRARY = Path('libs.ref/zpdk45_std')
 MARKER = Path('tech/kit.json')
 # Cells that only the Euler v2 library provides; a 5.0 marker over old views is refused.
@@ -147,9 +147,9 @@ def parse_version(tag, label='kit version', known=None):
 
 
 def selectable(config, label='kit config'):
-    """Return the selectable pair of a source marker, or None without one.
+    """Return the selectable releases of a source marker, or None without them.
 
-    The pair is two known releases in increasing order. The installed flow can only name a release
+    The list contains at least two known releases in increasing order. The installed flow can only name a release
     of `KNOWN`, so the source and the installed consumer apply one rule.
     """
     for field in ('components', 'inherited'):          # the declarations the release reader indexes
@@ -177,10 +177,10 @@ def selectable(config, label='kit config'):
             raise ValueError(f'{label}: components without selectable_versions')
         return None
     pair = config['selectable_versions']
-    if type(pair) is not list or len(pair) != 2:
-        raise ValueError(f'{label}: selectable_versions must list exactly two versions')
-    low, high = (parse_version(tag, f'{label} selectable version', KNOWN) for tag in pair)
-    if low >= high:
+    if type(pair) is not list or len(pair) < 2:
+        raise ValueError(f'{label}: selectable_versions must list at least two versions')
+    numbers = [parse_version(tag, f'{label} selectable version', KNOWN) for tag in pair]
+    if any(low >= high for low, high in zip(numbers, numbers[1:])):
         raise ValueError(f'{label}: selectable_versions must be in increasing release order')
     return pair
 
@@ -966,8 +966,8 @@ def resolve_stdcell_profile(kit_config, *, kit_root=None, requested_version=None
     """Return the standard-cell profile and view paths; raise ValueError when unsafe.
 
     The effective version is requested_version, else kit_config['version']. A config
-    with selectable_versions (two canonical versions, increasing) must list both its
-    active and its requested version; without a pair only the known releases are
+    with selectable_versions (canonical versions in increasing order) must list both its
+    active and its requested version; without a list only the known releases are
     accepted. With a kit_root, the installed tech/kit.json must carry the same version
     (and, when it has a pair, the same pair); a profile at 5.0 or later must find every
     Euler v2 view, the full cell inventory and complete timing libraries (no fallback).

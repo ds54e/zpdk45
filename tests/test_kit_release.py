@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exercise both technologies and the installed thin-oxide reader from one tree."""
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from functools import lru_cache
 from hashlib import sha256
 import json
@@ -19,7 +19,8 @@ from unittest.mock import patch
 
 from checks.digital.platform import fixture as platform_fixture
 from checks.kit.inventory.check import expected_files, scan_contents, InventoryError, verify
-from checks.status_inputs import install_receipt
+from checks.sram.timing.inputs import INSTALLED
+from checks.status_inputs import input_digests, install_receipt
 from generators.digital import library
 from generators.digital.flow import kit_select
 from generators.digital.librelane import generate as librelane
@@ -27,7 +28,8 @@ from generators.digital.stdcells import euler_v2
 from generators.klayout import generate, lvs, pdk, release
 from generators.klayout.set_version import checkout_files, copy_checkout
 from generators.sram import install as sram_install
-from generators.sram.install import verify_views
+from generators.sram.install import check_sram_liberty_areas, install_family, install_views, verify_views
+from generators.sram.liberty_release import release_source
 from models.fit import limits
 from tests.librelane_steps import misbound_liberty
 from tests.release_support import FUTURE, NEWER, NEWER_NUMBER, SELECTABLE, THIN_NUMBER, THIN_RELEASE
@@ -38,6 +40,19 @@ from tools.fast_kit_fixture import (MANIFEST, create_readonly_fixture, make_tech
 def make_command(root, *targets, **kwargs):
     return subprocess.run(['make', *targets, f'PYTHON={sys.executable}'], cwd=root,
                           capture_output=True, text=True, **kwargs)
+
+
+def assert_installed_receipt_commands(test, kit):
+    def command(*arguments):
+        return subprocess.run([sys.executable, '-I', '-B', str(kit/'tools/zpdk45_cli.py'), *arguments],
+                              cwd=kit.parent, capture_output=True, text=True)
+
+    result = command('capabilities', '--check')
+    test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    test.assertEqual(json.loads(result.stdout),
+                     dict(missing_limit_ids=[], registry_errors=[], unmapped_limit_sections=[]))
+    result = command('validate-receipt', str(kit/'models/lib/v50_receipts/sta_card_fracn.json'))
+    test.assertEqual((result.returncode, result.stdout), (0, 'Receipt is valid: PASS\n'), result.stderr)
 
 
 def write_kit_marker(root, version, pair):
@@ -78,8 +93,7 @@ class SharedKitFixture:
                 if sha256(manifest).digest() != manifest_digest:
                     raise AssertionError(f'Fixture manifest changed: {fixture.name}')
                 expected = json.loads(manifest)['files']
-                actual = {}
-                actual_directories = set()
+                actual, actual_directories = {}, set()
                 for path in (fixture, *fixture.rglob('*')):
                     mode = path.lstat().st_mode
                     if mode == stat.S_IFDIR | 0o555:
@@ -154,8 +168,7 @@ class SharedKitFixture:
     @staticmethod
     def overlay(fixture, destination, *, writable=(), local=False, executables=None):
         root = make_tech_overlay(fixture, destination)
-        writable = tuple(map(Path, writable))
-        executables = executables or {}
+        writable, executables = tuple(map(Path, writable)), executables or {}
 
         def place(source, target):
             name = target.relative_to(root)
@@ -508,34 +521,35 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
     def thin_inputs(self):
         return self.overlay(self.thin, self.scratch()/'kit', local=True)
 
-    def relocated_newer_kit(self):
-        """A private copy of the installed newer kit outside the checkout."""
+    def copy_device_contracts(self, destination):
+        for name in ('tech', 'devices'):
+            shutil.copytree(release.ROOT/name, destination/name)
+        return destination
+
+    def assert_inventory_fault(self, kit, selected, expected, diagnostic):
+        with self.assertRaises(InventoryError) as caught:
+            verify(kit, selected, expected=expected)
+        self.assertIn(diagnostic, caught.exception.faults)
+
+    def relocated_kit(self, version=NEWER):
+        """A private copy of the installed kit outside the checkout."""
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        fixture, modes, _ = self.installs[NEWER]
+        fixture, modes, _ = self.installs[version]
         return self.copy_install(fixture, modes, folder/'kit', writable=('.',))
 
     def test_relocated_kit_runs_its_own_command_without_the_checkout(self):
-        kit = self.relocated_newer_kit()
-        environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
-
-        def command(*arguments):
-            return subprocess.run([sys.executable, '-I', '-B', str(kit/'tools/zpdk45_cli.py'), *arguments],
-                                  cwd=kit.parent, env=environment, capture_output=True, text=True)
-
-        result = command('capabilities', '--check')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(json.loads(result.stdout),
-                         dict(missing_limit_ids=[], registry_errors=[], unmapped_limit_sections=[]))
-        result = command('validate-receipt', str(kit/'models/lib/v50_receipts/sta_card_fracn.json'))
-        self.assertEqual((result.returncode, result.stdout), (0, 'Receipt is valid: PASS\n'), result.stderr)
         probe = ('import sys; sys.path.insert(0, sys.argv[1]); from checks.kit import cold_start_ux\n'
                  'print(cold_start_ux.kit_select.installed_profile(sys.argv[1])["profile"])\n')
-        result = subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(kit)], cwd=kit.parent,
-                                env=environment, capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout), (0, 'euler_v2\n'), result.stderr)
+        for version in ('5.0', NEWER):
+            with self.subTest(version=version):
+                kit = self.relocated_kit(version)
+                assert_installed_receipt_commands(self, kit)
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', probe, str(kit)], cwd=kit.parent,
+                                        capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stdout), (0, 'euler_v2\n'), result.stderr)
 
     def test_installed_selection_refuses_other_units_and_areas_with_a_fresh_hash(self):
-        kit = self.relocated_newer_kit()
+        kit = self.relocated_kit()
         folder = kit/library.LIBERTY_PATH
         timing = folder/'zpdk45_v50_tt_1p00V_27C.lib'
         lef = kit/'libs.ref/zpdk45_std/lef/zpdk45_std.lef'
@@ -584,43 +598,35 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                         release.includes(path_type(absolute), (1, 3))
 
     def test_absolute_release_paths_use_the_projected_kit_root(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for name in ('tech', 'devices'):
-                shutil.copytree(release.ROOT / name, root / name)
-            for selected in ((1, 1), (1, 2), (1, 3)):
-                with self.subTest(selected=selected):
-                    projection = release.Projection(root / 'tech', selected)
-                    self.assertEqual(projection.includes(root / release.AC_RANGE), selected == (1, 3))
-                    with self.assertRaisesRegex(ValueError, 'inside the kit root'):
-                        projection.includes(release.ROOT / release.AC_RANGE)
+        root = self.copy_device_contracts(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        for selected in ((1, 1), (1, 2), (1, 3)):
+            with self.subTest(selected=selected):
+                projection = release.Projection(root / 'tech', selected)
+                self.assertEqual(projection.includes(root / release.AC_RANGE), selected == (1, 3))
+                with self.assertRaisesRegex(ValueError, 'inside the kit root'):
+                    projection.includes(release.ROOT / release.AC_RANGE)
 
     def test_absolute_release_paths_resolve_symlinks_before_checking_ownership(self):
-        with tempfile.TemporaryDirectory() as folder:
-            scratch = Path(folder)
-            kit = scratch / 'kit'
-            for name in ('tech', 'devices'):
-                shutil.copytree(release.ROOT / name, kit / name)
-            kit_alias = scratch / 'alias'
-            kit_alias.symlink_to(kit, target_is_directory=True)
-            range_alias = kit / 'range.json'
-            range_alias.symlink_to(release.AC_RANGE)
-            outside_file = scratch / 'outside.json'
-            outside_file.touch()
-            outward_link = kit_alias / 'outward.json'
-            outward_link.symlink_to(outside_file)
-            missing_target = kit / 'models/targets/thkox/ac13/n-fit.json'
-            self.assertFalse(missing_target.exists())
-            for selected in ((1, 1), (1, 2), (1, 3)):
-                projection = release.Projection(kit_alias / 'tech', selected)
-                for path in (kit / release.AC_RANGE, kit_alias / release.AC_RANGE, range_alias):
-                    with self.subTest(path=path, selected=selected):
-                        self.assertEqual(projection.includes(path), selected == (1, 3))
-                with self.subTest(selected=selected):
-                    self.assertEqual(projection.includes(missing_target), selected >= (1, 2))
-                with self.subTest(path=outward_link, selected=selected):
-                    with self.assertRaisesRegex(ValueError, 'inside the kit root'):
-                        projection.includes(outward_link)
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        kit, kit_alias = self.copy_device_contracts(scratch/'kit'), scratch / 'alias'
+        kit_alias.symlink_to(kit, target_is_directory=True)
+        range_alias = kit / 'range.json'
+        range_alias.symlink_to(release.AC_RANGE)
+        outside_file = scratch / 'outside.json'
+        outside_file.touch()
+        outward_link = kit_alias / 'outward.json'
+        outward_link.symlink_to(outside_file)
+        missing_target = kit / 'models/targets/thkox/ac13/n-fit.json'
+        self.assertFalse(missing_target.exists())
+        for selected in ((1, 1), (1, 2), (1, 3)):
+            projection = release.Projection(kit_alias / 'tech', selected)
+            for path in (kit / release.AC_RANGE, kit_alias / release.AC_RANGE, range_alias):
+                with self.subTest(path=path, selected=selected):
+                    self.assertEqual(projection.includes(path), selected == (1, 3))
+            with self.subTest(selected=selected):
+                self.assertEqual(projection.includes(missing_target), selected >= (1, 2))
+            with self.subTest(path=outward_link, selected=selected):
+                self.assertRaisesRegex(ValueError, 'inside the kit root', projection.includes, outward_link)
 
     def test_reject_parent_directory_segments_in_release_paths(self):
         paths = ('devices/thkox/../thkox/ac_range.json', 'devices/thkox/../thkox/ac13/n-fit.json',
@@ -636,8 +642,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
 
     def test_reject_parent_directory_segments_in_absolute_release_paths(self):
         path = release.ROOT / 'devices/..' / release.AC_RANGE
-        with self.assertRaisesRegex(ValueError, r"parent-directory segment '\.\.'"):
-            release.includes(path, (1, 3))
+        self.assertRaisesRegex(ValueError, r"parent-directory segment '\.\.'", release.includes, path, (1, 3))
 
     def test_device_name_rejects_parent_directory_segments_before_extracting_suffix(self):
         declaration = {'schema_version': 1}
@@ -658,8 +663,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for selected in ((1, 3), (1, 4)):
                 with self.subTest(selected=selected):
-                    kit = Path(folder)/f'kit-{selected[1]}'
-                    projection = release.Projection(selected=selected)
+                    kit, projection = Path(folder)/f'kit-{selected[1]}', release.Projection(selected=selected)
                     pdk.install_inputs(kit, projection)
                     pdk.install_netgen_setups(kit, kit/'tech')
                     enabled = selected == (1, 4)
@@ -691,15 +695,17 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                 self.assertEqual({p.name for p in (installed/modules).glob('*.py')}, expected)
                 self.check_inventory_body_modes(installed, projection.version)
                 receipts = list((source/'models/lib/v45_receipts').glob('*')) if projection.version >= (4, 5) else []
-                self.assertEqual({path.name: path.read_bytes() for path in (installed/'models/lib/v45_receipts').glob('*')},
+                installed_receipts = (installed/'models/lib/v45_receipts').glob('*')
+                self.assertEqual({path.name: path.read_bytes() for path in installed_receipts},
                                  {path.name: path.read_bytes() for path in receipts})
                 if projection.version >= (4, 0):
                     for name in ('models/lib/v40/zpdk45_v40.lib', 'models/lib/v40/zpdk45_v40_corner.lib',
                                  'liberty/v40/zpdk45_v40_tt_1p00V_27C.lib', 'tech/variation.json'):
                         self.assertEqual((installed/name).read_bytes(), (source/name).read_bytes())
-                    probe = ('import sys; from pathlib import Path; root = Path.cwd(); sys.path.insert(0, str(root))\n'
+                    probe = ('import sys\nfrom pathlib import Path\nroot = Path.cwd()\nsys.path.insert(0, str(root))\n'
                              'from generators.pcells.zpdk45_pcells import cap_mom_v40, res_poly_hr\n'
-                             'for d in (res_poly_hr(W=100, L=500, root=root), cap_mom_v40(fingers=2, L=8000, root=root)):\n'
+                             'for d in (res_poly_hr(W=100, L=500, root=root), '
+                             'cap_mom_v40(fingers=2, L=8000, root=root)):\n'
                              '    assert len(d.terminals) == 3 and f".subckt {d.name} " in d.spice()\n')
                     subprocess.run([sys.executable, '-I', '-B', '-c', probe], cwd=installed, check=True)
                 if projection.version >= (1, 3):
@@ -720,14 +726,16 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
             self.assertEqual(record[key], sha256(canonical_json(rest)[:-1] + end).hexdigest())
             self.assertFalse([name for name in rest if name.startswith('placeholder_for_')])
             return rest
-        converter, memory, substrate = (body(release.read(release.ROOT/f'models/lib/v45_receipts/{name}_summary.json'))
-                                        for name in ('sar10b', 'sram_kib', 'dnwell_sub'))
-        self.assertEqual([sha256((release.ROOT/f'models/lib/v45_receipts/{name}_summary.json').read_bytes()).hexdigest()[:16]
-                          for name in ('sar10b', 'sram_kib', 'dnwell_sub')], ['5f0ebfdb393e3ab4', '9d0104e3d9e488c6', 'f81ab20535883bcf'])
+        paths = [release.ROOT/f'models/lib/v45_receipts/{name}_summary.json'
+                 for name in ('sar10b', 'sram_kib', 'dnwell_sub')]
+        converter, memory, substrate = (body(release.read(path)) for path in paths)
+        self.assertEqual([sha256(path.read_bytes()).hexdigest()[:16] for path in paths],
+                         ['5f0ebfdb393e3ab4', '9d0104e3d9e488c6', 'f81ab20535883bcf'])
         self.assertEqual([sar.verify(report) or report['corner'] for report in converter['reports']], list(sar.CORNERS))
         self.assertRaisesRegex(ValueError, 'SHA-256', sar.verify, dict(converter['reports'][0], enob_bits=10.5))
         for record in memory['compile']:
-            self.assertEqual(record, sram.receipt('compile', record['size'], 'none', sram.inputs('compile', record['size'], 'none'), {}))
+            inputs = sram.inputs('compile', record['size'], 'none')
+            self.assertEqual(record, sram.receipt('compile', record['size'], 'none', inputs, {}))
         for record in memory['simulate']:
             files = sram.inputs('simulate', body(record, 'receipt_sha256')['size'], 'none')
             self.assertEqual(record['files'], {name: sram.digest(data) for name, data in files.items()})
@@ -752,9 +760,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(data)
                 try:
-                    with self.assertRaises(InventoryError) as caught:
-                        verify(kit, selected, expected=expected)
-                    self.assertIn(diagnostic, caught.exception.faults)
+                    self.assert_inventory_fault(kit, selected, expected, diagnostic)
                     if name == release.AC_RANGE:
                         with self.assertRaisesRegex(ValueError, 'range declaration belongs to a later release'):
                             release.device_contracts(kit)
@@ -767,8 +773,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         verify(kit, selected, expected=expected)
         marker = kit/'tech/kit.json'
         original = marker.read_bytes()
-        document = json.loads(original)
-        field = 'thkox_body_modes'
+        document, field = json.loads(original), 'thkox_body_modes'
         oxide = release.reached('1.2', selected)
         if not oxide:
             self.assertNotIn(field, document)
@@ -793,7 +798,7 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
         required = projection.ownership.required_installed(selected, source='sram/liberty')
         self.assertEqual(len(required), 8)
         before = {name: (kit/name).read_bytes() for name in required}
-        (source/'sram/liberty').rename(source.parent/'withheld-liberty')
+        (source/release_source(selected)).rename(source.parent/'withheld-liberty')
         rebuild = make_command(source, 'pdk')
         self.assertNotEqual(rebuild.returncode, 0)
         self.assertIn('libs.ref/zpdk45_sram/liberty/record.json: missing required SRAM timing file', rebuild.stderr)
@@ -817,23 +822,18 @@ class KitReleaseTests(InstalledKitFixture, unittest.TestCase):
             path = kit/name
             original = path.read_bytes()
             path.unlink()
-            with self.assertRaises(InventoryError) as caught:
-                verify(kit, THIN_NUMBER, expected=expected)
-            self.assertIn(f'{name}: missing installed file', caught.exception.faults)
+            self.assert_inventory_fault(kit, THIN_NUMBER, expected, f'{name}: missing installed file')
             path.write_bytes(original)
         extra = kit/'extra.txt'
         extra.write_text('unowned content')
-        with self.assertRaises(InventoryError) as caught:
-            verify(kit, THIN_NUMBER, expected=expected)
-        self.assertIn('extra.txt: unexpected installed file', caught.exception.faults)
+        self.assert_inventory_fault(kit, THIN_NUMBER, expected, 'extra.txt: unexpected installed file')
         extra.unlink()
         reader = 'generators/pcells/hvt_rules.py'
         shutil.copyfile(source / reader, kit / reader)
         with self.assertRaises(InventoryError) as caught:
             verify(kit, THIN_NUMBER, expected=expected)
         self.assertIn(reader, {fault.partition(':')[0] for fault in caught.exception.faults})
-        with self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version'):
-            verify_views(kit)
+        self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version', verify_views, kit)
 
     def test_decks_and_reference_classes(self):
         for selected, later in ((THIN_NUMBER, False), (NEWER_NUMBER, True)):
@@ -917,44 +917,40 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
             self.assertIn(label, '\n'.join(errors))
 
     def test_inventory_compares_installed_body_modes_with_source_projection(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root/'deferred'
-            for name in ('tech', 'devices'):
-                shutil.copytree(release.ROOT/name, source/name)
-            option = source/release.LAYOUT_OPTION
-            option.write_text(json.dumps(dict(release.read(option), release=FUTURE)))
-            cases = (
-                ('selected', release.Projection(selected=NEWER_NUMBER), ['tied', 'separate'], ['separate', 'tied']),
-                ('tied-only', release.Projection(source/'tech', NEWER_NUMBER), ['tied'], ['tied', 'separate']),
-                ('oxide-free', release.Projection(selected=THIN_NUMBER), None, None),
-            )
-            field = 'thkox_body_modes'
-            for name, projection, modes, wrong_order_or_list in cases:
-                with self.subTest(selection=name):
-                    kit = root/name
-                    pdk.install_inputs(kit, projection)
-                    marker = kit/'tech/kit.json'
-                    original = release.read(marker)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = self.copy_device_contracts(root/'deferred')
+        option = source/release.LAYOUT_OPTION
+        option.write_text(json.dumps(dict(release.read(option), release=FUTURE)))
+        cases = (
+            ('selected', release.Projection(selected=NEWER_NUMBER), ['tied', 'separate'], ['separate', 'tied']),
+            ('tied-only', release.Projection(source/'tech', NEWER_NUMBER), ['tied'], ['tied', 'separate']),
+            ('oxide-free', release.Projection(selected=THIN_NUMBER), None, None))
+        field = 'thkox_body_modes'
+        for name, projection, modes, wrong_order_or_list in cases:
+            with self.subTest(selection=name):
+                kit = root/name
+                pdk.install_inputs(kit, projection)
+                marker = kit/'tech/kit.json'
+                original = release.read(marker)
 
-                    def faults():
-                        return scan_contents(kit, projection.version, expected_projection=projection)[1]
+                def faults():
+                    return scan_contents(kit, projection.version, expected_projection=projection)[1]
 
-                    self.assertEqual(faults(), [])
-                    without_modes = original.copy()
-                    without_modes.pop(field, None)
-                    if modes is None:
-                        self.assertNotIn(field, original)
-                        edits = [(original | {field: value}, 'field must be absent') for value in (['tied'], None)]
-                    else:
-                        self.assertEqual(original[field], modes)
-                        edits = [(without_modes, 'missing required field')]
-                        edits.extend((original | {field: value}, f'expected {modes!r}, got {value!r}')
-                                     for value in (wrong_order_or_list, [*modes, 'tied'], 'tied', None))
-                    for document, diagnostic in edits:
-                        with self.subTest(diagnostic=diagnostic):
-                            marker.write_text(json.dumps(document))
-                            self.assertIn(f'tech/kit.json: {field}: {diagnostic}', faults())
+                self.assertEqual(faults(), [])
+                without_modes = original.copy()
+                without_modes.pop(field, None)
+                if modes is None:
+                    self.assertNotIn(field, original)
+                    edits = [(original | {field: value}, 'field must be absent') for value in (['tied'], None)]
+                else:
+                    self.assertEqual(original[field], modes)
+                    edits = [(without_modes, 'missing required field')]
+                    edits.extend((original | {field: value}, f'expected {modes!r}, got {value!r}')
+                                 for value in (wrong_order_or_list, [*modes, 'tied'], 'tied', None))
+                for document, diagnostic in edits:
+                    with self.subTest(diagnostic=diagnostic):
+                        marker.write_text(json.dumps(document))
+                        self.assertIn(f'tech/kit.json: {field}: {diagnostic}', faults())
 
     def test_current_claims_match_the_selected_kit(self):
         from checks.run_all import CHECKS, render
@@ -989,14 +985,10 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
                           'The spiral limits must say that the passive library omits ind_spiral.')
             self.assertIn('The spiral has no characterized process corners.', spiral,
                           'The spiral limits must qualify the lack of corners as characterized process corners.')
-            self.assertIn(
-                "The extractor's formula for a right-angle metal10 bend adds "
-                '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the '
-                '1.2 µm bend coupon.',
-                spiral,
-                'The spiral limits must tie the extractor formula to a right-angle metal10 bend '
-                'and give the separate coupon result.',
-            )
+            self.assertIn("The extractor's formula for a right-angle metal10 bend adds "
+                '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the ' '1.2 µm bend coupon.',
+                spiral, 'The spiral limits must tie the extractor formula to a right-angle metal10 bend '
+                'and give the separate coupon result.')
 
     def test_limits_bend_coupon_excess_matches_measurement(self):
         page = ' '.join((pdk.ROOT / 'docs/limits.md').read_text().split())
@@ -1005,8 +997,7 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
             return
 
         # Recorded bend result from examples/inductor/coupon/measure.py with KLayout 0.30.7.
-        native_ohm = 1.5115888308335965
-        counted_ohm = 1.5
+        native_ohm, counted_ohm = 1.5115888308335965, 1.5
         sheet_ohm_per_square = 0.03
         measured = f'{(native_ohm - counted_ohm) / sheet_ohm_per_square:.5f}'
 
@@ -1019,28 +1010,96 @@ assert not {'inductor', 'thkox'}.intersection(tech.drawings)
 
         check_figure(page)
         wrong_page = page.replace(f'The extractor gave {measured} squares', 'The extractor gave 0.38630 squares')
-        with self.assertRaisesRegex(AssertionError, r'0\.38630.*measured 0\.38629 squares'):
-            check_figure(wrong_page)
+        self.assertRaisesRegex(AssertionError, r'0\.38630.*measured 0\.38629 squares', check_figure, wrong_page)
+
+
+class SramReleaseSealTests(SharedKitFixture, unittest.TestCase):
+    def test_sram_area_and_status_handoff_at_5_5(self):
+        root = self.checkout(writable=('sram/liberty_v55',))
+        marker = write_kit_marker(root, '5.5', ('5.0', '5.5'))
+        result = make_command(root, 'pdk')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        kit = root/'build/pdk'
+        names = ('sram/timing', 'sram/timing/samples')
+        digests = input_digests(root, names, marker=marker.read_bytes())
+        self.assertEqual(digests.keys(), set(names))
+        for digest in digests.values():
+            self.assertRegex(digest, r'^kit:[0-9a-f]{64}$')
+        selected = marker.read_bytes()
+        write_kit_marker(root, '5.0', ('5.0', '5.5'))
+        self.assertEqual(input_digests(root, names, marker=selected), digests)
+        marker.write_bytes(selected)
+        self.check_sram_lef_area_guard(kit)
+        view = next((root/'sram/liberty_v55').glob('*.lib'))
+        original = view.read_bytes()
+        view.write_bytes(original + b'\n')
+        changed = input_digests(root, names)
+        self.assertEqual(changed.keys(), digests.keys())
+        self.assertTrue(all(changed[name] != digests[name] for name in names))
+        view.write_bytes(original)
+
+        installed = kit/INSTALLED
+        record = (installed/'record.json').read_bytes()
+        with patch('generators.sram.install.release_source', return_value='sram/liberty'):
+            self.assertRaisesRegex(ValueError, 'missing area', install_views, kit)
+        self.assertEqual((installed/'record.json').read_bytes(), record)
+        legacy = root/'sram/liberty'
+        sources = {'ZPDK45_SRAM_4X2': legacy}
+        self.assertRaisesRegex(ValueError, 'missing area', install_family, kit, sources)
+        self.assertEqual((installed/'record.json').read_bytes(), record)
+        install_family(kit, {'ZPDK45_SRAM_4X2': view.parent})
+        self.assertEqual((installed/'record.json').read_bytes(), record)
+        for version in ('4.5', '5.0'):
+            with self.subTest(version=version):
+                write_kit_marker(kit, version, ('4.5', '5.0'))
+                install_family(kit, sources)
+                self.assertEqual({p.name: p.read_bytes() for p in installed.iterdir()},
+                                 {p.name: p.read_bytes() for p in legacy.iterdir()})
+
+    def check_sram_lef_area_guard(self, kit):
+        target = (kit/INSTALLED).parent
+        lef, = (target/'lef').glob('*.lef')
+        original = lef.read_text()
+        line, multiline = 'SIZE 32.68 BY 40.215 ;', 'SiZe\n 32.68 bY # unused SIZE 1 BY 1 ;\n 40.215 ;'
+        lef.write_text(original.replace(line, multiline))
+        with localcontext(Context(prec=7)):
+            check_sram_liberty_areas(kit, target)
+        end_pin = ('PIN END\n    DIRECTION INPUT ;\n    PORT\n      LAYER metal4 ;\n'
+                   '      RECT 0.35 -0.49 0.49 -0.35 ;\n    END\n  END END')
+        lef.write_text(original.replace(line, f'{line}\n  {end_pin}'))
+        check_sram_liberty_areas(kit, target)
+        for replacement in ('', f'{line}\n  {line}', f'{line}\n  size 40 BY 50 ;',
+                            f'pin DECOY\n  {line}\nend DECOY', f'{line}\n  {end_pin}\n  SIZE 40 BY 50 ;'):
+            lef.write_text(original.replace(line, replacement))
+            self.assertRaisesRegex(ValueError, 'expected one LEF SIZE', check_sram_liberty_areas, kit, target)
+        for timing in ('TIMING\n  END TIMING', 'timing\n    FROMPIN CLK ;\n    TOPIN DOUT[0] ;\n  end timing'):
+            lef.write_text(original.replace(line, f'{line}\n  {timing}\n  SIZE 40 BY 50 ;'))
+            self.assertRaisesRegex(ValueError, 'Unsupported LEF macro TIMING', check_sram_liberty_areas, kit, target)
+        for size in ('32.68024 BY 40.214705', '32.855655 BY 40',
+                     '32.680000000000000000000000000001 BY 40.215', '32.679999999999999999999999999999 BY 40.215'):
+            lef.write_text(original.replace(line, f'SIZE {size} ;'))
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, 'LEF SIZE.*database units'):
+                check_sram_liberty_areas(kit, target)
+        wrong_size = original.replace(line, 'SIZE\n 40 BY 50 ;')
+        lef.write_text(wrong_size)
+        self.assertRaisesRegex(ValueError, 'area .* differs', check_sram_liberty_areas, kit, target)
+        lef.write_text(wrong_size.replace('END LIBRARY', f'macro OTHER\n  {line}\nend OTHER\nEND LIBRARY'))
+        self.assertRaisesRegex(ValueError, 'expected one LEF MACRO', check_sram_liberty_areas, kit, target)
+        lef.write_text(original)
 
 
 class InstalledKitImportTests(unittest.TestCase):
     """The installed kit ships partial checks and models.fit trees that must not shadow the source."""
 
-    COMMON = """\
-import json
-from pathlib import Path
-import sys
-sys.path.insert(0, sys.argv[1])
+    SCRIPT_HEADER = "import json\nfrom pathlib import Path\nimport sys\n"
+    KIT_PATH = "sys.path.insert(0, sys.argv[1])\n"
+    COMMON = SCRIPT_HEADER + KIT_PATH + """\
 import checks.common as common
 print(json.dumps({'file': str(Path(common.__file__).resolve()), 'root': str(common.ROOT),
                   'build': str(common.BUILD)}))
 """
 
-    FIT = """\
-import json
-from pathlib import Path
-import sys
-sys.path.insert(0, sys.argv[1])
+    FIT = SCRIPT_HEADER + KIT_PATH + """\
 import checks.common
 import models.fit.thkox.inputs as inputs
 from generators.pcells import zpdk45_pcells as api
@@ -1064,68 +1123,65 @@ print(json.dumps({'inputs': str(Path(inputs.__file__).resolve()), 'api': str(Pat
             self.put(root, name)
         self.put(root, 'checks/common.py', text)
 
+    def fixture_root(self, name):
+        return Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()/name
+
+    def assert_common_checkout(self, kit, root):
+        seen = self.run_script(self.COMMON, kit)
+        self.assertEqual(seen, {'file': str(kit/'checks/common.py'), 'root': str(root),
+                                'build': str(root/'build/checks')})
+
     def test_checks_common_in_the_build_kit_reports_the_checkout_as_root(self):
         text = (release.ROOT/'checks/common.py').read_text()
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()/'checkout'
-            self.put_source_markers(root, text)
-            kit = root/'build/pdk'
-            self.put(kit, 'checks/common.py', text)
-            seen = self.run_script(self.COMMON, kit)
-            self.assertEqual(seen, {'file': str(kit/'checks/common.py'), 'root': str(root),
-                                    'build': str(root/'build/checks')})
-            self.assertFalse((kit/'build').exists(), 'Loading the kit copy must not write inside the kit')
-            self.assertEqual(list(kit.rglob('__pycache__')), [])
+        root = self.fixture_root('checkout')
+        self.put_source_markers(root, text)
+        kit = root/'build/pdk'
+        self.put(kit, 'checks/common.py', text)
+        self.assert_common_checkout(kit, root)
+        self.assertFalse((kit/'build').exists(), 'Loading the kit copy must not write inside the kit')
+        self.assertEqual(list(kit.rglob('__pycache__')), [])
 
     def test_checks_common_in_a_relocated_kit_keeps_its_own_root(self):
         text = (release.ROOT/'checks/common.py').read_text()
-        with tempfile.TemporaryDirectory() as folder:
-            kit = Path(folder).resolve()/'pdk'
-            self.put(kit, 'checks/common.py', text)
-            seen = self.run_script(self.COMMON, kit)
-            self.assertEqual(seen['root'], str(kit))
-            self.assertEqual(seen['build'], str(kit/'build/checks'))
+        kit = self.fixture_root('pdk')
+        self.put(kit, 'checks/common.py', text)
+        seen = self.run_script(self.COMMON, kit)
+        self.assertEqual(seen['root'], str(kit))
+        self.assertEqual(seen['build'], str(kit/'build/checks'))
 
     def test_checks_common_in_a_kit_inside_an_unrelated_build_pdk_keeps_its_own_root(self):
         text = (release.ROOT/'checks/common.py').read_text()
-        with tempfile.TemporaryDirectory() as folder:
-            consumer = Path(folder).resolve()/'consumer'
-            self.put(consumer, 'Makefile')
-            self.put(consumer, 'checks/common.py', 'dummy = 1\n')
-            kit = consumer/'build/pdk'
-            self.put(kit, 'checks/common.py', text)
-            seen = self.run_script(self.COMMON, kit)
-            self.assertEqual(seen, {'file': str(kit/'checks/common.py'), 'root': str(kit),
-                                    'build': str(kit/'build/checks')})
-            # Makefile and an identical common.py alone do not make the parent a ZPDK45 checkout.
-            self.put(consumer, 'checks/common.py', text)
-            self.assertEqual(self.run_script(self.COMMON, kit)['root'], str(kit))
-            self.assertFalse((consumer/'build/checks').exists())
+        consumer = self.fixture_root('consumer')
+        self.put(consumer, 'Makefile')
+        self.put(consumer, 'checks/common.py', 'dummy = 1\n')
+        kit = consumer/'build/pdk'
+        self.put(kit, 'checks/common.py', text)
+        self.assert_common_checkout(kit, kit)
+        # Makefile and an identical common.py alone do not make the parent a ZPDK45 checkout.
+        self.put(consumer, 'checks/common.py', text)
+        self.assertEqual(self.run_script(self.COMMON, kit)['root'], str(kit))
+        self.assertFalse((consumer/'build/checks').exists())
 
     def test_models_fit_in_the_kit_still_finds_the_source_modules(self):
         common = (release.ROOT/'checks/common.py').read_text()
         init = (release.ROOT/'models/fit/__init__.py').read_text()
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()/'checkout'
-            self.put_source_markers(root, common)
-            self.put(root, 'models/fit/__init__.py', init)
-            self.put(root, 'models/fit/thkox/__init__.py')
-            self.put(root, 'models/fit/thkox/inputs.py')
-            kit = root/'build/pdk'
-            self.put(kit, 'checks/common.py', common)
-            self.put(kit, 'models/fit/__init__.py', init)
-            self.put(kit, 'generators/pcells/__init__.py')
-            self.put(kit, 'generators/pcells/zpdk45_pcells.py')
-            seen = self.run_script(self.FIT, kit)
-            self.assertEqual(Path(seen['inputs']), root/'models/fit/thkox/inputs.py')
-            self.assertEqual(Path(seen['api']), kit/'generators/pcells/zpdk45_pcells.py')
-            self.assertFalse((kit/'build').exists())
-            self.assertEqual(list(kit.rglob('__pycache__')), [])
+        root = self.fixture_root('checkout')
+        self.put_source_markers(root, common)
+        self.put(root, 'models/fit/__init__.py', init)
+        for name in ('__init__', 'inputs'):
+            self.put(root, f'models/fit/thkox/{name}.py')
+        kit = root/'build/pdk'
+        self.put(kit, 'checks/common.py', common)
+        self.put(kit, 'models/fit/__init__.py', init)
+        for name in ('__init__', 'zpdk45_pcells'):
+            self.put(kit, f'generators/pcells/{name}.py')
+        seen = self.run_script(self.FIT, kit)
+        self.assertEqual(Path(seen['inputs']), root/'models/fit/thkox/inputs.py')
+        self.assertEqual(Path(seen['api']), kit/'generators/pcells/zpdk45_pcells.py')
+        self.assertFalse((kit/'build').exists())
+        self.assertEqual(list(kit.rglob('__pycache__')), [])
 
-    ENTRY_POINTS = """\
-import json
-from pathlib import Path
-import sys
+    ENTRY_POINTS = SCRIPT_HEADER + """\
 import checks.common
 import checks.pcells.thkox
 import checks.pex.layout_ports.check

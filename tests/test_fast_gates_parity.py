@@ -23,10 +23,12 @@ complete_command_checks_its_publication_and_preserves_runner_failure'''.split()]
 PLAN = '''
 import json, sys; sys.path.insert(0, 'tests'); import run_tests
 jobs = run_tests.plan('fast', class_fixtures=(fixtures := set()))
-first = list(dict.fromkeys(g[0][0].rpartition('.')[0] for g in run_tests.group_jobs(jobs, class_fixtures=fixtures)))[:5]
+closure, *groups = run_tests.group_jobs(jobs, class_fixtures=fixtures)
+first = list(dict.fromkeys(g[0][0].rpartition('.')[0] for g in groups))[:5]
 run_tests.LONG_RUNNING_GROUPS += ('test_release_selection.AbsentCommandTests',)
 try: run_tests.plan('fast')
-except ValueError as error: print(json.dumps(dict(ids=[job[0] for job in jobs], first=first, refused=str(error))))
+except ValueError as error:
+    print(json.dumps(dict(ids=[job[0] for job in jobs], closure=closure, first=first, refused=str(error))))
 '''
 
 class SplitTests(unittest.TestCase):
@@ -36,6 +38,9 @@ class SplitTests(unittest.TestCase):
         result = subprocess.run([sys.executable, '-B', '-c', PLAN], cwd=catalog.ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         plan = json.loads(result.stdout)
+        self.assertEqual(plan['closure'], [[
+            'test_routed_closure_euler_liberty.RoutedClosureLibertyTests.test_live_sram_ctrl_default_and_explicit_liberty',
+            0, 1]])
         self.assertLessEqual({'test_release_selection.' + group for group in SPLIT}, set(plan['first']))
         self.assertCountEqual([n.rpartition('.')[2] for n in plan['ids'] if n.split('.')[1] in SPLIT], METHODS)
         self.assertIn('AbsentCommandTests', plan['refused'])  # The runner refuses an absent long-running class.

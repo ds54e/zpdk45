@@ -30,10 +30,8 @@ from tests.library_fixture import file_inventory
 from tools import boundary_fuzzer, io_v16_pex_plan
 from tools import sram_reduction_equivalence as reduction
 
-
 def read_inventory():
     return {'read-tt': [sweep.Case('read', 'tt', word=1)]}
-
 
 def build_reduction(root):
     """Provide one simulated read observation and its flat reference to the offline reducer."""
@@ -53,7 +51,6 @@ def build_reduction(root):
     path = root / 'plan' / 'plan.json'
     path.parent.mkdir(mode=0o700)
     reduction.write_private(path, reduction.canonical(document))
-
     (job_id, job), = jobs.items()
     trial = dict(offset_ps=None, flat=True, reduced=True)
     metrics = {f'delay_ps/{pin}': 100.0 for pin in contract.port_bits['DOUT']}
@@ -69,31 +66,25 @@ def build_reduction(root):
     output.parent.mkdir(mode=0o700)
     return boundary_fuzzer.BoundaryFixture(path, output)
 
-
 def reduce_and_verify(fixture):
     args = SimpleNamespace(plan=fixture.input, shards_dir=fixture.root / 'shards', out=fixture.output)
     # Limit only the simulated inventory. The reducer reads and verifies the plan,
     # shard, and published receipt through the same paths used by its CLI.
     with patch.object(sweep, 'inventory', return_value=read_inventory()), redirect_stdout(StringIO()):
         try:
-            status = reduction.reduce_a2(args)
-            return status or reduction.verify(fixture.output)
+            return reduction.reduce_a2(args) or reduction.verify(fixture.output)
         except (ValueError, OSError) as exc:
             return ContractResult(2, 'refused', (f'{type(exc).__name__}: {exc}',), {})
-
 
 def refresh_plan(document, encode=reduction.canonical):
     document['plan_sha256'] = reduction.digest(encode(document['payload']))
 
-
 def reduction_spec():
-    refusals = {
-        'duplicate_json_key': "duplicate JSON key 'schema'",
+    refusals = {'duplicate_json_key': "duplicate JSON key 'schema'",
         'json_nan_constant': "non-finite JSON number 'NaN'",
         'json_infinity_constant': "non-finite JSON number 'Infinity'",
         'json_float_overflow_1e999': "non-finite JSON number '1e999'",
-        'bool_for_int_field': 'Unknown A2 plan schema',
-        'missing_required_field': 'A2 plan: unexpected fields',
+        'bool_for_int_field': 'Unknown A2 plan schema', 'missing_required_field': 'A2 plan: unexpected fields',
         'unexpected_extra_field': '^ValueError: plan: unexpected fields$',
         'stale_sha256_digest': 'plan digest mismatch',
         'symlink_input_leaf': r'Symlink in artifact path: .*/plan/plan\.json$',
@@ -101,16 +92,11 @@ def reduction_spec():
         'dangling_symlink_output': r'Symlink in artifact path: .*/out/reduced$',
         'existing_output_clobber': r'^FileExistsError: .*/out/reduced$',
         'world_writable_parent_0777': 'Untrusted piece-store directory or ancestor',
-        'non_canonical_receipt_bytes': r'plan\.json: noncanonical JSON',
-    }
-    return boundary_fuzzer.ContractSpec(
-        build_reduction, reduce_and_verify, refusals, integer_field=('payload', 'schema'),
-        required_field=('payload', 'corners'), digest_field=('plan_sha256',),
-        number_field=('payload', 'audit_fraction'), encode=reduction.canonical,
-        refresh=refresh_plan, refresh_numeric=refresh_plan, refresh_duplicate=refresh_plan,
-        directory_output=True,
-    )
-
+        'non_canonical_receipt_bytes': r'plan\.json: noncanonical JSON',}
+    return boundary_fuzzer.ContractSpec(build_reduction, reduce_and_verify, refusals,
+        integer_field=('payload', 'schema'), required_field=('payload', 'corners'), digest_field=('plan_sha256',),
+        number_field=('payload', 'audit_fraction'), encode=reduction.canonical, refresh=refresh_plan,
+        refresh_numeric=refresh_plan, refresh_duplicate=refresh_plan, directory_output=True,)
 
 class SramAndElectricalContracts(unittest.TestCase):
     def test_sram_reduction_boundaries(self):
@@ -124,8 +110,7 @@ class SramAndElectricalContracts(unittest.TestCase):
                 address = [f'A[{i}]' for i in reversed(range((words - 1).bit_length()))]
                 data = [f'{pin}[{i}]' for pin in ('DIN', 'DOUT') for i in reversed(range(bits))]
                 self.assertEqual(contract.terminals, ('CLK', 'CS', 'WE', *address, *data, 'VDD', 'VSS'))
-                behavior = verilog.render(contract)
-                stub = verilog.render(contract, blackbox=True)
+                behavior, stub = verilog.render(contract), verilog.render(contract, blackbox=True)
                 for view in (behavior, stub):
                     self.assertIn(f'module {master}(', view)
                 self.assertIn(f'reg [{bits - 1}:0] stored_words [0:{words - 1}]', behavior)
@@ -158,8 +143,7 @@ class SramAndElectricalContracts(unittest.TestCase):
                     self.assertEqual(libraries.path(corner, 'min'), expected[0])
                     self.assertEqual(libraries.path(corner, 'max'), expected[-1])
                 path = directory / 'record.json'
-                raw = path.read_text()
-                path.write_text(raw.replace('"schema": 4', '"schema": 4, "schema": 4'))
+                path.write_text(path.read_text().replace('"schema": 4', '"schema": 4, "schema": 4'))
                 with self.assertRaisesRegex(library.LibraryError, "Duplicate JSON key 'schema'"):
                     library.read(directory)
                 del record['files'][f'recorded-ff-{views[-1]}.lib']
@@ -183,13 +167,11 @@ class SramAndElectricalContracts(unittest.TestCase):
             with self.subTest(shifter=name):
                 circuit = shifters.CIRCUITS[name]
                 self.assertEqual((circuit.domains['A'].value, circuit.domains['Y'].value), (input_bank, output_bank))
-                spice = shifters.render(circuit, contracts)
-                cdl = shifters.render(circuit, contracts, cdl=True)
+                spice, cdl = shifters.render(circuit, contracts), shifters.render(circuit, contracts, cdl=True)
                 self.assertEqual(len(device_domains(spice, circuit)), count)
                 self.assertEqual(reference(spice, circuit), reference(cdl, circuit))
                 swapped = spice.replace('VSSC VDDC VSSIO VDDIO A Y', 'VSSC VDDC VSSIO VDDIO Y A')
-                with self.assertRaisesRegex(ValueError, 'port order'):
-                    reference(swapped, circuit)
+                self.assertRaisesRegex(ValueError, 'port order', reference, swapped, circuit)
 
     def test_io_pex_shard_plan(self):
         build = Path(__file__).resolve().parents[1] / 'build'
@@ -228,15 +210,13 @@ class SramAndElectricalContracts(unittest.TestCase):
             with self.subTest(limit=limit):
                 inside = math.nextafter(limit, 1.0)
                 self.assertGreater(closed_form.parallel_pair(1, 1, 1, inside, 2.5)['total_F_per_m'], 0)
-                with self.assertRaises(ValueError):
-                    closed_form.parallel_pair(1, 1, 1, limit, 2.5)
+                self.assertRaises(ValueError, closed_form.parallel_pair, 1, 1, 1, limit, 2.5)
 
     def test_converter_capture_window_and_timeout(self):
         period = converter.PERIOD_PS
         edges = [i * period for i in range(18)]
-        for cycle, offset, codes in ((4, -41, {5: 6}), (4, -40, {5: 6, 6: 7}),
-                                     (4, 10, {5: 6, 6: 7}), (4, 11, {6: 7}),
-                                     (13, 1, {14: 15, 15: 15}), (14, 11, {15: 15})):
+        for cycle, offset, codes in ((4, -41, {5: 6}), (4, -40, {5: 6, 6: 7}), (4, 10, {5: 6, 6: 7}),
+            (4, 11, {6: 7}), (13, 1, {14: 15, 15: 15}), (14, 11, {15: 15})):
             with self.subTest(cycle=cycle, offset=offset):
                 edge = edges[cycle]
                 equality = edge - 500
@@ -251,5 +231,4 @@ class SramAndElectricalContracts(unittest.TestCase):
             with self.subTest(rail=rail):
                 design = converter.connections()
                 design['blocks']['controller']['nets'][rail] = 'open'
-                with self.assertRaisesRegex(AssertionError, 'disconnected'):
-                    converter.verify_supplies(design)
+                self.assertRaisesRegex(AssertionError, 'disconnected', converter.verify_supplies, design)

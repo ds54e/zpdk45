@@ -39,13 +39,11 @@ SIDES = ('north', 'east', 'south', 'west')
 Box = tuple[int, int, int, int]
 Point = tuple[int, int]
 
-
 @dataclass(frozen=True)
 class Access:
     pin: str
     offset_dbu: Point
     metal: str = 'metal4'
-
 
 @dataclass(frozen=True)
 class Placement:
@@ -55,13 +53,11 @@ class Placement:
     halo_dbu: int
     access: tuple[Access, ...]
 
-
 @dataclass(frozen=True)
 class Pad:
     instance: str
     cell: str
     port: str | None = None
-
 
 @dataclass(frozen=True)
 class PadRing:
@@ -69,13 +65,11 @@ class PadRing:
     sides: tuple[tuple[Pad, ...], ...]
     shifters: tuple[Placement, ...]
 
-
 @dataclass(frozen=True)
 class PowerDomains:
     rails: tuple[tuple[str, float], ...]
     bindings: tuple[tuple[str, str], ...]
     ties: tuple[tuple[str, str], ...] = ()
-
 
 @dataclass(frozen=True)
 class Wire:
@@ -87,7 +81,6 @@ class Wire:
     def pins(self):
         return (self.source, *self.sinks)
 
-
 @dataclass(frozen=True)
 class Bus:
     name: str
@@ -95,12 +88,10 @@ class Bus:
     horizontal: str
     vertical: str
 
-
 @dataclass(frozen=True)
 class AnalogDecoupling:
     cout_pf: float
     esr_ohm: float
-
 
 @dataclass(frozen=True)
 class SingleDieFloorplan:
@@ -110,7 +101,6 @@ class SingleDieFloorplan:
     power_domains: PowerDomains
     inter_macro_buses: tuple[Bus, ...]
     analog_decoupling_spec: AnalogDecoupling
-
 
 @dataclass(frozen=True)
 class Slot:
@@ -123,30 +113,21 @@ class Slot:
     feed: str | None
     signals: tuple[tuple[str, str], ...]
 
-
 @dataclass(frozen=True)
 class Terminal:
     domain: str
     direction: str
     rail: str | None = None
 
-
 def macro_terminals():
     """Interface of the abstract blocks, including the SRAM's scalar port names."""
-    analog = {
-        'ldo': {'VIN': Terminal(CORE, 'input', CORE),
-                'VSS': Terminal(ANALOG, 'input', CORE_RETURN),
-                'VOUT': Terminal(ANALOG, 'output', ANALOG),
-                'FB': Terminal(ANALOG, 'input', ANALOG),
-                **{p: Terminal('analog_pad', 'input') for p in ('VREF', 'IBIAS')}},
-        'comparator': {'VDD': Terminal(ANALOG, 'input', ANALOG),
-                       'VSS': Terminal(ANALOG, 'input', CORE_RETURN),
-                       'CMP': Terminal(ANALOG, 'output'),
-                       **{p: Terminal('analog_pad', 'input') for p in ('VIN', 'VRAMP', 'IBIAS')}},
-    }
+    analog = {'ldo': {'VIN': Terminal(CORE, 'input', CORE), 'VSS': Terminal(ANALOG, 'input', CORE_RETURN),
+            'VOUT': Terminal(ANALOG, 'output', ANALOG), 'FB': Terminal(ANALOG, 'input', ANALOG),
+            **{p: Terminal('analog_pad', 'input') for p in ('VREF', 'IBIAS')}}, 'comparator': {'VDD': Terminal(
+                ANALOG, 'input', ANALOG), 'VSS': Terminal(ANALOG, 'input', CORE_RETURN), 'CMP': Terminal(ANALOG,
+                'output'), **{p: Terminal('analog_pad', 'input') for p in ('VIN', 'VRAMP', 'IBIAS')}}}
     contract = load_contract()
-    sram = {pin: Terminal(CORE, port['direction'])
-            for port in contract.data['ports_in_order']
+    sram = {pin: Terminal(CORE, port['direction']) for port in contract.data['ports_in_order']
             for pin in contract.port_bits[port['name']]}
     sram.update(VDD=Terminal(CORE, 'input', CORE), VSS=Terminal(CORE, 'input', CORE_RETURN))
     controller = {p: Terminal(CORE, 'input') for p in ('clk', 'rst_n', 'start', 'cmp')}
@@ -156,40 +137,31 @@ def macro_terminals():
                        for p, t in sram.items() if t.rail is None})
     return {**analog, 'sram': sram, 'controller': controller}
 
-
 def _inside(inner, outer):
-    return (outer[0] < inner[0] <= inner[2] < outer[2]
-            and outer[1] < inner[1] <= inner[3] < outer[3])
-
+    return (outer[0] < inner[0] <= inner[2] < outer[2] and outer[1] < inner[1] <= inner[3] < outer[3])
 
 def _overlap(a, b):
     return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
 
-
 def _expand(box, amount):
     x1, y1, x2, y2 = box
     return x1-amount, y1-amount, x2+amount, y2+amount
-
 
 def _edge_distance_squared(a, b):
     dx = max(0, a[0]-b[2], b[0]-a[2])
     dy = max(0, a[1]-b[3], b[1]-a[3])
     return dx**2 + dy**2
 
-
 def _grid(values, size, grid, label):
     if len(values) != size or any(type(value) is not int or value % grid for value in values):
         raise ValueError(f'{label}: expected {size} integer coordinates on the manufacturing grid')
 
-
 def _unique(values, label):
     result = {}
     for key, value in values:
-        if key in result:
-            raise ValueError(f'{label}: duplicate {key}')
+        if key in result: raise ValueError(f'{label}: duplicate {key}')
         result[key] = value
     return result
-
 
 def _ring(plan, frame):
     passive = catalog()
@@ -199,10 +171,8 @@ def _ring(plan, frame):
         raise ValueError('Pad ring needs four sides and a die dimensioned in whole IO pitches')
     slots = []
     ports = set()
-    for side, items, length in zip(SIDES, plan.pad_ring.sides,
-                                   (width, height, width, height), strict=True):
-        if not items:
-            raise ValueError(f'{side}: pad ring side is empty')
+    for side, items, length in zip(SIDES, plan.pad_ring.sides, (width, height, width, height), strict=True):
+        if not items: raise ValueError(f'{side}: pad ring side is empty')
         offset = 0
         for index, pad in enumerate(items):
             name(pad.instance)
@@ -212,10 +182,8 @@ def _ring(plan, frame):
                 incoming, outgoing = spec.left.supply, spec.right.supply
                 corner = pad.cell.startswith('IO_CORNER_')
                 feed = plate if plate in (*spec.left.rails, *spec.right.rails) else None
-                if pad.cell == 'IO_AUX_CORE':
-                    signals = (('AUX', 'inout'),)
-                elif pad.cell == 'IO_ANA_IO':
-                    signals = (('ANA', 'output'),)
+                if pad.cell == 'IO_AUX_CORE': signals = (('AUX', 'inout'),)
+                elif pad.cell == 'IO_ANA_IO': signals = (('ANA', 'output'),)
                 else:
                     signals = ()
             else:
@@ -227,24 +195,18 @@ def _ring(plan, frame):
                 corner = False
                 signals = tuple((pin.name, pin.direction.value.lower()) for pin in spec.terminals
                                 if pin.use == 'SIGNAL' and pin.name != plate)
-            if corner != (index == 0):
-                raise ValueError(f'{side}: only the first pad ring slot must be a corner')
+            if corner != (index == 0): raise ValueError(f'{side}: only the first pad ring slot must be a corner')
             if plate is None:
-                if pad.port is not None:
-                    raise ValueError(f'{pad.instance}: {pad.cell} has no external plate')
-            elif (pad.port is None or name(pad.port).upper() in ports
-                  or (feed is not None and pad.port != feed)
+                if pad.port is not None: raise ValueError(f'{pad.instance}: {pad.cell} has no external plate')
+            elif (pad.port is None or name(pad.port).upper() in ports or (feed is not None and pad.port != feed)
                   or (feed is None and pad.port.upper() in BASE_RAILS)):
                 raise ValueError(f'{pad.instance}: missing, duplicate or invalid pad port')
             else:
                 ports.add(pad.port.upper())
             end = offset + pitches*pitch
-            box = {
-                'north': (offset, height-pitch, end, height),
+            box = {'north': (offset, height-pitch, end, height),
                 'east': (width-pitch, height-end, width, height-offset),
-                'south': (width-end, 0, width-offset, pitch),
-                'west': (0, offset, pitch, end),
-            }[side]
+                'south': (width-end, 0, width-offset, pitch), 'west': (0, offset, pitch, end)}[side]
             slots.append(Slot(pad, side, box, incoming, outgoing, plate, feed, signals))
             offset = end
         if offset != length-pitch:
@@ -259,7 +221,6 @@ def _ring(plan, frame):
         raise ValueError('Pad ring requires a feed for each CORE and IO rail')
     return slots
 
-
 def _geometry(plan, frame, slots):
     grid = int(frame.inputs.grid)
     pitch = frame.pitch
@@ -272,10 +233,8 @@ def _geometry(plan, frame, slots):
         spec = ACTIVE_CELLS.get(item.cell)
         if spec is None or spec.kind != Kind.SHIFTER:
             raise ValueError(f'{item.instance}: expected an IO_UP or IO_DOWN shifter')
-        contracts[item.instance] = {
-            pin.name: Terminal(BANKS[pin.bank].rails[1], pin.direction.value.lower(), pin.rail)
-            for pin in spec.terminals
-        }
+        contracts[item.instance] = {pin.name: Terminal(BANKS[pin.bank].rails[1],
+                pin.direction.value.lower(), pin.rail) for pin in spec.terminals}
     pads = {slot.pad.instance: slot.bbox_dbu for slot in slots}
     _unique(((item, None) for item in (*[s.pad.instance for s in slots], *macros,
                                       *(s.instance for s in plan.pad_ring.shifters))), 'placement')
@@ -286,16 +245,14 @@ def _geometry(plan, frame, slots):
         name(owner)
         _grid(box, 4, grid, owner)
         _grid((halo,), 1, grid, f'{owner} halo')
-        if box[0] >= box[2] or box[1] >= box[3] or halo < 0:
-            raise ValueError(f'{owner}: invalid box or halo')
+        if box[0] >= box[2] or box[1] >= box[3] or halo < 0: raise ValueError(f'{owner}: invalid box or halo')
         keepout = _expand(box, halo)
         if not _inside(keepout, cavity):
             raise ValueError(f'{owner}: halo must fit strictly inside the pad ring cavity')
         keepouts[owner] = keepout
         pins = _unique(((pin.pin, pin) for pin in item.access), f'{owner} access')
         required = {p for p, t in contracts[owner].items() if t.rail is None or t.rail == ANALOG}
-        if pins.keys() != required:
-            raise ValueError(f'{owner}: access pins must match {sorted(required)}')
+        if pins.keys() != required: raise ValueError(f'{owner}: access pins must match {sorted(required)}')
         for pin, entry in pins.items():
             _grid(entry.offset_dbu, 2, grid, f'{owner}.{pin}')
             x, y = box[0]+entry.offset_dbu[0], box[1]+entry.offset_dbu[1]
@@ -303,8 +260,7 @@ def _geometry(plan, frame, slots):
                 raise ValueError(f'{owner}.{pin}: invalid layer or pin position')
             access[f'{owner}.{pin}'] = entry.metal, (x, y)
     for (a, x), (b, y) in combinations(keepouts.items(), 2):
-        if _overlap(x, y):
-            raise ValueError(f'{a} and {b}: placement halo overlap')
+        if _overlap(x, y): raise ValueError(f'{a} and {b}: placement halo overlap')
 
     for slot in slots:
         contracts[slot.pad.instance] = {}
@@ -313,18 +269,13 @@ def _geometry(plan, frame, slots):
         for index, (pin, direction) in enumerate(slot.signals):
             side = slot.side
             shift = index * depth
-            x, y = {
-                'north': ((x1+x2)//2+shift, y1+depth),
-                'east': (x1+depth, (y1+y2)//2+shift),
-                'south': ((x1+x2)//2+shift, y2-depth),
-                'west': (x2-depth, (y1+y2)//2+shift),
-            }[side]
+            x, y = {'north': ((x1+x2)//2+shift, y1+depth), 'east': (x1+depth, (y1+y2)//2+shift),
+                'south': ((x1+x2)//2+shift, y2-depth), 'west': (x2-depth, (y1+y2)//2+shift)}[side]
             domain = {'ANA': 'analog_pad', 'AUX': 'auxiliary'}.get(pin, slot.incoming)
             contracts[slot.pad.instance][pin] = Terminal(domain, direction)
             access[f'{slot.pad.instance}.{pin}'] = 'metal4', (x, y)
     _unique(((geometry, pin) for pin, geometry in access.items()), 'pin landing')
     return cavity, {**keepouts, **pads}, contracts, access
-
 
 def _audit_power(plan, slots, terminals, wires):
     decap = plan.analog_decoupling_spec
@@ -332,13 +283,11 @@ def _audit_power(plan, slots, terminals, wires):
         raise ValueError('LDO VOUT decoupling requires finite Cout >= 200 pF')
     if type(decap.esr_ohm) not in (int, float) or not LDO_ESR_OHM[0] <= decap.esr_ohm <= LDO_ESR_OHM[1]:
         raise ValueError('LDO VOUT decoupling ESR must be within [0.25, 5.0] ohm')
-
     rails = _unique(plan.power_domains.rails, 'rail')
     expected = dict(BASE_RAILS)
     aux = {f'{s.pad.instance}.AUX': s.pad.port for s in slots if s.pad.cell == 'IO_AUX_CORE'}
     vin_pads = {pin for pin, port in aux.items() if port == LDO_INPUT}
-    if vin_pads:
-        expected[LDO_INPUT] = BASE_RAILS[CORE]
+    if vin_pads: expected[LDO_INPUT] = BASE_RAILS[CORE]
     if rails != expected or any(type(v) not in (int, float) for v in rails.values()):
         raise ValueError('Incorrect power domain rail names or nominal voltages')
     bindings = _unique(plan.power_domains.bindings, 'power binding')
@@ -346,9 +295,7 @@ def _audit_power(plan, slots, terminals, wires):
     if vin_pads:
         required['ldo.VIN'] = LDO_INPUT
         required.update(dict.fromkeys(vin_pads, LDO_INPUT))
-    if bindings != required:
-        raise ValueError('Power bindings must connect each supply pin to its designated rail')
-
+    if bindings != required: raise ValueError('Power bindings must connect each supply pin to its designated rail')
     graph = {rail: set() for rail in rails}
 
     def connect(a, b):
@@ -357,9 +304,7 @@ def _audit_power(plan, slots, terminals, wires):
 
     def edge(slot, end, role):
         return f'{slot.pad.instance}:{end}:{role}'
-
-    # Each bank has two continuous tracks. A breaker deliberately has no
-    # edge across its own slot. Only supply pad plates anchor the tracks.
+    # Each bank has two continuous tracks interrupted at breakers and anchored only by supply pad plates.
     rail_tracks = {CORE: (CORE_RETURN, CORE), IO: (IO_RETURN, IO)}
     expectations = {}
     for here, following in pairwise([*slots, slots[0]]):
@@ -367,14 +312,11 @@ def _audit_power(plan, slots, terminals, wires):
                                                 rail_tracks[here.outgoing], strict=True)):
             a, b = edge(here, 'in', role), edge(here, 'out', role)
             expectations[a], expectations[b] = left, right
-            if here.incoming == here.outgoing:
-                connect(a, b)
-            if here.feed == left:
-                connect(left, a)
+            if here.incoming == here.outgoing: connect(a, b)
+            if here.feed == left: connect(left, a)
             connect(b, edge(following, 'in', role))
     decap_pins = {pin for pin, port in aux.items() if port == 'LDO_DECAP'}
-    if len(decap_pins) != 1:
-        raise ValueError('LDO requires an external LDO_DECAP port on IO_AUX_CORE')
+    if len(decap_pins) != 1: raise ValueError('LDO requires an external LDO_DECAP port on IO_AUX_CORE')
     regulated = wires.get(ANALOG)
     if (regulated is None or regulated.source != 'ldo.VOUT'
             or set(regulated.sinks) != {'ldo.FB', 'comparator.VDD', *decap_pins}):
@@ -384,8 +326,7 @@ def _audit_power(plan, slots, terminals, wires):
     for pin in decap_pins:
         connect(pin, ANALOG)
     for a, b in plan.power_domains.ties:
-        if a not in graph or b not in graph:
-            raise ValueError(f'Unknown power tie endpoint: {a}, {b}')
+        if a not in graph or b not in graph: raise ValueError(f'Unknown power tie endpoint: {a}, {b}')
         connect(a, b)
     for rail in rails:
         reached, pending = set(), [rail]
@@ -399,7 +340,6 @@ def _audit_power(plan, slots, terminals, wires):
         if reached & expectations.keys() != {pin for pin, voltage in expectations.items() if voltage == rail}:
             raise ValueError(f'{rail}: disconnected or exchanged pad ring tracks')
     return {node: sorted(neighbors) for node, neighbors in sorted(graph.items())}
-
 
 def _audit_buses(plan, slots, contracts, access):
     terminals = {f'{owner}.{pin}': t for owner, pins in contracts.items() for pin, t in pins.items()}
@@ -415,8 +355,7 @@ def _audit_buses(plan, slots, contracts, access):
             if key in wires or (key in BASE_RAILS and wire.name != ANALOG) or key == LDO_INPUT:
                 raise ValueError(f'{wire.name}: duplicate or reserved wire name')
             wires[key] = wire
-            if not wire.sinks:
-                raise ValueError(f'{wire.name}: a wire needs at least one sink')
+            if not wire.sinks: raise ValueError(f'{wire.name}: a wire needs at least one sink')
             for pin, direction in zip(wire.pins, ('output', *('input' for _ in wire.sinks)), strict=True):
                 if pin not in access or pin in used:
                     raise ValueError(f'{wire.name}: unknown or reused routed pin {pin}')
@@ -439,16 +378,13 @@ def _audit_buses(plan, slots, contracts, access):
         pad = slot.pad
         if pad.cell == 'IO_ANA_IO':
             destination = {'CMP_VIN': 'comparator.VIN', 'CMP_VRAMP': 'comparator.VRAMP',
-                           'CMP_IBIAS': 'comparator.IBIAS', 'LDO_VREF': 'ldo.VREF',
-                           'LDO_IBIAS': 'ldo.IBIAS'}.get(pad.port)
+                'CMP_IBIAS': 'comparator.IBIAS', 'LDO_VREF': 'ldo.VREF', 'LDO_IBIAS': 'ldo.IBIAS'}.get(pad.port)
             if (destination,) != used[f'{pad.instance}.ANA'].sinks:
                 raise ValueError(f'{pad.instance}: incorrect analog pad port assignment')
-
     shifters = {shifter.instance: shifter.cell for shifter in plan.pad_ring.shifters}
     for slot in slots:
         for pin, direction in slot.signals:
-            if pin in ('ANA', 'AUX'):
-                continue
+            if pin in ('ANA', 'AUX'): continue
             pad_pin = f'{slot.pad.instance}.{pin}'
             wire = used[pad_pin]
             if direction == 'output':
@@ -463,8 +399,7 @@ def _audit_buses(plan, slots, contracts, access):
                     raise ValueError(f'{pad_pin}: requires a direct connection to {cell}.{expected_pin}')
     active = {s.pad.instance for s in slots if s.pad.cell in ACTIVE_CELLS}
     for shift, cell in shifters.items():
-        if cell == 'IO_UP':
-            core, io = (used[f'{shift}.A'].source,), used[f'{shift}.Y'].sinks
+        if cell == 'IO_UP': core, io = (used[f'{shift}.A'].source,), used[f'{shift}.Y'].sinks
         else:
             core, io = used[f'{shift}.Y'].sinks, (used[f'{shift}.A'].source,)
         if any(p.split('.')[0] != 'controller' for p in core) or any(p.split('.')[0] not in active for p in io):
@@ -477,7 +412,6 @@ def _audit_buses(plan, slots, contracts, access):
         raise ValueError('Comparator CMP must reach controller.cmp')
     return terminals, wires
 
-
 def _prepare(plan, frame):
     _grid(plan.die_dbu, 2, int(frame.inputs.grid), 'die')
     slots = _ring(plan, frame)
@@ -486,11 +420,9 @@ def _prepare(plan, frame):
     adjacency = _audit_power(plan, slots, terminals, wires)
     return slots, cavity, keepouts, access, adjacency
 
-
 def audit(plan):
     """Validate geometry and electrical intent before routing or writing files."""
     return _prepare(plan, Frame())[-1]
-
 
 def _candidates(p, q, horizontal, vertical, cavity, step):
     """Try short Manhattan routes first, then grid lanes in the cavity."""
@@ -511,17 +443,14 @@ def _candidates(p, q, horizontal, vertical, cavity, step):
                 paths[tuple(points), tuple(layers)] = length, len(layers)
     return sorted(paths, key=lambda path: (*paths[path], path))
 
-
 def _route(plan, tech, cavity, keepouts, access):
     routing = Routing(tech, plan.die_dbu)
     spacing = {metal: max(int(tech.rule_dbu(rule)) for rule in tech.rules
-                          if rule['layers'] == [metal] and rule['kind'] in ('space', 'wide_space'))
-               for metal in METALS}
+            if rule['layers'] == [metal] and rule['kind'] in ('space', 'wide_space')) for metal in METALS}
     cut_spacing = {}
     for row in tech.stack:
         cut = row.get('via_layer', '')
-        if cut in {f'via{i}' for i in range(4, 10)}:
-            cut_spacing[cut] = int(tech.value('space', cut))
+        if cut in {f'via{i}' for i in range(4, 10)}: cut_spacing[cut] = int(tech.value('space', cut))
     spacing.update(cut_spacing)
     step = max(spacing.values()) + max(int(tech.value('width', metal)) for metal in METALS)
     # Reserve all landings before choosing any routes.
@@ -554,8 +483,7 @@ def _route(plan, tech, cavity, keepouts, access):
                     # Give minimum-width via landings room at the ends of the tracks.
                     trial.path(wire.name, points, layers, (ma, mb), width_multiple=2)
                     geometry = trial.geometry[wire.name]
-                    if any(_overlap(box, obstacle) for _, box in geometry for obstacle in obstacles):
-                        continue
+                    if any(_overlap(box, obstacle) for _, box in geometry for obstacle in obstacles): continue
                     if any(other != wire.name and _overlap(_expand(box, spacing[layer]), occupied)
                            for layer, box in geometry for other, occupied in routing.occupied[layer]):
                         continue
@@ -569,10 +497,8 @@ def _route(plan, tech, cavity, keepouts, access):
                         routing.add(wire.name, layer, box)
                     paths[wire.name].append(dict(sink=sink, points_dbu=points, layers=layers))
                     break
-                else:
-                    raise ValueError(f'{wire.name}: no clear route from {wire.source} to {sink}')
+                else: raise ValueError(f'{wire.name}: no clear route from {wire.source} to {sink}')
     return routing, paths
-
 
 def _lengths(paths):
     """Count each collinear centerline interval once, including fanout trunks."""
@@ -590,24 +516,19 @@ def _lengths(paths):
                 end = max(end, hi)
     return lengths
 
-
 def gds_layer(layout, tech, layer, purpose='drawing'):
     spec = tech.layers[layer]
     return layout.layer(spec['gds_layer'], spec['purposes'][purpose])
 
-
 def write_gds(layout, path):
     import klayout.db as db
-
     options = db.SaveLayoutOptions()
     options.gds2_write_timestamps = False
     layout.write(str(path), options)
 
-
 def emit(plan, out):
     """Validate and route the plan, then write floorplan.gds and floorplan.json."""
     import klayout.db as db
-
     frame = Frame()
     tech = frame.inputs
     slots, cavity, keepouts, access, adjacency = _prepare(plan, frame)
@@ -617,8 +538,7 @@ def emit(plan, out):
     top = layout.create_cell(TOP)
     marker = top.shapes(gds_layer(layout, tech, 'text'))
     # The kit maps its non-mask boundary annotations to the text layer.
-    for label, box in [('die', (0, 0, *plan.die_dbu)),
-                       *((s.pad.instance, s.bbox_dbu) for s in slots),
+    for label, box in [('die', (0, 0, *plan.die_dbu)), *((s.pad.instance, s.bbox_dbu) for s in slots),
                        *((p.instance, p.bbox_dbu) for p in (*plan.macros, *plan.pad_ring.shifters))]:
         x1, y1, x2, y2 = box
         marker.insert(db.Path([db.Point(x1, y1), db.Point(x2, y1), db.Point(x2, y2),
@@ -630,8 +550,7 @@ def emit(plan, out):
         for layer, box in dict.fromkeys(shapes):
             tech.rectangle(layer, box)
             top.shapes(gds_layer(layout, tech, layer)).insert(db.Box(*box))
-            if layer.startswith('via'):
-                vias[layer] += 1
+            if layer.startswith('via'): vias[layer] += 1
     pins = {}
     for bus in plan.inter_macro_buses:
         for wire in bus.wires:
@@ -644,29 +563,23 @@ def emit(plan, out):
 
     def area(box):
         return (box[2]-box[0])*(box[3]-box[1])
-
     macros, shifters = plan.macros, plan.pad_ring.shifters
-    utilization = {
-        label: 100*sum(area(item.bbox_dbu) for item in items)/area(cavity)
-        for label, items in (('macros', macros), ('shifters', shifters), ('total', (*macros, *shifters)))
-    }
+    utilization = {label: 100*sum(area(item.bbox_dbu) for item in items)/area(cavity)
+        for label, items in (('macros', macros), ('shifters', shifters), ('total', (*macros, *shifters)))}
     utilization['total_with_halos'] = 100*sum(area(keepouts[p.instance]) for p in (*macros, *shifters))/area(cavity)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     gds = out/'floorplan.gds'
     write_gds(layout, gds)
     record = dict(schema_version=1, top=TOP, dbu_um=layout.dbu, die_dbu=plan.die_dbu,
-                  cavity_dbu=cavity, macros=[asdict(p) for p in macros],
-                  shifters=[asdict(p) for p in shifters], pads=[asdict(slot) for slot in slots],
-                  cavity_utilization_pct=utilization, ldo_min_decoupling_pf=LDO_MIN_DECOUPLING_PF,
-                  analog_decoupling_spec=asdict(plan.analog_decoupling_spec),
-                  power_domains=asdict(plan.power_domains), power_domain_adjacency=adjacency,
-                  buses=[asdict(bus) for bus in plan.inter_macro_buses], pins=pins, paths=paths,
-                  wire_length_dbu_by_layer=_lengths(paths), via_counts=dict(sorted(vias.items())),
-                  gds_sha256=sha256(gds.read_bytes()).hexdigest())
+        cavity_dbu=cavity, macros=[asdict(p) for p in macros], shifters=[asdict(p) for p in shifters],
+        pads=[asdict(slot) for slot in slots], cavity_utilization_pct=utilization,
+        ldo_min_decoupling_pf=LDO_MIN_DECOUPLING_PF, analog_decoupling_spec=asdict(plan.analog_decoupling_spec),
+        power_domains=asdict(plan.power_domains), power_domain_adjacency=adjacency, buses=[asdict(
+                bus) for bus in plan.inter_macro_buses], pins=pins, paths=paths, wire_length_dbu_by_layer=_lengths(
+            paths), via_counts=dict(sorted(vias.items())), gds_sha256=sha256(gds.read_bytes()).hexdigest())
     (out/'floorplan.json').write_text(json.dumps(record, indent=2, sort_keys=True, allow_nan=False)+'\n')
     return record
-
 
 def default_floorplan():
     """Project-value abstract dimensions and access locations for the harness."""
@@ -685,57 +598,36 @@ def default_floorplan():
 
     def fill(side, count, bank):
         return tuple(Pad(f'{side}_fill_{i}', f'IO_FILL_1_{bank}') for i in range(count))
-
-    controls = (
-        ('start', 'IO_DOWN', 'IO_IN_IO', 270),
-        ('clk', 'IO_DOWN', 'IO_IN_IO', 210),
-        ('rst_n', 'IO_DOWN', 'IO_IN_IO', 150),
-        ('done', 'IO_UP', 'IO_OUT_IO', 90),
-    )
-    sides = (
-        (Pad('nw', 'IO_CORNER_CORE'), Pad('core_supply', 'IO_VDDC', CORE),
-         Pad('core_return', 'IO_VSSC', CORE_RETURN), Pad('decap', 'IO_AUX_CORE', 'LDO_DECAP'),
-         *fill('north', 3, 'CORE')),
+    controls = (('start', 'IO_DOWN', 'IO_IN_IO', 270), ('clk', 'IO_DOWN', 'IO_IN_IO', 210),
+        ('rst_n', 'IO_DOWN', 'IO_IN_IO', 150), ('done', 'IO_UP', 'IO_OUT_IO', 90))
+    sides = ((Pad('nw', 'IO_CORNER_CORE'), Pad('core_supply', 'IO_VDDC', CORE), Pad('core_return',
+                'IO_VSSC', CORE_RETURN), Pad('decap', 'IO_AUX_CORE', 'LDO_DECAP'), *fill('north', 3, 'CORE')),
         (Pad('ne', 'IO_CORNER_CORE'), *fill('east', 1, 'CORE'), Pad('break_e', 'IO_BREAK_CORE_IO'),
-         *(Pad(f'pad_{port}', cell, port.upper()) for port, _, cell, _ in controls)),
-        (Pad('se', 'IO_CORNER_IO'), Pad('io_supply', 'IO_VDDIO', IO),
-         Pad('io_return', 'IO_VSSIO', IO_RETURN), Pad('cmp_vin', 'IO_ANA_IO', 'CMP_VIN'),
-         Pad('cmp_vramp', 'IO_ANA_IO', 'CMP_VRAMP'), Pad('cmp_ibias', 'IO_ANA_IO', 'CMP_IBIAS'),
-         Pad('ldo_vref', 'IO_ANA_IO', 'LDO_VREF')),
+            *(Pad(f'pad_{port}', cell, port.upper()) for port, _, cell, _ in controls)),
+        (Pad('se', 'IO_CORNER_IO'), Pad('io_supply', 'IO_VDDIO', IO), Pad('io_return', 'IO_VSSIO', IO_RETURN),
+            Pad('cmp_vin', 'IO_ANA_IO', 'CMP_VIN'), Pad('cmp_vramp', 'IO_ANA_IO', 'CMP_VRAMP'),
+            Pad('cmp_ibias', 'IO_ANA_IO', 'CMP_IBIAS'), Pad('ldo_vref', 'IO_ANA_IO', 'LDO_VREF')),
         (Pad('sw', 'IO_CORNER_IO'), Pad('ldo_ibias', 'IO_ANA_IO', 'LDO_IBIAS'),
-         Pad('break_w', 'IO_BREAK_IO_CORE'), *fill('west', 4, 'CORE')),
-    )
-    shifters = tuple(
-        place(f'shift_{port}', (368, y-9, 401, y+9), 4,
-              (('A', 397, y), ('Y', 372, y)) if cell == 'IO_DOWN'
-              else (('A', 372, y), ('Y', 397, y)), cell)
-        for port, cell, _, y in controls
-    )
+            Pad('break_w', 'IO_BREAK_IO_CORE'), *fill('west', 4, 'CORE')))
+    shifters = tuple(place(f'shift_{port}', (368, y-9, 401, y+9), 4,
+                     (('A', 397, y), ('Y', 372, y)) if cell == 'IO_DOWN' else (('A', 372, y), ('Y', 397, y)), cell)
+                     for port, cell, _, y in controls)
     contracts = macro_terminals()
-    # Use the scalar SRAM contract in a fixed order, with read data flowing
-    # from memory back to the controller. The remaining SRAM ports are rails.
+    # Keep scalar SRAM signals in contract order, skipping rails. Read data flows back to the controller.
     sram_signals = [p for p, t in contracts['sram'].items() if t.rail is None]
-    macros = (
-        place('ldo', (87, 150, 153, 219), 6,
-              (('VOUT', 149, 191), ('FB', 149, 204), ('VREF', 106, 154), ('IBIAS', 91, 165))),
-        place('comparator', (180, 100, 255, 163), 6,
-              (('VDD', 184, 149), ('CMP', 212, 159), ('VIN', 251, 112),
-               ('VRAMP', 214, 104), ('IBIAS', 184, 111))),
-        place('sram', (290, 275, 348, 383), 8,
-              ((pin, 294, 294+8*i) for i, pin in enumerate(sram_signals))),
-        place('controller', (128, 270, 220, 380), 8,
-              (*((f'SRAM_{pin}', 216, 290+8*i) for i, pin in enumerate(sram_signals)),
-               ('cmp', 187, 274), ('start', 216, 278), ('clk', 210, 274),
-               ('rst_n', 201, 274), ('done', 156, 274))),
-    )
+    macros = (place('ldo', (87, 150, 153, 219), 6,
+            (('VOUT', 149, 191), ('FB', 149, 204), ('VREF', 106, 154), ('IBIAS', 91, 165))),
+        place('comparator', (180, 100, 255, 163), 6, (('VDD', 184, 149), ('CMP', 212, 159), ('VIN', 251, 112),
+                ('VRAMP', 214, 104), ('IBIAS', 184, 111))), place('sram', (290, 275, 348, 383), 8,
+            ((pin, 294, 294+8*i) for i, pin in enumerate(sram_signals))), place('controller', (128, 270, 220, 380),
+            8, (*((f'SRAM_{pin}', 216, 290+8*i) for i, pin in enumerate(sram_signals)), ('cmp', 187, 274),
+                ('start', 216, 278), ('clk', 210, 274), ('rst_n', 201, 274), ('done', 156, 274))))
     sram_wires = []
     for pin in sram_signals:
         pair = f'controller.SRAM_{pin}', f'sram.{pin}'
         label = pin.replace('[', '_').removesuffix(']').lower()
-        if pin.startswith('A['):
-            label = 'address_' + label.removeprefix('a_')
-        if contracts['sram'][pin].direction == 'output':
-            pair = pair[::-1]
+        if pin.startswith('A['): label = 'address_' + label.removeprefix('a_')
+        if contracts['sram'][pin].direction == 'output': pair = pair[::-1]
         sram_wires.append(wire(f'sram_{label}', *pair))
 
     io_wires = []
@@ -748,24 +640,16 @@ def default_floorplan():
             io_wires.extend((wire(f'{port}_core', controller, f'{shift}.A'),
                              wire(f'{port}_io', f'{shift}.Y', f'{pad}.A')))
 
-    buses = (
-        Bus('sram_interface', tuple(sram_wires), 'metal6', 'metal5'),
-        Bus('io_controls', tuple(io_wires), 'metal6', 'metal4'),
-        Bus('comparator_output', (wire('cmp', 'comparator.CMP', 'controller.cmp'),), 'metal7', 'metal8'),
-        Bus('analog_inputs', (
-            wire('cmp_vin', 'cmp_vin.ANA', 'comparator.VIN'),
-            wire('cmp_vramp', 'cmp_vramp.ANA', 'comparator.VRAMP'),
-            wire('cmp_ibias', 'cmp_ibias.ANA', 'comparator.IBIAS'),
-            wire('ldo_vref', 'ldo_vref.ANA', 'ldo.VREF'),
-            wire('ldo_ibias', 'ldo_ibias.ANA', 'ldo.IBIAS'),
-        ), 'metal7', 'metal8'),
-        Bus('regulated_supply', (wire(ANALOG, 'ldo.VOUT', 'ldo.FB', 'comparator.VDD', 'decap.AUX'),),
-            'metal9', 'metal10'),
-    )
+    buses = (Bus('sram_interface', tuple(sram_wires), 'metal6', 'metal5'), Bus('io_controls', tuple(io_wires),
+            'metal6', 'metal4'), Bus('comparator_output', (wire('cmp', 'comparator.CMP', 'controller.cmp'),),
+            'metal7', 'metal8'), Bus('analog_inputs', (wire('cmp_vin', 'cmp_vin.ANA', 'comparator.VIN'),
+                wire('cmp_vramp', 'cmp_vramp.ANA', 'comparator.VRAMP'), wire('cmp_ibias',
+                    'cmp_ibias.ANA', 'comparator.IBIAS'), wire('ldo_vref', 'ldo_vref.ANA', 'ldo.VREF'),
+                wire('ldo_ibias', 'ldo_ibias.ANA', 'ldo.IBIAS')), 'metal7', 'metal8'), Bus('regulated_supply',
+            (wire(ANALOG, 'ldo.VOUT', 'ldo.FB', 'comparator.VDD', 'decap.AUX'),), 'metal9', 'metal10'))
     bindings = [(f'{owner}.{pin}', term.rail) for owner, pins in contracts.items()
                 for pin, term in pins.items() if term.rail]
     bindings.extend((f'{shifter.instance}.{pin.name}', pin.rail) for shifter in shifters
                     for pin in ACTIVE_CELLS[shifter.cell].terminals if pin.rail)
-    return SingleDieFloorplan((um(480), um(480)), PadRing(sides, shifters), macros,
-                              PowerDomains(tuple(BASE_RAILS.items()), tuple(bindings)), buses,
-                              AnalogDecoupling(LDO_MIN_DECOUPLING_PF, 1.0))
+    return SingleDieFloorplan((um(480), um(480)), PadRing(sides, shifters), macros, PowerDomains(
+            tuple(BASE_RAILS.items()), tuple(bindings)), buses, AnalogDecoupling(LDO_MIN_DECOUPLING_PF, 1.0))

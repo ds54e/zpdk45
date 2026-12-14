@@ -30,24 +30,18 @@ HASH_FROZEN_EXEMPTIONS = {
 }
 
 # These callbacks accept ngspice argv and select the environment themselves.
-SIMULATE_DELEGATES = {
-    ('checks/sram/pilot/check.py', 'simulate'),
-    ('generators/sram/timing/power.py', 'simulate'),
-    ('generators/sram/timing/sweep.py', 'simulate'),
-    ('checks/digital/paths/spice.py', 'self.native'),
-}
+SIMULATE_DELEGATES = {('checks/sram/pilot/check.py', 'simulate'), ('generators/sram/timing/power.py', 'simulate'),
+                      ('generators/sram/timing/sweep.py', 'simulate'),
+                      ('checks/digital/paths/spice.py', 'self.native')}
 
-LAUNCH_APIS = {
-    'run', 'Popen', 'call', 'check_call', 'check_output',
-    'guarded_run', 'guarded_command', 'guarded_spice_command', 'command', 'timed_run', 'timed_command', 'run_process',
-    'child_process', 'cpu_process', 'simulate', 'native', 'invoke',
-}
+LAUNCH_APIS = {'run', 'Popen', 'call', 'check_call',
+               'check_output', 'guarded_run', 'guarded_command', 'guarded_spice_command', 'command', 'timed_run',
+               'timed_command', 'run_process', 'child_process', 'cpu_process', 'simulate', 'native', 'invoke'}
 FIT_SIMULATOR_MODULES = {'models.fit.thkox', 'models.fit.thkox.ac13', 'models.fit.thkox.ac13.replay'}
 
 
 def strings(node):
-    return {part.value for part in ast.walk(node)
-            if isinstance(part, ast.Constant) and isinstance(part.value, str)}
+    return {part.value for part in ast.walk(node) if isinstance(part, ast.Constant) and isinstance(part.value, str)}
 
 
 def command_arguments(first, second):
@@ -76,8 +70,7 @@ def pinned_env(node):
         limit = next((kw.value for kw in node.keywords if kw.arg == 'omp_thread_limit'), ast.Constant(1))
         return isinstance(limit, ast.Constant) and limit.value in (1, '1')
     if isinstance(node, ast.Dict):
-        entries = [(key.value, value) for key, value in zip(node.keys, node.values)
-                   if isinstance(key, ast.Constant)]
+        entries = [(key.value, value) for key, value in zip(node.keys, node.values) if isinstance(key, ast.Constant)]
     elif isinstance(node, ast.Call) and ast.unparse(node.func) == 'dict':
         entries = [(kw.arg, kw.value) for kw in node.keywords]
     else:
@@ -127,7 +120,6 @@ def uncapped_launchers(path, source):
         first = resolve(call.args[0], call)
         second = resolve(call.args[1], call) if len(call.args) > 1 else None
         arguments = command_arguments(first, second)
-
         # The installed post-simulation recipe is read from Markdown. The
         # live-fit adapter receives argv from the historic fitter.
         recipe = path == 'checks/pex/post_sim/check.py' and {'sh', '-c'} <= strings(first)
@@ -140,7 +132,6 @@ def uncapped_launchers(path, source):
             continue  # Native.invoke selects the child environment.
         if live_fit:
             continue  # Check the adapter with the real fitter entry point below.
-
         # cpu_process passes env positionally. The other launch APIs pass it
         # as env, or merge extra_env into their own environment.
         env = next((kw.value for kw in call.keywords if kw.arg in ('env', 'extra_env')), None)
@@ -229,7 +220,6 @@ class ThreadLimitTests(unittest.TestCase):
 
     def test_power_check_caps_frozen_bench_and_restores_on_error(self):
         from checks.liberty.power import check as power
-
         original = {'OMP_THREAD_LIMIT': '8', 'OMP_NUM_THREADS': '1'}
         env = original.copy()
 
@@ -249,7 +239,7 @@ class ThreadLimitTests(unittest.TestCase):
         binary = Mock(spec=Path)
         binary.read_bytes.return_value = b'ngspice fixture'
         actual = record.binding(ROOT/'liberty', binary, inventory.plan())
-        self.assertEqual(record.identity(actual), '60dd7c87bd7e134c3f5a9018424ba9a18c26ac67b6159a8f911dbcc339223d01')
+        self.assertEqual(record.identity(actual), 'e4cb51d5532a2e64c4f2e4bc40e1da6f3da4e0741456d7f3f541b5d7f2ab2aa8')
 
     def test_all_unexempt_simulator_launchers_have_a_cap(self):
         files = sorted(path for directory in ('checks', 'generators') for path in (ROOT/directory).rglob('*.py'))
@@ -293,7 +283,6 @@ subprocess.run(['ngspice', '-b', 'fixture.cir'], env=single_thread_env())
 
     def test_guarded_spice_caps_and_validates_before_accepting_outputs(self):
         from env import check_tools
-
         with TemporaryDirectory(dir=ROOT/'build') as folder, patch.object(check_tools, 'guarded_run') as launch:
             log = Path(folder)/'spice.log'
             wave = Path(folder)/'wave.dat'
@@ -312,7 +301,6 @@ subprocess.run(['ngspice', '-b', 'fixture.cir'], env=single_thread_env())
     def test_native_wrappers_cap_ngspice_only(self):
         from checks.digital.paths import compare
         from checks.schematic import check as schematic
-
         with TemporaryDirectory(dir=ROOT/'build') as folder, patch.dict(os.environ, {'OMP_THREAD_LIMIT': '8'}):
             work = Path(folder)
             native = schematic.Native.__new__(schematic.Native)
@@ -335,7 +323,6 @@ subprocess.run(['ngspice', '-b', 'fixture.cir'], env=single_thread_env())
 
     def test_shell_blocks_cap_ngspice_only(self):
         from checks.guide.check import shell_blocks
-
         with TemporaryDirectory(dir=ROOT/'build') as folder:
             work = Path(folder)
             bin_dir = work/'bin'
@@ -350,7 +337,6 @@ subprocess.run(['ngspice', '-b', 'fixture.cir'], env=single_thread_env())
 
     def test_live_fit_adapter_caps_ngspice(self):
         from checks.models import live_spice
-
         with TemporaryDirectory(dir=ROOT/'build') as folder, patch.dict(os.environ, {'OMP_THREAD_LIMIT': '8'}), \
                 patch.object(live_spice, 'run_process') as launch:
             work = Path(folder)
@@ -401,3 +387,74 @@ quit
                 self.assertGreater(max(output), 0.9)
                 hashes.append(sha256(raw).hexdigest())
         self.assertEqual(*hashes)
+    def test_long_hold_and_inverting_scan_clock(self):
+        from dataclasses import replace
+        from checks.digital.paths import compare, hold, hold_spice, hold_vector, physical, slice, spice, timing
+        from generators.digital.stdcells import generate
+        cells = dict(launch=physical.Instance('SDFF_X1', dict(D='d', Q='q', CLK='inv_clk', SI='si', SE='se', VDD='VDD', VSS='VSS')),
+                     capture=physical.Instance('SDFF_X1', dict(D='d2', Q='out', CLK='inv_clk', SI='q', SE='se', VDD='VDD', VSS='VSS')),
+                     inv=physical.Instance('INV_X1', dict(A='q', Y='d2', VDD='VDD', VSS='VSS')),
+                     tie=physical.Instance('TIELO', dict(Y='se', VDD='VDD', VSS='VSS')),
+                     high=physical.Instance('TIEHI', dict(Y='high', VDD='VDD', VSS='VSS')),
+                     select_buf=physical.Instance('BUF_X1', dict(A='se', Y='buffered', VDD='VDD', VSS='VSS')),
+                     select_inv=physical.Instance('INV_X1', dict(A='en', Y='scan', VDD='VDD', VSS='VSS')))
+        order = {master: generate.topology(master)[0] for master in
+                 ('SDFF_X1', 'INV_X1', 'TIELO', 'TIEHI', 'BUF_X1', 'OR2_X1', 'NAND2_X1')}
+        design = physical.Design(cells, {'clk', 'q', 'out', 'en'}, order)
+        liberty = physical.Liberty((ROOT/'liberty/zpdk45_std__tt_1p00V_27C__min.lib').read_text())
+        def point(pin, at=0., cell='SDFF_X1', rising=True, load=None): return timing.Point(pin, cell, rising, at, 0., 30., load)
+        spef, ports, stimulus = SimpleNamespace(wires={}), {'q': .75, 'out': 4.}, hold_vector.Stimulus({}, {}, {})
+        start = point('launch/Q', 945., rising=False, load=liberty.pin_load_ff('SDFF_X1', 'SI', False)+liberty.pin_load_ff('INV_X1', 'A', False)+ports['q'])
+        path = timing.TimingPath('clk', (point('launch/CLK', 920.),), (start, point('capture/SI', 945., rising=False)), (point('capture/CLK', 455.),), 0., 0., 0., 0., 490., mode='min')
+        self.assertRaisesRegex(ValueError, 'Capture endpoint must be D', hold_spice.HoldSlice, design, path, liberty, spef, design.terminals(liberty), ports, stimulus)
+        for master, side, select, scan, bit in (
+                ('OR2_X1', 'se', 'se', 'q', 0), ('OR2_X1', 'se', 'buffered', 'q', 0),
+                ('NAND2_X1', 'en', 'se', 'en', 1), ('OR2_X1', 'se', 'q', 'q', 0),
+                ('NAND2_X1', 'en', 'en', 'q', 1), ('OR2_X1', 'se', 'high', 'q', 0),
+                ('OR2_X1', 'en', 'scan', 'q', 0)):
+            gate = physical.Instance(master, dict(cells['inv'].pins, B=side))
+            load = liberty.pin_load_ff(master, 'A', False) + ports['q']
+            if scan == 'q':
+                load += liberty.pin_load_ff('SDFF_X1', 'SI', False)
+            if select == 'q':
+                load += liberty.pin_load_ff('SDFF_X1', 'SE', False)
+            rising = master == 'NAND2_X1'
+            data = (replace(start, load_ff=load), point('inv/A', 945., master, False),
+                    point('inv/Y', 960., master, rising, liberty.pin_load_ff('SDFF_X1', 'D', rising)),
+                    point('capture/D', 960., rising=rising))
+            with self.subTest(select=select, scan=scan), patch.dict(cells, inv=gate), patch.dict(cells['capture'].pins, SE=select, SI=scan):
+                args = design, replace(path, data=data), liberty, spef
+                nets, held = design.terminals(liberty), replace(stimulus, fixed={side: bit})
+                if select in ('se', 'buffered'):
+                    setup = slice.prepare(*args, ports, nets, clock_branch=False)
+                    circuit, nodes = slice.embed(setup, lumped=False)
+                    emitted = [line.partition(' ')[2] for line in circuit.lines]
+                    if scan == 'q':
+                        self.assertEqual([load.kind for load in setup.networks['launch/Q'].loads if load.terminal == 'capture/SI'], ['transistor'])
+                        self.assertEqual(nodes['capture/SI'], nodes['launch/Q'])
+                    else:
+                        self.assertEqual(nodes['capture/SI'], nodes['inv/B'])
+                        self.assertIn(f"{nodes['inv/A']} {nodes['capture/SI']} {nodes['inv/Y']} VDD VSS NAND2_X1", emitted)
+                    self.assertEqual(nodes['launch/SI'], 'VSS')
+                    self.assertIn(f"{nodes['inv/Y']} {nodes['capture/SI']} VSS {nodes['capture/CLK']} {nodes['capture/Q']} VDD VSS SDFF_X1", emitted)
+                    hold_spice.HoldSlice(*args, nets, ports, held).circuit(0., False)
+                else:
+                    error = 'Slice scan select must be tied low at capture/SE'
+                    with self.assertRaisesRegex(ValueError, error):
+                        slice.prepare(*args, ports, nets, clock_branch=False)
+                    with self.assertRaisesRegex(ValueError, error):
+                        hold_spice.HoldSlice(*args, nets, ports, held)
+        cells.update(inv=replace(cells['inv'], pins=dict(cells['inv'].pins, A='clk', Y='inv_clk')), capture=replace(cells['capture'], pins=dict(cells['capture'].pins, D='q', SI='si')))
+        clock = (point('clk', cell='in', rising=False), point('inv/A', cell='INV_X1', rising=False), point('inv/Y', cell='INV_X1'))
+        path = replace(path, data=(replace(start, load_ff=liberty.pin_load_ff('SDFF_X1', 'D', False)+ports['q']), point('capture/D', 945., rising=False)), launch_clock=(*clock, *path.launch_clock), capture_clock=(*clock, *path.capture_clock))
+        args = design, path, liberty, spef, design.terminals(liberty), ports, stimulus
+        self.assertIn('3532p 1', hold_spice.clock_wave(60., 2972., capture=True, stop=3532.))
+        with TemporaryDirectory(dir=ROOT/'build') as folder:
+            sim = spice.Simulator(Path(folder)/'spice', ROOT/'models/lib/zpdk45_mc.lib', ''.join(generate.cdl(generate.build(name)) for name in design.pin_order), compare.NativeCommands(Path(folder)))
+            self.assertAlmostEqual(hold.measure(sim, 'long', hold_spice.HoldSlice(*args))['margin_ps'], 505.625, delta=3.)
+            self.assertTrue(hold_spice.captured(sim.trace('inverting', *hold_spice.HoldSlice(*args, clock_branch=True).circuit(0., False), end=3000.), True)['correct'])
+    def test_logic_order_tracks_both_adder_outputs(self):
+        from checks.digital.paths import physical, vector
+        adder = physical.Instance('FA_X1', dict(A='a', B='b', CI='ci', S='sum', CO='carry', VDD='VDD', VSS='VSS'))
+        values, _ = vector.snapshot(SimpleNamespace(instances={'adder': adder}), {}, dict(a=1, b=1, ci=0), {})
+        self.assertEqual((values['sum'], values['carry']), (0, 1))

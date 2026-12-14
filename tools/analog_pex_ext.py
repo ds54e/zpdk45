@@ -10,10 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.python_requirement import require_python
 # The CLI uses the pinned Python. The native macro is imported by KLayout,
 # whose embedded interpreter and native extraction API are pinned separately.
-if __name__ == '__main__':
-    require_python()
-if __name__ != '__main__' and 'pya' not in sys.modules:
-    require_python()
+if __name__ == '__main__': require_python()
+if __name__ != '__main__' and 'pya' not in sys.modules: require_python()
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,18 +51,14 @@ POLY_W, POLY_L = 200, 20000
 MOM_L = 10000
 GATE_BLEED_OHM = 1e9
 
-
 class FingerScalingError(AssertionError):
     """The measured drain current disagrees with the declared finger count."""
-
 
 class ViaResidualError(AssertionError):
     """The wire-subtracted Kelvin measurement disagrees with the via rules."""
 
-
 class MomShortError(ValueError):
     """Both MOM terminal anchors land on the same extracted component."""
-
 
 def layer_boxes(inputs, rectangles):
     names = {(row['gds_layer'], row['purposes']['drawing']): name for name, row in inputs.layers.items()}
@@ -73,16 +67,13 @@ def layer_boxes(inputs, rectangles):
         layers[names[r.layer, r.datatype]].append((r.x1, r.y1, r.x2, r.y2))
     return dict(layers)
 
-
 def box(rect):
     return rect.x1, rect.y1, rect.x2, rect.y2
-
 
 def anchor(layer, area, grid):
     x0, y0, x1, y1 = area
     x, y = ((x0 + x1) // (2 * grid)) * grid, ((y0 + y1) // (2 * grid)) * grid
     return layer, (x - grid, y - grid, x + grid, y + grid)
-
 
 def chain_coupon(inputs):
     grid = int(inputs.grid)
@@ -105,7 +96,6 @@ def chain_coupon(inputs):
     pins = kelvin.terminals(layers, inputs, METALS[0], METALS[-1], 0, len(METALS) * length, width)
     return kelvin.Coupon('m1_m6', layers, pins, tuple((layer, length, width) for layer in METALS))
 
-
 def poly_coupon(inputs):
     layout = passive.res_poly(W=POLY_W, L=POLY_L)
     layers = layer_boxes(inputs, layout.rectangles)
@@ -113,14 +103,10 @@ def poly_coupon(inputs):
     _, y0, _, y1 = layers['poly'][0]
     start, stop = body[0], body[2]
     grid = int(inputs.grid)
-    pins = {
-        'FORCE_P': anchor('metal1', box(layout.terminals['A'][0]), grid),
-        'FORCE_N': anchor('metal1', box(layout.terminals['B'][0]), grid),
-        'SENSE_P': ('poly', (start - grid, y0, start + grid, y1)),
-        'SENSE_N': ('poly', (stop - grid, y0, stop + grid, y1)),
-    }
+    pins = {'FORCE_P': anchor('metal1', box(layout.terminals['A'][0]), grid),
+        'FORCE_N': anchor('metal1', box(layout.terminals['B'][0]), grid), 'SENSE_P': ('poly',
+            (start - grid, y0, start + grid, y1)), 'SENSE_N': ('poly', (stop - grid, y0, stop + grid, y1))}
     return kelvin.Coupon('res_poly', layers, pins, (('poly', stop - start, y1 - y0),))
-
 
 def analytic_parts(coupon, rows, corner):
     sheet = float(corner.metal_sheet_r_multiplier)
@@ -134,18 +120,14 @@ def analytic_parts(coupon, rows, corner):
                                    for pin in kelvin.PINS[:2])
     return dict(wire_analytic_ohm=wire, via_analytic_ohm=via, access_analytic_ohm=access, analytic_ohm=wire + via)
 
-
 def extraction_corners():
     path = ROOT / 'tech' / corners.FILENAME
     return corners.parse_corners(path.read_bytes(), path)
 
-
 def scaled_technology(tech, corner):
-    factors = {'conductor': float(corner.metal_sheet_r_multiplier),
-               'via': float(corner.via_r_per_cut_multiplier)}
+    factors = {'conductor': float(corner.metal_sheet_r_multiplier), 'via': float(corner.via_r_per_cut_multiplier)}
     return {**tech, 'layers': {name: {**row, 'resistance': row['resistance'] * factors[row['type']]}
                                for name, row in tech['layers'].items()}}
-
 
 def mom_coupon(inputs, fingers, *, shorted=False):
     layout = passive.cap_mom(bottom='metal2', top=4, fingers=fingers, L=MOM_L)
@@ -161,10 +143,8 @@ def mom_coupon(inputs, fingers, *, shorted=False):
     name = 'shorted_cap_mom' if shorted else f'cap_mom_{fingers}'
     return kelvin.Coupon(name, layers, pins, ())
 
-
 def mos_coupon(inputs, device, nf, *, disconnected=False):
-    if disconnected and nf != 4:
-        raise ValueError('The disconnected coupon requires four fingers')
+    if disconnected and nf != 4: raise ValueError('The disconnected coupon requires four fingers')
     layout = mos(device, W=MOS_W, L=MOS_L, NF=nf, M=1)
     layers = layer_boxes(inputs, layout.rectangles)
     # Replace the PCell's one contact and continuous poly gate tie with a
@@ -230,7 +210,6 @@ def mos_coupon(inputs, device, nf, *, disconnected=False):
     name = 'wrong_finger_count' if disconnected else f'{device}_{nf}'
     return kelvin.Coupon(name, layers, pins, ())
 
-
 def round_trip(coupon, inputs, tech, gds):
     # The same GDS writer/reader must also preserve nonconducting DRC layers.
     save_tech = {**tech, 'layers': dict(tech['layers'])}
@@ -246,11 +225,9 @@ def round_trip(coupon, inputs, tech, gds):
         raise AssertionError(f'{coupon.name}: GDS round-trip changed geometry')
     return saved
 
-
 def components(geo, anchors, tech):
     """Bind each port to its KLayout component and return owned native regions."""
     import pya
-
     graph = pya.LayoutToNetlist('Analog coupon', tech['dbu_nm'] / 1000)
     layers = {name: r.dup() for name, r in geo.items()}
     for name, region in layers.items():
@@ -261,16 +238,14 @@ def components(geo, anchors, tech):
         if info['type'] == 'via':
             for side in ('bottom', 'top'):
                 conductor = info[side]
-                if conductor in layers:
-                    graph.connect(layers[layer], layers[conductor])
+                if conductor in layers: graph.connect(layers[layer], layers[conductor])
     graph.extract_netlist()
     graph.check_extraction_errors()
     nets = {}
     groups = defaultdict(list)
     for name, (layer, rect) in anchors.items():
         net = graph.probe_net(layers[layer], pya.Box(*rect).center())
-        if net is None:
-            raise extract.OpenCircuit(f'{name}: port has no conductor')
+        if net is None: raise extract.OpenCircuit(f'{name}: port has no conductor')
         nets[net.cluster_id] = net
         groups[net.cluster_id].append(name)
     circuit = graph.netlist().top_circuit()
@@ -283,14 +258,11 @@ def components(geo, anchors, tech):
         result[tuple(names)] = {name: region for name, region in regions.items() if not region.is_empty()}
     return result
 
-
 def electrical_regions(saved, tech):
     return {name: region for name, region in saved.items() if name in tech['layers']}
 
-
 def resistor_lines(edges, names):
     return '\n'.join(f'R{i} {names[a]} {names[b]} {value:.17g}' for i, (a, b, value) in enumerate(edges))
-
 
 def require_gate_scaling(rows):
     resistances = [rows[n]['gate_strap_ohm'] for n in FINGERS]
@@ -301,7 +273,6 @@ def require_gate_scaling(rows):
     for nf, resistance in zip(FINGERS, resistances):
         kelvin.compare(nf * resistance, resistances[0], f'NF={nf} gate strap inverse scaling', 0.10)
 
-
 def current_ratio(current, reference, nf):
     if not (math.isfinite(current) and math.isfinite(reference) and reference > 0):
         raise FingerScalingError('drain current requires finite readings and a positive reference')
@@ -310,14 +281,12 @@ def current_ratio(current, reference, nf):
         raise FingerScalingError(f'NF={nf} normalized drain current {ratio:.8g} outside (0.90, 1.01)')
     return ratio
 
-
 def require_current_scaling(rows):
     currents = [rows[n]['id_a'] for n in FINGERS]
     for nf, row in rows.items():
         row['normalized_id'] = current_ratio(row['id_a'], currents[0], nf)
     if not all(a < b for a, b in zip(currents, currents[1:])):
         raise FingerScalingError('drain current must increase with finger count')
-
 
 def mos_network(coupon, saved, tech, device, nf):
     import pya
@@ -329,9 +298,8 @@ def mos_network(coupon, saved, tech, device, nf):
         raise AssertionError(f'{coupon.name}: extracted {channels.count()} channels, expected {nf}')
     parts = components(electrical_regions(saved, tech), coupon.anchors, tech)
     gate_names = tuple(f'g{i}' for i in range(nf))
-    expected = {frozenset(('G', *gate_names)), frozenset(('B',)),
-                frozenset(('S', *(f'sd{i}' for i in range(0, nf + 1, 2)))),
-                frozenset(('D', *(f'sd{i}' for i in range(1, nf + 1, 2))))}
+    expected = {frozenset(('G', *gate_names)), frozenset(('B',)), frozenset(('S', *(f'sd{i}' for i in range(0,
+                    nf + 1, 2)))), frozenset(('D', *(f'sd{i}' for i in range(1, nf + 1, 2))))}
     if coupon.name == 'wrong_finger_count':
         expected.remove(frozenset(('G', *gate_names)))
         expected.update((frozenset(('G', *gate_names[:2])), *(frozenset((g,)) for g in gate_names[2:])))
@@ -342,14 +310,12 @@ def mos_network(coupon, saved, tech, device, nf):
     all_edges = []
     gate_resistance = None
     for index, (keys, geometry) in enumerate(parts.items()):
-        if keys == ('B',):
-            continue
+        if keys == ('B',): continue
         ports = [spice_writer.Port(key, str(index), *coupon.anchors[key]) for key in keys]
         edges, nodes = spice_writer.native_network(geometry, ports, tech)
         names = {node: f'm{index}_{node}' for node in {*nodes.values(), *(v for a, b, _ in edges for v in (a, b))}}
         for pin in ('S', 'D', 'G'):
-            if pin in nodes:
-                names[nodes[pin]] = pin.lower() + '_bias'
+            if pin in nodes: names[nodes[pin]] = pin.lower() + '_bias'
         physical.update({key: names[node] for key, node in nodes.items()})
         all_edges.extend((names[a], names[b], value) for a, b, value in edges)
         if 'G' in keys and coupon.name != 'wrong_finger_count':
@@ -375,18 +341,14 @@ def mos_network(coupon, saved, tech, device, nf):
         lines.extend((f'Xfinger{i}' + line[len('X1'):], f'Rbleed{i} {gate} s_bias {GATE_BLEED_OHM:g}'))
     return '\n'.join(lines), gate_resistance
 
-
 def mom_section(coupon, saved, tech, count):
     import pya
-
     groups = components(electrical_regions(saved, tech), coupon.anchors, tech)
-    if ('PLUS', 'MINUS') in groups:
-        raise MomShortError('PLUS and MINUS share an extracted conductor')
+    if ('PLUS', 'MINUS') in groups: raise MomShortError('PLUS and MINUS share an extracted conductor')
     marker = saved['momcap'].bbox()
     length = int(MOM_L / tech['dbu_nm'])
     overlap = 2 * length - marker.height()
-    if overlap <= 0:
-        raise AssertionError('MOM fingers have no common overlap')
+    if overlap <= 0: raise AssertionError('MOM fingers have no common overlap')
     y = marker.center().y
     stripe = pya.Region(pya.Box(marker.left, y, marker.right, y + 1))
     wires = []
@@ -400,16 +362,13 @@ def mom_section(coupon, saved, tech, count):
                          for p in teeth)
     return dict(wires=wires, overlap_nm=overlap * tech['dbu_nm'])
 
-
 def mom_capacitances(section, stack, selected, count):
     from generators.pex import field_solver
-
     oxide = stack['field_oxide_reference']
     depth = oxide['depth_nm']['value']
     layers = {row['layer']: row for row in stack['rows'] if row['type'] == 'conductor'}
     rectangles = [field_solver.Rectangle(pin, left, depth + layers[layer]['bottom_nm']['value'], right,
-                                         depth + layers[layer]['top_nm']['value'])
-                  for pin, layer, left, right in section['wires']]
+            depth + layers[layer]['top_nm']['value']) for pin, layer, left, right in section['wires']]
     highest = layers[MOM_METALS[-1]]['top_nm']['value']
     ceiling = depth + 33 * highest
     bands = [(0, depth, oxide['eps_r']['value'])]
@@ -417,12 +376,10 @@ def mom_capacitances(section, stack, selected, count):
         low, high = (row[key]['value'] for key in ('bottom_nm', 'top_nm'))
         eps = row['eps_r']['value']
         start, _, prior = bands[-1]
-        if eps == prior:
-            bands[-1] = (start, high + depth, eps)
+        if eps == prior: bands[-1] = (start, high + depth, eps)
         else:
             bands.append((low + depth, high + depth, eps))
-        if high == highest:
-            break
+        if high == highest: break
     bands[-1] = (bands[-1][0], ceiling, bands[-1][2])
     lefts = [r.left for r in rectangles]
     rights = [r.right for r in rectangles]
@@ -437,7 +394,6 @@ def mom_capacitances(section, stack, selected, count):
                        per_finger_f=coupling * float(selected[corner].interconnect_c_multiplier) / count)
             for name, corner in zip(CAP_CORNERS, CORNERS)}
 
-
 def require_mom_scaling(rows):
     for count in MOM_FINGERS:
         values = [rows[count][corner]['capacitance_f'] for corner in CAP_CORNERS]
@@ -447,7 +403,6 @@ def require_mom_scaling(rows):
         for a, b in zip(MOM_FINGERS, MOM_FINGERS[1:]):
             ratio = rows[b][corner]['capacitance_f'] / rows[a][corner]['capacitance_f']
             kelvin.compare(ratio, 2, f'MOM N={b}/N={a} ({corner})', 0.15)
-
 
 def require_kelvin(row, label):
     if not math.isfinite(row['r_2t_ohm']) or not row['r_2t_ohm'] > row['r_4t_ohm'] > 0:
@@ -462,16 +417,13 @@ def require_kelvin(row, label):
             raise ViaResidualError(f'{label} via residual: {measured:.8g} Ω versus {expected:.8g} Ω '
                                    f'({VIA_RELATIVE_TOLERANCE:.0%} tolerance)')
 
-
 def require_kelvin_order(rows, label):
     fields = ['r_4t_ohm', 'r_end_access_ohm']
-    if rows['typ']['via_analytic_ohm'] > 0:
-        fields.append('measured_via_ohm')
+    if rows['typ']['via_analytic_ohm'] > 0: fields.append('measured_via_ohm')
     for field in fields:
         low, typ, high = (rows[corner][field] for corner in CORNERS)
         if not all(map(math.isfinite, (low, typ, high))) or not 0 < low < typ < high:
             raise AssertionError(f'{label} {field}: requires positive low < typ < high')
-
 
 def expect_refusal(error_type, operation, label):
     try:
@@ -479,7 +431,6 @@ def expect_refusal(error_type, operation, label):
     except error_type as exc:
         return {'error': type(exc).__name__, 'reason': str(exc)}
     raise AssertionError(f'{label}: negative control was accepted')
-
 
 def native_run(work):
     """Run only inside the pinned KLayout application."""
@@ -506,10 +457,8 @@ def native_run(work):
     chain = chain_coupon(inputs)
     for coupon in (poly_coupon(inputs), *(kelvin.straight(inputs, m) for m in METALS[-2:]), chain):
         geo = save(coupon)
-        data['kelvin'][coupon.name] = {
-            name: dict(analytic_parts(coupon, rows, selected[name]),
-                       deck=deck(coupon, geo, technology[name], f'{coupon.name}_{name}'))
-            for name in CORNERS}
+        data['kelvin'][coupon.name] = {name: dict(analytic_parts(coupon, rows, selected[name]),
+                       deck=deck(coupon, geo, technology[name], f'{coupon.name}_{name}')) for name in CORNERS}
         if coupon is chain:
             low = technology['low']
             unscaled = {**low, 'layers': {**low['layers'], 'via5': nominal['layers']['via5']}}
@@ -540,21 +489,16 @@ def native_run(work):
     data['controls']['wrong_finger_count'] = mos_deck('nfet_core', 4, disconnected=True)
     (work / 'native.json').write_text(json.dumps(data, allow_nan=False), encoding='utf-8')
 
-
 def native_command(argv, work, label):
     run = subprocess.run(argv, cwd=work, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
-                         env=single_thread_env(extra={'QT_QPA_PLATFORM': 'offscreen',
-                                                       'KLAYOUT_HOME': str(work / 'klayout-home'),
-                                                       'PYTHONDONTWRITEBYTECODE': '1'}))
+        env=single_thread_env(extra={'QT_QPA_PLATFORM': 'offscreen',
+                'KLAYOUT_HOME': str(work / 'klayout-home'), 'PYTHONDONTWRITEBYTECODE': '1'}))
     (work / f'{label}.log').write_text(run.stdout + run.stderr, encoding='utf-8')
-    if run.returncode:
-        raise RuntimeError(f'{label}: KLayout failed\n{run.stdout}{run.stderr}')
+    if run.returncode: raise RuntimeError(f'{label}: KLayout failed\n{run.stdout}{run.stderr}')
     return run
-
 
 def check_drc(work, klayout, doc):
     from tools.zpdk45_drc import report_complete, report_counts
-
     deck = generate.generate(work, doc=doc) / 'drc/zpdk45.drc'
     results = {}
     for layout in sorted(work.glob('*.gds')):
@@ -565,33 +509,27 @@ def check_drc(work, klayout, doc):
         report_complete(report, deck, doc)
         counts, warnings = report_counts(report, doc)
         errors = {rule: count for rule, count in counts.items() if rule not in warnings}
-        if errors:
-            raise AssertionError(f'{name}: DRC violations {errors}')
+        if errors: raise AssertionError(f'{name}: DRC violations {errors}')
         results[name] = dict(violations=0, warnings=dict(counts))
     return results
-
 
 def ngspice_version(ngspice):
     output = subprocess.run([ngspice, '--version'], check=True, capture_output=True, text=True, timeout=15,
                             env=single_thread_env(extra={'LC_ALL': 'C'}))
     version = re.search(r'\bngspice-([\d.]+)\b', output.stdout)
-    if not version or version[1] != '44.2':
-        raise ValueError('expected pinned ngspice 44.2')
+    if not version or version[1] != '44.2': raise ValueError('expected pinned ngspice 44.2')
     return version[1]
-
 
 def operating_point(ngspice, work, deck, setup, vectors):
     from checks.examples.conditions import probe
-
     circuit = (work / deck).with_suffix('.cir')
     data = circuit.with_suffix('.dat')
     names = tuple(vectors)
     control = [*(f'let {name} = {expr}' for name, expr in vectors.items()),
                f'let sample = 0 * {names[0]}', 'setscale sample', f'wrdata {data.name} {" ".join(names)}']
     circuit.write_text('\n'.join(('* Analog PEX operating point', f'.include "{deck}"', *setup,
-                                  f'.temp {corners.REFERENCE_TEMPERATURE_C}', '.control', 'op',
-                                  'set numdgt=17', 'set wr_singlescale', 'set wr_vecnames', *control,
-                                  'quit', '.endc', '.end', '')), encoding='utf-8')
+                f'.temp {corners.REFERENCE_TEMPERATURE_C}', '.control', 'op', 'set numdgt=17',
+                'set wr_singlescale', 'set wr_vecnames', *control, 'quit', '.endc', '.end', '')), encoding='utf-8')
     run = subprocess.run([ngspice, '-n', '-Dno_spinit', '-b', circuit.name], cwd=work, capture_output=True,
                          text=True, stdin=subprocess.DEVNULL, timeout=60,
                          env=single_thread_env(extra={'LC_ALL': 'C', 'TMPDIR': str(work)}))
@@ -601,7 +539,6 @@ def operating_point(ngspice, work, deck, setup, vectors):
     _, *values = probe.read_operating_point(data.read_text(encoding='ascii'), ('sample', *names))
     return values
 
-
 def measure_kelvin(ngspice, work, row):
     current = kelvin.FORCE_CURRENT_A
     force_p, sense_p, sense_n = operating_point(
@@ -610,9 +547,7 @@ def measure_kelvin(ngspice, work, row):
     r4 = (sense_p - sense_n) / current
     r2 = force_p / current
     row.update(r_4t_ohm=r4, r_2t_ohm=r2, r_end_access_ohm=r2 - r4)
-    if row['via_analytic_ohm'] > 0:
-        row['measured_via_ohm'] = r4 - row['wire_analytic_ohm']
-
+    if row['via_analytic_ohm'] > 0: row['measured_via_ohm'] = r4 - row['wire_analytic_ohm']
 
 def measure_mos(ngspice, work, row, device):
     polarity = 1 if device == 'nfet_core' else -1
@@ -620,23 +555,19 @@ def measure_mos(ngspice, work, row, device):
              'Vs s_bias 0 0', 'Vb body 0 0')
     row['id_a'], = operating_point(ngspice, work, row.pop('deck'), setup, dict(id_a=f'{-polarity} * i(vd)'))
 
-
 def run_coupons(work):
     from shutil import copyfile
 
     klayout, ngspice = executable('klayout'), executable('ngspice')
     version = ngspice_version(ngspice)
     macro = work / 'extract_coupons.py'
-    macro.write_text(f'from pathlib import Path\nimport sys\nsys.dont_write_bytecode = True\n'
-                     f'import pya\n'
-                     f'sys.path.insert(0, {str(ROOT)!r})\n'
-                     f'from tools.analog_pex_ext import native_run\nnative_run(Path({str(work)!r}))\n',
-                     encoding='utf-8')
+    macro.write_text(f'from pathlib import Path\nimport sys\nsys.dont_write_bytecode = True\n' f'import pya\n'
+        f'sys.path.insert(0, {str(ROOT)!r})\n'
+        f'from tools.analog_pex_ext import native_run\nnative_run(Path({str(work)!r}))\n', encoding='utf-8')
     native_command([klayout, '-b', '-r', macro], work, 'extraction')
     data = json.loads((work / 'native.json').read_text(encoding='utf-8'))
     drc = check_drc(work, klayout, generate.load_tech())
-    if not drc:
-        raise AssertionError('no coupon DRC reports')
+    if not drc: raise AssertionError('no coupon DRC reports')
     copyfile(ROOT / 'models/lib/zpdk45_mc.lib', work / 'zpdk45_mc.lib')
 
     controls = data['controls']
@@ -671,7 +602,6 @@ def run_coupons(work):
     return dict(schema_version=1, tool_versions=dict(klayout=data['klayout'], ngspice=version),
                 drc=drc, mos=mos_rows, kelvin=data['kelvin'], mom=caps, controls=controls)
 
-
 def publish_receipt(path, data):
     text = json.dumps(data, indent=2, allow_nan=False) + '\n'
     temporary = None
@@ -690,21 +620,17 @@ def publish_receipt(path, data):
         finally:
             os.close(directory)
     finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
+        if temporary is not None: temporary.unlink(missing_ok=True)
 
 def run(output):
     """Check all coupons in a scratch directory and retain only the receipt."""
     output = Path(output).resolve()
-    if not output.is_dir():
-        raise ValueError('output must be an existing directory')
+    if not output.is_dir(): raise ValueError('output must be an existing directory')
     with TemporaryDirectory(prefix='analog-pex-ext-', dir=output) as directory:
         data = run_coupons(Path(directory))
     path = output / RECEIPT
     publish_receipt(path, data)
     return path
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -712,6 +638,4 @@ def main():
     args = parser.parse_args()
     print(run(args.out))
 
-
-if __name__ == '__main__':
-    main()
+if __name__ == '__main__': main()

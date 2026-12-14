@@ -8,15 +8,12 @@ from types import SimpleNamespace as NS
 import unittest
 
 from checks.digital.routed_spef.fixture import (
-    CORNERS, DATA, INVENTORY, PORTLESS_INVENTORY, TAP, network, portless_network,
-)
+    CORNERS, DATA, INVENTORY, PORTLESS_INVENTORY, TAP, network, portless_network,)
 from checks.digital.routed_spef.oracle import EXCLUSIONS, hand_oracle, negative_controls, remove_net
 from checks.digital.routed_spef.reader import equivalent_resistance, read_spef
 from generators.digital.rcx.native import node_coordinates
 from generators.digital.rcx.spef import (
-    Ground, Mutual, Point, Resistor, escape_name, read_identity, serialize, unescape_name,
-)
-
+    Ground, Mutual, Point, Resistor, escape_name, read_identity, serialize, unescape_name,)
 
 class RoutedSpefTest(unittest.TestCase):
     def setUp(self):
@@ -43,29 +40,19 @@ class RoutedSpefTest(unittest.TestCase):
     def test_order_and_edge_orientation_do_not_change_bytes(self):
         nets = {}
         for name, wire in reversed(self.network.nets.items()):
-            nets[name] = replace(
-                wire, nodes=dict(reversed(wire.nodes.items())),
+            nets[name] = replace(wire, nodes=dict(reversed(wire.nodes.items())),
                 landings=dict(reversed(wire.landings.items())),
-                joins=tuple((b, a) for a, b in reversed(wire.joins)),
-                resistors=tuple(Resistor(edge.b, edge.a, edge.ohms)
-                                for edge in reversed(wire.resistors)),
-                ground=tuple(reversed(wire.ground)),
-            )
+                joins=tuple((b, a) for a, b in reversed(wire.joins)), resistors=tuple(Resistor(edge.b, edge.a,
+                        edge.ohms) for edge in reversed(wire.resistors)), ground=tuple(reversed(wire.ground)),)
         caps = tuple(Mutual(cap.b, cap.a, cap.farads) for cap in reversed(self.network.mutual))
-        inventory = replace(INVENTORY, nets={
-            name: replace(net, terminals=net.terminals[::-1])
-            for name, net in reversed(INVENTORY.nets.items())
-        })
+        inventory = replace(INVENTORY, nets={name: replace(net, terminals=net.terminals[::-1]) for name,
+            net in reversed(INVENTORY.nets.items())})
         model = replace(self.network, nets=nets, mutual=caps)
         self.assertEqual(serialize(model, inventory).encode('ascii'), self.text.encode('ascii'))
 
     def test_name_codec_reserves_hierarchy_and_bus_syntax(self):
-        spellings = {
-            'data[0]': 'data[0]',
-            'stage$0': r'stage\$0',
-            'stage.1': r'stage\.1',
-            '$gen+bit-1[12]': r'\$gen\+bit\-1[12]',
-        }
+        spellings = {'data[0]': 'data[0]', 'stage$0': r'stage\$0', 'stage.1': r'stage\.1',
+            '$gen+bit-1[12]': r'\$gen\+bit\-1[12]',}
         for logical, encoded in spellings.items():
             with self.subTest(logical=logical):
                 self.assertEqual(escape_name(logical), encoded)
@@ -85,55 +72,41 @@ class RoutedSpefTest(unittest.TestCase):
                 hand_oracle(text)
 
     def test_charge_and_reciprocity_are_checked_separately(self):
-        cases = (
-            (self.text.replace('*D_NET near 5.0\n', '*D_NET near 4.0\n'), 'Charge total differs on near'),
-            (self.text.replace('2 near_mon tap[0]:2 2.0\n', '')
-             .replace('*D_NET near 5.0', '*D_NET near 3.0'),
-             'Charge ledger lacks an identical reciprocal capacitor'),
+        cases = ((self.text.replace('*D_NET near 5.0\n', '*D_NET near 4.0\n'), 'Charge total differs on near'),
+            (self.text.replace('2 near_mon tap[0]:2 2.0\n', '') .replace('*D_NET near 5.0', '*D_NET near 3.0'),
+                'Charge ledger lacks an identical reciprocal capacitor'),
             (self.text.replace('2 near_mon tap[0]:2 2.0\n', '2 near_mon tap[0]:2 3.0\n')
-             .replace('*D_NET near 5.0', '*D_NET near 6.0'), 'Charge ledger lacks an identical reciprocal'),
-        )
+                .replace('*D_NET near 5.0', '*D_NET near 6.0'), 'Charge ledger lacks an identical reciprocal'))
         for text, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 read_spef(text)
 
     def test_inventory_requires_exact_top_net_pin_and_classification(self):
-        cases = (
-            (replace(self.network, top='other'), 'Design name differs'),
-            (replace(self.network, nets={name: wire for name, wire in self.network.nets.items()
-                                         if name != 'clk'}), 'Net coverage.*clk'),
-            (self._with_wire(DATA, landings={DATA: 1, 'stage$0/A[1]': 2}),
-             r'Terminal name coverage.*stage\$0/A\[1\]'),
-            (self._with_wire('clk', kind='signal'), 'Net classification differs on clk'),
-        )
+        cases = ((replace(self.network, top='other'), 'Design name differs'),
+            (replace(self.network, nets={name: wire for name, wire in self.network.nets.items() if name != 'clk'}),
+                'Net coverage.*clk'), (self._with_wire(DATA, landings={DATA: 1, 'stage$0/A[1]': 2}),
+                r'Terminal name coverage.*stage\$0/A\[1\]'),
+            (self._with_wire('clk', kind='signal'), 'Net classification differs on clk'))
         for model, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 serialize(model, INVENTORY)
         out = INVENTORY.nets['out']
         collision = replace(INVENTORY, nets={**INVENTORY.nets, 'out': replace(
             out, terminals=out.terminals + (out.terminals[0],))})
-        with self.assertRaisesRegex(ValueError, 'Terminal name collision.*out'):
-            serialize(self.network, collision)
+        self.assertRaisesRegex(ValueError, 'Terminal name collision.*out', serialize, self.network, collision)
 
     def test_physical_nodes_must_be_connected_after_ideal_joins(self):
-        tap = self.network.nets[TAP]
-        near = self.network.nets['near']
+        tap, near = self.network.nets[TAP], self.network.nets['near']
         nodes = {**tap.nodes, 6: Point(12, 34, 'metal1'), 7: Point(12, 35, 'metal1')}
-        cases = (
-            (self._with_wire(TAP, joins=()), 'Coincident nodes.*need an ideal join'),
-            (self._with_wire(TAP, resistors=tap.resistors[1:]), 'Connectivity error'),
-            (self._with_wire(TAP, nodes={**tap.nodes, 6: nodes[6]}), 'Orphan nodes'),
-            (self._with_wire(TAP, nodes=nodes, resistors=tap.resistors + (Resistor(6, 7, 1),)),
-             'Connectivity error.*6, 7'),
-            (self._with_wire('near', nodes={**near.nodes, 2: tap.nodes[2]}), 'Short between nets'),
-            (self._with_wire(TAP, resistors=tap.resistors + (Resistor(3, 5, 1),)),
-             'Resistor shorted by an ideal join'),
-            (self._with_wire(TAP, nodes={**tap.nodes, 2: Point(100.5, 0, 'metal1')}),
-             'Invalid layout node'),
-            (self._with_wire(TAP, nodes={**tap.nodes, 2**31: Point(1, 2, 'metal1')}),
-             'Invalid layout node'),
-            (self._with_wire(TAP, joins=((3, 99),)), 'Unknown node'),
-        )
+        cases = ((self._with_wire(TAP, joins=()), 'Coincident nodes.*need an ideal join'),
+            (self._with_wire(TAP, resistors=tap.resistors[1:]), 'Connectivity error'), (self._with_wire(TAP,
+                    nodes={**tap.nodes, 6: nodes[6]}), 'Orphan nodes'), (self._with_wire(TAP, nodes=nodes,
+                    resistors=tap.resistors + (Resistor(6, 7, 1),)), 'Connectivity error.*6, 7'), (self._with_wire(
+                    'near', nodes={**near.nodes, 2: tap.nodes[2]}), 'Short between nets'), (self._with_wire(TAP,
+                    resistors=tap.resistors + (Resistor(3, 5, 1),)), 'Resistor shorted by an ideal join'),
+            (self._with_wire(TAP, nodes={**tap.nodes, 2: Point(100.5, 0, 'metal1')}), 'Invalid layout node'),
+            (self._with_wire(TAP, nodes={**tap.nodes, 2**31: Point(1, 2, 'metal1')}), 'Invalid layout node'),
+            (self._with_wire(TAP, joins=((3, 99),)), 'Unknown node'))
         for model, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 serialize(model, INVENTORY)
@@ -151,10 +124,8 @@ class RoutedSpefTest(unittest.TestCase):
             else: self.assertEqual(serialize(model, INVENTORY), self.text)
 
     def test_equal_coordinates_on_different_layers_are_distinct(self):
-        tap = self.network.nets[TAP]
-        near = self.network.nets['near']
-        point = replace(tap.nodes[2], layer='metal2')
-        network = self._with_wire('near', nodes={**near.nodes, 2: point})
+        tap, near = self.network.nets[TAP], self.network.nets['near']
+        network = self._with_wire('near', nodes={**near.nodes, 2: replace(tap.nodes[2], layer='metal2')})
         self.assertEqual(serialize(network, INVENTORY), self.text)
 
     def test_shared_landing_has_exact_zero_resistance_without_physical_elements(self):
@@ -192,13 +163,10 @@ class RoutedSpefTest(unittest.TestCase):
     def test_nonpositive_and_nonfinite_elements_are_rejected(self):
         tap = self.network.nets[TAP]
         for value in (0., -2., math.inf, -math.inf, math.nan, True):
-            variants = (
-                (self._with_wire(TAP, resistors=(replace(tap.resistors[0], ohms=value),)),
-                 'Wire resistance'),
-                (self._with_wire(TAP, ground=(Ground(3, value),)), 'Ground capacitance'),
+            variants = ((self._with_wire(TAP, resistors=(replace(tap.resistors[0], ohms=value),)),
+                    'Wire resistance'), (self._with_wire(TAP, ground=(Ground(3, value),)), 'Ground capacitance'),
                 (replace(self.network, mutual=(replace(self.network.mutual[0], farads=value),)),
-                 'Mutual capacitance'),
-            )
+                    'Mutual capacitance'))
             for model, error in variants:
                 with self.subTest(value=value, element=error), self.assertRaisesRegex(ValueError, error):
                     serialize(model, INVENTORY)
@@ -214,7 +182,6 @@ class RoutedSpefTest(unittest.TestCase):
         for value in (1e-46, 1e100):
             with self.subTest(capacitance=value), self.assertRaisesRegex(ValueError, 'OpenSTA numeric range'):
                 serialize(self._with_wire(TAP, ground=(Ground(3, value),)), INVENTORY)
-
         tiny = Resistor(2, 4, 2.0**-149)
         with self.assertRaisesRegex(ValueError, 'Equivalent wire resistance.*numeric range'):
             serialize(self._with_wire(TAP, resistors=tap.resistors[:2] + (tiny, tiny)), INVENTORY)
@@ -224,8 +191,7 @@ class RoutedSpefTest(unittest.TestCase):
         minimum = 2.0**-149
         for value in (underflow, minimum):
             ground = self._with_wire(TAP, ground=(Ground(3, value),))
-            mutual = replace(self.network, mutual=(replace(self.network.mutual[0], farads=value),))
-            for model in (ground, mutual):
+            for model in (ground, replace(self.network, mutual=(replace(self.network.mutual[0], farads=value),))):
                 with self.subTest(value=value, model='ground' if model is ground else 'mutual'):
                     if value == underflow:
                         with self.assertRaisesRegex(ValueError, 'Capacitance in F.*numeric range'):
@@ -258,28 +224,22 @@ class RoutedSpefTest(unittest.TestCase):
     def test_at_least_one_included_net_is_required(self):
         network = portless_network()
         model = replace(network, nets={name: network.nets[name] for name in ('src', 'sink')})
-        inventory = replace(PORTLESS_INVENTORY,
-                            nets={name: PORTLESS_INVENTORY.nets[name] for name in model.nets})
-        with self.assertRaisesRegex(ValueError, 'requires at least one included net'):
-            serialize(model, inventory)
+        inventory = replace(PORTLESS_INVENTORY, nets={name: PORTLESS_INVENTORY.nets[name] for name in model.nets})
+        self.assertRaisesRegex(ValueError, 'requires at least one included net', serialize, model, inventory)
         with self.assertRaisesRegex(ValueError, 'requires at least one included net'):
             read_spef(remove_net(serialize(network, PORTLESS_INVENTORY), 'link'))
 
     def test_exclusions_need_reasons_and_cannot_hide_elements(self):
-        cases = (
-            (self._with_wire('stub', exclusion=None), 'one-terminal-stub exclusion on stub'),
+        cases = ((self._with_wire('stub', exclusion=None), 'one-terminal-stub exclusion on stub'),
             (self._with_wire('vss', exclusion=None), 'classification or exclusion on vss'),
-            (self._with_wire(TAP, exclusion='one-terminal-stub'), 'Unexpected exclusion on tap'),
-            (self._with_wire('stub', nodes={1: Point(1, 1, 'metal1')}),
-             'Excluded net contains routed elements on stub'),
-        )
+            (self._with_wire(TAP, exclusion='one-terminal-stub'), 'Unexpected exclusion on tap'), (self._with_wire(
+                    'stub', nodes={1: Point(1, 1, 'metal1')}), 'Excluded net contains routed elements on stub'))
         for model, error in cases:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 serialize(model, INVENTORY)
 
     def test_schema_dbu_and_release_consumer_fail_closed(self):
-        for schema, dbu, error in ((2, 1000, 'schema'), (True, 1000, 'schema'), (1, 0, 'DBU'),
-                                   (1, 1000., 'DBU')):
+        for schema, dbu, error in ((2, 1000, 'schema'), (True, 1000, 'schema'), (1, 0, 'DBU'), (1, 1000., 'DBU')):
             model = replace(self.network, schema=schema, dbu_per_micron=dbu)
             with self.subTest(schema=schema, dbu=dbu), self.assertRaisesRegex(ValueError, error):
                 serialize(model, INVENTORY)

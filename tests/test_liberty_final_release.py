@@ -20,9 +20,8 @@ from checks.liberty.check import expression_value
 from checks.liberty.interpolation import bracket
 from checks.liberty.validation import ordering
 from generators.digital.liberty import bench, config, record, run, writer
-from generators.digital.liberty.characterize import (
-    __main__ as cli, identity, independent, pieces, release, shipped_inputs,
-)
+from generators.digital.liberty.characterize import (__main__ as cli,
+                                                     identity, independent, pieces, release, shipped_inputs)
 from generators.digital.liberty.characterize.config import CELL_SETS, GRIDS
 from generators.digital.liberty.characterize.identity import json_bytes, write
 from generators.digital.liberty.prestate.topology import storage_histories
@@ -61,8 +60,7 @@ print(json.dumps(dict(plan=work.plan(1, 6), inputs=[work.inputs(c, 'tt') for c i
             results = []
             for state in ('candidate', 'installed'):
                 out = Path(scratch)/state
-                raw = subprocess.check_output([sys.executable, '-c', script, str(out), state],
-                                              cwd=config.ROOT)
+                raw = subprocess.check_output([sys.executable, '-c', script, str(out), state], cwd=config.ROOT)
                 results.append((raw, (out/'selection.json').read_bytes()))
             self.assertEqual(results[0], results[1])
         data = json.loads(results[0][0])
@@ -72,8 +70,7 @@ print(json.dumps(dict(plan=work.plan(1, 6), inputs=[work.inputs(c, 'tt') for c i
         self.assertEqual(len(plan['grid']['slews_ps']), 7)
         self.assertEqual(len(plan['grid']['loads_ff']), 7)
         self.assertEqual(plan['totals'], dict(propagation=55860, constraints=78204,
-                                             capacitance=714, leakage=1146, history=197421,
-                                             total=333345))
+                                              capacitance=714, leakage=1146, history=197421, total=333345))
         self.assertEqual([i['cell'] for i in data['inputs']], list(plan['cells']))
 
     def test_candidate_truth_tables_arc_senses_and_power_inventory(self):
@@ -110,8 +107,7 @@ print(json.dumps(dict(plan=work.plan(1, 6), inputs=[work.inputs(c, 'tt') for c i
     def test_storage_timing_groups_and_initialized_histories(self):
         names = ('DFFR_X2', 'DFF_X2', 'DFF_X4', 'SDFF_X1')
         specs = config.contracts(names)
-        expected = {'DFFR_X2': (('D', ''), ('RN', '')), 'DFF_X2': (('D', ''),),
-                    'DFF_X4': (('D', ''),),
+        expected = {'DFFR_X2': (('D', ''), ('RN', '')), 'DFF_X2': (('D', ''),), 'DFF_X4': (('D', ''),),
                     'SDFF_X1': (('D', '!SE'), ('SI', 'SE'), ('SE', '!D & SI'), ('SE', 'D & !SI'))}
         for name, spec in specs.items():
             constraints = [a for a in writer.arcs(spec) if a['timing'] in config.CONSTRAINT_TIMINGS]
@@ -147,8 +143,7 @@ class ReleaseIdentityTests(unittest.TestCase):
         sources = Path('generators/digital/liberty')
         for path in (config.ROOT/sources).glob('*.py'):
             write(root/sources/path.name, path.read_bytes())
-        tables = root/'tables'
-        values = {}
+        tables, values = root/'tables', {}
         for corner in config.CORNERS:
             data = shipped_fixture(config.ALL_NAMES, corner)
             text = writer.emit(data)
@@ -208,16 +203,13 @@ class FinalJobTests(FinalFixture):
         spec = work.specs['SDFF_X1']
         arc = next(a for a in spec['measurements'] if a['target'] == 'SE'
                    and a['when'] == 'D & !SI' and a['timing'] == 'setup_rising')
-        case = dict(cell='SDFF_X1', arc=arc, edge='rise', x=2, y=20)
-        runs = []
+        case, runs = dict(cell='SDFF_X1', arc=arc, edge='rise', x=2, y=20), []
 
         def timing(_, deck, rising, **kwargs):
             runs.append(deck)
             self.assertFalse(rising)
-            self.assertIn('VSE SE 0 PWL(', deck)
-            self.assertIn('VD D 0 1\n', deck)
-            self.assertIn('VSI SI 0 0\n', deck)
-            self.assertIn('Xdut D SI SE CLK Q VDD VSS SDFF_X1', deck)
+            for item in ('VSE SE 0 PWL(', 'VD D 0 1\n', 'VSI SI 0 0\n', 'Xdut D SI SE CLK Q VDD VSS SDFF_X1'):
+                self.assertIn(item, deck)
             return dict(delay=0.1e-9)
 
         # The inverse-data condition must get a falling output for a rising SE.
@@ -235,8 +227,7 @@ class FinalJobTests(FinalFixture):
         cell = 'SDFF_X1'
         work = self.work('scan-runs', (cell,), ('tt',))
         local = threading.local()
-        baseline_measure = pieces.PieceSimulator.measure
-        baseline_search = bench.independent_constraint
+        baseline_measure, baseline_search = pieces.PieceSimulator.measure, bench.independent_constraint
 
         def mark(sim, case):
             local.case = case
@@ -297,8 +288,7 @@ class FinalPublicationTests(FinalFixture):
         return work
 
     def stub_checks(self):
-        sample = dict(entries=399, passed=399,
-                      per_corner={c: dict(entries=133, passed=133) for c in config.CORNERS})
+        sample = dict(entries=399, passed=399, per_corner={c: dict(entries=133, passed=133) for c in config.CORNERS})
         interpolation = dict(reference_view='default', failed=0,
                              per_corner={c: dict(samples=96) for c in config.CORNERS})
         return (self.enterContext(patch.object(cli, 'check_simulator')),
@@ -331,15 +321,13 @@ class FinalPublicationTests(FinalFixture):
             self.assertEqual(default['method']['history']['initial_dwell_ps'], 500)
             self.assertEqual(default['method']['independent']['constraint_absolute_ns'], .001)
             self.assertFalse(published.exists())
-            producer.assert_not_called()
-            check.assert_not_called()
-            interior.assert_not_called()
+            for callback in (producer, check, interior):
+                callback.assert_not_called()
             self.assertEqual(cli.main([*args, '--assemble-release', '--view', 'min']), 1)
             call = [*args, '--publish-final', '--view', 'max', '--view', 'min']
             self.assertEqual(cli.main(call), 0, stdout.getvalue())
-            producer.assert_called_once()
-            check.assert_called_once()
-            interior.assert_called_once()
+            for callback in (producer, check, interior):
+                callback.assert_called_once()
             pair = json.loads((published/'record.json').read_bytes())
             self.assertEqual(pair['views'], ['min', 'max'])
             self.assertEqual(len(pair['files']), 6)
@@ -353,16 +341,13 @@ class FinalPublicationTests(FinalFixture):
                 installed = record.install(self.out/'kit', root=self.root)
             self.assertEqual({path.name for path in installed.iterdir()}, {'record.json', *pair['files']})
             (published/release.filename('tt', 'min')).write_text('changed')
-            with self.assertRaisesRegex(ValueError, 'Changed final Liberty file'):
-                release.verify_final(published, pair)
-        self.assertIn('next_state : "(!SE & D) | (SE & SI)"',
-                      (folder/release.filename('tt', 'max')).read_text())
+            self.assertRaisesRegex(ValueError, 'Changed final Liberty file', release.verify_final, published, pair)
+        self.assertIn('next_state : "(!SE & D) | (SE & SI)"', (folder/release.filename('tt', 'max')).read_text())
 
     def test_install_replaces_former_view_files_and_preserves_other_files(self):
         work = self.complete_work()
         self.stub_checks()
-        published = self.root/'liberty'
-        kit = self.out/'kit'
+        published, kit = self.root/'liberty', self.out/'kit'
         with patch.object(record.generate, 'ALL_NAMES', self.names):
             receipt = release.final_release(work, ('default',), check=True, destination=published)
             installed = record.install(kit, root=self.root)
@@ -373,8 +358,7 @@ class FinalPublicationTests(FinalFixture):
                 with self.subTest(views=views):
                     former = set(receipt['files'])
                     receipt = release.final_release(work, views, check=True, destination=published)
-                    target = record.install(kit, root=self.root)
-                    self.assertEqual(target, installed)
+                    self.assertEqual(record.install(kit, root=self.root), installed)
                     self.assertTrue(former.isdisjoint(p.name for p in installed.iterdir()))
                     names = ('record.json', *receipt['files'])
                     expected = other | {name: (published/name).read_bytes() for name in names}
@@ -382,8 +366,7 @@ class FinalPublicationTests(FinalFixture):
 
     def test_final_pair_checks_order_and_unchanged_values_entry_by_entry(self):
         work = self.complete_work()
-        pair = release.final_release(work, ('min', 'max'))
-        folder = work.out/'release'
+        pair, folder = release.final_release(work, ('min', 'max')), work.out/'release'
         low, high = (folder/release.filename('tt', view) for view in ('min', 'max'))
         minimum = writer.read_values(low.read_text())
         data = json.loads((work.out/'views/max/tt.json').read_bytes())
@@ -408,11 +391,14 @@ class FinalPublicationTests(FinalFixture):
                 finally:
                     high.write_bytes(raw)
 
-    def test_final_verify_refuses_an_extra_exported_library(self):
+    def verified_default_release(self):
         work = self.complete_work()
-        receipt = release.final_release(work, ('default',))
-        folder = work.out/'release'
+        receipt, folder = release.final_release(work, ('default',)), work.out/'release'
         self.assertEqual(release.verify_final(folder, receipt, checked=False), receipt)
+        return folder, receipt
+
+    def test_final_verify_refuses_an_extra_exported_library(self):
+        folder, receipt = self.verified_default_release()
         extra = folder/release.filename('tt', 'min')
         extra.write_bytes((folder/release.filename('tt', 'default')).read_bytes())
         with self.assertRaisesRegex(ValueError, 'Invalid final release file inventory'):
@@ -423,13 +409,10 @@ class FinalPublicationTests(FinalFixture):
         self.stub_checks()
         destination = self.root/'liberty'
         destination.mkdir()
-        foreign = destination/'notes.txt'
-        content = b'local notes\n'
+        foreign, content = destination/'notes.txt', b'local notes\n'
         foreign.write_bytes(content)
-
         with self.assertRaisesRegex(ValueError, '^Unexpected files in the Liberty release destination$'):
             release.final_release(work, ('default',), check=True, destination=destination)
-
         self.assertEqual(list(destination.iterdir()), [foreign])
         self.assertEqual(foreign.read_bytes(), content)
 
@@ -442,16 +425,11 @@ class FinalPublicationTests(FinalFixture):
         self.assertFalse((work.out/'release').exists())
 
     def test_final_verify_compares_cell_set_grid_and_method(self):
-        work = self.complete_work()
-        receipt = release.final_release(work, ('default',))
-        folder = work.out/'release'
-        self.assertEqual(release.verify_final(folder, receipt, checked=False), receipt)
-        cases = (
-            ('cell_set', dict(name='final', cells=list(reversed(self.names))), 'Invalid final release cell set'),
-            ('grid', dict(receipt['grid'], slews_ps=[2, 21]), 'Invalid final release metadata'),
-            ('method', dict(receipt['method'], history=dict(receipt['method']['history'],
-                            initial_dwell_ps=501)), 'Invalid final release metadata'),
-        )
+        folder, receipt = self.verified_default_release()
+        cases = (('cell_set', dict(name='final', cells=list(reversed(self.names))), 'Invalid final release cell set'),
+                 ('grid', dict(receipt['grid'], slews_ps=[2, 21]), 'Invalid final release metadata'),
+                 ('method', dict(receipt['method'], history=dict(receipt['method']['history'], initial_dwell_ps=501)),
+                  'Invalid final release metadata'))
         for field, value, message in cases:
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
                 release.verify_final(folder, receipt | {field: value}, checked=False)
@@ -459,17 +437,13 @@ class FinalPublicationTests(FinalFixture):
     def test_final_verify_requires_complete_independent_checks(self):
         work = self.complete_work()
         self.stub_checks()
-        receipt = release.final_release(work, ('default',), check=True)
-        folder = work.out/'release'
+        receipt, folder = release.final_release(work, ('default',), check=True), work.out/'release'
         self.assertEqual(release.verify_final(folder, receipt), receipt)
-        cases = (
-            ('independent', (), dict(passed=398)),
-            ('independent', ('per_corner', 'ss'), dict(entries=132, passed=132)),
-            ('independent', ('per_corner', 'ss'), dict(passed=132)),
-            ('interpolation', (), dict(failed=1)),
-            ('interpolation', (), dict(reference_view='min')),
-            ('interpolation', ('per_corner', 'ss'), dict(samples=95)),
-        )
+        cases = (('independent', (), dict(passed=398)),
+                 ('independent', ('per_corner', 'ss'), dict(entries=132, passed=132)),
+                 ('independent', ('per_corner', 'ss'), dict(passed=132)),
+                 ('interpolation', (), dict(failed=1)), ('interpolation', (), dict(reference_view='min')),
+                 ('interpolation', ('per_corner', 'ss'), dict(samples=95)))
         for check, path, change in cases:
             with self.subTest(check=check, path=path, change=change):
                 bad = deepcopy(receipt)
@@ -507,16 +481,14 @@ class FinalPublicationTests(FinalFixture):
 
         def measure(out, corner, parsed, key, binary, index):
             slew, load = key[5:7]
-            parsed_grid = writer.read_grid(parsed)
-            self.assertEqual(parsed_grid, grid)
+            self.assertEqual(writer.read_grid(parsed), grid)
             bracket(grid.slews_ps, slew)
             bracket(grid.loads_ff, load)
             seen.add((slew, load))
             return {'ss': .3, 'tt': .2, 'ff': .1}[corner] if independent.kind(key) == 'delay' else .3
 
         with patch.object(independent, 'measure_key', new=measure):
-            result = independent.run_interpolation(work.out/'views/default', work.out/'interior',
-                                                   'stub', 1)
+            result = independent.run_interpolation(work.out/'views/default', work.out/'interior', 'stub', 1)
         self.assertEqual(result['samples'], 288)
         self.assertTrue(any(x < 10 and y < 1 for x, y in seen))
         self.assertLess(result['absolute_difference_ns']['maximum'], 1e-15)

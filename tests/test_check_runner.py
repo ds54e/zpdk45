@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 from runpy import run_path
-from shutil import copytree, ignore_patterns
+from shutil import copytree, ignore_patterns, rmtree
 import signal
 from subprocess import Popen, TimeoutExpired, run as run_process
 import sys
@@ -459,17 +459,16 @@ class ResultTests(unittest.TestCase):
             self.assertNotIn('Running ', result.stdout)
 
     def test_every_registered_native_check_without_tools_is_could_not_run(self):
-        # full-tests is the pure Python suite, not a native-tool check.
+        workspace = self.enterContext(tempfile.TemporaryDirectory())
+        checkout = copytree(runner.ROOT, Path(workspace)/'checkout', ignore=ignore_patterns(
+            '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
+        build = checkout/'build'
         for name in runner.CHECKS:
             if name in ('full-tests', 'kit/inventory'):
                 continue
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                root = runner.ROOT
-                if name == 'sram/timing/samples':
-                    # The child resolves the installed kit from its own checkout.
-                    root = copytree(root, Path(directory)/'checkout', ignore=ignore_patterns(
-                        '.*', 'build', 'logs', 'reviews', '__pycache__', '*.pyc'))
-                    self.assertFalse((root/'build').exists())
+                if build.exists():
+                    rmtree(build)
                 output = io.StringIO()
                 environment = {**os.environ, 'PATH': '', 'ZPDK45_JOBS': '1',
                                'TOOLS_PREFIX': str(Path(directory)/'missing-tools')}
@@ -481,7 +480,7 @@ class ResultTests(unittest.TestCase):
                     code = launch(cpu_limited_argv([argv[0], '-B', '-E', '-S', *argv[1:]]), **kwargs)
                     codes.append(code)
                     return code
-                with (patch.dict(os.environ, environment, clear=True), patch.object(runner, 'ROOT', root),
+                with (patch.dict(os.environ, environment, clear=True), patch.object(runner, 'ROOT', checkout),
                         patch.object(runner, 'BUILD', Path(directory)),
                         patch.object(runner, 'launch_check', side_effect=invoke), redirect_stdout(output)):
                     row = runner.run_one(name, 1)

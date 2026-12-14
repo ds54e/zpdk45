@@ -63,7 +63,6 @@ GAP = 'shared_seam_rail_gap'
 CONTROLS = (UNFLIPPED, UNTAPPED, OPEN, GAP, 'hardening_probes')
 Regression = sram.Regression
 
-
 @dataclass(frozen=True)
 class Placement:
     master: str
@@ -71,18 +70,14 @@ class Placement:
     row: int
     nets: tuple = ()
 
-
 def fill(width, cells):
-    if width < 0:
-        raise Regression('Row width cannot fit its active cells')
+    if width < 0: raise Regression('Row width cannot fit its active cells')
     names = []
     for master in ('FILL_X4', 'FILL_X2', 'FILL_X1'):
         count, width = divmod(width, cells[master].width)
         names.extend([master] * count)
-    if width:
-        raise Regression('Row width cannot be tiled by standard fillers')
+    if width: raise Regression('Row width cannot be tiled by standard fillers')
     return names
-
 
 def place_rows(cells, reach):
     tap = cells['TAPCELL_X1']
@@ -109,26 +104,21 @@ def place_rows(cells, reach):
             x += cell.width
         rows.append((row, x))
     widths = {width for _, width in rows}
-    if len(widths) != 1:
-        raise Regression('Tap groups produce unequal row widths')
+    if len(widths) != 1: raise Regression('Tap groups produce unequal row widths')
     return [row for row, _ in rows], widths.pop()
-
 
 def tap_spans(taps, width, tap_width, height, reach):
     """Bound reach to the nearest tap, including both perimeter remainders."""
-    if len(taps) < 2:
-        raise Regression('Row lacks multiple rule-derived tap intervals')
+    if len(taps) < 2: raise Regression('Row lacks multiple rule-derived tap intervals')
     gaps = [b - a - tap_width for a, b in pairwise(taps)]
     spans = [taps[0], *((gap + 1)//2 for gap in gaps), width - taps[-1] - tap_width]
     if min(gaps) < 0 or min(spans) < 0 or any((span + tap_width)**2 + height**2 > reach**2 for span in spans):
         raise Regression('Row extends beyond rule-derived tap reach')
     return spans
 
-
 def placement_transform(db, placed, height, fault):
     flip = placed.row % 2 == 1 and (placed.row != 1 or fault != UNFLIPPED)
     return db.Trans(db.Trans.M0 if flip else db.Trans.R0, placed.x, height * (placed.row + flip))
-
 
 def ports_at(cell, db):
     """Match shipped port labels to their access rectangles by coordinate."""
@@ -136,16 +126,13 @@ def ports_at(cell, db):
     for pin in cell.pins[2:]:
         box = db.Box(*sram.dimensions(pin))
         names = [name for _, _, name, x, y in cell.labels if box.contains(db.Point(x, y))]
-        if len(names) != 1 or names[0] in ports:
-            raise Regression(f'{cell.name}: ambiguous pin geometry')
+        if len(names) != 1 or names[0] in ports: raise Regression(f'{cell.name}: ambiguous pin geometry')
         ports[names[0]] = box
     return ports
-
 
 def row_regions(db, top, layout, inputs):
     return {name: db.Region(top.begin_shapes_rec(layout.layer(*sram.layers(inputs, name))))
             for name in ('metal1', 'nwell', 'pwell', 'metal2', 'via1')}
-
 
 def check_seams(db, regions, width, height, half, grid, snapped_crossing, lef):
     rail.check_crossing(2 * half, snapped_crossing, lef)
@@ -160,7 +147,6 @@ def check_seams(db, regions, width, height, half, grid, snapped_crossing, lef):
         if not (strip - regions[own]).is_empty() or not (strip & regions[other]).is_empty():
             raise Regression(f'Wrong well polarity at seam {index}')
 
-
 def check_power(db, regions, straps, bands):
     """Require each rail band to belong to one strapped net of the right polarity."""
     metal1 = [db.Region(polygon) for polygon in regions['metal1'].each_merged()]
@@ -169,22 +155,18 @@ def check_power(db, regions, straps, bands):
     used = set()
     for supply, strap in straps.items():
         connected = [region for region in metal2 if (db.Region(strap) - region).is_empty()]
-        if len(connected) != 1:
-            raise Regression(f'Missing continuous M2 strap for {supply}')
+        if len(connected) != 1: raise Regression(f'Missing continuous M2 strap for {supply}')
         strap_cuts = cuts & connected[0]
         feeds = {index for index, region in enumerate(metal1) if not (region & strap_cuts).is_empty()}
         expected = [box for net, box in bands if net == supply]
         if len(feeds) != len(expected) or any(
                 sum((db.Region(box) - metal1[index]).is_empty() for index in feeds) != 1 for box in expected):
             raise Regression(f'Missing or shorted rail feeds for {supply}')
-        if used & feeds:
-            raise Regression('Power straps share an M1 component')
+        if used & feeds: raise Regression('Power straps share an M1 component')
         used.update(feeds)
 
-
 def route(db, top, layout, inputs, endpoints, labels, width, height, half, crossing, fault):
-    layer = {name: top.shapes(layout.layer(*sram.layers(inputs, name)))
-             for name in ('metal1', 'metal2', 'via1')}
+    layer = {name: top.shapes(layout.layer(*sram.layers(inputs, name))) for name in ('metal1', 'metal2', 'via1')}
     size = int(inputs.rule('VIA1.1'))
     enc1 = int(inputs.rule('METAL1.4'))
     enc2 = int(inputs.rule('METAL2.3'))
@@ -214,13 +196,11 @@ def route(db, top, layout, inputs, endpoints, labels, width, height, half, cross
                         break
                 else:
                     raise Regression(f'{net}: via cannot reach M1 at {cut}')
-            if not (fault == OPEN and index == 1 and access == second):
-                layer['via1'].insert(cut)
+            if not (fault == OPEN and index == 1 and access == second): layer['via1'].insert(cut)
         x1, y1 = first.center().x, first.center().y
         x2, y2 = second.center().x, second.center().y
         row, track = divmod(index, 2)
-        if track:
-            track_y = (row + 1) * height
+        if track: track_y = (row + 1) * height
         else:
             # Cross below the outgoing left via in row 1 and above the
             # incoming right via in row 3. Rows 0 and 2 use their center.
@@ -251,13 +231,11 @@ def route(db, top, layout, inputs, endpoints, labels, width, height, half, cross
         labels.insert(db.Text(net, x, ys[0]))
     return straps, bands
 
-
 def build_mirrored_block(directory, *, fault=None):
     """Write deterministic GDS and CDL and return the measured fixture geometry."""
     import klayout.db as db
 
-    if fault not in (None, UNFLIPPED, OPEN, GAP, *TAP_REMOVALS):
-        raise ValueError('Unknown layout control')
+    if fault not in (None, UNFLIPPED, OPEN, GAP, *TAP_REMOVALS): raise ValueError('Unknown layout control')
     inputs = Inputs()
     lef = techlef(ROOT/'tech')
     half = rail.profile_rail_width(PROFILE, lef=lef)
@@ -267,8 +245,7 @@ def build_mirrored_block(directory, *, fault=None):
     cells = {name: stdcells.build(name, rail_profile=PROFILE) for name in sorted(names)}
     height = cells['TAPCELL_X1'].height
     rows, width = place_rows(cells, reach)
-    if (width <= reach or width % inputs.grid or half < inputs.rule('METAL1.1')
-            or height * inputs.dbu_nm != 1400):
+    if (width <= reach or width % inputs.grid or half < inputs.rule('METAL1.1') or height * inputs.dbu_nm != 1400):
         raise Regression('Wrong block envelope')
     layout = db.Layout()
     layout.dbu = float(inputs.dbu_nm/1000)
@@ -278,8 +255,7 @@ def build_mirrored_block(directory, *, fault=None):
     accesses = {}
     for name, cell in cells.items():
         sram.assert_rails(cell, half, inputs)
-        if cell.height != height:
-            raise Regression(f'{name}: wrong row height')
+        if cell.height != height: raise Regression(f'{name}: wrong row height')
         child = layout.create_cell(name)
         masters[name] = child
         accesses[name] = ports_at(cell, db)
@@ -319,8 +295,7 @@ def build_mirrored_block(directory, *, fault=None):
                         labels.insert(db.Text(local, point.x, point.y))
                 instances.append(f'{instance} {" ".join(placed.nets)} VDD VSS {placed.master}')
                 mos += len(cells[placed.master].devices)
-        if bounds.width() <= reach:
-            raise Regression('Transistor active span does not exceed well tap reach')
+        if bounds.width() <= reach: raise Regression('Transistor active span does not exceed well tap reach')
         active_bounds.append([bounds.left, bounds.bottom, bounds.right, bounds.top])
     straps, bands = route(db, top, layout, inputs, endpoints, labels, width, height, half, crossing, fault)
     if fault == GAP:
@@ -336,16 +311,13 @@ def build_mirrored_block(directory, *, fault=None):
     try:
         check_seams(db, regions, width, height, half, int(inputs.grid), crossing, lef)
     except Regression as error:
-        if fault not in (UNFLIPPED, GAP):
-            raise
+        if fault not in (UNFLIPPED, GAP): raise
         seam_error = str(error)
-    if fault is None:
-        check_power(db, regions, straps, bands)
+    if fault is None: check_power(db, regions, straps, bands)
 
     # The shipped CDL parser expands instance scopes into one reference circuit.
     # Flatten the placed masks to give the extraction deck the same circuit boundary.
-    if fault != GAP:
-        top.flatten(True)
+    if fault != GAP: top.flatten(True)
     options = db.SaveLayoutOptions()
     options.gds2_write_timestamps = False
     options.select_cell(top.cell_index())
@@ -354,24 +326,19 @@ def build_mirrored_block(directory, *, fault=None):
     top_cdl = [f'.subckt {BLOCK_NAME} {" ".join(PORTS)}', *instances, f'.ends {BLOCK_NAME}', '']
     (directory/VIEWS[1]).write_text(definitions + '\n'.join(top_cdl), encoding='utf-8')
     return dict(width_dbu=width, height_dbu=4*height, row_height_dbu=height, dbu_nm=str(inputs.dbu_nm),
-                orientations=['R0', 'R0' if fault == UNFLIPPED else 'MX', 'R0', 'MX'],
-                tap_reach_dbu=reach, tap_origins_dbu=taps, tap_spans_dbu=spans, active_bounds_dbu=active_bounds,
-                transistors=mos, seam_error=seam_error,
-                outer_rail_dbu=half, shared_rail_dbu=2*half, strap_width_dbu=crossing,
+                orientations=['R0', 'R0' if fault == UNFLIPPED else 'MX', 'R0', 'MX'], tap_reach_dbu=reach,
+                tap_origins_dbu=taps, tap_spans_dbu=spans, active_bounds_dbu=active_bounds, transistors=mos,
+                seam_error=seam_error, outer_rail_dbu=half, shared_rail_dbu=2*half, strap_width_dbu=crossing,
                 signal_vias=regions['via1'].count() - len(bands))
-
 
 def bind_kit(pdk, work, tech):
     """Read each installed view once and stage the exact audited native inputs."""
     installed_lvs = lvs.deck(work/'expected')
     lef_path = Path('libs.tech/lef/zpdk45.tech.lef')
     frozen_pdk, expected_deck = sram.expected_pdk(tech)
-    expected = {
-        **frozen_pdk,
-        LVS_SCRIPT: sram.digest(installed_lvs.read_bytes()),
+    expected = {**frozen_pdk, LVS_SCRIPT: sram.digest(installed_lvs.read_bytes()),
         LVS_HELPER: sram.digest(installed_lvs.with_name(LVS_HELPER.name).read_bytes()),
-        lef_path: sram.digest(techlef(ROOT/'tech').encode('utf-8')),
-    }
+        lef_path: sram.digest(techlef(ROOT/'tech').encode('utf-8'))}
     installed = {}
     pdk = safe_path(pdk)
     with open_directory(pdk) as root:
@@ -385,12 +352,9 @@ def bind_kit(pdk, work, tech):
             installed[path.as_posix()] = sram.match_artifact(raw, frozen, frozen, path)
             if path == sram.DECK and raw != expected_deck:
                 raise ValueError('Installed DRC deck differs from the selected technology')
-            if path in (sram.DECK, LVS_SCRIPT, LVS_HELPER):
-                sram.write_private_file(work/path.name, raw)
-        if not sram.unchanged(before, pdk.lstat()):
-            raise ValueError('Installed PDK changed during read')
+            if path in (sram.DECK, LVS_SCRIPT, LVS_HELPER): sram.write_private_file(work/path.name, raw)
+        if not sram.unchanged(before, pdk.lstat()): raise ValueError('Installed PDK changed during read')
     return installed
-
 
 def drc_result(case, deck, tech, application):
     report = case/'block.lyrdb'
@@ -403,17 +367,14 @@ def drc_result(case, deck, tech, application):
     return dict(status=int(bool(errors)), non_density_errors=errors, markers=markers,
                 density_warnings=sum(counts[rule] for rule in warnings))
 
-
 def uncovered_active(report, geometry, marker_count, removed):
     """Summarize live well-tap marker geometry in each affected transistor row."""
     import klayout.db as db
     import klayout.rdb as rdb
-
     database = rdb.ReportDatabase()
     database.load(str(report))
     category = next((entry for entry in database.each_category() if entry.name() == 'PRJ.WELL.TAP.1'), None)
-    if category is None:
-        raise ValueError('Missing well tap category in DRC report')
+    if category is None: raise ValueError('Missing well tap category in DRC report')
     active_bounds = [db.Box(*bounds) for bounds in geometry['active_bounds_dbu']]
     row_height = geometry['row_height_dbu']
     midpoint = geometry['width_dbu']//2
@@ -422,8 +383,7 @@ def uncovered_active(report, geometry, marker_count, removed):
     counts = [0 for _ in active_bounds]
     for item in database.each_item_per_category(category.rdb_id()):
         (value,) = item.each_value()
-        if not value.is_polygon():
-            raise ValueError('Well tap marker missing its active polygon')
+        if not value.is_polygon(): raise ValueError('Well tap marker missing its active polygon')
         box = value.polygon().bbox().to_itype(dbu_um)
         row = box.bottom//row_height
         wrong_side = box.right > midpoint if removed == 'remove_left' else box.left < midpoint
@@ -436,10 +396,8 @@ def uncovered_active(report, geometry, marker_count, removed):
     return [dict(row=row, markers=count, bounds_dbu=[box.left, box.bottom, box.right, box.top])
             for row, (box, count) in enumerate(zip(bounds, counts, strict=True))]
 
-
 def lvs_result(case, work, tools, application):
     import klayout.db as db
-
     reference = case/'reference.json'
     native = case/'reference.native'
     report = case/'block.lvsdb'
@@ -454,38 +412,30 @@ def lvs_result(case, work, tools, application):
     database.read(str(report))
     extracted = database.netlist().circuit_by_name(BLOCK_NAME)
     schematic = database.reference.circuit_by_name(BLOCK_NAME)
-    if extracted is None or schematic is None:
-        raise ValueError('LVS report is missing the block circuit')
+    if extracted is None or schematic is None: raise ValueError('LVS report is missing the block circuit')
     mos_classes = {'nfet_core', 'pfet_core'}
 
     def count_mos(circuit):
         return sum(device.device_class().name in mos_classes for device in circuit.each_device())
-
     supplies = {pin.name(): extracted.net_for_pin(pin.id()).cluster_id for pin in extracted.each_pin()
                 if pin.name() in ('VDD', 'VSS')}
-    if supplies.keys() != {'VDD', 'VSS'}:
-        raise ValueError('LVS report is missing the supply pins')
+    if supplies.keys() != {'VDD', 'VSS'}: raise ValueError('LVS report is missing the supply pins')
     message = lvs.lvs_message('mismatch' if status else 'match')
     print(message, file=sys.stderr)
     return dict(status=status, message=message, extracted_mos=count_mos(extracted),
                 reference_mos=count_mos(schematic), rail_short=int(supplies['VDD'] == supplies['VSS']))
 
-
 def erc_result(raw_cdl, mos):
     manifest = '{"domains":{"CORE":{"power":"VDD","ground":"VSS","nominal_v":1.0,"max_v":1.0}}}'
     status, result = power_erc.audit(raw_cdl.decode('utf-8'), BLOCK_NAME, manifest)
-    if status == 2:
-        raise ValueError('power_erc refused the block CDL')
-    if status or result['devices_checked'] != mos:
-        raise Regression(f'power_erc did not close: {result}')
+    if status == 2: raise ValueError('power_erc refused the block CDL')
+    if status or result['devices_checked'] != mos: raise Regression(f'power_erc did not close: {result}')
     return {'status': status, 'violations': len(result['violations']),
             'devices_checked': result['devices_checked'], 'nets_checked': result['nets_checked']}
 
-
 def default_cells_sha256():
     names = (*stdcells.ALL_NAMES, stdcells.SRAM_CLOCK_PROTOTYPE)
-    if len(set(names)) != 54:
-        raise Regression('Default standard-cell inventory changed')
+    if len(set(names)) != 54: raise Regression('Default standard-cell inventory changed')
     identities = {}
     inputs = Inputs()
     full = rail.profile_rail_width(sram.FROZEN_PROFILE)
@@ -494,7 +444,6 @@ def default_cells_sha256():
         sram.assert_rails(cell, full, inputs)
         identities[name] = (sram.digest(cell.canonical_bytes()), sram.digest(stdcells.cdl(cell).encode('utf-8')))
     return sram.digest(sram.canonical(identities))
-
 
 def invariance(work):
     base = work/'sram-base'
@@ -518,10 +467,8 @@ def invariance(work):
     return dict(baseline=original, migrated=patched, default_cells=54,
                 default_cells_sha256=defaults, patched_default_cells_sha256=patched_defaults)
 
-
 def receipt_raw(record):
     return sram.canonical({**record, 'receipt_sha256': sram.digest(sram.canonical(record))})
-
 
 def record_types(value):
     """Receipt numbers are integer measurements, including all status fields."""
@@ -534,7 +481,6 @@ def record_types(value):
     elif value is not None and type(value) not in (str, int):
         raise ValueError('Receipt contains a non-integer measurement or boolean')
 
-
 def decode_receipt(raw, *, allow_partial):
     record = parse_json(raw)
     sram.fields(record, ('schema', 'baseline', 'rail_profile', 'geometry', 'artifacts', 'kit',
@@ -546,28 +492,22 @@ def decode_receipt(raw, *, allow_partial):
     sram.fields(record['artifacts'], VIEWS, 'artifacts')
     for digest in record['artifacts'].values():
         sram.check_digest(digest)
-    if not isinstance(record['kit'], dict):
-        raise ValueError('Invalid kit digest inventory')
+    if not isinstance(record['kit'], dict): raise ValueError('Invalid kit digest inventory')
     for digest in record['kit'].values():
         sram.check_digest(digest)
     for name in ('geometry', 'erc', 'invariance', 'drc', 'lvs', 'controls'):
         result = record[name]
-        if result is None and (allow_partial and name in ('drc', 'lvs', 'controls')):
-            continue
-        if not isinstance(result, dict):
-            raise ValueError(f'Missing or invalid {name} evidence')
+        if result is None and (allow_partial and name in ('drc', 'lvs', 'controls')): continue
+        if not isinstance(result, dict): raise ValueError(f'Missing or invalid {name} evidence')
     checksum = record.pop('receipt_sha256')
     sram.check_digest(checksum)
-    if checksum != sram.digest(sram.canonical(record)):
-        raise Regression('Receipt SHA-256 mismatch')
+    if checksum != sram.digest(sram.canonical(record)): raise Regression('Receipt SHA-256 mismatch')
     return record
-
 
 def read_publication(path, *, allow_partial):
     """Pin the receipt directory and check each published inode against one read."""
     with sram.receipt_directory(path) as directory:
         return read_published_views(directory, allow_partial=allow_partial)
-
 
 def read_published_views(directory, *, allow_partial):
     if set(os.listdir(directory)) != {sram.RECEIPT, *VIEWS}:
@@ -579,11 +519,9 @@ def read_published_views(directory, *, allow_partial):
         raise Regression('Published block GDS or CDL digest differs from the receipt')
     return record, views
 
-
 def descriptor_path(fd):
     # Native tools run in subprocesses and follow this process's held descriptor.
     return Path(f'/proc/{os.getpid()}/fd/{fd}')
-
 
 @contextmanager
 def private_workspace(parent, prefix, *, publish=None):
@@ -604,7 +542,6 @@ def private_workspace(parent, prefix, *, publish=None):
                 _rename_noreplace(parent, name, publish)
                 os.fsync(parent)
 
-
 @contextmanager
 def publication_stage(parent, name):
     with output_lock(parent):
@@ -612,12 +549,10 @@ def publication_stage(parent, name):
         with private_workspace(parent, '.v22-block-', publish=name) as stage:
             yield stage
 
-
 def check_parent(path, parent):
     with open_directory(path) as current:
         if not os.path.samestat(os.fstat(parent), os.fstat(current)):
             raise ValueError('Receipt parent changed during use')
-
 
 def hardening_probes(parent, record):
     directory = descriptor_path(parent)
@@ -634,18 +569,13 @@ def hardening_probes(parent, record):
     publish(parent, 'existing')
     original = read(parent, 'existing')
     refusals = {'existing_output': sram.require_refusal(lambda: publish(parent, 'existing'), FileExistsError)}
-    if read(parent, 'existing') != original:
-        raise Regression('No-replace publication changed an existing receipt')
+    if read(parent, 'existing') != original: raise Regression('No-replace publication changed an existing receipt')
     (directory/'alias').symlink_to('existing', target_is_directory=True)
     refusals['symlink'] = sram.require_refusal(lambda: read(parent, 'alias'))
     malformed = {
-        'duplicate_key': b'{"schema":1,"schema":1}',
-        'nan': b'{"schema":NaN}',
-        'infinity': b'{"schema":Infinity}',
-        'negative_infinity': b'{"schema":-Infinity}',
-        'infinite_exponent': b'{"schema":1e999}',
-        'boolean_integer': receipt_raw({**record, 'geometry': {**record['geometry'], 'transistors': True}}),
-    }
+        'duplicate_key': b'{"schema":1,"schema":1}', 'nan': b'{"schema":NaN}', 'infinity': b'{"schema":Infinity}',
+        'negative_infinity': b'{"schema":-Infinity}', 'infinite_exponent': b'{"schema":1e999}',
+        'boolean_integer': receipt_raw({**record, 'geometry': {**record['geometry'], 'transistors': True}})}
     for name, raw in malformed.items():
         refusals[name] = sram.require_refusal(lambda: decode_receipt(raw, allow_partial=True))
     insecure = directory/'insecure'
@@ -664,8 +594,7 @@ def hardening_probes(parent, record):
         entries = ((1, 7, -1), (2, 7, os.geteuid()), (4, 5, -1), (16, 5, -1), (32, 5, -1))
         acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', tag, perm, uid & 0xffffffff)
                                              for tag, perm, uid in entries)
-        # Exercise ACL refusal with a non-group-writable parent so a shared
-        # group cannot mask the ACL check.
+        # Exercise ACL refusal with a non-group-writable parent so a shared group cannot mask the ACL check.
         os.fchmod(fd, 0o755)
         for kind in ('access', 'default'):
             attribute = f'system.posix_acl_{kind}'
@@ -687,7 +616,6 @@ def hardening_probes(parent, record):
             os.umask(old_umask)
     return {**refusals, 'upg_0775_umask_0002': 0}
 
-
 def tap_removal_results(work, tech, application):
     results = {}
     for removed in TAP_REMOVALS:
@@ -697,14 +625,12 @@ def tap_removal_results(work, tech, application):
         result = drc_result(case, work/sram.DECK.name, tech, application)
         rule = 'PRJ.WELL.TAP.1'
         count = result['markers'][rule]
-        if result['status'] != 1 or count < 1:
-            raise Regression(f'{removed} escaped KLayout DRC rule {rule}')
+        if result['status'] != 1 or count < 1: raise Regression(f'{removed} escaped KLayout DRC rule {rule}')
         result['uncovered_active'] = uncovered_active(case/'block.lyrdb', geometry, count, removed)
         result['remaining_tap_origins_dbu'] = geometry['tap_origins_dbu']
         result['markers'] = {rule: count for rule, count in result['markers'].items() if count}
         results[removed] = result
     return {'status': 1, **results}
-
 
 def control_results(work_fd, record, tech, tools, application):
     work = descriptor_path(work_fd)
@@ -715,8 +641,7 @@ def control_results(work_fd, record, tech, tools, application):
         geometry = build_mirrored_block(case, fault=fault)
         if fault in (UNFLIPPED, OPEN):
             result = lvs_result(case, work, tools, application)
-            if result['status'] != 1:
-                raise Regression(f'{fault} escaped KLayout LVS')
+            if result['status'] != 1: raise Regression(f'{fault} escaped KLayout LVS')
         else:
             result = drc_result(case, work/sram.DECK.name, tech, application)
             rule = 'METAL1.2'
@@ -725,21 +650,17 @@ def control_results(work_fd, record, tech, tools, application):
             result = {key: count for key, count in result.items() if key != 'markers'} | {
                 'markers': {rule: count for rule, count in result['markers'].items() if count}}
         if fault in (UNFLIPPED, GAP):
-            if geometry['seam_error'] is None:
-                raise Regression(f'{fault} escaped the seam gate')
+            if geometry['seam_error'] is None: raise Regression(f'{fault} escaped the seam gate')
             result['seam_error'] = geometry['seam_error']
-        if fault == OPEN:
-            result['signal_vias'] = geometry['signal_vias']
+        if fault == OPEN: result['signal_vias'] = geometry['signal_vias']
         results[fault] = result
     results[UNTAPPED] = tap_removal_results(work, tech, application)
     with private_workspace(work_fd, 'hardening-') as parent:
         results['hardening_probes'] = hardening_probes(parent, record)
     return results
 
-
 def artifact_hashes(views):
     return {name: sram.digest(raw) for name, raw in views.items()}
-
 
 def build_record(work_fd, pdk, *, run_drc, run_lvs, run_controls, published=None):
     import klayout.db as db
@@ -756,8 +677,7 @@ def build_record(work_fd, pdk, *, run_drc, run_lvs, run_controls, published=None
     with open_entry(work_fd, case.name, directory=True) as case_fd:
         views = {name: sram.read_file(case_fd, name, limit=sram.ARTIFACT_LIMIT) for name in VIEWS}
     if published is not None:
-        if views != published:
-            raise Regression('Published block differs from the deterministic placed design')
+        if views != published: raise Regression('Published block differs from the deterministic placed design')
         for name, raw in published.items():
             # Replay the native gates on a private copy of the exact published bytes.
             (case/name).write_bytes(raw)
@@ -779,15 +699,12 @@ def build_record(work_fd, pdk, *, run_drc, run_lvs, run_controls, published=None
             record['drc'] = result
         if run_lvs:
             result = lvs_result(case, work, tools, application)
-            if result['status'] or result['rail_short']:
-                raise Regression(f'KLayout LVS failed: {result}')
+            if result['status'] or result['rail_short']: raise Regression(f'KLayout LVS failed: {result}')
             if result['reference_mos'] != mos or result['extracted_mos'] != mos:
                 raise Regression(f'KLayout LVS MOS count failed: {result}')
             record['lvs'] = result
-        if run_controls:
-            record['controls'] = control_results(work_fd, record, tech, tools, application)
+        if run_controls: record['controls'] = control_results(work_fd, record, tech, tools, application)
     return record, views
-
 
 def capture(out, pdk, *, run_drc=False, run_lvs=False, run_controls=False):
     out = safe_path(out)
@@ -802,7 +719,6 @@ def capture(out, pdk, *, run_drc=False, run_lvs=False, run_controls=False):
         check_parent(out.parent, parent)
     return record
 
-
 def verify(path, pdk, *, allow_partial=False):
     path = safe_path(path)
     with open_directory(path.parent) as parent:
@@ -811,14 +727,12 @@ def verify(path, pdk, *, allow_partial=False):
             record, views = read_published_views(receipt, allow_partial=allow_partial)
         with private_workspace(parent, 'block-verify-') as directory:
             actual, _ = build_record(directory, pdk, run_drc=record['drc'] is not None,
-                                     run_lvs=record['lvs'] is not None, run_controls=record['controls'] is not None,
-                                     published=views)
+                run_lvs=record['lvs'] is not None, run_controls=record['controls'] is not None, published=views)
         check_parent(path.parent, parent)
     if sram.canonical(record) != sram.canonical(actual):
         changed = ', '.join(key for key in actual if sram.canonical(record[key]) != sram.canonical(actual[key]))
         raise Regression(f'Live verification differs from the receipt: {changed}')
     return record
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -848,6 +762,4 @@ def main(argv=None):
     print(f'Block closure {args.action}: pass')
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == '__main__': sys.exit(main())

@@ -7,17 +7,19 @@ from math import isfinite
 
 from generators.digital.liberty.bench import bisect_constraint
 from .hold_vector import comb_arcs, combinational_drivers
-from .slice import Circuit, audit_network, make_network, validate_path_wiring
+from .physical import reject_if
+from .slice import Circuit, audit_network, make_network, scan_select_can_tie_low, validate_path_wiring
 from .spice import LAUNCH, wave
 from .vector import side_pins
 
 STOP = 3000.
+MAX_HOLD_OFFSET = 512.
 BEFORE = 1500.
 Q = 'capture/Q'
 CLK = 'capture/CLK'
 
 
-def clock_wave(slew, at, *, capture=False):
+def clock_wave(slew, at, *, capture=False, rising=True, stop=STOP):
     # Sample the initial D plateau after the launchers have settled their
     # first value, then reopen the latch before preparing the pre-edge D.
     if capture:
@@ -25,31 +27,37 @@ def clock_wave(slew, at, *, capture=False):
         events = [(800., True), (800. + max(100., 2. * slew), False)]
     else:
         events = [(500., True), (650., False), (1000., True), (1200., False)]
-    return wave(0, [*events, (at, True)], slew, STOP)
+    return wave(int(not rising), [(time, edge == rising) for time, edge in (*events, (at, True))], slew, stop)
 
 
-def data_wave(before, after, slew, at, *, port=False):
+def data_wave(before, after, slew, at, *, port=False, stop=STOP):
     if port:
-        return wave(after, [(1000., bool(before)), (at, bool(after))], slew, STOP)
-    return wave(after, [(750., bool(before)), (1350., bool(after))], slew, STOP)
+        return wave(after, [(1000., bool(before)), (at, bool(after))], slew, stop)
+    return wave(after, [(750., bool(before)), (1350., bool(after))], slew, stop)
 
 
-def captured(trace, rising):
+def captured(trace, rising, *, stop=STOP):
     """Return the clock-to-Q push-out observable and settled functional state."""
-    clock, _ = trace.edge(CLK, True, BEFORE, STOP)
+    clock, _ = trace.edge(CLK, True, BEFORE, stop)
     prev, final = trace.at(Q, BEFORE), trace.samples[-1][trace.columns[Q]]
     wanted = int(rising)
     if (prev >= .8 if rising else prev <= .2):
         raise ValueError('Capture Q was already in its intended state before the tested edge')
-    if not (prev <= .2 if rising else prev >= .8):
-        raise ValueError('Capture Q did not initialize')
+    reject_if(not (prev <= .2 if rising else prev >= .8), 'Capture Q did not initialize')
     correct = final >= .8 if rising else final <= .2
     wrong = final <= .2 if rising else final >= .8
-    crossings = trace.crossings(Q, .5, rising, clock, STOP)
-    back = trace.crossings(Q, .5, not rising, clock, STOP)
+    crossings = trace.crossings(Q, .5, rising, clock, stop)
+    back = trace.crossings(Q, .5, not rising, clock, stop)
     delay = crossings[0]-clock if correct and crossings else None
     return dict(delay_ps=delay, correct=correct, wrong=wrong, observed_bit=wanted if correct
                 else 1-wanted if wrong else None, output_crossings=len(crossings)+len(back))
+
+
+def pass_rule(trial, limit):
+    def passes(offset):
+        delay = trial(offset)['delay_ps']
+        return delay is not None and 0 < delay <= limit
+    return passes
 
 
 def hold_search(trial, *, guess=None):
@@ -57,12 +65,8 @@ def hold_search(trial, *, guess=None):
     early, nominal = trial(-384.), trial(-256.)
     delays = [row['delay_ps'] for row in (early, nominal)]
     limit = hold_limit(delays)
-
-    def passes(offset):
-        delay = trial(offset)['delay_ps']
-        return delay is not None and 0 < delay <= limit
-
-    start, end = -256., 512.
+    passes = pass_rule(trial, limit)
+    start, end = -256., MAX_HOLD_OFFSET
     if guess is not None:
         candidate = max(start, guess-16.)
         if candidate < end and passes(candidate):
@@ -72,18 +76,16 @@ def hold_search(trial, *, guess=None):
             end = candidate
     bracket = bisect_constraint(lambda lead: passes(-lead), -end, -start)
     at_nominal = trial(0.)
-    late = trial(512.)
+    late = trial(MAX_HOLD_OFFSET)
     return dict(margin_ps=-bracket['estimate_ps'], last_pass_ps=-bracket['pass_ps'],
                 first_fail_ps=-bracket['fail_ps'], maximum_delay_ps=limit,
-                baseline_delay_ps=delays[1], actual=at_nominal, late=late,
-                status='passes' if passes(0.) else 'fails',
-                late_status='fails' if not passes(512.) else 'passes')
+                baseline_delay_ps=delays[1], actual=at_nominal, late=late, status='passes' if passes(0.) else 'fails',
+                late_status='fails' if not passes(MAX_HOLD_OFFSET) else 'passes')
 
 
 def hold_limit(delays):
-    if (any(v is None or not isfinite(v) or v <= 0 for v in delays)
-            or abs(delays[0]-delays[1]) > 1.):
-        raise ValueError('Unsettled hold reference')
+    reject_if(any(v is None or not isfinite(v) or v <= 0 for v in delays)
+              or abs(delays[0]-delays[1]) > 1., 'Unsettled hold reference')
     return 1.2*delays[1]
 
 
@@ -91,14 +93,9 @@ def pulse_search(trial, latency, sta_arrival):
     """Find the first sampled failure when D returns to its pre-edge bit."""
     early, nominal = trial(-384.), trial(-256.)
     limit = hold_limit([early['delay_ps'], nominal['delay_ps']])
-
-    def passes(offset):
-        delay = trial(offset)['delay_ps']
-        return delay is not None and 0 < delay <= limit
-
+    passes = pass_rule(trial, limit)
     actual = trial(0.)
-    intervals = [row['departure_window_ps'] for row in (early, nominal, actual)
-                 if row['departure_window_ps']]
+    intervals = [row['departure_window_ps'] for row in (early, nominal, actual) if row['departure_window_ps']]
     if intervals:
         start = min(window[0] for window in intervals) - latency - 16.
         end = max(window[1] for window in intervals) - latency + 16.
@@ -135,16 +132,15 @@ class HoldSlice:
         start, end = path.data[0], path.data[-1]
         self.launch, self.capture = start.instance, end.instance
         self.clock = path.capture_clock[-1] if self.capture else None
-        self.clock_root = (path.capture_clock or path.launch_clock)[0]
+        self.clock_root = (path.launch_clock or path.capture_clock)[0]
         self.capture_load = capture_load
         self.port_stimulus = port_stimulus
         self.clock_branch = clock_branch
         self.drivers = {net: pin for net, terminals in nets.items()
                         for pin, kind in terminals.items() if kind == 'output'}
         self.edges = {design.signal(point.pin): point.rising for point in path.data}
-        self.data_drivers = {point.pin for point in path.data
-                             if point.port in ('Q', 'Y') or point == start}
-        self.networks, self.cells, self.ports, self.clocks = {}, set(), {}, set()
+        self.data_drivers = {point.pin for point in path.data if point.port in ('Q', 'Y') or point == start}
+        self.networks, self.cells, self.ports, self.clocks = {}, set(), {}, {}
         self.connections, self.fixed = {}, {}
         self.launch_data = {}
         self.side_loads = set()
@@ -176,6 +172,20 @@ class HoldSlice:
                         self.connect_clock(name)
                         if scripted is None:
                             self.add_driver(f'{name}/Q', True)
+        for name in sorted(self.cells | ({self.capture} if self.capture else set())):
+            pins = design.instances[name].pins
+            if 'SE' in pins:
+                select = pins['SE']
+                undriven = select not in design.ports or stimulus.fixed.get(select) == 0
+                reject_if(select in self.edges or stimulus.fixed.get(select, 0) != 0
+                          or not scan_select_can_tie_low(design, nets, select, undriven=undriven),
+                          f'Slice scan select must be tied low at {name}/SE')
+            if 'SI' in pins:
+                scan = pins['SI']
+                if scan in self.edges:
+                    self.connect(f'{name}/SI')
+                elif scan in stimulus.fixed:
+                    self.fixed[f'{name}/SI'] = (scan, stimulus.fixed[scan])
         for driver in sorted(self.data_drivers):
             net = design.signal(driver)
             self.add_driver(driver, self.edges[net])
@@ -216,18 +226,22 @@ class HoldSlice:
         terminal = f'{name}/CLK'
         self.connect(terminal)
         root = self.clock_root.pin
+        rising = True
         while self.design.signal(terminal) != root:
             net = self.design.signal(terminal)
             driver = self.drivers[net]
             instance = driver.rsplit('/', 1)[0]
             if instance in self.clocks:
-                break
-            pins = self.design.instances[instance].pins
-            if set(pins) != {'A', 'Y', 'VDD', 'VSS'}:
+                reject_if(self.clocks[instance] != rising, f'Conflicting clock edges at {driver}')
+                return
+            cell = self.design.instances[instance]
+            if set(cell.pins) != {'A', 'Y', 'VDD', 'VSS'}:
                 raise ValueError(f'Unsupported routed clock branch at {instance}')
-            self.clocks.add(instance)
+            self.clocks[instance] = rising
+            rising ^= cell.master.startswith('INV_X')
             terminal = f'{instance}/A'
             self.connect(terminal)
+        reject_if(rising != self.clock_root.rising, f'Conflicting clock edges at {root}')
 
     def attach_side_logic(self):
         design, stimulus = self.design, self.stimulus
@@ -275,11 +289,22 @@ class HoldSlice:
                 else:
                     self.fixed[terminal] = (source, stimulus.fixed[source])
 
-    def capture_clock_node(self, circuit, offset, lumped):
+    def stop_time(self, offset):
+        """Allow settling after the latest stimulus in the hold search or pulse sweep."""
+        path = self.path
+        launch = path.launch_clock[-1] if self.launch else path.data[0]
+        latest = max(launch.time_ps-path.origin_ps, *(delay for delay, _, _ in self.ports.values()), 0.)
+        slew = max(launch.slew_ps, self.clock_root.slew_ps, *(s for _, s, _ in self.ports.values()))
+        if self.capture:
+            latest = max(latest, path.capture_latency_ps+max(MAX_HOLD_OFFSET, offset))
+            slew = max(slew, self.clock.slew_ps, path.capture_clock[0].slew_ps)
+        return max(STOP, LAUNCH+latest+slew+500.)
+
+    def capture_clock_node(self, circuit, offset, lumped, *, stop=STOP):
         if not self.clock_branch:
             node = circuit.node(CLK)
             circuit.voltage(node, clock_wave(self.clock.slew_ps,
-                            LAUNCH+self.path.capture_latency_ps+offset, capture=True))
+                            LAUNCH+self.path.capture_latency_ps+offset, capture=True, stop=stop))
             return node
         # A second copy of the capture branch moves the clock without changing
         # launch, including for a register whose D path returns to itself.
@@ -290,7 +315,8 @@ class HoldSlice:
             nodes.update((pin, actual[pin]) for pin in (net.driver, *net.retained))
         root = self.path.capture_clock[0]
         circuit.voltage(nodes[root.pin], clock_wave(root.slew_ps,
-                        LAUNCH+root.time_ps-self.path.capture_origin_ps+offset, capture=True))
+                        LAUNCH+root.time_ps-self.path.capture_origin_ps+offset,
+                        capture=True, rising=root.rising, stop=stop))
         for arc in self.path.clock_arcs[1]:
             name = arc.sink.instance
             inst = self.design.instances[name]
@@ -300,13 +326,16 @@ class HoldSlice:
                                            for pin in self.design.pin_order[inst.master]))
         return nodes[self.clock.pin]
 
-    def circuit(self, offset, lumped):
+    def circuit(self, offset, lumped, *, stop=None):
+        if stop is None:
+            stop = self.stop_time(offset)
         circuit, nodes = Circuit(), {}
         root = self.clock_root.pin
         clock_drivers = [root, *(f'{name}/Y' for name in sorted(self.clocks))] if root in self.connections else []
         networks = dict(self.networks)
         for driver in clock_drivers:
-            networks[driver] = self.network(driver, True, self.connections[driver])
+            rising = self.clock_root.rising if driver == root else self.clocks[driver.rsplit('/', 1)[0]]
+            networks[driver] = self.network(driver, rising, self.connections[driver])
         terminal_loads = {terminal for terminals in self.connections.values() for terminal in terminals}
         for driver, network in networks.items():
             actual = circuit.emit_network(network, lumped=lumped)
@@ -319,36 +348,38 @@ class HoldSlice:
                 circuit.voltage(node, bit)
                 driven.add(node)
         for port, (delay, slew, bits) in self.ports.items():
-            circuit.voltage(nodes[port], data_wave(*bits, slew, LAUNCH+delay, port=True))
+            circuit.voltage(nodes[port], data_wave(*bits, slew, LAUNCH+delay, port=True, stop=stop))
         if clock_drivers:
             point = self.clock_root
-            circuit.voltage(nodes[root], clock_wave(point.slew_ps, LAUNCH+point.time_ps-self.path.origin_ps))
+            circuit.voltage(nodes[root], clock_wave(point.slew_ps, LAUNCH+point.time_ps-self.path.origin_ps,
+                                                    rising=point.rising, stop=stop))
         capture_node = nodes[self.path.data[-1].pin]
-        for name in sorted(self.cells | self.clocks):
+        for name in sorted(self.cells | self.clocks.keys()):
             instance = self.design.instances[name]
-            if 'RN' in instance.pins:
-                nodes[f'{name}/RN'] = 'VDD'
+            for pin, rail in (('RN', 'VDD'), ('SE', 'VSS')):
+                if pin in instance.pins:
+                    nodes[f'{name}/{pin}'] = rail
+            if 'SI' in instance.pins:
+                nodes.setdefault(f'{name}/SI', 'VSS')
             if name == self.launch and not self.clock_branch:
                 point = self.path.launch_clock[-1]
                 nodes[point.pin] = circuit.node(point.pin)
-                circuit.voltage(nodes[point.pin], clock_wave(point.slew_ps,
-                                                            LAUNCH+point.time_ps-self.path.origin_ps))
+                circuit.voltage(nodes[point.pin], clock_wave(point.slew_ps, LAUNCH+point.time_ps-self.path.origin_ps,
+                                                            stop=stop))
             if name in self.launch_data:
                 terminal = f'{name}/D'
                 drive = circuit.node(('launch fixture', terminal))
-                circuit.voltage(drive, data_wave(*self.launch_data[name], 40., LAUNCH))
-                actual = {p: nodes[f'{name}/{p}'] for p in instance.pins
-                          if p not in ('D', 'VDD', 'VSS')}
+                circuit.voltage(drive, data_wave(*self.launch_data[name], 40., LAUNCH, stop=stop))
+                actual = {p: nodes[f'{name}/{p}'] for p in instance.pins if p not in ('D', 'VDD', 'VSS')}
                 actual['D'] = drive
             else:
                 actual = {p: nodes[f'{name}/{p}'] for p in instance.pins if p not in ('VDD', 'VSS')}
             order = self.design.pin_order[instance.master]
-            circuit.cell(instance.master, tuple(pin if pin in ('VDD', 'VSS') else actual[pin]
-                                               for pin in order))
+            circuit.cell(instance.master, tuple(pin if pin in ('VDD', 'VSS') else actual[pin] for pin in order))
         if self.capture:
             pin = self.path.data[-1]
             cq = circuit.emit_network(self.capture_q, lumped=lumped, namespace='capture')[self.capture_q.driver]
-            ck = self.capture_clock_node(circuit, offset, lumped)
+            ck = self.capture_clock_node(circuit, offset, lumped, stop=stop)
             cd = capture_node
             if not self.capture_load:
                 follower = circuit.node('capture replay')
@@ -359,12 +390,13 @@ class HoldSlice:
                 # window. During initialization it sets Q to the opposite bit.
                 initial = circuit.node('capture initialization')
                 sense = circuit.node('capture D')
-                circuit.voltage(initial, wave(1, [(900., False)], 20., STOP))
+                circuit.voltage(initial, wave(1, [(900., False)], 20., stop))
                 bit = self.stimulus.proof['data_before']
                 circuit.lines.append(f'Bcapture {sense} {cd} V='
                                      f'(1-{bit}-v({cd})/v(VDD))*v({initial})')
                 cd = sense
-            plugs = dict(Q=cq, CLK=ck, D=cd, RN='VDD', VDD='VDD', VSS='VSS')
+            plugs = dict(Q=cq, CLK=ck, D=cd, RN='VDD', SE='VSS',
+                         SI=nodes.get(f'{self.capture}/SI', 'VSS'), VDD='VDD', VSS='VSS')
             circuit.cell(pin.master, tuple(plugs[p] for p in self.design.pin_order[pin.master]))
             nodes.update({Q: cq, CLK: ck})
         return circuit, nodes

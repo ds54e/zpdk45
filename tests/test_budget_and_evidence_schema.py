@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Release 5.0 budget gate, capability registry, receipt rules and unified command."""
+"""Release 5.0 and 5.5 budget gate, capability registry, receipt rules and unified command."""
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 import copy
@@ -26,15 +26,13 @@ ROOT = Path(__file__).resolve().parents[1]
 LIMITS = ('# Model limits\n\n## First (LVS)\n\ntext\n\n```text\n## fenced\n```\n<!--\n## hidden\n-->\n'
           '<a name="pinned"></a>\n### Deeper\n\n## Release 2.1 models\n')
 # The registry entries each shipped command relies on. A new command must be added here.
-COMMAND_CAPABILITIES = {
-    'zpdk45_assume': ('devices.model_assumption_audit',), 'zpdk45_cosim': ('mixed_signal.cosimulation',),
-    'zpdk45_drc': ('physical.drc',), 'zpdk45_f0_die': ('mixed_signal.f0_coupling_experiment',),
-    'zpdk45_fill': ('physical.metal_fill',), 'zpdk45_flow': ('digital.rtl_to_layout_flow',),
-    'zpdk45_lvs': ('physical.lvs', 'physical.routed_lvs'),
+COMMAND_CAPABILITIES = {'zpdk45_assume': ('devices.model_assumption_audit',),
+    'zpdk45_cosim': ('mixed_signal.cosimulation',), 'zpdk45_drc': ('physical.drc',),
+    'zpdk45_f0_die': ('mixed_signal.f0_coupling_experiment',), 'zpdk45_fill': ('physical.metal_fill',),
+    'zpdk45_flow': ('digital.rtl_to_layout_flow',), 'zpdk45_lvs': ('physical.lvs', 'physical.routed_lvs'),
     'zpdk45_mc': ('devices.deterministic_monte_carlo_sampling',),
     'zpdk45_pdn_synth': ('physical.supply_network_synthesis',), 'zpdk45_pex': ('physical.parasitic_extraction',),
-    'zpdk45_top': ('mixed_signal.top_assembly',),
-}
+    'zpdk45_top': ('mixed_signal.top_assembly',),}
 # The registry entry for each script that the release notes name. A hand classification:
 # a script that a new release names must be added here or to SUPPORT_SCRIPTS.
 RELEASE_FLOWS = {
@@ -56,26 +54,22 @@ RELEASE_FLOWS = {
                                    'tools/banked_io_closure.py checks/io/dual_domain_switching.py',
     'mixed_signal.top_assembly': 'tools/zpdk45_top.py tools/single_die_closure.py '
                                  'examples/mixed/single_die/assemble.py',
-    'physical.drc': 'tools/zpdk45_drc.py',
-    'physical.lvs': 'tools/zpdk45_lvs.py checks/lvs/power_erc.py',
+    'physical.drc': 'tools/zpdk45_drc.py', 'physical.lvs': 'tools/zpdk45_lvs.py checks/lvs/power_erc.py',
     'physical.metal_fill': 'tools/pex_sparse_schur.py',
     'physical.openrcx_rules': 'tools/openrcx_rules.py tools/openrcx_diagmodel.py',
     'physical.parasitic_extraction': 'tools/analog_pex_ext.py tools/pex_correlation_ladder.py checks/pex/kelvin.py',
-    'physical.supply_network_synthesis': 'tools/mirrored_flow_ir_em.py',
-}
+    'physical.supply_network_synthesis': 'tools/mirrored_flow_ir_em.py'}
 # Named by the release notes, but release handling, shared helpers or qualification records, not flows.
 SUPPORT_SCRIPTS = frozenset("""examples/analog/schematic.py tools/clkbuf_handoff.py tools/release_closure.py
 tools/artifact_ledger.py checks/models/qualification_matrix.py""".split())
 MISSING_EXAMPLE, MISSING_ONLY = (['limit.added-0'], ['Example']), (['limit.added-0'], [])
 SCRIPT_NAME = re.compile(r'(?<![\w-])(?:tools|checks|generators|examples|env|models)/[\w./-]+?\.py\b')
 
-
 def release_coverage_gaps(notes, entries):
     """Return the released scripts and flow entries that the registry does not account for."""
     named = set(SCRIPT_NAME.findall(notes))
     mapped = {script for scripts in RELEASE_FLOWS.values() for script in scripts.split()}
     return sorted((named ^ (mapped | SUPPORT_SCRIPTS)) | (set(RELEASE_FLOWS) - set(entries)))
-
 
 def registry():
     limits = {f'limit.{anchor}': dict(doc_path='docs/limits.md', anchor=anchor, heading=heading)
@@ -84,22 +78,18 @@ def registry():
     return dict(schema_version=1, kit_release='5.0', verdict_enum=list(evidence_schema.VERDICTS),
                 capabilities=dict(devices=dict(core=entry)), limits=limits)
 
-
 def receipt(**changes):
     record = dict(schema_version=1, case_id='case-1', domain='devices', verdict='PASS', summary='Within limits',
-                  metrics=dict(gain=2.5, offset=dict(lower=-1, upper=1)), limit_ids=['limit.first-lvs'],
-                  levers=[], indistinguishable_candidates=[], next_best_probe=None,
-                  consumer_gate='ngspice simulation',
-                  negative_controls=[dict(control_id='open', expected='fail', observed='fail', passed=True)])
+        metrics=dict(gain=2.5, offset=dict(lower=-1, upper=1)), limit_ids=['limit.first-lvs'], levers=[],
+        indistinguishable_candidates=[], next_best_probe=None, consumer_gate='ngspice simulation',
+        negative_controls=[dict(control_id='open', expected='fail', observed='fail', passed=True)])
     record.update(changes)
     return record
-
 
 def inconclusive(**changes):
     probe = dict(probe_id='p1', measurement='gate sweep', discriminates=['model', 'bench'])
     return receipt(**dict(dict(verdict='INCONCLUSIVE', levers=['sweep the gate'],
                                indistinguishable_candidates=['model', 'bench'], next_best_probe=probe), **changes))
-
 
 class Scratch(unittest.TestCase):
     def setUp(self):
@@ -111,7 +101,6 @@ class Scratch(unittest.TestCase):
         path.write_bytes(data if isinstance(data, bytes) else data.encode())
         return path
 
-
 class GateTests(Scratch):
     def setUp(self):
         super().setUp()
@@ -120,10 +109,20 @@ class GateTests(Scratch):
         self.write('models/capabilities.json', json.dumps(self.registry))
         self.write('generators/main.py', '\n' * 100)
 
+    def bundle_fifo(self):
+        pipe = self.root / 'examples/repro_bundles/pipe.json'
+        pipe.parent.mkdir(parents=True)
+        os.mkfifo(pipe)
+        return pipe
+
     def report(self, status):
         report = gate.budget_report(self.root)
         self.assertEqual(report['status']['v50'], status, report['v50_checks'])
         return report['v50_checks']
+
+    def write_line_counts(self, prod, verif):
+        for name, count in (('generators/main.py', prod), ('tests/contract.py', verif)):
+            self.write(name, '\n' * count)
 
     def counted(self, status, prod, verif):
         """Require that the line counts alone decide the release 5.0 result."""
@@ -134,11 +133,11 @@ class GateTests(Scratch):
         self.assertEqual([name for name, found in checks.items() if found], [])
 
     def test_live_repository_passes(self):
-        result = subprocess.run([sys.executable, '-B', '-m', 'tools.code_budget_gate', '--enforce', '--stage', 'v50'],
+        result = subprocess.run([sys.executable, '-B', '-m', 'tools.code_budget_gate', '--enforce', '--stage', 'v55'],
                                 cwd=ROOT, capture_output=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         report = json.loads(result.stdout)
-        self.assertEqual(report['status']['v50'], 'pass')
+        self.assertEqual(report['status']['v55'], 'pass')
         self.assertLessEqual(report['v50_checks']['tools_py_count'], 60)
 
     def test_line_ceilings_and_ratio_are_inclusive(self):
@@ -147,17 +146,49 @@ class GateTests(Scratch):
         self.counted('pass', 124_500, 0)
         self.write('generators/main.py', '\n' * 124_501)
         self.counted('fail', 124_501, 0)
-        self.write('generators/main.py', '\n' * 110_000)
-        self.write('tests/contract.py', '\n' * 155_500)
+        self.write_line_counts(110_000, 155_500)
         self.counted('pass', 110_000, 155_500)
         self.write('tests/contract.py', '\n' * 155_501)
         self.counted('fail', 110_000, 155_501)
         self.assertEqual(gate.budget_report(self.root)['status']['v40'], 'pass')
-        self.write('generators/main.py', '\n' * 100)
-        self.write('tests/contract.py', '\n' * 150)
+        self.write_line_counts(100, 150)
         self.counted('pass', 100, 150)
         self.write('tests/contract.py', '\n' * 151)
         self.counted('fail', 100, 151)
+
+    def test_release_55_line_ceilings_and_ratio_are_inclusive(self):
+        # 120,000 product lines leave the ratio slack at the verification ceilings, so only a ceiling decides.
+        for prod, verif, v50, v55 in ((0, 0, 'fail', 'fail'), (124_501, 0, 'fail', 'pass'),
+            (128_000, 0, 'fail', 'pass'), (128_001, 0, 'fail', 'fail'), (120_000, 155_501, 'fail', 'pass'),
+            (120_000, 165_000, 'fail', 'pass'), (120_000, 165_001, 'fail', 'fail'), (100, 150, 'pass', 'pass'),
+            (100, 151, 'fail', 'fail')):
+            with self.subTest(prod=prod, verif=verif):
+                self.write_line_counts(prod, verif)
+                report = gate.budget_report(self.root, 'v55')
+                self.assertEqual((report['prod_loc'], report['verif_loc']), (prod, verif))
+                self.assertEqual((report['status']['v50'], report['status']['v55']), (v50, v55))
+
+    def release_55_exit(self):
+        output = io.TextIOWrapper(io.BytesIO())
+        with patch.object(gate, 'ROOT', self.root), patch.object(sys, 'stdout', output):
+            code = gate.main(['--enforce', '--stage', 'v55'])
+        return code, json.loads(output.buffer.getvalue())['status']['v55']
+
+    def test_release_55_keeps_the_release_50_refusals(self):
+        for number in range(60):
+            self.write(f'tools/helper{number}.py', '')
+        self.assertEqual(self.release_55_exit(), (0, 'pass'))
+        for name, text in (('tools/helper60.py', ''), ('models/fit/v55_extra.py', ''),
+            ('models/bad.py', 'import tools.stage0_x\n'), ('docs/limits.md', LIMITS + '\n## Unmapped\n')):
+            with self.subTest(name=name):
+                path = self.root / name
+                before = path.read_bytes() if path.exists() else None
+                self.write(name, text)
+                self.assertEqual(self.release_55_exit(), (1, 'fail'))
+                path.unlink() if before is None else path.write_bytes(before)
+                self.assertEqual(self.release_55_exit(), (0, 'pass'))
+        self.bundle_fifo()
+        self.assertEqual(self.release_55_exit(), (1, 'fail'))
 
     def test_tool_helpers_starting_with_v_are_product_code_in_release_50(self):
         self.write('generators/main.py', '\n' * 124_000)
@@ -204,14 +235,12 @@ class GateTests(Scratch):
         self.write('tools/clean.py', 'from tools import strict_io\nfrom tools.code_budget_gate import stage0_ok\n'
                                      'from .code_budget_gate import stage0_ok\n')
         self.report('pass')
-        for statement in ('import tools.stage0_other', 'import stage0_x as helper',
-                          'from tools import stage0_x', 'from tools.stage0_x import Spice',
-                          'from stage0_x import Spice', 'from . import stage0_x', 'from .stage0_x import Spice',
-                          'from tools.nested import stage0_local', 'from .nested import stage0_local',
-                          'from ..nested.deeper import stage0_local', 'from ......... import stage0_local',
-                          'def late():\n    import tools.stage0_x',
-                          "import_module('tools.stage0_x')", "__import__('tools.stage0_x')",
-                          'def broken(:'):
+        for statement in ('import tools.stage0_other', 'import stage0_x as helper', 'from tools import stage0_x',
+            'from tools.stage0_x import Spice', 'from stage0_x import Spice', 'from . import stage0_x',
+            'from .stage0_x import Spice', 'from tools.nested import stage0_local',
+            'from .nested import stage0_local', 'from ..nested.deeper import stage0_local',
+            'from ......... import stage0_local', 'def late():\n    import tools.stage0_x',
+            "import_module('tools.stage0_x')", "__import__('tools.stage0_x')", 'def broken(:'):
             for folder in ('models', 'generators', 'tools'):
                 with self.subTest(statement=statement, folder=folder):
                     path = self.write(f'{folder}/bad.py', statement + '\n')
@@ -231,7 +260,6 @@ class GateTests(Scratch):
     def test_a_file_named_only_by_its_suffix_counts_in_release_50(self):
         def git(*arguments):
             subprocess.run(['git', *arguments], cwd=self.root, check=True)
-
         for number in range(60):
             self.write(f'tools/helper{number}.py', '')
         git('init', '-q')
@@ -248,9 +276,9 @@ class GateTests(Scratch):
             self.write(name, '\n' * 4)
         git('add', '-f', '--', 'tools', 'generators', 'checks', 'tests', 'examples')
         report = gate.budget_report(self.root)
-        self.assertEqual(report['stage_counts'], dict(stage0=dict(prod_loc=100, verif_loc=0),
-                                                      v40=dict(prod_loc=100, verif_loc=0),
-                                                      v50=dict(prod_loc=108, verif_loc=12)))
+        self.assertEqual(report['stage_counts'], dict(
+            stage0=dict(prod_loc=100, verif_loc=0), v40=dict(prod_loc=100, verif_loc=0),
+            v50=dict(prod_loc=108, verif_loc=12), v55=dict(prod_loc=108, verif_loc=12)))
         self.assertEqual((report['status']['stage0'], report['status']['v40']), ('pass', 'pass'))
         # A bare-suffix file that is no longer a regular file stops only release 5.0.
         for name in ('tools/.py', 'tests/.json'):
@@ -273,9 +301,9 @@ class GateTests(Scratch):
         self.write('checks/contract.py', '\n')
         self.write('examples/repro_bundles/case.json', '\n' * 198)
         stage_counts = dict(stage0=dict(prod_loc=100, verif_loc=2), v40=dict(prod_loc=100, verif_loc=2),
-                            v50=dict(prod_loc=200, verif_loc=200))
+                            v50=dict(prod_loc=200, verif_loc=200), v55=dict(prod_loc=200, verif_loc=200))
         for stage, totals in (('stage0', (100, 2, 0.02)), ('v40', (100, 2, 0.02)), ('v50', (200, 200, 1.0)),
-                              (None, (100, 2, 0.02))):
+                              ('v55', (200, 200, 1.0)), (None, (100, 2, 0.02))):
             with self.subTest(stage=stage):
                 output = io.TextIOWrapper(io.BytesIO())
                 argv = ['--enforce', '--stage', stage] if stage else ['--report']
@@ -346,9 +374,8 @@ class GateTests(Scratch):
 
     def test_heading_anchors_ignore_inline_html(self):
         self.anchors_follow((('Minimum V<sub>DD</sub>', 'minimum-vdd', 'minimum-vsubddsub'),
-                             ('The `<sub>` tag', 'the-sub-tag', 'the--tag'),
-                             ('Gain <!-- note --> floor', 'gain--floor', 'gain-note-floor'),
-                             ('See [the `a[0]` net](x.md)', 'see-the-a0-net', 'see-the-a0-netxmd')))
+                ('The `<sub>` tag', 'the-sub-tag', 'the--tag'), ('Gain <!-- note --> floor', 'gain--floor',
+                    'gain-note-floor'), ('See [the `a[0]` net](x.md)', 'see-the-a0-net', 'see-the-a0-netxmd')))
 
     def test_indented_code_defines_no_anchor_and_hides_no_heading(self):
         # Four columns of spaces, tabs or both make a code block after a blank line.
@@ -407,8 +434,7 @@ class GateTests(Scratch):
                 ('Read snake_case_name and 2 * 3 * 4', 'read-snake_case_name-and-2--3--4', 'read-snakecasename-and-2-3-4'),
                 ('The `_x_` and `&#68;` codes', 'the-_x_-and-68-codes', 'the-x-and-d-codes'),
                 ('Use `V&amp;D` and \\*stars\\*', 'use-vampd-and-stars', 'use-vd-and-stars'),
-                ('Unknown &nosuchname; and &amp text', 'unknown-nosuchname-and-amp-text',
-                 'unknown-and-and-text'),
+                ('Unknown &nosuchname; and &amp text', 'unknown-nosuchname-and-amp-text', 'unknown-and-and-text'),
                 # Only a complete, known reference is decoded, never the legacy prefix of a longer name.
                 ('Minimum &notit; voltage', 'minimum-notit-voltage', 'minimum-it-voltage'),
                 ('Minimum &notin; voltage', 'minimum--voltage', 'minimum-notin-voltage'),
@@ -455,8 +481,7 @@ class GateTests(Scratch):
         for name in ('textarea', 'script', 'style', 'TEXTAREA', 'title', 'iframe'):
             with self.subTest(name=name):
                 self.pass_each((f'\n<{name}>\n<a id="example"></a>\n</{name}>\n\n## Example\n',
-                                f'\ntext <{name}><a id="example"></a></{name}>\n\n## Example\n'),
-                               ('example', 'Example'))
+                        f'\ntext <{name}><a id="example"></a></{name}>\n\n## Example\n'), ('example', 'Example'))
         # Controls: the same anchor in an element that holds markup is an anchor.
         for name in ('pre', 'div', 'span', 'p'):
             with self.subTest(control=name):
@@ -532,22 +557,18 @@ class GateTests(Scratch):
     def test_unreadable_case_json_fails_release_50_only(self):
         self.write('tests/contract.py', '\n' * 100)
         before = gate.budget_report(self.root)
-        pipe = self.root / 'examples/repro_bundles/pipe.json'
-        pipe.parent.mkdir(parents=True)
-        os.mkfifo(pipe)
+        pipe = self.bundle_fifo()
         after = gate.budget_report(self.root)
         self.assertEqual(after['v50_checks']['unreadable_case_json'], ['examples/repro_bundles/pipe.json: ValueError'])
-        self.assertEqual(after['status'], dict(before['status'], v50='fail'))
+        self.assertEqual(after['status'], dict(before['status'], v50='fail', v55='fail'))
         self.assertEqual(after['stage_counts'], before['stage_counts'])
         pipe.unlink()
         self.write('examples/repro_bundles/locked.json', '\n')
         read = gate._read_budget_file
-
         def refuse(path):
             if path.name == 'locked.json':
                 raise PermissionError(13, 'denied')
             return read(path)
-
         with patch.object(gate, '_read_budget_file', refuse):
             report = gate.budget_report(self.root)
         self.assertEqual(report['v50_checks']['unreadable_case_json'],
@@ -557,15 +578,14 @@ class GateTests(Scratch):
     def test_ambiguous_anchors_are_refused(self):
         # Two spellings of one heading's own anchor are not ambiguous.
         self.limit_page('\n<a id="a"></a>\n## A\n\n## A\n', ('a', 'A'), ('a-1', 'A'), expect='pass')
-        for anchor, added, entries in (
-                ('a-1', '\n## A\n\n## A\n\n## A-1\n', (('a', 'A'), ('a-1', 'A'), ('a-1', 'A-1'))),
-                ('same', '\n<a id="same"></a>\n## B\n\n<a id="same"></a>\n## C\n', (('b', 'B'), ('c', 'C'))),
-                ('b', '\n## B\n\n<a name="b"></a>\n## C\n', (('b', 'B'), ('c', 'C'))),
-                ('b', "\n## B\n\ntext <span id='b'>here</span>\n", (('b', 'B'),)),
-                ('release-21-models', '\n<a id="release-21-models"></a>\n\ntext\n', ()),
-                ('dup', '\ntext <span id="dup"></span><span id="dup"></span>\n', ()),
-                ('dup', '\n<a id="dup"></a><a id="dup"></a>\n## B\n', (('b', 'B'),)),
-                ('dup', '\n## B <span id="dup"></span><span id="dup"></span>\n', (('b', 'B'),))):
+        for anchor, added, entries in (('a-1', '\n## A\n\n## A\n\n## A-1\n', (('a', 'A'), ('a-1', 'A'),
+                    ('a-1', 'A-1'))), ('same', '\n<a id="same"></a>\n## B\n\n<a id="same"></a>\n## C\n',
+                (('b', 'B'), ('c', 'C'))), ('b', '\n## B\n\n<a name="b"></a>\n## C\n', (('b', 'B'), ('c', 'C'))),
+            ('b', "\n## B\n\ntext <span id='b'>here</span>\n", (('b', 'B'),)),
+            ('release-21-models', '\n<a id="release-21-models"></a>\n\ntext\n', ()),
+            ('dup', '\ntext <span id="dup"></span><span id="dup"></span>\n', ()),
+            ('dup', '\n<a id="dup"></a><a id="dup"></a>\n## B\n', (('b', 'B'),)),
+            ('dup', '\n## B <span id="dup"></span><span id="dup"></span>\n', (('b', 'B'),))):
             with self.subTest(added=added):
                 self.ambiguous(added, anchor, *entries)
         # Inline code defines no anchor.
@@ -596,7 +616,6 @@ class GateTests(Scratch):
                        lambda value: value['verdict_enum'].append('WARN'), lambda value: value.update(capabilities={}),
                        lambda value: value['capabilities']['devices']['core'].update(consumer_gate=' ')):
             self.assertTrue(self.broken_registry(change)['registry_errors'])
-
         # A deeper section may be declared through its explicit anchor.
         value = copy.deepcopy(self.registry)
         value['limits']['limit.pinned'] = dict(doc_path='docs/limits.md', anchor='pinned', heading='Deeper')
@@ -645,7 +664,6 @@ class GateTests(Scratch):
         text = json.dumps(live, sort_keys=True, indent=2) + '\n'
         self.assertEqual((ROOT / 'models/capabilities.json').read_text('utf-8'), text)
 
-
 class PromotedHelperTests(unittest.TestCase):
     def test_probes_reexport_the_permanent_helpers(self):
         for name in ('Design', 'compute', 'conductor_segments', 'exposed_boundaries', 'indexed_contacts',
@@ -659,7 +677,6 @@ class PromotedHelperTests(unittest.TestCase):
         with patch.object(stage0_spef_p3_probe, 'scan_field') as substitute:
             self.assertIs(field_rc.scan_field, substitute)
         self.assertIs(field_rc.scan_field, original)
-
 
     def test_same_net_notch_is_bounded_but_distinct_net_notch_fails_closed(self):
         corner = stage0_spef_p3_probe.corner_for('typ')
@@ -675,9 +692,7 @@ class PromotedHelperTests(unittest.TestCase):
         design.segments[1] = replace(narrow, box=(0, 280, 2000, 420))
         self.assertEqual(field_rc.compute(design, corner)[1]['net_totals'][name]['ground_F'], row['ground_F'])
         design.segments[1] = replace(narrow, net='n00000000_1')
-        with self.assertRaisesRegex(ValueError, 'metal2: spacing below minimum'):
-            field_rc.compute(design, corner)
-
+        self.assertRaisesRegex(ValueError, 'metal2: spacing below minimum', field_rc.compute, design, corner)
 
 class ReceiptTests(unittest.TestCase):
     def accept(self, record):
@@ -686,8 +701,7 @@ class ReceiptTests(unittest.TestCase):
 
     def refuse(self, record, message):
         for validate in (evidence_schema.validate_receipt, evidence_schema.validate_case):
-            with self.assertRaisesRegex(ValueError, message):
-                validate(record, registry())
+            self.assertRaisesRegex(ValueError, message, lambda: validate(record, registry()))
 
     def test_four_verdicts(self):
         self.accept(receipt())
@@ -717,7 +731,6 @@ class ReceiptTests(unittest.TestCase):
     def test_negative_control_cannot_contradict_its_own_verdict_words(self):
         def control(expected, observed, passed):
             return [dict(control_id='open', expected=expected, observed=observed, passed=passed)]
-
         for expected, observed, passed in (('FAIL', 'PASS', True), ('fail', ' Pass ', True),
                                            ('UNSUPPORTED', 'INCONCLUSIVE', True), ('FAIL', 'FAIL', False)):
             for changes in ({}, dict(verdict='FAIL', levers=['repair the bench'])):
@@ -754,7 +767,6 @@ class ReceiptTests(unittest.TestCase):
         evidence_schema.validate_receipt(receipt(limit_ids=['limit.metal-fill']))
         with self.assertRaisesRegex(ValueError, 'unknown limit.first-lvs'):
             evidence_schema.validate_receipt(receipt())
-
 
 class CommandTests(Scratch):
     def status(self, *argv):
@@ -800,15 +812,13 @@ class CommandTests(Scratch):
     def test_validate_receipt(self):
         path = self.write('receipt.json', json.dumps(receipt(limit_ids=['limit.metal-fill'])))
         self.assertEqual(self.status('validate-receipt', path), 0)
-        for text, diagnostic in (
-                (json.dumps(receipt(verdict='WARN', limit_ids=[])), 'verdict: expected one of'),
-                (json.dumps(receipt(limit_ids=[], consumer_gate=' ')), 'consumer_gate'),
-                (json.dumps(receipt(limit_ids=['limit.nowhere'])), 'unknown limit.nowhere'),
-                (json.dumps(receipt(limit_ids=[], verdict='FAIL')), 'levers'),
-                ('{', 'receipt: invalid JSON (Expecting property name'),
-                ('{"a":1,"a":1}', "receipt: invalid JSON (duplicate key 'a'"),
-                ('{"a":NaN}', 'receipt: invalid JSON (non-standard constant NaN'),
-                ('', 'receipt: invalid JSON (Expecting value')):
+        for text, diagnostic in ((json.dumps(receipt(verdict='WARN', limit_ids=[])), 'verdict: expected one of'),
+            (json.dumps(receipt(limit_ids=[], consumer_gate=' ')), 'consumer_gate'), (json.dumps(receipt(
+                    limit_ids=['limit.nowhere'])), 'unknown limit.nowhere'), (json.dumps(receipt(limit_ids=[],
+                    verdict='FAIL')), 'levers'), ('{', 'receipt: invalid JSON (Expecting property name'),
+            ('{"a":1,"a":1}', "receipt: invalid JSON (duplicate key 'a'"),
+            ('{"a":NaN}', 'receipt: invalid JSON (non-standard constant NaN'),
+            ('', 'receipt: invalid JSON (Expecting value')):
             path.write_text(text)
             with self.subTest(diagnostic=diagnostic):
                 self.assertEqual(self.status('validate-receipt', path), 2, text)
@@ -841,12 +851,9 @@ class CommandTests(Scratch):
         return self.write('bundle/verify.py', source).parent
 
     def test_verify_bundle_runs_in_a_clean_environment(self):
-        bundle = self.bundle('import os, sys\n'
-                             'from pathlib import Path\n'
-                             "assert os.environ['PYTHONPATH'] == ''\n"
-                             "assert 'ZPDK45_MARKER' not in os.environ\n"
-                             "assert Path.cwd() == Path(__file__).resolve().parent\n"
-                             f'assert {str(ROOT)!r} not in sys.path\n')
+        bundle = self.bundle('import os, sys\n' 'from pathlib import Path\n'
+            "assert os.environ['PYTHONPATH'] == ''\n" "assert 'ZPDK45_MARKER' not in os.environ\n"
+            "assert Path.cwd() == Path(__file__).resolve().parent\n" f'assert {str(ROOT)!r} not in sys.path\n')
         with patch.dict(os.environ, PYTHONPATH=str(ROOT), ZPDK45_MARKER='set'):
             self.assertEqual(self.status('verify-bundle', bundle), 0)
         self.bundle('raise SystemExit(7)\n')
@@ -857,13 +864,10 @@ class CommandTests(Scratch):
         outside = self.write('outside.txt', 'swapped')
         record, temporary = self.root / 'record', self.root / 'temporary'
         temporary.mkdir()
-        bundle = self.bundle('import json, os\n'
-                             'from pathlib import Path\n'
-                             'import helper\n'
-                             "assert helper.VALUE == 'checked'\n"
-                             "assert not Path('data/value.txt').is_symlink()\n"
-                             "assert Path('data/value.txt').read_text() == 'checked'\n"
-                             f'Path({str(record)!r}).write_text(json.dumps([os.getcwd(), os.stat(".").st_mode]))\n')
+        bundle = self.bundle('import json, os\n' 'from pathlib import Path\n' 'import helper\n'
+            "assert helper.VALUE == 'checked'\n" "assert not Path('data/value.txt').is_symlink()\n"
+            "assert Path('data/value.txt').read_text() == 'checked'\n"
+            f'Path({str(record)!r}).write_text(json.dumps([os.getcwd(), os.stat(".").st_mode]))\n')
         self.write('bundle/helper.py', "VALUE = 'checked'\n")
         value = self.write('bundle/data/value.txt', 'checked')
         copy_bundle = cli._snapshot
@@ -876,7 +880,6 @@ class CommandTests(Scratch):
             bundle.rename(self.root / 'checked')
             self.bundle('raise SystemExit(7)\n')
             return size
-
         with patch.object(cli.tempfile, 'tempdir', str(temporary)):
             with patch.object(cli, '_snapshot', change_after_copying):
                 self.assertEqual(self.status('verify-bundle', bundle), 0, self.errors.getvalue())
@@ -894,14 +897,12 @@ class CommandTests(Scratch):
         bundle = self.bundle(f'open({str(marker)!r}, "w").close()\n')
         value = self.write('bundle/value.txt', 'checked')
         listdir = os.listdir
-
         def swap_after_listing(directory):
             names = listdir(directory)
             if 'value.txt' in names:
                 value.unlink()
                 value.symlink_to(outside)
             return names
-
         with patch.object(cli.os, 'listdir', swap_after_listing):
             self.assertEqual(self.status('verify-bundle', bundle), 1)
         self.assertIn('neither a file nor a directory: value.txt', self.errors.getvalue())

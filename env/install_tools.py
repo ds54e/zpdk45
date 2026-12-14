@@ -87,18 +87,30 @@ def install_klayout(cache, pins, prefix):
 
 
 def install_librelane_wheels(cache, wheels, prefix):
-    destination = prefix / LIBRELANE_WHEEL_DIR
+    destination = prefix.resolve()
+    for part in LIBRELANE_WHEEL_DIR.parts:
+        destination /= part
+        if destination.is_symlink():
+            raise ValueError(f"symlink in LibreLane wheel directory path: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Validate every staged copy before publishing any wheel.
     with tempfile.TemporaryDirectory(prefix=".librelane-wheels-", dir=destination.parent) as scratch:
         staging = Path(scratch)
+        expected = set()
         for item in wheels:
             filename = item["filename"]
             shutil.copyfile(cache / filename, staging / filename)
             verify_input(item, staging / filename)
+            expected.add(filename)
         destination.mkdir(exist_ok=True)
+        obsolete = [entry for entry in destination.iterdir() if entry.name not in expected]
+        for entry in obsolete:
+            if not entry.is_symlink() and entry.is_dir():
+                raise IsADirectoryError(f"unexpected directory in LibreLane wheel directory: {entry}")
         for wheel in staging.iterdir():
             wheel.replace(destination / wheel.name)
+        for entry in obsolete:
+            entry.unlink()
 
 
 def main():

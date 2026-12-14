@@ -9,6 +9,7 @@ A path can override the direction-based layers with a layer per segment.
 Blocks and shifters use an origin and one of R0, R90, R180, R270. A non-supply
 pad declares its external port. Signal pin aliases DATA_IO, ENABLE_IO and
 RECEIVER_IO resolve to A, OE and Y on the 1.8 V active pads.
+Block pin_domains can assign individual pins to CORE or IO. Other pins use CORE.
 """
 from pathlib import Path
 import sys
@@ -164,12 +165,24 @@ class BankedAssembly(Assembly):
             self.assign_catalog_pins(placement)
 
         for block in description['blocks']:
-            fields(block, 'instance cell gds netlist origin orientation')
+            fields(block, 'instance cell gds netlist origin orientation', 'pin_domains')
             placement = self.interior_placement(block)
             bounds = self.place(placement, base/block['gds'], base/block['netlist'])
-            block_bounds(boxes, placement.instance, bounds, self.die, self.frame.pitch)
-            for pin in self.instances[placement.instance]['pins']:
-                self.domains[f'{placement.instance}.{pin}'] = Bank.CORE
+            inst = placement.instance
+            block_bounds(boxes, inst, bounds, self.die, self.frame.pitch)
+            pins = self.instances[inst]['pins']
+            domains = block.get('pin_domains', {})
+            if not isinstance(domains, dict):
+                raise ValueError(f'{inst}: pin_domains must be a mapping')
+            for pin in pins:
+                self.domains[f'{inst}.{pin}'] = Bank.CORE
+            for pin, domain in domains.items():
+                if pin not in pins:
+                    raise ValueError(f'{inst}: unknown pin {pin!r} in pin_domains')
+                bank = Bank.__members__.get(domain) if isinstance(domain, str) else None
+                if bank not in DUAL:
+                    raise ValueError(f'{inst}.{pin}: expected CORE or IO in pin_domains')
+                self.domains[f'{inst}.{pin}'] = bank
 
         # A supply plate has a top-metal plate but only a core-side label in
         # its shipped master. Include both access points in the pin contract.
@@ -321,7 +334,7 @@ class BankedAssembly(Assembly):
         return bound
 
     def ring_metal(self, master, pins, to_local):
-        """Find the terminal of each drawn ring conductor by following its vias."""
+        """Find the terminal of each drawn conductor by following its vias."""
         db = self.db
         stack = self.tech.stack
         vias = [(lower['layer'], cut['via_layer'], upper['layer'])
@@ -358,36 +371,20 @@ class BankedAssembly(Assembly):
                 for trapezoid in polygon.decompose_trapezoids()]
 
     def reserve_pins(self, bound):
-        """Reserve all perimeter metal and the interior cells' pin access metal."""
-        db = self.db
-        ring_metal, components = {}, {}
+        """Reserve pin-connected and unassigned metal for every placement."""
+        components = {}
         for inst, rec in self.instances.items():
             master = self.masters[rec['cell']][1]
             turn = int(rec['orientation'][1:])//90
-            transform = db.Trans(turn, False, *rec['origin'])
-            to_local = transform.inverted()
-            if inst in self.perimeter:
-                if master.name not in ring_metal:
-                    pins = {port: self.access[f'{inst}.{port}'] for port in rec['pins']}
-                    ring_metal[master.name] = self.ring_metal(master, pins, to_local)
-                for port, layer, local in ring_metal[master.name]:
-                    net = bound[f'{inst}.{port}'] if port is not None else f'{inst}.unassigned metal'
-                    box = local.transformed(transform)
-                    self.routing.occupy(net, layer, (box.left, box.bottom, box.right, box.top))
-                continue
-            for port, anchors in rec['pins'].items():
-                net = bound[f'{inst}.{port}']
-                for layer, x, y in anchors:
-                    key = master.cell_index(), layer
-                    if key not in components:
-                        components[key] = db.Region(master.begin_shapes_rec(
-                            self.layer(layer, 'drawing'))).merged()
-                    location = to_local*db.Point(x, y)
-                    for polygon in components[key].each():
-                        if polygon.inside(location):
-                            for trapezoid in polygon.decompose_trapezoids():
-                                box = trapezoid.transformed(transform).bbox()
-                                self.routing.occupy(net, layer, (box.left, box.bottom, box.right, box.top))
+            transform = self.db.Trans(turn, False, *rec['origin'])
+            key = master.cell_index()
+            if key not in components:
+                pins = {port: self.access[f'{inst}.{port}'] for port in rec['pins']}
+                components[key] = self.ring_metal(master, pins, transform.inverted())
+            for port, layer, local in components[key]:
+                net = bound[f'{inst}.{port}'] if port is not None else f'{inst}.unassigned metal'
+                box = local.transformed(transform)
+                self.routing.occupy(net, layer, (box.left, box.bottom, box.right, box.top))
 
     def write(self, out):
         if out.exists():

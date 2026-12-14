@@ -302,8 +302,8 @@ def verify_status(table, companion, *, run=None):
         checkout = copy_checkout(ROOT, Path(folder))
         config = release.read(checkout/'tech/kit.json')
         version = config['version']
-        other, = (tag for tag in release.selectable_versions(config) if tag != version)
-        for module, args in (('pdk', []), ('set_version', [other]), ('set_version', [version])):
+        others = [tag for tag in release.selectable_versions(config) if tag != version]
+        for module, args in [('pdk', []), *(('set_version', [tag]) for tag in [*others, version])]:
             run([sys.executable, '-m', f'generators.klayout.{module}', *args],
                 cwd=checkout, env=env, check=True)
 
@@ -316,7 +316,8 @@ def verify_status(table, companion, *, run=None):
         bindings = matching_inputs(read_companion(evidence), restored, CHECKS)
         if bindings != bind_inputs(restored, input_digests(checkout, CHECKS)):
             raise ValueError('Status companion does not match the restored page and rebuilt inputs')
-    print(f'Verified the published page and companion after switching {version} -> {other} -> {version}.')
+    route = ' -> '.join([version, *others, version])
+    print(f'Verified the published page and companion after switching {route}.')
 
 
 def run_under_lock(lock, argv, *, cwd, env=None, check=False, pass_lock=False):
@@ -429,6 +430,25 @@ def select_rows(table, inputs, current, checks, render):
         if line.startswith('| '):
             lines[index] = retained.get(line.split(' | ', 1)[0][2:], line)
     return ('\n'.join(lines) + '\n').encode(), True
+
+
+def is_filtered_report(table, archived, inputs, checks, render):
+    """Recognize a live page produced by filtering the archived report."""
+    live_lines = set(table.splitlines())
+    retained_titles = {line.partition(b' | ')[0][2:] for line in archived.splitlines()
+                       if line.startswith(b'| ') and line in live_lines}
+    retained = {name: inputs[name] for name, title in checks.items() if title.encode() in retained_titles}
+    candidate, pending = select_rows(archived, inputs, retained, checks, render)
+    if not pending or candidate == table:
+        return pending
+    # The lock may have changed since the live page was generated.
+    header = re.search(rb'(?m)^Tool lock SHA-256 \(\[env/tools\.lock\.json\]\(\.\./env/tools\.lock\.json\)\) '
+                       rb'is `([0-9a-f]{64})`\.$', candidate)
+    if header is None:
+        return False
+    start, end = header.span(1)
+    return (re.fullmatch(rb'[0-9a-f]{64}', table[start:end]) is not None
+            and table[:start] == candidate[:start] and table[end:] == candidate[end:])
 
 
 def report_completed_switch(signum, frame):
@@ -583,15 +603,21 @@ def _set_version(tag, *, exiting=False):
 
         publication = read_companion(ROOT/STATUS_INPUTS)
         inputs = matching_inputs(publication, table, runner.CHECKS)
-        archived_page = previous in pair and prior.is_file() and prior.read_bytes() == table
+        prior_table = prior.read_bytes() if previous in pair and prior.is_file() else None
+        prior_inputs = (archived_inputs(prior, prior_table, runner.CHECKS, publication)
+                        if prior_table is not None else None)
+        archived_page = prior_table == table
         if archived_page:
-            inputs = archived_inputs(prior, table, runner.CHECKS, publication)
+            inputs = prior_inputs
         elif publication and publication['status_sha256'] != sha256(table).hexdigest():
             # A different report can carry local measurements or a prior selection.
             try:
                 inputs = result_inputs(table, runner)
             except (ValueError, OSError):
                 inputs = None
+        # A filtered live page carries no evidence of its own.
+        filtered_page = (inputs is None and prior_inputs is not None and not archived_page
+                         and is_filtered_report(table, prior_table, prior_inputs, runner.CHECKS, runner.render))
 
         def save(path, report, evidence):
             replace(path, report)
@@ -599,34 +625,43 @@ def _set_version(tag, *, exiting=False):
             replace(path.with_suffix('.toml'), contents)
 
         if previous in pair:
-            if previous != tag and table:
+            if previous != tag and table and not filtered_page:
                 save(prior, table, inputs)
             replace(marker, new_marker)
         if previous != tag:
             # The runner filters its registrations when its module is loaded.
             reload(runner)
+        if tag in ('4.5', '5.0', '5.5') and (ROOT/'models/capabilities.json').is_file():
+            from generators.klayout.pdk import selected_capabilities
+
+            replace(ROOT/'models/capabilities.json', selected_capabilities(ROOT, selected=release.version(tag)))
         pages = generated_pages()
         for path, contents in pages.items():
             replace(path, contents)
         checks = runner.CHECKS
+        target_inputs = prior_inputs if archived_page or filtered_page else None
         if previous != tag:
+            target_inputs = None
             if target.is_file():
                 table = target.read_bytes()
-                inputs = archived_inputs(target, table, checks, publication)
+                target_inputs = inputs = archived_inputs(target, table, checks, publication)
             elif inputs is None or inputs.keys() != checks.keys():
                 # A fresh checkout may already carry the target version's report.
                 inputs = None if archived_page else matching_inputs(publication, table, checks)
+        elif filtered_page:
+            table, inputs = prior_table, prior_inputs
         current = input_digests(ROOT, checks)
         table, pending = select_rows(table, inputs or {}, bind_inputs(table, current), checks, runner.render)
         if pending:
             print(f'Checks without matching inputs for kit {tag} are marked not run. '
                   'Run `make check` to regenerate docs/status.md.')
         replace(status, table)
-        # Missing inputs can bind a pending row, but can never match a real digest.
-        evidence = inputs
-        if pending:
-            evidence = bind_inputs(table, {name: current.get(name, 'unavailable') for name in checks})
-        save(target, table, evidence)
+        if not pending or target_inputs is None:
+            # Missing inputs can bind a pending row, but can never match a real digest.
+            evidence = inputs
+            if pending:
+                evidence = bind_inputs(table, {name: current.get(name, 'unavailable') for name in checks})
+            save(target, table, evidence)
         for path in archive.iterdir():
             if (path.suffix in ('.md', '.toml', '.kit-sha256') and path.stem not in pair
                     and release.version(path.stem) is not None and (path.is_symlink() or path.is_file())):

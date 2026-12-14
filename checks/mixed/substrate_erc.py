@@ -143,20 +143,20 @@ def analyze(regions, labels, limits):
 
 
 def controls(regions, labels, limits, taps, comps):
-    """Run the layout with a through-cut of the first tub's nwell barrier and with no dnwell_iso; each must show exactly its findings.
+    """Run the layout with a through-cut of one tub's nwell barrier and with no dnwell_iso.
 
-    The cut starts at the edge of a p-type component of the first tub, runs across the barrier to the common substrate and
-    spares every other tub with a ring-wide halo; the first edge whose cut opens that component and nothing else is used, and
-    with no such edge the control fails. Both sides list findings (ring gaps, shorts with box, nets, domain) and the number of
-    isolated regions; the expected one comes from the geometry, the observed one from a new extraction."""
+    Search tubs in layout order for a cut from a p-type component across the barrier to the common substrate.
+    If the ring-wide halos of the other tubs block every cut, retry with each candidate's own ring band
+    available to cut. Only the candidate tub may open. Compare ring gaps, shorts (box, nets, domain) and
+    the isolated region count predicted from the cut geometry with the new extraction."""
     import klayout.db as db  # Native geometry only; existing pinned package.
     tubs = [db.Region(polygon) for polygon in regions['dnwell_iso'].each()]
     if not tubs:
         return []
     scale, ring, nwell = limits['dbu_nm'], limits['PRJ.DNW34.2'], regions['nwell']
-    tub, isolated = tubs[0], sum(i is not None for *_, i in comps)
-    guard, area = (regions['dnwell_iso'] - tub).sized(ring), regions['dnwell_iso'].bbox().enlarged(ring, ring)
-    reach, unit = min(tub.bbox().width(), tub.bbox().height()) // 2, round(1 / scale)  # unit: 1 nm in layout units
+    isolated = sum(i is not None for *_, i in comps)
+    area = regions['dnwell_iso'].bbox().enlarged(ring, ring)
+    unit = round(1 / scale)  # 1 nm in layout units
 
     def bare(comp):  # components with a body tap first, so the cut has a short to predict
         return not any((db.Region(polygon) - comp[0]).is_empty() for _, polygon in taps)
@@ -164,25 +164,34 @@ def controls(regions, labels, limits, taps, comps):
     def entry(f):
         return ' '.join(filter(None, [f['kind'], '/'.join(f.get('nets', ())), ','.join(map(str, f['bbox_nm'])), f.get('domain', '')]))
 
-    def through():
-        for comp, home, _ in sorted((c for c in comps if c[2] == 0), key=bare):
-            edge, mid = comp.bbox(), comp.bbox().center()
-            for window in (db.Box(area.left, mid.y - reach, edge.left + unit, mid.y + reach),
-                           db.Box(edge.right - unit, mid.y - reach, area.right, mid.y + reach),
-                           db.Box(mid.x - reach, edge.top - unit, mid.x + reach, area.top),
-                           db.Box(mid.x - reach, area.bottom, mid.x + reach, edge.bottom + unit)):
-                cut = db.Region(window) & nwell - guard
-                after = pcomps(dict(regions, nwell=nwell - cut), tubs, ring)
-                opened = {(h, i) for r, h, i in comps if i is not None and any((r - a).is_empty() for a, _, j in after if j is None)}
-                if (home, 0) in opened and {i for _, i in opened} == {0} and sum(i is not None for *_, i in after) == isolated - len(opened):
-                    return cut
+    def through(relax_guard=False):
+        for index, tub in enumerate(tubs):
+            guard = (regions['dnwell_iso'] - tub).sized(ring)
+            if relax_guard:
+                guard -= tub - tub.sized(-ring)
+            box = tub.bbox()
+            reach = min(box.width(), box.height()) // 2
+            for comp, home, _ in sorted((c for c in comps if c[2] == index), key=bare):
+                edge, mid = comp.bbox(), comp.bbox().center()
+                for window in (db.Box(area.left, mid.y - reach, edge.left + unit, mid.y + reach),
+                               db.Box(edge.right - unit, mid.y - reach, area.right, mid.y + reach),
+                               db.Box(mid.x - reach, edge.top - unit, mid.x + reach, area.top),
+                               db.Box(mid.x - reach, area.bottom, mid.x + reach, edge.bottom + unit)):
+                    cut = db.Region(window) & nwell - guard
+                    after = pcomps(dict(regions, nwell=nwell - cut), tubs, ring)
+                    opened = {(h, i) for r, h, i in comps if i is not None
+                              and any((r - a).is_empty() for a, _, j in after if j is None)}
+                    if ((home, index) in opened and {i for _, i in opened} == {index}
+                            and sum(i is not None for *_, i in after) == isolated - len(opened)):
+                        return tub, cut
 
-    cut, result = through(), []
+    opening, result = through() or through(relax_guard=True), []
     runs = [('missing_dnwell', dict(regions, dnwell_iso=db.Region()), [])]
-    if cut is None:
+    if opening is None:
         result.append(dict(control_id='broken_nwell_ring', expected='FAIL a through-cut that opens one isolated region', passed=False,
-                           observed='PASS no edge of the first tub opens it alone'))
+                           observed='PASS no edge of any tub opens it alone'))
     else:
+        tub, cut = opening
         gaps = [dict(kind='ring_gap', bbox_nm=nm(g.bbox(), scale)) for g in ((tub - tub.sized(-ring)) & cut).merged().each()]
         runs.insert(0, ('broken_nwell_ring', dict(regions, nwell=nwell - cut), gaps))
     for name, changed, gaps in runs:

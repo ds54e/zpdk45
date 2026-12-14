@@ -10,10 +10,11 @@ if __name__ == '__main__':
 
 import json
 import math
+import re
 from collections import Counter
-from hashlib import sha256
 from generators.klayout.release import Projection
 from generators.sram.timing.stimulus import Point
+from models.fit.compact_cell_limits import V50_CELL_LINES, v50_lines, v50_receipts as v50_receipts
 
 ROOT=Path(__file__).resolve().parents[2]
 IMPLICATIONS={
@@ -46,8 +47,7 @@ def ldo_lines(root):
         f"The checked transistor and temperature points are {points}. The corresponding",
         f"wire selections in the bench specification are {selected}. The check also",
         'compares schematic and extracted results for all three wire selections at every point.', '',
-        '| Measurement | Sampled conditions | Project acceptance |',
-        '| --- | --- | --- |',
+        '| Measurement | Sampled conditions | Project acceptance |', '| --- | --- | --- |',
         f"| DC output and quiescent current | VIN {samples(dc['vin_v'])} V at "
         f"{samples(dc['load_a'], 1e6)} µA | Output within ±{dc['accuracy_v']*1e3:g} mV of the "
         f"voltage at `VREF`, line and load spans ≤{dc['line_span_v']*1e3:g} and ≤{dc['load_span_v']*1e3:g} mV, "
@@ -68,8 +68,7 @@ def ldo_lines(root):
         f"of `VREF`, excursion ≤{step['excursion_v']*1e3:g} mV, then back within "
         f"±{step['recovery_v']*1e3:g} mV within {step['recovery_s']*1e6:g} µs after each ramp |",
         f"| Paired change | Same bench drives, models and temperature | DC output change "
-        f"≤{paired['dc_v']*1e3:g} mV and phase margin change ≤{paired['phase_margin_deg']:g}° |",
-        '',
+        f"≤{paired['dc_v']*1e3:g} mV and phase margin change ≤{paired['phase_margin_deg']:g}° |", '',
         'Every absolute band applies to both views. These are predictive simulations',
         'at the listed points, with project values for the bench and its limits.', '',
     ]
@@ -99,8 +98,7 @@ def analog_lines(root=ROOT):
             'This criterion permits no positive step; its bound is a project value.',
             'The recorded maximum positive output step is '+f'{upturn:.12g} V'+',',
             'with a 5 mV input step. This small reversal is a known failure.',
-            'The check fails if any recorded typical bench outcome changes class',
-            'in either direction.', '',
+            'The check fails if any recorded typical bench outcome changes class', 'in either direction.', '',
             'All functional bounds are project values and apply only at the typical',
             'corner and 27 °C. Switching voltage, delays, mirror ratio, OTA gain,',
             'unity-gain frequency and phase margin are descriptive measurements',
@@ -158,8 +156,7 @@ def converter_lines(root=ROOT, *, release_50=False):
             'LVS checked the die against the hand-written schematic and the generated CDL.',
             'In one four-process run on the project’s machine, DRC took 10.687 s and',
             '439024 KiB peak RSS. Assembly and LVS against the schematic',
-            'took 4.764 s and 436728 KiB. LVS against the generated CDL alone took',
-            '4.595 s and 436532 KiB.', '',
+            'took 4.764 s and 436728 KiB. LVS against the generated CDL alone took', '4.595 s and 436532 KiB.', '',
             'The check verifies pad slots and rejects a missing comparator supply via,',
             'exchanged comparator inputs and a rotated controller. Exchanging the analog',
             'pad routes pairs vin with vramp at the named plates and fails LVS against',
@@ -203,28 +200,24 @@ def dual_domain_converter_lines():
             'all four inputs, failing the timeout criterion for inputs below 0.92 V.', '',
             'The converter-local output pad series resistor was lengthened from 40 µm',
             'to 46 µm to move the comparator transition off the sampling edge at 0.550 V.',
-            'The extracted output pad tested on its own had 24 ns rise and 19 ns fall',
-            'times into 2 pF.', '',
+            'The extracted output pad tested on its own had 24 ns rise and 19 ns fall', 'times into 2 pF.', '',
             'The full die drew 1.98 mA from `VDDIO` at idle. Current through the',
             'slew-control circuits causes voltage drops across the on-die supply and',
             'return resistances. The local IO and core grounds differed by 0.21–0.28 V DC',
             'with both ground pads held at 0 V. Local `VDDIO` was 1.67–1.70 V and',
             'the `IO_UP` output-low level was 0.24–0.31 V.', '',
             'The IO slew-control resistors and bias dividers account for 42.3 mm of poly',
-            'across 1,734 resistor bodies.',
-            'The simulation includes resistor values and extracted wiring parasitics.',
+            'across 1,734 resistor bodies.', 'The simulation includes resistor values and extracted wiring parasitics.',
             'It omits capacitance to the substrate from all 1,737 poly resistor bodies',
             '(42.9 mm of poly) and a conductive substrate path between the ground domains.', '',
             'The extracted full-die core clock peaked at 0.86–0.96 V and had 20–80% rise',
             'times of 654–884 ps. Static timing analysis assumed an 80 ps rise time at',
             'the core clock input and an 8 fF load at each controller output. Extracted',
-            'wire capacitance touching each controller output is 32–41 fF, including',
-            'mutual capacitance.', '',
+            'wire capacitance touching each controller output is 32–41 fF, including', 'mutual capacitance.', '',
             'The earlier comparator layout placed its transistors in a single row.',
             'In the separate extracted comparator check, it had a',
             'rising-trip offset of 43.530–46.529 mV across three wire RC corners at',
-            '`tt`, 27 °C, 1.0 V, 0.75 V input and 10 µA bias, exceeding the rising-trip',
-            'limit of 25 mV.', '',
+            '`tt`, 27 °C, 1.0 V, 0.75 V input and 10 µA bias, exceeding the rising-trip', 'limit of 25 mV.', '',
             'The compact two-row layout used in the dual-domain die met the 25 mV',
             'rising-trip limit at all 27 checked points. The check combined three',
             'transistor corner and temperature pairs (`tt` at 27 °C, `ss` at 125 °C,',
@@ -332,8 +325,7 @@ def layout_rc_lines():
             'drawings with explicit one-finger device and tap landings, metal1 through',
             'metal3 routes, and via1 and via2 cuts. Supply a matching guarded SPICE',
             'subcircuit, placements and one label per net. Low, typical and high wire',
-            'corners use project factors at 27 °C. Device capacitance stays in the',
-            'guarded transistor models.', '',
+            'corners use project factors at 27 °C. Device capacitance stays in the', 'guarded transistor models.', '',
             'The electrical checks compare an isolated 100 µm minimum-width metal1',
             'lead extension against sheet resistance within 1% and against the',
             'nominal per-length substrate capacitance within 15% (project values).',
@@ -399,8 +391,7 @@ def wire_capacitance_lines(root=ROOT):
         'The kit solves two-dimensional rectangular sections directly with its',
         'finite-volume solver at 24 mesh divisions and extent 32, with at most six',
         'processes within the allocated budget (project settings). Excited terminals',
-        'share one sparse factorization. A named section store can reuse',
-        'solved matrices across extractions.',
+        'share one sparse factorization. A named section store can reuse', 'solved matrices across extractions.',
         'No coefficient interpolation or precomputed extraction tables are used.',
         'The default limit is 5,000 distinct sections (project value); raise it',
         'with `--section-limit`. The report gives solves, time, clamps and width notices.',
@@ -448,8 +439,7 @@ def wire_capacitance_lines(root=ROOT):
         'Other environments are outside that verification.',
         'Worst edge errors at those multiples are '+', '.join(f"{100*summary['extrapolation_worst_edges'][str(m)]:.4f}%" for m in (2,4,8))+'.',
         'The larger pair edge errors are accepted exceptions; every checked total',
-        'stays within 1%. Beyond eight times the endpoint extraction continues',
-        'unverified and reports a notice.', '',
+        'stays within 1%. Beyond eight times the endpoint extraction continues', 'unverified and reports a notice.', '',
         f'The field oxide is {depth:g} nm deep with relative permittivity {epsilon:g}:',
         'unsourced project values, not measured process data. The plane lies below',
         'the silicon surface and does not shift the documented metal stack above it.',
@@ -540,13 +530,11 @@ def grid_lines(root=ROOT):
                      f"{interval(row['crossings_v']['terminal'])} |")
     capacitance = [
         '### Terminal capacitances', '',
-        'The four source and drain capacitance parameter pairs are equal. For',
-        'one finger, the',
+        'The four source and drain capacitance parameter pairs are equal. For', 'one finger, the',
         'two body-junction capacitances agree at zero bias, and exchanging the',
         'channel terminals preserves capacitances seen by the circuit at nonzero',
         'drain bias. The check covers |Vds| = 10 mV, 100 mV and 1 V, with',
-        '|Vgs| = 0 and 1 V, within a relative 1e-6 (a project allowance).',
-        'LVS accepts either orientation.', '',
+        '|Vgs| = 0 and 1 V, within a relative 1e-6 (a project allowance).', 'LVS accepts either orientation.', '',
         'With the channel on, near zero drain bias, the compact model divides',
         'the gate share, the body share and the capacitance seen looking into',
         'each channel terminal unequally between the two terminals. A body',
@@ -614,8 +602,7 @@ def grid_lines(root=ROOT):
         'the generated cells; hand-edited cell netlists have no such guarantee.', '',
         'Only zero-bias junction capacitance at 27 °C is checked against the drawing.',
         'Its dependence on bias, the absence of a temperature dependence, and the',
-        "junction leakage current come from the compact model's defaults and are",
-        'not project values.', '']
+        "junction leakage current come from the compact model's defaults and are", 'not project values.', '']
     leakage = ['## Leakage currents', '',
         "Ngspice's default absolute current tolerance is 1 pA at any current.",
         'This absolute error matters for currents of the order of 1 pA to tens',
@@ -934,8 +921,7 @@ The largest absolute difference is {1000*absolute['maximum']:.6g} ps. The median
         'contributing table agrees within 3% or 0.02 fJ, whichever is larger,',
         'at the measured slew and load, the reported power matches the',
         'equal-weight mean within rounding tolerance, and the exercised state’s',
-        'table power agrees with the circuit measurement within 15% or 5 nW,',
-        'whichever is larger.', '',
+        'table power agrees with the circuit measurement within 15% or 5 nW,', 'whichever is larger.', '',
     ]
     return lines
 
@@ -950,8 +936,7 @@ def platform_lines():
     return ['## OpenROAD platform', '',
             'The generated platform uses the kit site, cell GDS and LEF, technology LEF',
             'and the typical maximum Liberty library for routing. Placement packs cells',
-            'in site order with one abutting tap per logic cell, in separated',
-            'unmirrored rows. Every separate',
+            'in site order with one abutting tap per logic cell, in separated', 'unmirrored rows. Every separate',
             'well island receives a tap; a cell wider than the tap-distance contract',
             'or a design exceeding the available rows is refused.',
             f'The default floorplan has {choices.CORE_SITES} sites across and '
@@ -978,14 +963,12 @@ def platform_lines():
             'Supply terminals are declared on the top strap metal. OpenROAD',
             '`check_power_grid` passes connectivity for VDD and VSS, in addition to',
             'the geometric check. Removing supply via1 connections fails both checks.',
-            'Voltage drop and current capacity are not analysed: no activity or source',
-            'model is provided.',
+            'Voltage drop and current capacity are not analysed: no activity or source', 'model is provided.',
             'Nominal layer resistance comes from the technology stack. The kit field',
             'solver gives area and fringe capacitance per length for a minimum-width',
             'isolated wire over a full plane at the next conductor below, open above.',
             'This geometry is a project choice for estimating wire load.',
-            'All ten metals and ten cuts are read back from OpenROAD within a',
-            'relative allowance of 1e-6.',
+            'All ten metals and ten cuts are read back from OpenROAD within a', 'relative allowance of 1e-6.',
             'Command units are explicitly ohms, picofarads and micrometres, independent',
             'of the Liberty resistance unit. Explicit coupling between neighbours,',
             'wire RC variation and an OpenRCX rule file are outside this platform.',
@@ -999,8 +982,7 @@ def flow_lines():
     return ['## RTL to routed layout', '',
             'The kit command synthesizes synchronous designs with the typical maximum',
             'Liberty library. It then runs floorplan, tapped placement, clock tree, hold',
-            'repair, power-grid connectivity, routing, GDS layout assembly, routed CDL',
-            'and static timing.', '',
+            'repair, power-grid connectivity, routing, GDS layout assembly, routed CDL', 'and static timing.', '',
             f'The floorplan target is {choices.TAPPED_UTILIZATION:.0%} of the unmirrored row area,',
             'including the area of an abutting tap for each cell. This is a project',
             'value. Designs that fit this target keep the installed floorplan and',
@@ -1018,8 +1000,7 @@ def flow_lines():
             'with a fresh placement estimate. In larger cores, if repair changes cells,',
             'OpenROAD globally places every movable cell again with tap padding before',
             'detailed placement. This includes flip-flops and clock buffers. Clock nets',
-            'receive no further electrical repair. A later release may repair',
-            'clock nets after this step.', '',
+            'receive no further electrical repair. A later release may repair', 'clock nets after this step.', '',
             'Across the five fractional-N runs with this placement step, the peak',
             'clock-buffer load at typical was 12.3 to 14.7 fF (16 fF limit), the peak',
             'clock slew at slow was 127.0 to 158.3 ps (160 ps limit), and typical setup',
@@ -1042,8 +1023,7 @@ def flow_lines():
             'apply the kit’s DRC to the merged layout.',
             'The stricter DRC also counts top-level port metal (up to about',
             '0.25 ratio units in the preview examples) and cell pin metal on metal1, below',
-            'the signal routing layers.',
-            '',
+            'the signal routing layers.', '',
             'The grid connects each unmirrored row with metal1 rails, metal4 vertical',
             'straps and metal3 horizontal straps. Larger cores use a project value of',
             f'{choices.SCALED_STRAP_PITCH_MULTIPLIER} times the installed strap pitch with the',
@@ -1078,8 +1058,7 @@ def flow_lines():
             'Typical timing requires zero slew and capacitance violations. Slow and fast',
             'timing report these violations without enforcing those electrical limits.',
             'A violation can put a timing lookup outside the characterized grid.',
-            'Each corner result records the violation counts and the largest checked',
-            'slew and capacitance.',
+            'Each corner result records the violation counts and the largest checked', 'slew and capacitance.',
             'The flow writes timing paths, slacks and skew for each corner.',
             'After the last placement, the flow reports slew and capacitance without',
             'repairing or enforcing their limits. Post-routing electrical violations and',
@@ -1093,8 +1072,7 @@ def flow_lines():
             'fractional-N controller uses a 4 ns clock. The other examples use 2 ns.',
             'Both periods are project values. The table uses the placement-based wire',
             'estimates. The flow added four hold buffers to the divider, two to the',
-            'fractional-N controller, one to the ramp controller and none to the',
-            'counter.', '',
+            'fractional-N controller, one to the ramp controller and none to the', 'counter.', '',
             '| Example | Corner | Worst setup slack (ns) | Worst hold slack (ns) | '
             'Slew violations | Peak slew (ps) | Capacitance violations | Peak capacitance (fF) |',
             '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
@@ -1122,8 +1100,7 @@ def flow_lines():
             'All five routes had zero antenna violations. They reached 15.50 fF of',
             'capacitance at typical (16 fF limit), 168.1 ps of slew at slow (160 ps',
             'limit), and 158.3 ps of clock slew at slow. One slow-corner slew violation',
-            'remained at nominal settings, at 103% capacitance and at the 70 µm',
-            'signal target.',
+            'remained at nominal settings, at 103% capacitance and at the 70 µm', 'signal target.',
             '[Placement and routing trials](../generators/digital/README.md#rtl-to-routed-layout)', '',
             'The fractional-N check also requires typical setup slack of at',
             f'least {choices.FRACN_SETUP_SLACK_FRACTION:.0%} of the period and limits peak resident memory to '
@@ -1256,8 +1233,7 @@ def sram_lines(root=ROOT):
             f'The read-window requirement applies at loads up to {limit:g} fF.', '',
             f"In the SS pilot with {read['period_ps']:,.0f} ps between edges, row {far_row} read 10 and",
             f'row {far_neighbor} read 01. In {pin}[0], {pin}[1] order, the rail crossings were',
-            f'{target_crossings} ps after the target launch and',
-            f'{neighbor_crossings} ps after the neighbor launch.',
+            f'{target_crossings} ps after the target launch and', f'{neighbor_crossings} ps after the neighbor launch.',
             f"At SS with {read['clock_slew_ps']:g} ps clock slew and {read['load_ff']:g} fF load, "
             f'the settling margin is {margin:.1f} ps.', '',
             f'The propagation tables cross clock slews of {slew_axis} ps with',
@@ -1269,8 +1245,7 @@ def sram_lines(root=ROOT):
             'reports with both ends of the measured range even when STA reports a path.',
             'The example uses `set_max_transition` to check the upper bound on data pins',
             'and propagated clocks. For an ideal clock, compare the `Slew` column at',
-            '`mem/CLK` with the measured range by hand.',
-            'STA gives no diagnostic below the first sampled slew.',
+            '`mem/CLK` with the measured range by hand.', 'STA gives no diagnostic below the first sampled slew.',
             '[Inspect pin slews in the read example](guide/digital-flow.md#use-an-explicit-sram-instance).', '',
             'The early and late bounds are selected independently for each bit,',
             'polarity and quantity. Delay runs from CLK 50% to DOUT 50%. Output',
@@ -1338,21 +1313,25 @@ def loaded_bias_ranges(bounds):
                  for key in labels)
 
 
-def loaded_range_scope(modes, *, ac_selected=False):
+def loaded_range_scope(modes, *, ac_selected=False, fitted_body_note=False):
     from checks.models.thkox.loaded import expected_vsb_reach
 
     reach = expected_vsb_reach(ac_selected)
     nmos = f"{reach['n']:+.3f}"
     pmos = f"{reach['p']:+.3f}".replace('-', '−')
-    lines = [
-        f'The loaded circuit reaches only `V_SB` = {nmos} V for nMOS and {pmos} V',
+    body_note = (
+        'In the release 1.3 AC cards, `k1` is fitted to the reverse-bias rows at `V_SB` = '
+        '0, +0.325 and +0.65 V for nMOS (`k1` = 0.13626) and 0, −0.375 and −0.75 V for pMOS '
+        '(`k1` = 0.20212), with `k2` fixed at 0.'
+        if ac_selected and fitted_body_note else 'Body-effect values are unfitted BSIM4 defaults.'
+    )
+    lines = [f'The loaded circuit reaches only `V_SB` = {nmos} V for nMOS and {pmos} V',
         'for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.',
         'Under reverse bias, the sweep checked only the direction and monotonicity of',
         'the threshold shift, the sign of the body current and an upper bound on',
-        'its magnitude. Body-effect values are unfitted BSIM4 defaults.',
+        f'its magnitude. {body_note}',
         'The simulator’s minimum conductance sets the body current seen in the sweep,',
-        'so these results give no leakage value.',
-    ]
+        'so these results give no leakage value.']
     if 'separate' not in modes:
         lines.extend(['', 'An off-rail source can be simulated. In layout, S is strapped to the body tap.'])
     return lines
@@ -1423,8 +1402,7 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
     gate_end = ac['gate_window']['end_abs_VGB_V']
     currents = ', '.join(map(str, ac['currents_uA']))
     lines = [
-        f'<a name="{THKOX_AC_ANCHOR}"></a>',
-        f"### Thick-oxide loaded AC in release {ac['release']}", '',
+        f'<a name="{THKOX_AC_ANCHOR}"></a>', f"### Thick-oxide loaded AC in release {ac['release']}", '',
         f'Qualification of the predictive nMOS and pMOS in `tt` is at **{fit_temp} °C (loaded AC)** and',
         f'**{dc_temp} °C (DC)** only, with no temperature sweep, process corners or mismatch. The',
         f'{dc_temp} °C AC remeasurements serve only as holdout evidence for the paired difference screen.',
@@ -1435,11 +1413,9 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
             'Release 1.6 banked-IO switching checks and predictive 25 °C IO Liberty evaluate this loaded-AC '
             'model in bounded',
             '25 °C transients under a separate scope decision in [Product decisions](decisions.md); '
-            'that decision does not',
-            'alter the 1.2–1.4 device-level DC or small-signal AC qualification bounds.',
+            'that decision does not', 'alter the 1.2–1.4 device-level DC or small-signal AC qualification bounds.',
         ]
-    lines += [
-        '',
+    lines += ['',
         f'An outside-scope full-drive simulation of the W = {width:g} nm, L = 180 nm pMOS at 85 °C gives 43%',
         f'of its {dc_temp} °C current magnitude with no simulator warning. Its effective `vsat` reaches',
         'zero near 98.5 °C. Ngspice aborts the DC analysis at 98.5 °C and at 99 °C.', '',
@@ -1463,8 +1439,7 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
         '`V_GB = V_GS + V_SB` and `V_DB = V_DS + V_SB` bounds in the loaded DC table above.',
         'The table below lists the checked drain and reverse body biases. Tied B follows S and requires zero',
         '`V_SB`. Separate B stays at its own AC return during a source drive.', '',
-        '| Device | Body modes | `V_SB` (V) | Checked `V_DS` (V) |',
-        '| --- | --- | --- | --- |',
+        '| Device | Body modes | `V_SB` (V) | Checked `V_DS` (V) |', '| --- | --- | --- | --- |',
     ]
     for name, device in ac['devices'].items():
         bias_groups = {}
@@ -1481,8 +1456,7 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
         '', 'A terminal admittance is the AC current into the sensed terminal divided by the applied',
         'AC voltage. Hold the other terminals at AC ground for each terminal reading. The tied circuit',
         'uses a common S and B drive. The separate four-terminal readings still drive each pin independently.', '',
-        '| Quantity | Terminal reading | Band per bank | Absolute floor |',
-        '| --- | --- | --- | --- |',
+        '| Quantity | Terminal reading | Band per bank | Absolute floor |', '| --- | --- | --- | --- |',
     ]
     descriptions = {
         'gm': 'Drive G and take the real part of the D current response',
@@ -1520,8 +1494,7 @@ def loaded_ac_lines(root, ac, grid_step_nm, *, include_banked_io_note):
         f'The half-width is the larger of {ac_criteria.TEMPERATURE_RELATIVE:.0%} of the larger target magnitude',
         'and one-fifth of the observable’s floor. The 2026-11-30 allowance is two-sided',
         f'(`|residual| ≤ {limit:g}`) for exactly {sum(exception_counts.values())} `gds` rows above 1.0.',
-        'They all use a 3000 µA bank current magnitude, `V_SB = 0`, both body modes and all',
-        'three frequencies.', '',
+        'They all use a 3000 µA bank current magnitude, `V_SB = 0`, both body modes and all', 'three frequencies.', '',
         f"- nMOS, {exception_counts['n']} of {holdouts['nmos']:,} holdout rows, at W = 1000 nm, L = 1800 nm",
         '  and `V_DS = +0.90 V`. Residual +1.030512 comes from default `ute` near the sharp saturation knee.',
         f"- pMOS, {exception_counts['p']} of {holdouts['pmos']:,} holdout rows, at L = 180 nm and `V_DS = −0.90 V`.",
@@ -1553,8 +1526,7 @@ def loaded_ac_bank_lines(ac):
     count = bias['banks'][str(length)]['N'][str(total)]
     ac_temp, dc_temp = (ac['temperatures_C'][key] for key in ('fit', 'nominal'))
     return [
-        f'<a name="{THKOX_BANK_ANCHOR}"></a>',
-        '#### Checked bank-sizing example', '',
+        f'<a name="{THKOX_BANK_ANCHOR}"></a>', '#### Checked bank-sizing example', '',
         f"At `V_DS = +{bias['VDS_V']:.2f} V` and `V_SB = {bias['VSB_V']:g} V`,",
         f"a tied nMOS bank with W = {width:g} nm, L = {length:g} nm and N = {count}",
         f'conducted **+{total:g} µA for the bank** and **+{total/count:g} µA per unit** (rounded).',
@@ -1562,8 +1534,7 @@ def loaded_ac_bank_lines(ac):
         'contacted body tap. Join corresponding terminals in metal. Terminal currents',
         'and small-signal capacitances add linearly at identical per-unit bias. The bench',
         'omits layout coupling between units.', '',
-        '| Point | Measured gate-to-source voltage | Gate headroom |',
-        '| --- | --- | --- |',
+        '| Point | Measured gate-to-source voltage | Gate headroom |', '| --- | --- | --- |',
         f'| {ac_temp} °C loaded AC | +1.558 V | 0.192 V |',
         f'| {dc_temp} °C separately re-biased holdout | +1.564 V | 0.186 V |', '',
         f"Headroom is the distance to the `|V_GB| = {ac['gate_window']['end_abs_VGB_V']:g} V` bench endpoint.",
@@ -1667,15 +1638,13 @@ def sram_clock_lines(record, contract):
         f'Clock pulse widths and periods were measured with {max_load_ff(contract):g} fF on each output. For',
         'each high or low width, both Liberty views use the largest passing value',
         'across clock slews, rows, histories and the four ordered read/write pairs.', '',
-        '| Corner | Minimum high width (ps) | Minimum low width (ps) |',
-        '| --- | ---: | ---: |',
+        '| Corner | Minimum high width (ps) | Minimum low width (ps) |', '| --- | ---: | ---: |',
     ]
     for corner in CORNERS_ORDER:
         high, low = (limits[corner, axis]['value'] for axis in widths)
         lines.append(f'| {corner.upper()} | {high:.12g} | {low:.12g} |')
     lines += [
-        '', 'The write/write measurements below give the passing minimum period for',
-        'each clock slew.', '',
+        '', 'The write/write measurements below give the passing minimum period for', 'each clock slew.', '',
         '| CLK slew (ps) | ' + ' | '.join(f'{corner.upper()} (ps)' for corner in CORNERS_ORDER) + ' |',
         '| ---: |' + ' ---: |' * len(CORNERS_ORDER),
     ]
@@ -1721,8 +1690,7 @@ def sram_power_lines(bounds, contract):
         '### Input capacitance and standby leakage', '',
         'Input capacitance is the measured charge divided by the voltage step.',
         'For each pin and edge, both Liberty views use the maximum across the',
-        'seven measured slews. The pin capacitance is the larger of the two',
-        'edge values.', '',
+        'seven measured slews. The pin capacitance is the larger of the two', 'edge values.', '',
         '| Input | ' + ' | '.join(f'{corner.upper()} rise / fall (fF)' for corner in CORNERS_ORDER) + ' |',
         '| --- |' + ' ---: |' * len(CORNERS_ORDER),
     ]
@@ -1751,8 +1719,7 @@ def sram_power_lines(bounds, contract):
         '', 'Standby is an average over 1 ns in idle with all four rows set to the same word.',
         'Both Liberty views store the largest standby power among the four word',
         'patterns at each corner as `cell_leakage_power` in µW.', '',
-        '| Corner | Maximum standby power (µW) | Supply current (µA) | Stored word |',
-        '| --- | ---: | ---: | --- |',
+        '| Corner | Maximum standby power (µW) | Supply current (µA) | Stored word |', '| --- | ---: | ---: | --- |',
     ]
     for corner in CORNERS_ORDER:
         row = max((row for row in power if row['case']['kind'] == 'standby' and row['case']['corner'] == corner),
@@ -1775,8 +1742,7 @@ def sram_energy_lines(bounds):
         'including standby and output load. The write interval updates the',
         'target to the word shown. The read interval is the next access, which',
         f'reads the updated target. Each interval is {PERIOD_PS:,.0f} ps at legal loads',
-        f'and {EXTENDED_PERIOD_PS:,} ps at overloads.',
-        '[Measurement record](../sram/liberty/record.json).', '',
+        f'and {EXTENDED_PERIOD_PS:,} ps at overloads.', '[Measurement record](../sram/liberty/record.json).', '',
         '| Corner | Operation | Output load | Range (fJ/access) | Minimum measured with | Maximum measured with |',
         '| --- | --- | --- | ---: | --- | --- |',
     ]
@@ -1794,8 +1760,7 @@ def sram_energy_lines(bounds):
                 low, high = entry['minimum'], entry['maximum']
                 lines.append(
                     f'| {corner.upper()} | {operation} | {group.title()} | '
-                    f'{low["energy_fj"]:.12g}–{high["energy_fj"]:.12g} '
-                    f'| {conditions(low)} | {conditions(high)} |')
+                    f'{low["energy_fj"]:.12g}–{high["energy_fj"]:.12g} | {conditions(low)} | {conditions(high)} |')
     return [*lines, '']
 
 
@@ -1825,8 +1790,7 @@ def sram_measured_lines(record, contract):
             f'The timing check runs {len(cases["verified_replay_bounds"]):,} independent electrical replay decks',
             f'from the original collection of {cases["completed_cases"]:,} cases. The samples check',
             f'verifies that inventory, the compact record’s {cases["verified_decks"]:,} deck receipts',
-            'and its stored evidence, including the replay references, without running',
-            'electrical decks.',
+            'and its stored evidence, including the replay references, without running', 'electrical decks.',
             '[Run the timing and samples checks](guide/digital-flow.md#use-an-explicit-sram-instance).', '',
         ]
     return [
@@ -1857,135 +1821,13 @@ def sram_timing_lines(root, collection=None):
     return lines + sram_measured_lines(record, contract)
 
 
-# Sealed 20-path timing comparisons: verdict, paths, paths at a macro boundary.
-V50_STA_RECEIPTS={'fracn':('PASS',8,0),'ramp_ctrl':('PASS',8,0),'sram_ctrl':('INCONCLUSIVE',4,3)}
-# SHA-256 of the combined card that held the three receipts.
-V50_STA_CARD_SHA256='c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2'
-
-
-def v50_receipts(root):
-    """Read the sealed timing comparisons; refuse anything but the complete measured 20-path set.
-
-    Every counted or quoted number is recomputed from the observations. The three receipts together
-    are the combined card without their added digest field, so its bytes are rebuilt and hashed.
-    """
-    from checks.digital.sta_card import CONTROLS, GATE, judge
-    from checks.evidence_schema import validate_receipt
-    from tools.strict_io import parse_strict_json
-
-    receipts, sources = {}, set()
-    for design, (verdict, paths, boundary) in V50_STA_RECEIPTS.items():
-        name = f'models/lib/v50_receipts/sta_card_{design}.json'
-        try:
-            record = parse_strict_json((root/name).read_bytes(), name)
-            validate_receipt(record)
-            metrics, rows, source = record['metrics'], record['paths'], record['source_card_sha256']
-            stats = judge(rows)
-            judged = [row for row in stats['rows'] if not row['boundary']]
-            observed = {key: value for key, value in stats.items() if key not in ('rows', 'verdict')}
-            observed.update(
-                delta_raw_ps=dict(lower=min(row['delta_raw_ps'] for row in judged),
-                                  upper=max(row['delta_raw_ps'] for row in judged)),
-                min_optimism_margin_ps=min(row['t_max_wide_ps']-row['spice_ps'] for row in judged))
-            expected = dict(path_tier=20, path_count=paths, boundary_path_count=boundary,
-                            judged_path_count=paths-boundary, widen_fraction=0.1, waveform_bytes_retained=0,
-                            widened_false_optimism_count=0, widened_pessimism_count=0)
-            accepted = (
-                record['evidence_mode'] == 'measured-comparison' and record['verdict'] == verdict == stats['verdict']
-                and record['consumer_gate'] == GATE and record['case_id'] == f'sta_card_{design}_tier20'
-                # A row is a boundary row exactly when it has no simulated arrival.
-                and stats['rows'] == rows
-                and all(metrics[key] == value for key, value in (*expected.items(), *observed.items()))
-                and [item['control_id'] for item in record['negative_controls']] == list(CONTROLS)
-                and all(item['passed'] is True for item in record['negative_controls'])
-                and (not boundary or bool(record['indistinguishable_candidates'] and record['next_best_probe'])))
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            raise ValueError(f'{name}: unreadable or incomplete timing receipt: {error!r}') from error
-        if not accepted:
-            raise ValueError(f'{name}: not the sealed measured 20-path timing receipt')
-        receipts[design] = record
-        sources.add(source)
-    # Field set and serialization of checks.digital.sta_card.sta_card and main.
-    verdicts = {record['verdict'] for record in receipts.values()}
-    card = dict(tier=20, evidence_mode='measured-comparison',
-                verdict=next((v for v in ('FAIL', 'UNSUPPORTED', 'INCONCLUSIVE') if v in verdicts), 'PASS'),
-                receipts={design: {key: value for key, value in record.items() if key != 'source_card_sha256'}
-                          for design, record in receipts.items()})
-    digest = sha256((json.dumps(card, indent=1, sort_keys=True)+'\n').encode()).hexdigest()
-    if not sources == {digest} == {V50_STA_CARD_SHA256}:
-        raise ValueError('The timing receipts are not the contents of the one combined card they name')
-    return receipts
-
-
-V50_CELL_LINES = (
-    '## Release 5.0 compact standard cells', '',
-    '`make pdk` installs 56 standard cells with shared diffusion and one Liberty file per corner',
-    '(typical, slow and fast). There are no separate minimum and maximum files: each file holds an',
-    'arc for each input state, and the kit loads the same file for early and for late analysis.',
-    'Each timing value starts from a settled state without earlier input history. The values',
-    'are predictive simulations and give no lower bound for early (hold) timing. In a fast-corner',
-    'spot check, `XOR2_X1` was 3.0 ps (6%) faster than its table value. The 4.5 minimum libraries',
-    'cover [history-aware early timing](#liberty-characterization) for their cells.', '',
-    '**Timing model.** The 53 base cell tables come from the 4.0 tables in `liberty/v40/`,',
-    'converted to ns, pF and pJ. The 4.0 tables used the',
-    '[models from `models/lib/v40/`](#release-40-transistor-library-fit) in place of the default',
-    '`libs.tech/ngspice/` models, and none of the 54 [routed 4.0 timing cases](#release-40-routed-timing)',
-    'passed the full gate.', '',
-    '**Units.** The 5.0 files are in ns, pF, pJ and kohm. This matches the installed 4.5 files,',
-    'so a unitless constraint such as `create_clock -period 2.0` still means 2 ns. The archived',
-    '4.0 files in `liberty/v40/` are in ps and fF: do not read them with the same constraint files.',
-    '`make pdk`, and the flow when it selects an installed 5.0 kit, refuse a timing file with units',
-    'other than 1 ns, 1 pF and 1 V, with other table axes or with a cell area that differs from the',
-    'LEF.', '',
-    '**Power tables.** These input pins have no `internal_power` table of their own: `D`, `SI`,',
-    '`SE` and `RN` of `SDFFR_X1`, `A` of `CLKBUF_X4`, and `A`, `B` and `CI` of `FA_X1`. The files',
-    'hold the clock-pin power of `SDFFR_X1` and the output switching energy of all three cells.',
-    'A power estimate therefore leaves out what these pins draw while no output changes.', '',
-    'The standard-cell check covers the 56 cells with DRC and LVS beside a well tap, agreement of',
-    'GDS, LEF, CDL and Verilog, and routing of each signal cell between inverters. It does not',
-    'check timing or power; complete release 5.0 check results are recorded in docs/status.md.', '',
-)
-
-
-def v50_lines(root):
-    """Quote the timing comparisons sealed for release 5.0."""
-    receipts = v50_receipts(root)
-    lines = [
-        '## Release 5.0 evidence cards', '',
-        'The table quotes the records in `models/lib/v50_receipts/`; building this page does not',
-        'rerun them. Each routed path compares static timing arrivals with a transistor simulation.',
-        'A path passes if the simulated arrival lies between the early arrival less 10% and the',
-        'late arrival plus 10%. The static arrivals alone do not bound the simulation: a positive',
-        'difference means that the circuit was slower than the late arrival. The records do not',
-        'name the timing libraries behind the static arrivals, so they do not qualify the 5.0 files.', '',
-        '| Design | Result | Paths | Judged | Slower than late arrival | Simulated minus late (ps) '
-        '| Smallest margin to the 10% upper bound (ps) |',
-        '| --- | --- | ---: | ---: | ---: | --- | ---: |',
-    ]
-    for design, record in receipts.items():
-        value, delta = record['metrics'], record['metrics']['delta_raw_ps']
-        lines.append(
-            f"| `{design}` | {record['verdict']} | {value['path_count']} | {value['judged_path_count']} "
-            f"| {value['raw_false_optimism_count']} | {delta['lower']:+.2f} to {delta['upper']:+.2f} "
-            f"| {value['min_optimism_margin_ps']:.2f} |")
-    memory = receipts['sram_ctrl']
-    return lines + [
-        '',
-        f"{memory['metrics']['boundary_path_count']} `sram_ctrl` paths cross the memory macro and have no",
-        'simulated arrival, so that design is not decided. These explanations remain open:', '',
-        *(f'- {item}' for item in memory['indistinguishable_candidates']), '',
-        f"Next measurement: {memory['next_best_probe']['measurement']}", '',
-        f"SHA-256 of the combined card: `{memory['source_card_sha256']}`.", '',
-    ]
-
 
 def v45_lines(root):
     """Quote the simulation receipts installed with release 4.5."""
     folder = root / 'models/lib/v45_receipts'
     sar, sram, substrate = (json.loads((folder / f'{name}_summary.json').read_text())
                             for name in ('sar10b', 'sram_kib', 'dnwell_sub'))
-    lines = [
-        '## Release 4.5 circuit benches', '',
+    lines = ['## Release 4.5 circuit benches', '',
         'These are predictive pre-layout simulations in ngspice 44.2. The tables quote the sealed',
         'records in `models/lib/v45_receipts/`; building this page does not rerun them.',
         'The converter and SRAM benches use the base model libraries in `models/lib/`,',
@@ -1993,16 +1835,14 @@ def v45_lines(root):
         '### 10-bit SAR converter bench', '',
         '| Corner | Supply, temperature | ENOB (bit) | SFDR (dB) | Max INL / DNL (LSB) '
         '| Held-input kickback (mV) | DAC supply droop (mV) | ENOB with fault (bit) |',
-        '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
-    ]
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |']
     for row in sar['reports']:
         lines.append(
             f"| {row['corner']} | {row['vdd_v']:g} V, {row['temp_c']:g} °C | {row['enob_bits']:.2f} "
             f"| {row['sfdr_db']:.1f} | {row['inl_max_lsb']:.2f} / {row['dnl_max_lsb']:.2f} "
             f"| {row['kickback_mv']:.2f} | {row['vref_droop_mv']:.1f} | {row['fault_enob_bits']:.2f} |")
     steps = [440 * row['vdd_v'] / 1024 for row in sar['reports']]
-    lines += [
-        '',
+    lines += ['',
         'One conversion takes 56 ns. The input range is 0.44 times the supply, so one code is',
         f'{min(steps):.2f} to {max(steps):.2f} mV.'
         + (' The kickback exceeds one code at every corner.'
@@ -2017,22 +1857,19 @@ def v45_lines(root):
         '### Banked SRAM core probe', '',
         '| Size (words × bits) | Row enable to far wordline (ps) | Row enable to read differential (ps) '
         '| Row enable to write crossing (ps) | Read noise margin (mV) | Standby leakage (µA) |',
-        '| --- | ---: | ---: | ---: | ---: | ---: |',
-    ]
+        '| --- | ---: | ---: | ---: | ---: | ---: |']
     for row in sram['simulate']:
         value = row['metrics']
         lines.append(
             f"| {row['size'].replace('x', ' × ')} | {value['t_wl_ps']:.2f} | {value['t_aa_ps']:.2f} "
             f"| {value['t_write_ps']:.2f} | {value['rsnm_mv']:.2f} | {value['i_leak_ua']:.2f} |")
-    lines += [
-        '',
+    lines += ['',
         'The probe covers the typical corner at 1.0 V and 27 °C. The read differential is 50 mV.',
         'Address decoding, bank selection, precharge and write drivers are idealized, and the',
         'core has no sense amplifier, layout, LEF or Liberty view. These delays are not a',
         'memory access time. Leakage counts the cells, their bitlines and the row drivers.',
         'Both sizes reject a tenfold wordline capacitance and a weakened write driver.', '',
-        '### Substrate isolation coupon', '',
-    ]
+        '### Substrate isolation coupon', '']
     reports = substrate['reports']
     good = [row for row in reports if row['fault'] == 'none']
     nominal = good[0]
@@ -2047,18 +1884,15 @@ def v45_lines(root):
         values = [row[key] for row in good]
         return f'{min(values):.2f} to {max(values):.2f}'
 
-    lines += [
-        '',
+    lines += ['',
         f"The table is at {nominal['psub_v']:g} V substrate and {nominal['dnwell_v']:g} V well bias.",
         f'Across {len(good)} bias points, deep n-well isolation is {span("isolation_dnwell_db")} dB and its',
         f'switching peak is {span("victim_peak_mv")} mV. The guard ring has the smaller switching peak,',
         'although the deep n-well has the higher AC isolation. Removing the deep n-well leaves',
-        f"{faults['dnwell_removed']['dnwell_gain_db']:.2f} dB of gain, below the 12 dB minimum. "
-        'Shorting the Kelvin return gives',
+        f"{faults['dnwell_removed']['dnwell_gain_db']:.2f} dB of gain, below the 12 dB minimum. " 'Shorting the Kelvin return gives',
         f"{faults['kelvin_return_shorted']['guard_gain_db']:.2f} dB guard-ring gain. Both fault controls fail.",
         'The coupon is a lumped circuit of project values. It is not extracted from a layout',
-        'and does not predict the isolation of a particular design.', '',
-    ]
+        'and does not predict the isolation of a particular design.', '']
     return lines
 
 
@@ -2073,8 +1907,7 @@ def v21_temp_lines(root):
     fit, holdout = (len(first[key]) for key in ('fit_temperatures_c', 'holdout_temperatures_c'))
     delta = max(row['nominal_27c_max_rel_delta'] for row in devices.values())
     spice = receipt['tool_versions']['ngspice']
-    lines = [
-        f'## Version {receipt["model_release"]} typical-corner temperature models', '',
+    lines = [f'## Version {receipt["model_release"]} typical-corner temperature models', '',
         'The predictive high-threshold and thick-oxide model libraries are published',
         f'separately for version {receipt["model_release"]}. The installed libraries for earlier releases',
         'retain their existing operating limits.', '',
@@ -2092,11 +1925,9 @@ def v21_temp_lines(root):
         f'Current ratios use each device’s value at {nominal:g} °C.',
         'The default ngspice minimum conductance (`gmin = 1e-12 S`) sets the',
         f'off-current floor for `nfet_thkox` and `pfet_thkox` at {cold:g} °C.',
-        'The calculated saturation-velocity zero temperature is an extrapolation.',
-        '',
+        'The calculated saturation-velocity zero temperature is an extrapolation.', '',
         f'| Device | On {cold:g} °C | On {hot:g} °C | Off {cold:g} °C | Off {hot:g} °C | Vsat zero (°C) |',
-        '| --- | ---: | ---: | ---: | ---: | ---: |',
-    ]
+        '| --- | ---: | ---: | ---: | ---: | ---: |']
     for device, row in devices.items():
         low, high = row['endpoint_ratios']
         lines.append(
@@ -2120,6 +1951,242 @@ def v21_temp_lines(root):
     return lines + ['', '[Model libraries and checksums](../models/fit/v21_temp/SHA256SUMS)', '']
 
 
+# One row per evidence card: page label, its case id, its domain and what a record does not cover.
+V55_CARDS = (
+    ('Common-centroid pair matching', r'diff_pair_cc', 'analog',
+     'DC offset from a linear threshold gradient only; random mismatch is not included.'),
+    ('Current mirror layout pair', r'current_mirror_cc', 'analog',
+     'Layout readback and DC at the typical corner and 27 °C; no design rule, LVS or extraction result.'),
+    ('Cascode layout pair', r'cascode_pair', 'analog',
+     'Layout readback and DC at the typical corner and 27 °C; no design rule, LVS or extraction result.'),
+    ('Mixed-signal fault robustness', r'ms-robustness', 'mixed_signal',
+     'The 20 faults of a calibration matrix; other faults are not covered.'),
+    ('Variation and crosstalk timing tables', r'sta-audit(-tables|:.+)', 'digital',
+     'The audit covers 1 routed-SI case (`metal1 L50 tt`) and 1 sequential LVF case (`DLH_X1 tt`). The current consumer excludes 71 of 106 LVF records, all combinational, including 4 with negative values tracked for 6.0.'),
+)
+V55_VERDICTS = {label: ('PASS',) for label, *_ in V55_CARDS}
+V55_VERDICTS['Mixed-signal fault robustness'] = ('PASS', 'INCONCLUSIVE', 'UNSUPPORTED')
+
+# Fields that classify a record or name its source. Prose such as `summary` is not one of them.
+V55_CLASS_FIELDS = (r'((evidence|evaluation)_)?(mode|kind|class)|classification|source|provenance'
+                    r'|(source_)?case_id(_\d+)?')
+
+
+def v55_synthetic(value, classifies=False):
+    """True if a classifying field, at any depth, names synthetic-fixture."""
+    if type(value) is dict:
+        return any(v55_synthetic(item, bool(re.fullmatch(V55_CLASS_FIELDS, key.lower())))
+                   for key, item in value.items())
+    if type(value) is list:
+        return any(v55_synthetic(item, classifies) for item in value)
+    return classifies and type(value) is str and 'synthetic-fixture' in value.lower()
+
+
+def v55_lines(root, *, development=False):
+    """Describe compact-model limits and quote the validated release 5.5 records."""
+    from checks.digital.harvest_replay import body_digest, inexact_numbers
+    from checks.evidence_schema import validate_receipt
+    from tools.strict_io import parse_strict_json
+    registry = parse_strict_json((root / 'models/capabilities.json').read_bytes(), 'capability registry')
+    folder = root / 'models/lib/v55_receipts'
+    preview = development and not folder.exists() and not folder.is_symlink()
+    rows, tables, rob = {label: [] for label, *_ in V55_CARDS}, set(), None
+    for path in sorted(folder.glob('*.json')):
+        name = path.name
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ValueError(f'{name}: expected a regular file')
+        raw = path.read_bytes()
+        record = validate_receipt(parse_strict_json(raw, name), registry)
+        label = next((label for label, case, domain, _ in V55_CARDS
+                      if re.fullmatch(case, record['case_id']) and record['domain'] == domain), None)
+        controls = record['negative_controls']
+        digests = [record[key] for key in ('source_card_sha256', 'source_sha256') if key in record]
+        retained = record['metrics'].get('waveform_bytes_retained')
+        body = {key: value for key, value in record.items() if key != 'sha256'}
+        for refused, reason in (
+                (not re.fullmatch(r'[A-Za-z0-9._-]+', name), 'unsupported record name'),
+                (label is None, 'not a record of a release 5.5 evidence card'),
+                (v55_synthetic(record), 'synthetic-fixture evidence is not a measurement'),
+                (type(retained) is not int or retained != 0, 'waveform_bytes_retained must be the integer 0'),
+                (not controls or not all(control['passed'] for control in controls),
+                 'needs at least one negative control, and every one must pass'),
+                (not digests or not all(type(value) is str and re.fullmatch('[0-9a-fA-F]{64}', value)
+                                        for value in digests),
+                 'expected a 64-hex source_card_sha256 or source_sha256'),
+                (record['verdict'] not in V55_VERDICTS.get(label, ()),
+                 f"a {record['verdict']} verdict cannot be quoted for this card"),
+                (inexact_numbers(raw) or record.get('sha256') != body_digest(body),
+                 'sha256 must be present and match the exact record body')):
+            if refused:
+                raise ValueError(f'{name}: {reason}')
+        if name == 'robustness.json' and record['case_id'] == 'ms-robustness':
+            rob = record
+        if label == V55_CARDS[-1][0]:
+            timing = {control['control_id']: control['observed'] for control in controls
+                      if control['control_id'] in ('lvf_table', 'si_table')}
+            sources = [(record.get(f'source_case_id{index}'), record.get(f'source_sha256{index}'))
+                       for index in (('',) if len(timing) == 1 else ('_0', '_1'))]
+            if not timing or not all(type(case) is str and case.strip() and type(digest) is str
+                                     and re.fullmatch('[0-9a-fA-F]{64}', digest) for case, digest in sources):
+                raise ValueError(f'{name}: a timing record needs a collected source for every table it carries')
+            tables.update(kind for kind, observed in timing.items() if observed == 'PASS')
+        rows[label].append(f"| {label} | `{name}` | {record['verdict']} | {len(controls)} | `{digests[0]}` |")
+    missing = [label for label, found in rows.items() if not found] + [f'{kind} result' for kind in ('lvf_table', 'si_table') if kind not in tables]
+    if missing and not preview:
+        raise ValueError(f'models/lib/v55_receipts: missing {", ".join(missing)}')
+    evidence = ['The development kit has no published 5.5 evidence-card receipts yet.', ''] if preview else [
+        'The tables quote the records in `models/lib/v55_receipts/`. Building this page checks',
+        'their form, verdict, body digest and negative controls, and that they kept no waveform data.',
+        'It does not rerun them or compare a source hash with its file. A verdict applies only to the',
+        'inputs of its record. No record is a foundry qualification or a release timing sign-off.', '']
+    results = [] if preview else ['| Evidence card | Record | Verdict | Negative controls passed | Source SHA-256 |',
+        '| --- | --- | --- | ---: | --- |', *(row for found in rows.values() for row in found), '']
+    if rob and (not isinstance(sar_rtl := rob.get('sar_rtl_verification'), dict) or sar_rtl.get('passed') is not True
+                or sar_rtl.get('verified_by') != 'icarus-verilog' or sar_rtl.get('codes_verified') != 1024):
+        raise ValueError('robustness.json: invalid SAR RTL verification')
+    if rob and 'detection_rate' in (metrics := rob['metrics']) and 'held_out_above_limit_outside_range' in metrics:
+        held_out, trials, cells = (metrics[key] for key in ('held_out_above_limit_outside_range', 'above_limit_trials', 'above_limit_cells'))
+        unsupported, missed = metrics['unsupported_trials'], metrics['missed_above_limit_trials']
+        alarms = f"a {metrics['false_alarm_rate']:.2%} false-alarm rate" if metrics['false_alarm_rate'] else 'zero false alarms'
+        misses = f'{missed:,} threshold misses' if missed else 'zero threshold misses'
+        results += [
+            f'In the zero-margin leave-one-seed-out check, {held_out:,} of {trials:,} trials exceeded their own fault’s `[min, max]` calibration interval across {cells:,} corner–fault cells. Of those {held_out:,}, {unsupported:,} fell outside every fault’s interval and the other {held_out - unsupported:,} fell inside another fault’s interval. The record’s verdict is {rob["verdict"]}.',
+            f'Detection was {metrics["detection_rate"]:.2%} ({trials - unsupported - missed:,}/{trials:,}), with {alarms} and {misses}. All {len(rob["negative_controls"]):,} negative controls passed, as did Icarus Verilog cycle parity on all {sar_rtl["codes_verified"]:,} codes. The current stimuli left {metrics["indistinguishable_fault_pairs"]:,} fault pairs indistinguishable.',
+            'Release 6.0 plans to correct the leave-one-seed-out margin and remeasure with stimuli that distinguish those pairs.', '']
+    return ['### Release 5.5 evidence cards' if preview else '## Release 5.5 evidence cards', '',
+        'Frozen v4.0 (`liberty/v40/`) and v5.0 (`liberty/v50/`) tables retain an internal-power settling-window artifact',
+        'at 128 fF (SS 0.90 V, 125 °C). The original calculation subtracted unfinished load charging as after-state leakage',
+        'in cells with long transistor stacks, such as `NOR4_X1` on a rising output. The characterizer measures static DC',
+        'leakage separately, extends settling and rejects unsettled arcs. Corrected tables are scheduled to be resealed in v6.0.', '',
+        *evidence, '| Evidence card | Not covered or limited to |', '| --- | --- |',
+        *(f'| {label} | {scope} |' for label, _, _, scope in V55_CARDS), '',
+        *results, '### Compact-model limits', '', 'Typical corner at 27 °C.', '',
+        '- The core fit lacks a reverse-body-bias monotonicity constraint. With the base cards at `W = 1 µm`,',
+        '  `L = 50 nm`, `NF = 1` and `|V_DS| = 1 V`, 0.36 V of reverse bias lowers the threshold magnitude.',
+        '  From `|V_SB|` = 0 to 1 V at `|V_GS| = 1 V`, `Ion` rises by 31% for nMOS and 63% for pMOS.',
+        '  Release 4.0 nMOS drive falls by 1.3% in that sweep. At `|V_GS| = 0.1 V`, base pMOS subthreshold',
+        '  drain current rises 5× from `|V_SB|` = 0 to 0.36 V. At `L = 1 µm` with the same width and drain bias,',
+        '  base pMOS threshold magnitude rises 4.2 mV from 0 to 0.5 V, then falls 0.8 mV from 0.75 to 1 V of reverse bias.',
+        '  This can affect stacked logic, cascodes and source followers. Release 7.0 plans a constrained refit and new Liberty and SRAM checks.',
+        '- At `L = 180 nm`, the release 1.3 thick-oxide AC cards have negative effective `pvag`',
+        '  (`pvag + lpvag / L_um` is about −0.10). At `W = 1 µm`, `V_SB = 0` and `|V_DS| = 1.8 V`, saturation current',
+        '  steepens near the top of the gate sweep. The nMOS `gm` rises 2.7× as `|V_GS|` goes from 1.0 to 1.8 V.',
+        '  Release 7.0 plans a refit that keeps effective `pvag` nonnegative and new IO checks.',
+        '- Before release 6.0, direct `nfet_hvt` and `pfet_hvt` omit `dmcg` and `dmci`, leaving zero default source and drain area.',
+        '  With the base cards at `W = 1 µm`, `L = 50 nm` and `NF = 1`, omitting `AS/AD/PS/PD` gives 43–44% lower zero-bias',
+        '  drain junction capacitance than in checked `*_hvt_x` instances. Release 6.0 fixes the direct defaults without changing DC.',
+        '- BSIM4 defaults `K3 = 80` and `W0 = 2.5 µm` (explicit in release 4.0) shift threshold and current per unit width.',
+        '  Core and high-threshold widths span 90 nm to 20 µm. Thick-oxide widths span 1–1.25 µm with one finger.',
+        '  For base `nfet_core` (`L = 50 nm`, `NF = 1`, `V_DS = 50 mV`, `V_SB = 0`), the linear threshold',
+        '  at `|I_S| = 100 nA × W/L` crosses below the `N-S-01` band near `W = 3.7 µm`. At the same length and body',
+        '  bias with `V_GS = 0`, `V_DS = 1 V` and 8 µm total width, `NF = 40` gives 0.33× the source leakage of `NF = 1`.',
+        '  Release 7.0 plans to calibrate the width effect of shallow trench isolation and refit.', '',
+        '### Additional simulation and layout limits', '',
+        '- **MOS body bias, capacitance and noise.** At `L = 50 nm`, base high-threshold MOS and optional `v40`',
+        '  `pfet_core` and `pfet_hvt` reverse the expected body-effect sign under reverse bias. Off-current rises',
+        '  5.6× for `pfet_hvt_x` and 23.7× for `v40` `pfet_core`. At the typical corner and 27 °C with',
+        '  `W = L = 1 µm`, `NF = 1`, `V_GS = V_DS = 1 V` and `V_SB = 0`, `v40` `nfet_core` (`k2 = +0.206`)',
+        '  gives `Cgb ≈ −0.22 × Cgg` at 1 MHz. `nfet_hvt` (`k2 = +0.0775`) gives `Cgb ≈ −0.087 × Cgg`.',
+        '  Both give `Cgs > Cgg` there. At `V_DS = 0` and `|V_GS| = 0.35 V`, `v40` drain noise is 12–16% above `4kT × Re(Ydd)`.',
+        '  The [default dominance ledger](../models/lib/v40/default_dominance_ledger.json) audits only `L = 1 µm`.',
+        '  Undeclared `drout = 0.56` has sensitivity 0.809 at 50 nm. Before 6.0, `length=1u` silently selects `L = 50 nm`.',
+        '  Release 6.0 plans audits at more lengths and rejection of unknown wrapper parameters. Release 7.0 plans a refit.',
+        '  The gm/Id lookup reports `ft = gm/(2πCgg)`, 12–15% below the short-circuit unity current-gain frequency.',
+        '- **Diode temperature and capacitance.** Before 6.0, level-3 `dio_np` and `dio_pn` use default `EG = 1.11 eV`',
+        '  and a different junction potential temperature law. The diode-to-BSIM4 drain junction ratio of saturation-current',
+        '  temperature multipliers from 27 °C is 0.41× at 125 °C and 2.4× at −40 °C. At zero bias, typical 10 µm square',
+        '  diodes have about 7% higher capacitance at 125 °C and 4% lower at −40 °C than the matched TT BSIM4 drain junction.',
+        '  Typical 1 µm square diodes at 27 °C match the small-signal capacitance of the matched TT BSIM4 source junction',
+        '  at ≤ 0 V and are 12% higher at +0.5 V. Release 6.0 plans to align the laws. The models omit contact series resistance.',
+        '- **Passive layouts and varactor.** Before 6.0, `res_poly` and `res_poly_hr` use one 65 × 65 nm corner contact, giving 2.45× and 2.07× the',
+        '  spreading resistance at `W = 5 µm`. The single midpoint capacitor omits differential capacitance of `C/12`. The typical two-finger M4–M5',
+        '  `cap_mom_v40` at `L = 280 nm` gives 24.93 aF differential, 33.0% below the 37.19 aF direct-gap lower bound, and 30.06 aF single-ended',
+        '  with the other terminal and substrate grounded. On M5 the 128-finger extrapolation drops common-mode capacitance by 0.16 fF. Equal',
+        '  sharing gives 5.83 Ω common-mode series resistance versus 8.26 Ω with per-finger loss. Release 6.0 plans passive updates. The intrinsic',
+        '  varactor omits poly-bridge RC (46.4% discrepancy at 1 MHz with `NF = 64` and 20 µm width), deferred to 7.0.',
+        '- **Macro and utility-cell abstracts.** Before 6.0, SRAM and IO LEFs omit core `ANTENNA*` properties and `IO_VDD` wide-metal spacing',
+        '  (`METAL1.9`). Euler v2 leaves `FA_X1`, `SDFFR_X1` and `CLKBUF_X4` out of `FINAL_CELLS`. Its `lef_text` omits utility cells and',
+        '  `SITE mirrored_70nm`, and `rcx/geometry.py` checks only `metal1` pins. `ICG_X2` is 41,040 dbu wide against the 40,000 dbu `tapcell.tcl`',
+        '  limit. `ICG_X*` internal metal3 overlaps `pdn.tcl` stripes without LEF abstracts. Release 6.0 plans platform updates. The `v40` Liberty',
+        '  omits Euler cells’ internal wire capacitance (+2.87 ps on `AND2_X1` output `Z` when included), with new characterization planned for 7.0.',
+        '- **Co-simulation latch delay and rail charge.** Before 6.0, `zpdk45_cosim` uses fixed latch delays with `xspice`. The `bsource_ks1`',
+        '  backend calibrates `zco_delay` over 0.70–1.00 V, clamps it above 1.0 V and holds near-aperture intermediate outputs (0.425 V) with the',
+        '  gate closed, without regeneration. The reduced Stage 0 `bsource_latch` draws 0 fC from the rail versus 813–1,010 fC in flat simulation.',
+        '  The reported charge residual covers only aggressor event packets.',
+        '- **DRC, LVS and F0 benchmark.** Before 6.0, `METALn.5–.9` Euclidean width and run checks miss narrow junctions and 2.5 nm jogs.',
+        '  `PRJ.WELL.TAP.1` counts uncontacted tap diffusion, and odd-dbu GDS `PATH` widths round outward before DRC (129 dbu, or 64.5 nm, becomes',
+        '  65 nm). Legacy LVS treats `res_poly_hr` as two-terminal `res_poly`, with three-terminal recognition deferred to 7.0. Before 6.0, the F0',
+        '  counterfactual shares one eight-way CDAC (15.5 mV), drives the package far plate with the positive droop magnitude `+Z*I`, labels a',
+        '  6-to-12 Ω increase in `Rreturn` `kelvin_return_shorted` and bypasses `Vdig` for SRAM bitlines. It samples 6-bit MSB attribution at 91.888',
+        '  ns while transparent (closure at 91.904 ns). At 8 and 16 banks, `|V_GS|` reaches 1.106 and 1.179 V, above 1.1 V. Banks 1–15 and SRAM',
+        '  slices lack direct drive to `asub` in `zpdk45_f0_die.py`. From 1 to 16 banks, `|S|` rises only 6.8% with isolation (TT, seed 1). The',
+        '  static `LEDGER` is unaudited, and `sample_ac_f` has no absolute magnitude bound.',
+        '- **Wire extraction.** Before 6.0, the `width > run` end-face cutoff underestimates near-square pad steps by 18% and gives zero',
+        '  facing-plate capacitance. A 2.5 nm M2/M3 shift cuts mutual capacitance by 45.4%. `SquareCounting` shorts transverse ports of square pads',
+        '  (0 Ω). The default `present` model underestimates dense M3 comb capacitance by 23.9% and drops differential capacitance from 0.6365 to',
+        '  0.6071 fF with an intervening floating M1 wire. Use `wire_model="complete"` for this case. `field_rc.compute()` lumps net capacitance at',
+        '  one node, giving 0.22×–2.0× the Elmore delay. The banked `IO_DOWN` resistance-only 200 µm `res_poly` omits about 14 fF of body',
+        '  capacitance, deferred to 7.0.',
+        '- **Standard-cell Liberty timing and power.** Before 6.0, the tables omit `min_pulse_width` and characterize `DFFR` clear only with `CLK`',
+        '  high. `DFFR_X1` `RN` fall capacitance is 0.437 fF at `D=0` and `Q=0`, 26% below 0.590 fF for a falling `Q`. `DLH_X1` slow-corner setup',
+        '  uses 4 fF (at 8 fF it loses data at 50 ps). `SDFF_X1` select setup uses ideal static drivers (`BUF_X1` fails at 56 ps). `DFF_X1` setup',
+        '  and hold uses 512 ps edge separation (joint 22/3 ps fails), and 10 flip-flops on a shared data net cause kickback with `BUF_X1`. Release',
+        '  6.0 plans guards for these cases and the `v40` power entries for returning data on `DFF_X1`, DC-start `NOR4_X2` (36× repeated-transition',
+        '  power), and `DFFR_X1` clear at `D=0` only (+18.5%). At the fast corner, the `DFFR_X1` state `!D & CLK & !RN` gives 3.720 nW in the 5–6 ns',
+        '  window, 54% above settled DC leakage of 2.422 nW. Release 7.0 plans new characterization.',
+        '- **Release 5.0 scan-input capacitance.** In `liberty/v50/`, the `SDFFR_X1` pin `SI` capacitance is about',
+        '  0.22 fF at all three corners with scan deselected (`SE=0`). With scan selected (`SE=1`), the load is about',
+        '  2.27 fF at the typical corner (`tt`). Release 7.0 plans new Liberty characterization.',
+        '- **Release 5.0 internal power.** The `liberty/v50/` `internal_power` tables for `CLKBUF_X4`, `FA_X1` and `SDFFR_X1`',
+        '  contain scattered negative entries, mainly at 2–20 ps input slews. The minima are -23.2 fJ (`tt`), -14.3 fJ (`ss`)',
+        '  and -49.6 fJ (`ff`). At `ff`, `CLKBUF_X4` `fall_power` differs by up to 10.5 fJ from `BUF_X4`, which uses the',
+        '  same netlist. The delay and transition tables match ngspice. Release 7.0 plans new Liberty characterization.',
+        '- **Release 4.5 filler abutment.** In the 53-cell library, 47 logic cells end their p-wells at 485 nm. The',
+        '  p-wells in `FILL_X1`, `FILL_X2`, `FILL_X4`, `TAPCELL_X1`, `INV_X1` and `NAND2_X1` extend to 520 nm.',
+        '  Placing one-site `FILL_X1` (190 nm wide) between two of the 47 logic cells leaves a 190 × 35 nm p-well tab',
+        '  below `WELL.4` (200 nm) for 2,209 of 2,809 ordered neighbour pairs. Use `FILL_X2` or `FILL_X4`, place',
+        '  `FILL_X1` next to `TAPCELL_X1`, `INV_X1`, `NAND2_X1` or another filler, or select the 56-cell library',
+        '  in release 5.0 or later, where all 56 cells have a 520 nm p-well top.',
+        '- **SAR CDAC extraction fixture.** The `sar_cdac` coupon in releases 5.0 and 5.5',
+        '  (`generators/mixed/mom_cdac_array.py`) is an extraction fixture that fails DRC under `tools/zpdk45_drc.py`.',
+        '  `VIA1.1` flags 128 merged cuts on `cap_mom` terminals. `METAL4.2` flags 18 riser gaps of 132.5 nm against',
+        '  a 140 nm minimum. `METAL5.6` reports 36 markers across 18 rail pairs spaced 200 nm apart against a 270 nm',
+        '  wide-metal spacing minimum.',
+        '  A DRC-clean re-layout and re-measurement of the fixture are scheduled for release 6.0.',
+        '- **SRAM timing, reduced paths and terminal voltages.** The shipped 4×2 Liberty assumes symmetric clock slews, 50% duty and separate setup',
+        '  and hold edges. Its early `cell_leakage_power` is 42% above the settled value at 55.75 ns. Release 6.0 plans a convergence check and 7.0',
+        '  plans new characterization. Before 6.0, `reduce_path` defaults to `extra=()`, dropping unselected active-row columns on 8×4. For column',
+        '  0, `pair_probe` omits columns 2–3 on `adj` and `far` and checks one `DOUT` bit. A constant-supply fast-corner read reaches pull-down and',
+        '  access `|V_GS|` peaks of 1.123, 1.108 and 1.126 V, above 1.1 V. Release 6.0 plans peak reporting.',
+        '- **Optional models and example operating limits.** The `v40` model discrepancies include a +14.88% deviation for `pfet_hvt` at 1 µm,',
+        '  `Css = −1.07 fF` for `nfet_hvt`, and `nfet_core` on-current rising 1.9–2.1% from 100 to 125 °C (refit planned for 7.0). Before 6.0, the',
+        '  `SAR10B` fast corner reaches `|V_GD| = 1.178 V` and the nominal input range from 0.52 to 0.96 times `VDD` covers codes 0–1022. The 0.75 V',
+        '  `single_die` comparator misses `VIN = 0.72 V`. `pnp_bandgap` startup requires a ramp of at most 1.3 ms. Adding asymmetric emitter M2/VIA1',
+        '  resistance omitted by the schematic corner shifts the error from 0.455% to 0.581%. The mirrored-row IR/EM probe taps `INV_X1` at x = 380',
+        '  nm. At the 310 nm stem, current density rises from 0.9988 to 1.0049 mA/µm. The mixed-converter `supply_budget` hashes omit',
+        '  `BENCH_SAMPLING["bias_a"]` and the models. Before 6.0, `TANK.gds` connects `cap_mom` through 175 nm `metal1` and 1×1 via stacks, adding',
+        '  98.51 Ω to the capacitor branch and overdamping it (Q falls from 1.80 to 0.32).',
+        '- **Optional v40 model cards and corners.** Before 6.0, `v40_m1_physics_closure.declare()` writes `igcmod=0` and `igbmod=0`',
+        '  to the optional `zpdk45_v40*.lib` cards, leaving fitted `aigc`, `bigc` and `cigc` unused. `v40_pipeline.Card` rejects these',
+        '  cards with `igbmod must be 1`, blocking `gm_id_lut.generate_lut()`. The cards omit `nfet_core_x`, `pfet_core_x`,',
+        '  `nfet_hvt_x` and `pfet_hvt_x`. Direct `M` cards omit `dmcg` and `dmci`. For `nfet_core` at `W = 1 µm` and `L = 50 nm`,',
+        '  zero-bias `Cdd` drops from 620.09 aF to 403.87 aF (-34.9%). `m2_liberty_reseal.py` applies ±0.030 V to `vth0` in',
+        '  `zpdk45_v40_corner.lib` without poly-depletion calibration. Shifts are +33.68/-33.88 mV for `pfet_core` (up to +12.9% in',
+        '  magnitude) and +32.56/-32.66 mV for `nfet_core`. Thick-oxide shifts of ±32 mV diverge from the published limits.',
+        '  Release 6.0 plans pipeline and corner generator fixes. Release 7.0 plans the library refit and reseal. [Thick-oxide limits](#thick-oxide-transistors)',
+        '- **Power-grid and circuit benches.** Before 6.0, `mirrored_flow_ir_em.py` leaves metal2 strap current density ungated (`m2_gated=False`).',
+        '  With `cuts=1`, the check passes 2.55–3.12 mA/µm, or 2.36×–2.90× the thickness-consistent 1.0769 mA/µm. `noise_transient_ir.py`',
+        '  uses a fixed 80 Ω loop feed with 0 nH, 267× the nominal [package loop resistance](../tech/package.json), masking a 6× increase in',
+        '  on-die mesh resistance. `Vin{i}` uses global ground `0` and gives 76.45 mV of droop versus 79.72 mV with local `{vss}`.',
+        '  `v45_sram_kib.py` hashes bundled `.dat` traces in `verify()` without replaying ngspice. `simulate` skips the generated',
+        '  `sram_bank` and `sram_<size>` subcircuits. In `array.spice`, `Brow` subtraction leaves 0.3 V at the selected row inverter input with',
+        '  `VDD = 1.1 V` and `EN = 0.8 V`. At `VDD = 0.45 V`, the fixed 0.5 V `bank_mux` threshold keeps both switches off, leaving bitlines floating.',
+        '  `v45_dnwell_sub.py` ties the guard ring directly to victim `body_g` after `Rspread` (`kelvin_return_shorted` gives 163.96 mV versus',
+        '  117.40 mV for bare `psub`). `Vdigital` uses global ground `0` even when `ref` shifts with `psub_v`. Release 6.0 plans fixes for all four benches.', '',
+        'The kit uses two-part `X.Y` release numbers. `X` advances for changes requiring re-signoff and `Y` for compatible changes.',
+        '[Release numbering policy](decisions.md#release-numbering)', '']
+
+
 def render(root=ROOT, *, sram_timing=None):
     from generators.klayout.lvs import ROUTED_IO_SETUP
     from generators.klayout.release import device_contracts
@@ -2134,15 +2201,11 @@ def render(root=ROOT, *, sram_timing=None):
     values={k:r['value'] for k,r in measurements.items()}
     lines=['<!--',
            # REUSE-IgnoreStart
-           'SPDX-FileCopyrightText: 2026 The ZPDK45 contributors',
-           'SPDX-License-Identifier: Apache-2.0',
+           'SPDX-FileCopyrightText: 2026 The ZPDK45 contributors', 'SPDX-License-Identifier: Apache-2.0',
            # REUSE-IgnoreEnd
-           '-->', '', '# Model limits','',
-           'The shipped tt transistor models meet 52 of 56 target rows. The four',
-           'misses below are predictive model limits at 27 °C, with W=1 µm and',
-           'long-channel L=1 µm. Every target in this table is a project value.',
-           'The achieved values are recorded project measurements; this table alone',
-           'does not indicate a new simulation run.','',
+           '-->', '', '# Model limits','', 'The shipped tt transistor models meet 52 of 56 target rows. The four',
+           'misses below are predictive model limits at 27 °C, with W=1 µm and', 'long-channel L=1 µm. Every target in this table is a project value.',
+           'The achieved values are recorded project measurements; this table alone', 'does not indicate a new simulation run.','',
            '| Row | Quantity | Project target and acceptance | Achieved | Meaning for a designer |',
            '| --- | --- | --- | --- | --- |']
     for identifier in sorted(IMPLICATIONS):
@@ -2159,105 +2222,73 @@ def render(root=ROOT, *, sram_timing=None):
         lines.append(f'| {identifier} | {quantity} | {target} | {measurements[identifier]["value"]:.12g} {row["unit"]} | {IMPLICATIONS[identifier]} |')
     lines+=['','The pMOS threshold and drain-induced barrier-lowering misses describe related',
             'drain-bias behaviour. The subthreshold target also gives a descriptive range;',
-            'its acceptance band is the centre plus or minus the target’s stated tolerance.',
-            'The comparison does not widen that tolerance.','',
+            'its acceptance band is the centre plus or minus the target’s stated tolerance.', 'The comparison does not widen that tolerance.','',
             'These models have no silicon validation or manufacturing or sign-off use.',
             'Global corners describe threshold shifts, not measured process spread.',
             'Local mismatch interpolation and passive approximations need separate',
-            'validation for a particular design.','',
-            '## High-threshold transistors','',
-            'The high-threshold nMOS and pMOS are qualified at the typical corner,',
-            '27 °C and 1.0 V. The project threshold magnitude targets shift by',
-            '95 mV at 50 nm and 1 µm drawn length for each polarity. Temperature,',
-            'process corners, mismatch, noise and peak transition frequency are',
+            'validation for a particular design.','', '## High-threshold transistors','',
+            'The high-threshold nMOS and pMOS are qualified at the typical corner,', '27 °C and 1.0 V. The project threshold magnitude targets shift by',
+            '95 mV at 50 nm and 1 µm drawn length for each polarity. Temperature,', 'process corners, mismatch, noise and peak transition frequency are',
             'outside this qualification. The optimizer used a 5% inward margin',
-            'in the fit loss only. The shipped checks use the original acceptance bands.', '',
-            '### Transconductance at zero drain bias','',
+            'in the fit loss only. The shipped checks use the original acceptance bands.', '', '### Transconductance at zero drain bias','',
             'At Vds = 0 there is no channel current. The source current comes from',
-            'gate leakage, so the gm/Is check measures the gate-current response.',
-            'The shipped standard-threshold nMOS and pMOS models both fail this',
+            'gate leakage, so the gm/Is check measures the gate-current response.', 'The shipped standard-threshold nMOS and pMOS models both fail this',
             'check at zero drain bias. High-threshold model acceptance excludes',
-            'only this drain-bias line from the gm/Is check.','',
-            '## Simulator multipliers','',
-            'In ngspice 44.2, using `M` on any instance of a subcircuit causes',
-            'element-line multipliers inside that subcircuit to be dropped for',
-            'all its instances. For example, `C1 a b 1p m=3` gives 3 pF alone,',
-            'but 1 pF when the deck also instantiates that subcircuit with `M=1`.',
-            'This is simulator behaviour, not a kit parameter or model rule.',
-            'Use separate devices or an explicit value expression for an internal',
-            'element multiplier when also using a subcircuit instance multiplier.','',
-            ]
+            'only this drain-bias line from the gm/Is check.','', '## Simulator multipliers','',
+            'In ngspice 44.2, using `M` on any instance of a subcircuit causes', 'element-line multipliers inside that subcircuit to be dropped for',
+            'all its instances. For example, `C1 a b 1p m=3` gives 3 pF alone,', 'but 1 pF when the deck also instantiates that subcircuit with `M=1`.',
+            'This is simulator behaviour, not a kit parameter or model rule.', 'Use separate devices or an explicit value expression for an internal',
+            'element multiplier when also using a subcircuit instance multiplier.','']
     if selection.oxide:
         devices = device_contracts(root)
         layout = selected_thkox_layout(selection)
         loaded = selected_loaded_range(selection, devices)
         ac = selected_loaded_ac_range(selection, loaded, layout)
-        dc_scope = [
-            'The DC fit uses project targets for absolute threshold voltage and drive current.',
+        dc_scope = ['The DC fit uses project targets for absolute threshold voltage and drive current.',
             'Core corners and Monte Carlo sections give no thick-oxide variation.',
             'The guarded models check geometry. Check electrical bias and temperature in the circuit.',
         ] if ac is not None else [
-            'The models are predictions fitted at 27 °C.',
-            'The project chose the absolute threshold voltages and drive currents.',
-            'There are no measurements of this pair at 1.8 V. Core corner and',
-            'Monte Carlo runs leave both devices on their 27 °C nominal models.',
+            'The models are predictions fitted at 27 °C.', 'The project chose the absolute threshold voltages and drive currents.',
+            'There are no measurements of this pair at 1.8 V. Core corner and', 'Monte Carlo runs leave both devices on their 27 °C nominal models.',
             'Small-signal (AC) behavior, capacitances, noise, mismatch, process corners',
             'and temperatures other than 27 °C are unverified for this pair, and',
             'the model wrappers reject only invalid geometry, so simulations outside',
-            'the verified electrical scope run without a message from the wrappers.',
-        ]
-        lines += [
-            '## Thick-oxide transistors', '',
+            'the verified electrical scope run without a message from the wrappers.']
+        lines += ['## Thick-oxide transistors', '',
             'The kit provides guarded nMOS and pMOS models and their Xschem symbols',
-            'for unloaded, settled 1.8 V DC at 27 °C. KLayout checks the design rules',
-            'for the thick-oxide marker around IO transistors.',
-            *thkox_layout_scope(layout), '',
-            *dc_scope, '',
+            'for unloaded, settled 1.8 V DC at 27 °C. KLayout checks the design rules', 'for the thick-oxide marker around IO transistors.',
+            *thkox_layout_scope(layout), '', *dc_scope, '',
             'For the unloaded slices, tie source and body to ground for nMOS and to',
             'the 1.8 V supply for pMOS. The unloaded slices exclude external drive.',
-            'The nominal checks verify the supply, temperature, body connection and',
-            'voltages at all four terminals.', '',
+            'The nominal checks verify the supply, temperature, body connection and', 'voltages at all four terminals.', '',
             'In voltage magnitudes relative to source, sweep gate from 0 to 1.8 V',
-            'with drain at 0.10 V, or sweep drain from 0 to 1.8 V with gate at 1.8 V.',
-            'Two further points use 1.8 V drain with gate at 0 or 1.0 V.',
+            'with drain at 0.10 V, or sweep drain from 0 to 1.8 V with gate at 1.8 V.', 'Two further points use 1.8 V drain with gate at 0 or 1.0 V.',
             'The pMOS gate and drain voltages are negative relative to its source.', '',
-            'Curve shapes are compared with measurements in a different process.',
-            'For nMOS the output comparison uses fractions of each supply voltage.',
+            'Curve shapes are compared with measurements in a different process.', 'For nMOS the output comparison uses fractions of each supply voltage.',
             'The published curves lack the gate labels needed to match absolute',
-            'gate overdrive. The checks give no switching or reliability rating.', '',
-            ]
+            'gate overdrive. The checks give no switching or reliability rating.', '']
         if loaded is not None:
-            lines += [
-                '### Loaded DC and reverse body bias', '',
+            lines += ['### Loaded DC and reverse body bias', '',
                 *loaded_dc_conditions(loaded, devices[next(iter(loaded['devices']))]['bench']),
-                'Tie the body to ground for nMOS and to the 1.8 V supply for pMOS.',
-                'The intervals are inclusive. `V_SB`, `V_GB` and `V_DB` are the',
+                'Tie the body to ground for nMOS and to the 1.8 V supply for pMOS.', 'The intervals are inclusive. `V_SB`, `V_GB` and `V_DB` are the',
                 'source, gate and drain voltages measured from the body.', '',
-                '| Device | Source to body | Gate to body | Drain to body |',
-                '| --- | --- | --- | --- |',
+                '| Device | Source to body | Gate to body | Drain to body |', '| --- | --- | --- | --- |',
                 *(f"| {devices[name]['polarity'][0]}MOS | " + ' | '.join(loaded_bias_ranges(bounds)) + ' |'
                   for name, bounds in loaded['devices'].items()), '',
-                'Preserve the source and drain orientation and the sign of `V_DS`.',
-                'With the gate on the body rail, `V_GS` can reach `−V_SB`. The other',
-                '`V_GS`, `V_GD` and `V_DS` limits follow the unloaded ranges.',
-                'Forward body junctions, floating wells, independent well drive',
+                'Preserve the source and drain orientation and the sign of `V_DS`.', 'With the gate on the body rail, `V_GS` can reach `−V_SB`. The other',
+                '`V_GS`, `V_GD` and `V_DS` limits follow the unloaded ranges.', 'Forward body junctions, floating wells, independent well drive',
                 'and transients are outside these checks.', '',
-                *loaded_range_scope(selection.body_modes, ac_selected=ac is not None), '',
-            ]
+                *loaded_range_scope(selection.body_modes, ac_selected=ac is not None,
+                                    fitted_body_note=selection.version >= (5, 5)), '']
         if ac is not None:
             grid = next(rule for rule in selection.data['rules.json']['rules'] if rule['id'] == 'GRID.1')
             lines.extend(loaded_ac_lines(root, ac, grid['value']/1000,
                                          include_banked_io_note=selection.version >= (1, 6)))
-    lines += [
-            '## Checked transistor instances','',
-            'Use `nfet_core_x` and `pfet_core_x` for checks against the declared',
-            'ranges, the geometry grid and whole finger and multiplier counts.',
-            'The typical section is `tt` in `zpdk45_mc.lib`; the four shifted',
-            'corners are in `zpdk45_corner.lib`, and the five Monte Carlo sections',
-            'are in `zpdk45_mc.lib`. Each embeds its own private transistor model.',
-            'A stale `zpdk45.lib` beside a circuit cannot replace that model.','',
-            'Direct transistor instances in `zpdk45.lib` do not enforce the geometry',
-            'grid, whole finger or multiplier counts, or their maximum counts.',
+    lines += ['## Checked transistor instances', '',
+            'Use `nfet_core_x` and `pfet_core_x` for checks against the declared', 'ranges, the geometry grid and whole finger and multiplier counts.',
+            'The typical section is `tt` in `zpdk45_mc.lib`; the four shifted', 'corners are in `zpdk45_corner.lib`, and the five Monte Carlo sections',
+            'are in `zpdk45_mc.lib`. Each embeds its own private transistor model.', 'A stale `zpdk45.lib` beside a circuit cannot replace that model.','',
+            'Direct transistor instances in `zpdk45.lib` do not enforce the geometry', 'grid, whole finger or multiplier counts, or their maximum counts.',
             'A width or length up to about 1 nm below the declared minimum or above',
             'the maximum can be accepted. Use the subcircuits for the checked form.',
             'Their dimension range comparisons allow a relative numerical difference',
@@ -2265,139 +2296,120 @@ def render(root=ROOT, *, sram_timing=None):
             'are accepted at the limits. The declared ranges remain unchanged.','',
             'Finger and multiplier counts within a relative 1e-9 of the nearest whole',
             'number are accepted and use that whole number in every expression. This',
-            'is a project numerical allowance; for example `nf={1.17u/90n}` uses 13.',
-            'Values farther from a whole number are refused.','',
+            'is a project numerical allowance; for example `nf={1.17u/90n}` uses 13.', 'Values farther from a whole number are refused.','',
             'A range or whole-count refusal prints `could not find a valid modelname`.',
             'The line above names `zpdk45_refuse_<reason>` for the guard that refused',
             'the value. In a `.control` sweep using `alterparam` and `reset`, a refused',
-            'value prints the error while ngspice keeps the previous circuit and exits',
-            '0. Every later point repeats the last good result because later',
-            '`alterparam` commands are ignored. Source the netlist again to continue.',
-            'Inspect the messages as well as the exit status.','',
-            'The transistor cards were fitted to current targets. Their gate',
-            'capacitance in depletion and accumulation is not a checked quantity.',
+            'value prints the error while ngspice keeps the previous circuit and exits', '0. Every later point repeats the last good result because later',
+            '`alterparam` commands are ignored. Source the netlist again to continue.', 'Inspect the messages as well as the exit status.','',
+            'The transistor cards were fitted to current targets. Their gate', 'capacitance in depletion and accumulation is not a checked quantity.',
             'It has been compared with a solution that follows the doping and oxide',
-            'values only for the pMOS card: the',
-            '[varactor comparison table](#comparison-with-pmos-gate-capacitance)',
+            'values only for the pMOS card: the', '[varactor comparison table](#comparison-with-pmos-gate-capacitance)',
             'records differences of well over 100 % at the worst points, most of it',
             'a flat-band offset. Use the MOS varactor when you need a capacitor.','',
             *capacitance,
-            '## Library section selection','',
-            'Select one transistor subcircuit section and one passive section per run',
-            'when both are needed. The base `zpdk45.lib` may also supply direct',
-            'instances alongside global-corner or typical subcircuits. Those direct',
-            'instances always simulate the typical corner.','',
-            'When two transistor sections define the same subcircuit, the pinned',
-            'ngspice exits with status zero and retains the first definition. Look for',
-            '`Warning: redefinition of .subckt …, ignored` in its output. The libraries',
-            'cannot reliably reject this combination. Combining passive sections',
-            'currently causes a parameter error. A zero exit status does not prove',
-            'that the intended corner was selected.','',
-            'Loading the base library beside a global-corner section produces no',
-            'warning about mixing corners: direct instances stay at the typical',
+            '## Library section selection', '',
+            *([
+                'When you use passives, select one passive section per run. If you use', 'transistor subcircuits, select one transistor section per run.',
+                'The base `zpdk45.lib` may also supply direct', 'instances alongside global-corner or typical subcircuits. Those direct',
+                'instances always simulate the typical corner.', '', 'When two transistor sections define the same subcircuit, the pinned',
+                'ngspice exits with status zero and retains the first definition. Look for',
+                '`Warning: redefinition of .subckt …, ignored` in its output. The libraries', 'cannot reliably reject this combination.', '',
+                'With `zpdk45_mc.lib` or `zpdk45_corner.lib` loaded, combining passive', 'sections can make pinned ngspice 44.2 print',
+                "`Warning: redefinition of .subckt res_poly, ignored`, keep the first section's",
+                'definition and exit with status 0. Combining passive sections in a standalone',
+                'passive run can give a parameter error. Check the log for redefinition warnings', 'even if ngspice exits successfully.',
+            ] if selection.version >= (5, 5) else [
+                'Select one transistor subcircuit section and one passive section per run',
+                'when both are needed. The base `zpdk45.lib` may also supply direct',
+                'instances alongside global-corner or typical subcircuits. Those direct', 'instances always simulate the typical corner.', '',
+                'When two transistor sections define the same subcircuit, the pinned',
+                'ngspice exits with status zero and retains the first definition. Look for',
+                '`Warning: redefinition of .subckt …, ignored` in its output. The libraries',
+                'cannot reliably reject this combination. Combining passive sections',
+                'currently causes a parameter error. A zero exit status does not prove', 'that the intended corner was selected.',
+            ]), '',
+            'Loading the base library beside a global-corner section produces no', 'warning about mixing corners: direct instances stay at the typical',
             'corner while subcircuits take the selected corner. A netlist mixing',
             'direct instances, such as digital cells, and subcircuits therefore leaves',
-            'those digital cells at typical conditions during a corner run.','',
-            'Typical, global-corner and mismatch subcircuits can run beside the base',
+            'those digital cells at typical conditions during a corner run.','', 'Typical, global-corner and mismatch subcircuits can run beside the base',
             'library and user `.model` statements before or after the instance.',
             'MOS, diode, switch and resistor models are covered. Models beside their',
             'devices inside instantiated user subcircuits and passive devices work.',
             "A user's nested MOS subcircuit whose model is defined only in an enclosing",
             'subcircuit fails with `could not find a valid modelname` when a mismatch',
             'section is loaded. The base library or any top-level model already causes',
-            'the same error. Keep that model beside its MOS device.','',
-            '## Large circuits','',
+            'the same error. Keep that model beside its MOS device.','', '## Large circuits','',
             'Each transistor subcircuit instance carries its own model copy. Loading',
             'many instances grows roughly with the square of their count. With pinned',
             'ngspice 44.2, one project measurement of the `tt` section, nMOS W=1 µm,',
             'L=200 nm and NF=M=1, took 2.167 s, 44.601 s and 210.216 s to source 1500, 6000 and 12000',
-            'instances respectively, without an operating-point analysis. These are',
-            'elapsed load times on one machine, not performance guarantees.','',
-            'For the same geometry and pinned tool, sourcing 200 instances in',
-            '`tt_mc` took 3.973 s, compared with 0.124 s in `tt` (the median of',
+            'instances respectively, without an operating-point analysis. These are', 'elapsed load times on one machine, not performance guarantees.','',
+            'For the same geometry and pinned tool, sourcing 200 instances in', '`tt_mc` took 3.973 s, compared with 0.124 s in `tt` (the median of',
             'three typical loads). These serial measurements exclude operating-point',
             'analysis. A mismatch sample re-reads the circuit, so this load cost recurs',
-            'for every sample. Timings depend on the machine and circuit.','',
-            '## Layout versus schematic (LVS)', '',
-            'With `--reference` (JSON) or `--netlist` (SPICE), KLayout compares',
-            'connectivity and drawn device parameters. The comparison excludes',
+            'for every sample. Timings depend on the machine and circuit.', '', '## Layout versus schematic (LVS)', '',
+            'With `--reference` (JSON) or `--netlist` (SPICE), KLayout compares', 'connectivity and drawn device parameters. The comparison excludes',
             'transistor diffusion areas and perimeters and uses no model values.', '',
             'With `--mixed-netlist` (CDL), label each port and wire of the top in',
             'the layout top. Internal block nets are matched by connectivity. Device',
-            'connections and drawn parameters must agree under one net mapping.',
-            'Moves within a net, consistent whole-net renames, and exchanges of',
-            'equivalent terminals or identical unlabeled branches are invisible.', '',
-            'Top labels must match the CDL spelling, including case. Mixed LVS',
+            'connections and drawn parameters must agree under one net mapping.', 'Moves within a net, consistent whole-net renames, and exchanges of',
+            'equivalent terminals or identical unlabeled branches are invisible.', '', 'Top labels must match the CDL spelling, including case. Mixed LVS',
             'ignores other top labels, child labels, `--netgen` and `--netgen-setup`.',
-            'A missing or misplaced required top label gives exit 1. The net names',
-            'appear only in the report file.', '',
+            'A missing or misplaced required top label gives exit 1. The net names', 'appear only in the report file.', '',
             'Mixed LVS counts identical transistors in parallel on the same four',
-            'nets across the whole top. More than 100 in the CDL gives',
-            '`OUT_OF_RANGE: M` (exit 2).', '',
-            'With two jobs and the pinned tools, DRC and LVS each took about four',
-            'seconds on the inverter. Use `--timeout SECONDS` with either',
-            'command to limit each tool invocation. A KLayout timeout gives',
-            '`KLayout application could not run` (exit 2).', '',
-            'All LVS modes treat separately drawn p-wells in two ground domains',
-            'as separate nets unless a conductor joins them. The p-substrate',
-            'provides no electrical connection in LVS.', '',
-            '## Routed LVS', '',
-            'With `--routed-netlist` (CDL), netgen compares MOS connectivity',
-            'and the drawn W, L and NF exactly. It groups parallel devices and',
-            'excludes diffusion areas and perimeters from the comparison.', '',
+            'nets across the whole top. More than 100 in the CDL gives', '`OUT_OF_RANGE: M` (exit 2).', '',
+            'With two jobs and the pinned tools, DRC and LVS each took about four', 'seconds on the inverter. Use `--timeout SECONDS` with either',
+            'command to limit each tool invocation. A KLayout timeout gives', '`KLayout application could not run` (exit 2).', '',
+            'All LVS modes treat separately drawn p-wells in two ground domains', 'as separate nets unless a conductor joins them. The p-substrate',
+            'provides no electrical connection in LVS.', '', '## Routed LVS', '', 'With `--routed-netlist` (CDL), netgen compares MOS connectivity',
+            'and the drawn W, L and NF exactly. It groups parallel devices and', 'excludes diffusion areas and perimeters from the comparison.', '',
             *([
                 'In kit 1.4, routed LVS also checks isolated, on-grid thick-oxide nMOS and',
                 'pMOS units with tied or separate bodies. Use metal1, metal2 and via1.',
                 'The saved masks must provide a contacted metal1 body landing on the',
-                'source side. The ordered comparison checks class, drawn W and L, D/G/S/B',
-                'connections and the number of units, each with NF = M = 1.',
+                'source side. The ordered comparison checks class, drawn W and L, D/G/S/B', 'connections and the number of units, each with NF = M = 1.',
                 'Thin MOS can share the layout and keeps its usual terminal and parallel',
                 'device rules. [Thick-oxide placement and LVS]'
-                '(guide/thick-oxide.md#routed-lvs-and-parasitic-extraction)',
-                '',
+                '(guide/thick-oxide.md#routed-lvs-and-parasitic-extraction)', '',
             ] if release_14 and selection.includes(ROUTED_IO_SETUP) else []),
             'The published fractional-N layout matched its CDL with 17,846 grouped',
             'MOS devices per side, or 20,132 transistors counting parallel copies.',
             'In the v0.5 preview, the controller matched at 18,058 grouped devices',
             'per side, or 19,982 transistors counting parallel copies. With two separate',
-            'copies of that preview layout (5,870 synthesized cells), LVS matched',
-            '36,116 grouped devices per side.',
-            'With two jobs, this larger LVS run used up to 1.112 GB of resident memory',
-            'per process. These v0.5 preview measurements apply to the',
-            'checked layouts with axis-parallel shapes and the pinned tools.','',
+            'copies of that preview layout (5,870 synthesized cells), LVS matched', '36,116 grouped devices per side.', 'With two jobs, this larger LVS run used up to 1.112 GB of resident memory',
+            'per process. These v0.5 preview measurements apply to the', 'checked layouts with axis-parallel shapes and the pinned tools.','',
             'One slanted shape on a tested layer, such as a well, implant, marker, poly,',
             'contact or capacitor metal layer, makes each device that uses it test the',
             'whole drawn layer. On an earlier v0.5 preview route of the fractional-N',
             'controller using area-only wire capacitance, adding a single 45° triangle',
             'on the n-well layer made the run slow enough that it was stopped while',
-            'KLayout was still working. The largest process used 0.590 GB of resident',
-            'memory with two jobs.','',
-            '## Passive and multiplier checks','',
-            'The poly resistor loads in all three sections. Its resistance follows',
+            'KLayout was still working. The largest process used 0.590 GB of resident', 'memory with two jobs.','',
+            '## Passive and multiplier checks', '']
+    if selection.version >= (5, 5):
+        lines += ['The shipped `res_poly` model uses the generic `poly` sheet resistance of 7.8 ohm/sq from',
+            '`tech/stack.json` as a placeholder pending a dedicated silicide-blocked sheet resistance in v7.0.',
+            'All three sections follow the library formula within 0.1 % at -40, 27 and 125 °C.',
+            'Temperature coefficients and section multipliers are project values.', '']
+    else:
+        lines += ['The poly resistor loads in all three sections. Its resistance follows',
             'the formula and project temperature coefficients in the passive library',
             'header, checked within 0.1 % at -40, 27 and 125 °C. The low, typical',
-            'and high multipliers are project values, not measured process spread.','',
-            ]
+            'and high multipliers are project values, not measured process spread.', '']
     if selection.includes('devices/ind_spiral.json'):
-        lines += [
-            'The square spiral is a nominal series R–L model for DC and low frequency.',
-            'The `typ`, `high` and `low` sections of `zpdk45_inductor.lib`',
-            'use the same nominal resistance and inductance. The spiral has no',
-            'characterized process corners. The passive library `zpdk45_passive.lib`',
-            'does not define `ind_spiral`.',
+        lines += ['The square spiral is a nominal series R–L model for DC and low frequency.',
+            'The `typ`, `high` and `low` sections of `zpdk45_inductor.lib`', 'use the same nominal resistance and inductance. The spiral has no',
+            'characterized process corners. The passive library `zpdk45_passive.lib`', 'does not define `ind_spiral`.',
             'Resistance includes both metals from pin centre to pin centre and the',
             'nominal via9 cut resistance. The addition of 0.386 squares per metal10',
             "elbow is a project value chosen to match the kit's layout resistance extraction.",
-            "The extractor's formula for a right-angle metal10 bend adds",
-            '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the',
-            '1.2 µm bend coupon. The correction comes from that formula and has no',
-            'physical measurement basis.',
+            "The extractor's formula for a right-angle metal10 bend adds", '2·ln(2) − 1 = 0.38629 squares. The extractor gave 0.38629 squares on the',
+            '1.2 µm bend coupon. The correction comes from that formula and has no', 'physical measurement basis.',
             'A field solution for a uniform-sheet right-angle bend gives about −0.44',
             'squares relative to the same centreline count. The elbow term accounts',
             "for up to about 6% of the model's DC resistance. Using the field correction",
             'would lower the modeled DC resistance by up to about 13% of the model',
-            'value, as for a two-turn coil with 120 µm span, 23 µm width and 1.5 µm',
-            'spacing.', '',
+            'value, as for a two-turn coil with 120 µm span, 23 µm width and 1.5 µm', 'spacing.', '',
             'The rectangular-bar sum gives the partial inductance of the open path',
             'from A to B. It omits winding and substrate capacitance, bend and via',
             'fields, external leads and the return path, and skin and proximity effects.',
@@ -2407,31 +2419,22 @@ def render(root=ROOT, *, sram_timing=None):
             'peak near 79.7 Ω and a 355 ps ring-down period with a 195 ps amplitude decay',
             'time at 27 °C (numerical band 1%). This frequency is far above the DC and',
             'low-frequency range of the coil model and the winding capacitance has no',
-            'established upper bound, so the resonance is a circuit-model demonstration only.', '',
-            ]
+            'established upper bound, so the resonance is a circuit-model demonstration only.', '']
         if release_14 and selection.includes('libs.tech/pex/spiral-rc.lib'):
             lines += [
-                'The opt-in `spiral-rc.lib` uses the selected wire corner at 27 °C.',
-                'The sheet factor multiplies both metal paths, including the signed',
-                'metal10 elbow term. The via factor applies to the resistance per',
-                'cut divided by the number of parallel cuts. The partial inductance',
-                'uses the same rectangular bars in every section.',
-                'The checks compare simulated DC resistance within 1e-10 relative',
-                'and partial inductance within 2e-5 relative against the saved masks.',
-                'The layout comparison reports raw native resistance and applies',
+                'The opt-in `spiral-rc.lib` uses the selected wire corner at 27 °C.', 'The sheet factor multiplies both metal paths, including the signed',
+                'metal10 elbow term. The via factor applies to the resistance per', 'cut divided by the number of parallel cuts. The partial inductance',
+                'uses the same rectangular bars in every section.', 'The checks compare simulated DC resistance within 1e-10 relative',
+                'and partial inductance within 2e-5 relative against the saved masks.', 'The layout comparison reports raw native resistance and applies',
                 'the difference between +0.386 and 2·ln(2) − 1 squares once per metal10',
-                'winding elbow at the selected sheet resistance. The sampled coils',
-                'must agree within 1%, and the one-bend measurement must transfer to',
-                'the seven-bend coupon within 0.0000005 Ω.', '',
-            ]
+                'winding elbow at the selected sheet resistance. The sampled coils', 'must agree within 1%, and the one-bend measurement must transfer to',
+                'the seven-bend coupon within 0.0000005 Ω.', '']
     lines += [
             'Monte Carlo multipliers instantiate independent random copies. Their',
-            'individual currents need not be identical. The library check measures',
-            'exact current scaling with instance mismatch offsets neutralized at',
+            'individual currents need not be identical. The library check measures', 'exact current scaling with instance mismatch offsets neutralized at',
             'run time, and separately checks finite operating points with the shipped',
             'random expressions active. Paired seeded currents and nominal currents',
-            'must equal the previous library exactly, at small, large and multi-finger',
-            'geometries as well as the nominal geometry. This',
+            'must equal the previous library exactly, at small, large and multi-finger', 'geometries as well as the nominal geometry. This',
             'comparison does not validate the physical mismatch statistics.','']
     from generators.digital.liberty.config import ALL_NAMES as SHIPPED_CELLS
     release = root/'liberty/record.json'
@@ -2454,8 +2457,7 @@ def render(root=ROOT, *, sram_timing=None):
               f'{float(rail_width(root=root)*Inputs(root).dbu_nm):g} nm supply rails.',
               'These dimensions are derived from the technology and project architecture.',
               'Logic cells have no body contacts; place tap cells so every source/drain',
-              f'region is within {float(tap_distance_um):g} µm of a tap of its well type',
-              'under PRJ.WELL.TAP.1 (a project value).',
+              f'region is within {float(tap_distance_um):g} µm of a tap of its well type', 'under PRJ.WELL.TAP.1 (a project value).',
               'Native DRC and LVS cover default cell geometry beside a tap; DRC also',
               'covers all cells abutted in normal and mirrored rows. Pure Python spacing',
               'and enclosure checks cover every cell and both rows at default geometry;',
@@ -2469,32 +2471,21 @@ def render(root=ROOT, *, sram_timing=None):
               'their outputs with the expected sequence. The cells\' transistor netlists',
               'are outside this logic simulation. LVS establishes connectivity and',
               'device parameters. It does not check timing, races, setup or hold times.',
-              'The [platform](#openroad-platform) and [routed flow](#rtl-to-routed-layout)',
-              'sections describe the checks that use complete designs.', '',
-              f'`libs.ref/{LIBRARY}/{VERILOG_VIEW}` contains functional Verilog',
-              'models without delays, timing checks or power-aware behavior. The',
-              '`USE_POWER_PINS` macro adds `VDD` and `VSS` ports for connectivity.',
-              'Combinational outputs are unknown if the known inputs do not',
-              'determine the output. Taps and fillers have no modeled function.',
-              'Storage starts unknown. Flip-flops capture the data value on a',
+              'The [platform](#openroad-platform) and [routed flow](#rtl-to-routed-layout)', 'sections describe the checks that use complete designs.', '',
+              f'`libs.ref/{LIBRARY}/{VERILOG_VIEW}` contains functional Verilog', 'models without delays, timing checks or power-aware behavior. The',
+              '`USE_POWER_PINS` macro adds `VDD` and `VSS` ports for connectivity.', 'Combinational outputs are unknown if the known inputs do not',
+              'determine the output. Taps and fillers have no modeled function.', 'Storage starts unknown. Flip-flops capture the data value on a',
               'rising edge, and the latch passes data while its gate is high.',
               'The scan flip-flop `SDFF_X1` captures `SI` instead of `D` when `SE` is high.',
               'Use it by explicit instance. Automatic synthesis mapping excludes it.',
               'The libraries have no `test_cell` group, so tool-driven scan insertion is unsupported.',
-              'An unknown data value is passed or captured like any other value.',
-              'Under Verilog event rules, transitions involving unknowns can count',
-              'as edges. Reset clears only when low, and an unknown latch gate',
-              'holds the previous value. When reset goes from high to unknown without',
-              'a clock edge, event-driven simulators load the resettable flip-flop\'s',
-              'data value, while the pinned Yosys keeps the state.', '',
-              'Cell CDL uses direct transistor lines; the generator checks their',
-              'geometry against device contracts. These lines do not provide the',
-              'checked analog subcircuit interface described above.', '',
-              'Technology LEF gives a separate antenna ratio limit for each metal',
-              'layer. Connected n-diffusion exempts the net at that layer.',
-              'Technology LEF has no cut or cumulative antenna limits, capacitance',
-              'tables, end-of-line rules or area rules.',
-              'Routing directions are project conventions. Exact parse-back and',
+              'An unknown data value is passed or captured like any other value.', 'Under Verilog event rules, transitions involving unknowns can count',
+              'as edges. Reset clears only when low, and an unknown latch gate', 'holds the previous value. When reset goes from high to unknown without',
+              'a clock edge, event-driven simulators load the resettable flip-flop\'s', 'data value, while the pinned Yosys keeps the state.', '',
+              'Cell CDL uses direct transistor lines; the generator checks their', 'geometry against device contracts. These lines do not provide the',
+              'checked analog subcircuit interface described above.', '', 'Technology LEF gives a separate antenna ratio limit for each metal',
+              'layer. Connected n-diffusion exempts the net at that layer.', 'Technology LEF has no cut or cumulative antenna limits, capacitance',
+              'tables, end-of-line rules or area rules.', 'Routing directions are project conventions. Exact parse-back and',
               'KLayout reading are checked. The digital smoke check reads technology and cell',
               'LEF in OpenROAD and compares layer, via, library-cell and instance counts.',
               'It checks no routing or rules in OpenROAD.', '']
@@ -2518,33 +2509,25 @@ def render(root=ROOT, *, sram_timing=None):
     lines += fill_lines()
     lines += ['## Mixed-signal top assembly', '',
               'The [top assembler](../generators/top/README.md) places blocks in an IO ring',
-              'and draws straight metal segments and vias from explicit waypoints.',
-              'The whole top has DRC and LVS checks. LVS against the generated CDL',
+              'and draws straight metal segments and vias from explicit waypoints.', 'The whole top has DRC and LVS checks. LVS against the generated CDL',
               'checks the wiring in the description. Analog, logic and core supply pads',
               'carry explicit port names on their plates. LVS against a separately written',
               'CDL shows which circuit each named port connects to. With `--reference`, the',
               'assembler compares placed supply pad counts with the counts in the CDL hierarchy.',
-              'It counts each ring supply pad type separately and counts each core supply',
-              'pad type separately on each plate net.',
+              'It counts each ring supply pad type separately and counts each core supply', 'pad type separately on each plate net.',
               'Each port\'s slot comes from the description alone. Compare the pad list in',
-              '`placement.json` with the bonding plan. The assembler refuses a signal net',
-              'on two plates, such as separate force and sense pads.',
-              'DRC counts the density warnings that remain on the example die.',
-              '',
+              '`placement.json` with the bonding plan. The assembler refuses a signal net', 'on two plates, such as separate force and sense pads.',
+              'DRC counts the density warnings that remain on the example die.', '',
               'Core supply pads use separate metal nets at the same nominal 1.0 V and ground',
               'as the ring. Pads of the same core supply type may share one port when the',
               'top wires join all their contacts. Core supply pads have no protection device.',
               'The analog and logic pad diodes clamp to the ring rails. The core supplies',
               'have no clamps to those rails. LVS reports separately routed core and ring',
               'grounds as distinct nets. It omits the p-type substrate that joins them.',
-              'The routed OTA example with core supply pads passes whole-die DRC and',
-              'matches a separately written CDL with four distinct supply nets.',
-              'Its core supply wires use minimum width and single-cut vias. The example',
-              'shows connectivity and gives no current rating.',
-              '',
+              'The routed OTA example with core supply pads passes whole-die DRC and', 'matches a separately written CDL with four distinct supply nets.',
+              'Its core supply wires use minimum width and single-cut vias. The example', 'shows connectivity and gives no current rating.', '',
               'The fill command accepts only flat layouts within its size limit.',
-              'There is no routing search, timing across blocks, power analysis or',
-              'electromigration check.', '']
+              'There is no routing search, timing across blocks, power analysis or', 'electromigration check.', '']
     if selection.version >= (2, 0):
         lines += single_die_supply_lines()
     from generators.io.frame import Frame
@@ -2556,21 +2539,18 @@ def render(root=ROOT, *, sram_timing=None):
     lines += ['## Pad openings', '',
               'The supply pads, analog pad, corner and fillers are for a 1.0 V core.',
               f'The {opening} µm pad opening, {enclosure} µm metal10 enclosure and {spacing} µm minimum',
-              'opening spacing are placeholder project values. The analog pad uses',
-              'predictive clamp diode models. The voltage drop depends on current.',
+              'opening spacing are placeholder project values. The analog pad uses', 'predictive clamp diode models. The voltage drop depends on current.',
               'The library has no Liberty timing view. It carries no qualification',
               'for bonding, probing or bumps, electrostatic discharge, or latch-up.', '']
     lines += ['## Supply pad resistance', '',
               'All four supply pads feed a metal1 core contact through wide metal and via arrays.',
               'In `IO_VDD` and `IO_VSS` the plate also feeds the matching metal3 ring rail.',
               'In `IO_CVDD` and `IO_CVSS` both ring rails are isolated from the plate.',
-              'Feed the ring with `IO_VDD` and `IO_VSS` even when the core has its own pads.',
-              'The resistance estimates use the drawn metal',
+              'Feed the ring with `IO_VDD` and `IO_VSS` even when the core has its own pads.', 'The resistance estimates use the drawn metal',
               'and cuts, the nominal stack values and ideal contacts.',
               f'Tiles measure at most {MAX_TILE_NM / 1000:g} µm on each side, or '
               f'{CORE_MAX_TILE_NM / 1000:g} µm on metal1.',
-              'Halving both sizes changes each estimate by less than 0.01 Ω.',
-              'The rail estimate ends at the rail inside the pad. The pads have no',
+              'Halving both sizes changes each estimate by less than 0.01 Ω.', 'The rail estimate ends at the rail inside the pad. The pads have no',
               'current rating or electromigration qualification.',
               ('See the [supply pad resistance table](../generators/io/README.md#supply-path-resistance).'
                if selection.includes('devices/ind_spiral.json') else
@@ -2599,8 +2579,7 @@ def render(root=ROOT, *, sram_timing=None):
     if selection.version >= (2, 1) and (root / 'models/fit/v21_temp/publication-receipt.json').is_file():
         lines += v21_temp_lines(root)
     if selection.version >= (2, 2):
-        lines += [
-            '## Version 2.2 standalone OpenRCX rules limits', '',
+        lines += ['## Version 2.2 standalone OpenRCX rules limits', '',
             'The [standalone rules generator](../tools/openrcx_rules.py) emits',
             '`DIAGMODEL OFF`. Its OpenRCX 2.0 qualification covers isolated minimum-width',
             'wires and 1×/1× minimum-width via routes with arms 128 wire widths long.', '',
@@ -2610,37 +2589,27 @@ def render(root=ROOT, *, sram_timing=None):
             '  at the typical corner, it reads 8.5% to 44% low against the field-solver calculation.',
             '- On other via routes, capacitance depends on which end drives the net and',
             '  reads up to 22.5% low. Wider wires use the minimum-width resistance table.', '',
-            'Use native extraction for cross-layer nets, wider wires and',
-            'via routes outside the qualified geometry. The separate',
+            'Use native extraction for cross-layer nets, wider wires and', 'via routes outside the qualified geometry. The separate',
             '[`DIAGMODEL ON` investigation](../tools/openrcx_diagmodel.py) failed',
             'qualification because OpenRCX added mutual capacitance to the unchanged ground',
             'capacitance. On the aligned coupon with a wider upper wire, `DIAGMODEL ON`',
-            'reads mutual capacitance 12.96% low against the field-solver calculation.', '',
-        ]
+            'reads mutual capacitance 12.96% low against the field-solver calculation.', '']
     if selection.version >= (4, 0):
         fit_record = Path('models/lib/v40/m1_reseal_handoff.json')
         scores = json.loads((root/fit_record).read_text(encoding='utf-8'))['winners']
-        lines += [
-            '## Release 4.0 transistor library fit', '',
+        lines += ['## Release 4.0 transistor library fit', '',
             'The 52 of 56 target rows at the top of this page describe only the base',
             'transistor libraries in `libs.tech/ngspice/`. The additional BSIM4.8 libraries',
-            'in `models/lib/v40/` were used to build the 4.0 Liberty files. The table shows',
-            'the measured fit for the nominal 4.0 models.', '',
-            '| Transistor family | Fit target rows passed | Largest relative error |',
-            '| --- | ---: | ---: |',
-        ]
+            'in `models/lib/v40/` were used to build the 4.0 Liberty files. The table shows', 'the measured fit for the nominal 4.0 models.', '',
+            '| Transistor family | Fit target rows passed | Largest relative error |', '| --- | ---: | ---: |']
         for family in ('nfet_core', 'pfet_core', 'nfet_hvt', 'pfet_hvt', 'nfet_thkox', 'pfet_thkox'):
             score = scores[family]
             lines.append(f'| `{family}` | {score["target_passed"]} of {score["target_total"]} '
                          f'| {round(score["max_rel_err"], 2)} |')
-        lines += [
-            '',
-            'For each core family, six unmeasured mismatch rows count as misses.',
+        lines += ['', 'For each core family, six unmeasured mismatch rows count as misses.',
             'Short-channel saturation currents agree closely with the base library at the',
-            'compared points. Leakage and thick-oxide rows that test several quantities',
-            'account for most misses. The',
-            f'[fit record](../{fit_record}) includes the SHA-256 hash of the nominal library.', '',
-            '## Release 4.0 routed timing', '',
+            'compared points. Leakage and thick-oxide rows that test several quantities', 'account for most misses. The',
+            f'[fit record](../{fit_record}) includes the SHA-256 hash of the nominal library.', '', '## Release 4.0 routed timing', '',
             'The three Liberty files under `liberty/v40/` each hold the same 53 `euler_v2`',
             'cells, one file per corner (159 cell entries in all). The 47 cells with timing',
             'arcs have measured seven-by-seven tables in every corner. The three fillers,',
@@ -2674,12 +2643,13 @@ def render(root=ROOT, *, sram_timing=None):
             '  truncation limit and 3 also exceed the transition limit.',
             '- `fracn` exceeds the truncation and transition limits in all 18 cases and the',
             '  load limit in 6 of them. Its total negative slack is 0 ps in every case,',
-            '  and its smallest setup slack is +159.9 ps.', '',
-        ]
+            '  and its smallest setup slack is +159.9 ps.', '']
     if selection.version >= (4, 5):
         lines += v45_lines(root)
     if selection.version >= (5, 0):
         lines += [*V50_CELL_LINES, *v50_lines(root)]
+    if selection.version >= (5, 5):
+        lines += v55_lines(root, development=selection.version == (5, 5))
     return '\n'.join(lines)
 
 

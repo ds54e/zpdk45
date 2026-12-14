@@ -423,22 +423,30 @@ def extracted_spice(path, cell, *, kit=None, include_io=False):
         raise ValueError('EXTRACTION_CIRCUIT_DIFFERS')
     if any(not isinstance(v, tuple) or v[0] not in ('rect','net','pin','device') for v in circuit[1:]):
         raise ValueError('NONFLAT_EXTRACTION')
-    nets = {}
+    net_ids = set()
     for net in rows(circuit, 'net'):
-        if not net or not re.fullmatch(r'[1-9][0-9]*', net[0]) or net[0] in nets:
+        if not net or not re.fullmatch(r'[1-9][0-9]*', net[0]) or net[0] in net_ids:
             raise ValueError('DUPLICATE_OR_INVALID_EXTRACTION_NET')
-        nets[net[0]] = 'N'+net[0]
+        net_ids.add(net[0])
     pins = []
-    pin_nets = set()
+    nets = {}
     for pin in rows(circuit, 'pin'):
         name, = one(pin, 'name')
-        if pin[0] not in nets or not netlist_ref.IDENT.fullmatch(name) or name in pins:
+        if pin[0] not in net_ids or not netlist_ref.IDENT.fullmatch(name) or name in pins:
             raise ValueError('DUPLICATE_OR_INVALID_EXTRACTION_PORT')
-        if pin[0] in pin_nets:
+        if pin[0] in nets:
             raise ValueError('ALIASED_EXTRACTION_PORT')
-        pin_nets.add(pin[0])
         nets[pin[0]] = name
         pins.append(name)
+    reserved = {name.lower() for name in pins}
+    for net_id in sorted(net_ids - nets.keys()):
+        base = name = 'N' + net_id
+        suffix = 0
+        while name.lower() in reserved:
+            name = f'{base}_{suffix}'
+            suffix += 1
+        nets[net_id] = name
+        reserved.add(name.lower())
     if not pins or len({n.lower() for n in nets.values()}) != len(nets):
         raise ValueError('EMPTY_OR_COLLIDING_EXTRACTION_PORTS')
     helper = netlist_ref.namespace(root)
@@ -596,6 +604,7 @@ def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
         raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
     prefix,final=text.split(marker)
     if ordered_comparison:
+        circuit_pair = r'^Circuit 1: (\S+)[ \t]*\|Circuit 2: (\S+)[ \t\r]*$'
         headings = (r'^((?:NET mismatches: Class fragments follow \(with fanout counts\):|'
                     r'DEVICE mismatches: Class fragments follow \(with node fanout counts\):|'
                     r'Subcircuit pins:)\n)')
@@ -603,11 +612,12 @@ def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
         if len(sections[1::2]) != len(set(sections[1::2])):
             raise ValueError('MISSING_OR_AMBIGUOUS_COMPARISON')
         for section in sections[::2]:
-            pairs = re.findall(r'^Circuit 1: (\S+)[ \t]*\|Circuit 2: (\S+)[ \t\r]*$', section, re.M)
+            pairs = re.findall(circuit_pair, section, re.M)
             if pairs != [(cell, cell)] or len(re.findall(r'^Circuit 1:', section, re.M)) != 1:
                 raise ValueError('COMPARISON_TOP_DIFFERS')
     else:
-        pairs = re.findall(r'^Circuit 1: (\S+)\s*\|Circuit 2: (\S+)\s*$', prefix, re.M)
+        circuit_pair = r'^Circuit 1: (\S+)\s*\|Circuit 2: (\S+)\s*$'
+        pairs = re.findall(circuit_pair, prefix, re.M)
         if not pairs or any(pair != (cell, cell) for pair in pairs):
             raise ValueError('COMPARISON_TOP_DIFFERS')
     lines=re.findall(r'^Number of devices:.*$',prefix,re.M)
@@ -623,18 +633,22 @@ def read_netgen_report(raw, cell, *, native=False, expect_ordered=False):
         raise ValueError('EMPTY_COMPARISON')
     if final=='Circuits match uniquely.\n.\n':
         unique_or_ordered = prefix.count('Netlists match uniquely.\n') == 1
-        errors = r'property errors|do not match|failed pin|mismatches'
+        errors = r'property errors|do not match|failed pin|mismatches|\*\*Mismatch\*\*'
         if ordered_comparison:
             intermediate = re.findall(r'^Netlists match .*$', prefix, re.M)
             unique_or_ordered = len(intermediate) == 1 and re.fullmatch(
                 r'Netlists match (?:uniquely|with 1 symmetry|with (?:[2-9]|[1-9][0-9]+) symmetries)\.',
                 intermediate[0],
             )
-            errors += r'|\*\*Mismatch\*\*'
+        equivalence = f'Device classes {cell} and {cell} are equivalent.\n'
+        # Exclude the validated titles, exact equivalence line, and disconnected-node cell fields.
+        diagnostics = re.sub(circuit_pair, '', prefix, flags=re.M)
+        diagnostics = re.sub('^' + re.escape(equivalence), '', diagnostics, flags=re.M)
+        diagnostics = re.sub(r'^Cell ' + re.escape(cell) + r'(?= \([01]\) disconnected node: )',
+                             'Cell', diagnostics, flags=re.M)
         if (left!=right or not unique_or_ordered or
                 prefix.count('Cell pin lists are equivalent.\n')!=1 or
-                prefix.count(f'Device classes {cell} and {cell} are equivalent.\n')!=1 or
-                re.search(errors, prefix, re.I)):
+                prefix.count(equivalence)!=1 or re.search(errors, diagnostics, re.I)):
             raise ValueError('CONTRADICTORY_MATCH')
         matched=True
     elif final in ('Top level cell failed pin matching.\n',
@@ -726,16 +740,48 @@ def ordered_spice_devices(spice, cell, kit):
     ports = next(line.split()[2:] for line in body.splitlines() if line.startswith('.subckt '))
     return rows, ports
 
-def scalar_cdl(text):
-    """Encode scalar bus-bit tokens outside the unchanged reference parser."""
-    bits = sorted(set(re.findall(r'(?<!\S)[A-Za-z_$][A-Za-z0-9_$/]*\[\d+\](?!\S)', text)))
-    if not bits:
-        return text
-    mapping = scalar_port_map(bits, bits)
-    tokens = {t.lower() for t in text.split()}
-    if any(n.lower() in tokens for n in mapping.values()):
+def scalar_cdl(text, *, preserve_bus_case=False):
+    """Fold continuation cards and encode bus bits for the reference parser."""
+    lines, cards = [], []
+    for raw in text.splitlines(keepends=True):
+        line = raw.lstrip()
+        if line.startswith('+'):
+            if not cards:
+                raise ValueError('ORPHAN_CONTINUATION')
+            index = cards[-1]
+            card = lines[index].rstrip('\r\n')
+            lines[index] = card + ' ' + line[1:].strip() + lines[index][len(card):]
+        else:
+            if line and not line.startswith('*'):
+                cards.append(len(lines))
+            lines.append(raw)
+
+    bus = re.compile(r'[A-Za-z_$][A-Za-z0-9_$/]*\[\d+\]')
+    literals, encoded = set(), set()
+    for index in cards:
+        card = lines[index]
+        start = copied = 0
+        quote, parts = '', []
+        for end, char in enumerate(card + ' '):
+            if quote:
+                quote = '' if char == quote else quote
+            elif end == start and char in "'\"":
+                quote = char
+            elif char == '=':  # All net names precede the parameter tail.
+                break
+            elif char.isspace():
+                token = card[start:end]
+                if bus.fullmatch(token):
+                    name = 'B' + (token if preserve_bus_case else token.lower()).encode('utf-8').hex()
+                    encoded.add(name.lower())
+                    parts.extend((card[copied:start], name))
+                    copied = end
+                literals.add(token.lower())
+                start = end + 1
+        lines[index] = ''.join(parts) + card[copied:]
+    if encoded & literals:
         raise ValueError('SCALAR_PORT_COLLISION')
-    return re.sub(r'(?<!\S)[A-Za-z_$][A-Za-z0-9_$/]*\[\d+\](?!\S)',lambda m:mapping[m[0]],text)
+    return ''.join(lines)
 
 
 def mixed_reference(text, cell, *, kit=None):
@@ -761,7 +807,7 @@ def mixed_reference(text, cell, *, kit=None):
     # Validate all public names and refuse a literal scalar colliding with
     # the encoding of a bus bit, including on a non-port top wire.
     scalar_port_map(public, public)
-    spec, _ = netlist_ref.parse(scalar_cdl(flat), cell)
+    spec, _ = netlist_ref.parse(scalar_cdl(flat, preserve_bus_case=True), cell, kit=kit)
     present = {name for name, in spec['expected_nets']}
     # A wire to unused formal pins still needs a distinct physical label.
     spec['expected_nets'].extend([name] for name in public.values() if name not in present)
@@ -812,6 +858,9 @@ ROUTED_NORMALIZER = r'''
 import importlib.metadata,json,sys
 source,target,identity,*extra=sys.argv[1:]
 from pathlib import Path
+casefold_buses = bool(extra and extra[-1] == '--casefold-buses')
+if casefold_buses:
+    extra.pop()
 policy = json.loads(extra[1]) if extra and extra[0] == '--routed' else None
 public = set(json.loads(Path(extra[0]).read_text())) if extra and policy is None else None
 expected=json.loads(identity)
@@ -872,7 +921,8 @@ for layer in flat.layer_indexes():
                 if text.string not in public:
                     shape.delete()
             elif re.fullmatch(r'[A-Za-z_$][A-Za-z0-9_$/]*\[\d+\]',text.string):
-                text.string='B'+text.string.encode('utf-8').hex()
+                label = text.string.lower() if casefold_buses else text.string
+                text.string='B'+label.encode('utf-8').hex()
                 shape.text=text
 options=db.SaveLayoutOptions();options.gds2_write_timestamps=False
 flat.write(target,options)
@@ -1019,8 +1069,9 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
         tech = lvs.load_tech(root/'tech')
         io_enabled = lvs.routed_io_enabled(kit)
         io_classes = tech.get('io_devices', {}).keys() if io_enabled else ()
-        core_setup = pdk.netgen_setup(tech)
-        io_setup = pdk.netgen_setup(tech, include_io=True) if io_enabled else None
+        selected = netlist_ref.reference_kit_version(kit=kit)
+        core_setup = pdk.netgen_setup(tech, selected=selected)
+        io_setup = pdk.netgen_setup(tech, include_io=True, selected=selected) if io_enabled else None
     setup_text = setup.read_text()
     if setup_text != core_setup and setup_text != io_setup:
         raise CLIError('Netgen setup differs from the contract-generated setup')
@@ -1046,6 +1097,7 @@ def run_netgen(layout, source, report, application, cell, binary=None, setup=Non
         command = [tool_executable('python'), '-I', '-c', ROUTED_NORMALIZER, str(layout), str(normalized), identity]
         if kit is not None:
             command.extend(['--routed', json.dumps(routed_layout_policy(tech, io_enabled))])
+        command.append('--casefold-buses')
         normalization = lvs_invoke('LVS layout normalization', command, timeout)
         marked = False
         if kit is not None:

@@ -143,7 +143,8 @@ Bdroop droop 0 V=1-v(vdd,ret)
             f'Bstore{bit} cmp b{bit} I=v(cmp,b{bit})*v(lat{bit})/10',
             f'Cbit{bit} b{bit} 0 10f',
             f'Rbit{bit} b{bit} 0 1T',
-            f'Bplate{bit} bp{bit} 0 V=v(vdd)-(v(tr{bit})+(1-v(tr{bit}))*v(b{bit}))*v(vdd,ret){plate_error}',
+            f'Bplate{bit} bp{bit} 0 V=v(vdd)-(v(tr{bit})+(1-v(tr{bit}))*(v(b{bit})>.5 ? 1 : 0))'
+            f'*v(vdd,ret){plate_error}',
             f'Xmom{bit} hold bp{bit} sub mom c={100 * (1 << bit)}f',
         ))
     return [*lines, '.ends sar']

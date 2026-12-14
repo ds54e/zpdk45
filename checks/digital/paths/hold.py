@@ -17,7 +17,7 @@ from generators.digital.stdcells.generate import topology
 
 from .hold_spice import BEFORE, CLK, Q, STOP, HoldSlice, captured, clock_wave, hold_search, pulse_search
 from .hold_vector import changing_stimulus, comb_arcs, held_vectors, search_vectors, sequential_cases
-from .physical import Liberty, read_cdl, read_spef
+from .physical import Liberty, read_cdl, read_spef, reject_if
 from .results import load_control
 from .slice import Circuit
 from .spice import LAUNCH, Simulator, isolated_arc, wave
@@ -36,8 +36,7 @@ def machine():
 
 def blocked_launch(row, run):
     """Identify a launch blocked by held side pins at the first path gate."""
-    first_gate = next((point['pin'] for point in row['path']['data']
-                       if point['pin'].endswith('/Y')), None)
+    first_gate = next((point['pin'] for point in row['path']['data'] if point['pin'].endswith('/Y')), None)
     if first_gate is None:
         return None
     instance = first_gate.rsplit('/', 1)[0]
@@ -49,8 +48,7 @@ def blocked_launch(row, run):
 
 
 def empty_switching_outcome(row, case, state):
-    if not any(point['pin'].endswith('/Y') and
-               len(set(topology(point['master'])[0]) - {'Y', 'VDD', 'VSS'}) > 1
+    if not any(point['pin'].endswith('/Y') and len(set(topology(point['master'])[0]) - {'Y', 'VDD', 'VSS'}) > 1
                for point in row['path']['data']):
         return 'no side gate on the path'
     witness = state.get('stationary_side_witness', row.get('stationary_side_witness'))
@@ -98,8 +96,7 @@ def render(result):
             if fastest:
                 measured = fastest['result']['margin_ps']
                 margin = f'{measured:.3f}'
-                label += ' ('+', '.join(f'`{net}`' for net in
-                                       fastest['stimulus']['proof']['switching_side_nets'])+')'
+                label += ' ('+', '.join(f'`{net}`' for net in fastest['stimulus']['proof']['switching_side_nets'])+')'
                 blocked = blocked_launch(row, fastest)
                 if blocked:
                     outcome = f'separate launch (timed arc blocked at `{blocked}`)'
@@ -134,27 +131,26 @@ def measure(sim, label, slice_, *, lumped=False):
     from_bit = proof.get('data_before', int(not end.rising))
     to_bit = proof.get('data_after', int(end.rising))
     pulse = from_bit == to_bit
-    side_pins_to_watch = {
-        f'{arc.sink.instance}/{pin}': slice_.stimulus.changes[net]
-        for arc in comb_arcs(path) for pin, net in side_pins(slice_.design, arc).items()
-        if net in slice_.stimulus.changes
-    }
+    side_pins_to_watch = {f'{arc.sink.instance}/{pin}': slice_.stimulus.changes[net]
+                          for arc in comb_arcs(path) for pin, net in side_pins(slice_.design, arc).items()
+                          if net in slice_.stimulus.changes}
 
     @lru_cache(None)
     def trial(offset):
-        circuit, nodes = slice_.circuit(offset, lumped)
+        stop = slice_.stop_time(offset)
+        circuit, nodes = slice_.circuit(offset, lumped, stop=stop)
         points = [*path.data, *path.launch_clock[-1:]]
         observations = {point.pin: nodes[point.pin] for point in points}
         observations.update({pin: nodes[pin] for pin in side_pins_to_watch})
         if end.instance:
             observations.update({Q: nodes[Q], CLK: nodes[CLK]})
-        trace = sim.trace(f'{label}-{trial.cache_info().misses:02d}', circuit, observations, STOP)
-        result = captured(trace, bool(from_bit)) if end.instance else {}
+        trace = sim.trace(f'{label}-{trial.cache_info().misses:02d}', circuit, observations, stop)
+        result = captured(trace, bool(from_bit), stop=stop) if end.instance else {}
         before = trace.at(end.pin, BEFORE)
         after = trace.samples[-1][trace.columns[end.pin]]
         if abs(before-from_bit) > .2 or abs(after-to_bit) > .2:
             raise ValueError(f'{label}: capture D or output failed to settle to its path values')
-        crossings = trace.crossings(end.pin, .5, not from_bit, BEFORE, STOP)
+        crossings = trace.crossings(end.pin, .5, not from_bit, BEFORE, stop)
         if not crossings and not pulse:
             raise ValueError(f'{label}: missing path endpoint transition')
         result.update(arrival_ps=crossings[0]-LAUNCH if crossings else None,
@@ -162,9 +158,9 @@ def measure(sim, label, slice_, *, lumped=False):
         if end.instance and crossings:
             result['capture_clock_level_at_arrival'] = trace.at(CLK, crossings[0])
         if slice_.clock_branch and end.instance:
-            capture_edge, _ = trace.edge(CLK, True, BEFORE, STOP)
+            capture_edge, _ = trace.edge(CLK, True, BEFORE, stop)
             launch_pin = path.launch_clock[-1].pin
-            launch_edge, _ = trace.edge(launch_pin, True, BEFORE, STOP)
+            launch_edge, _ = trace.edge(launch_pin, True, BEFORE, stop)
             result.update(launch_clock_ps=launch_edge-LAUNCH, capture_clock_ps=capture_edge-LAUNCH,
                           skew_ps=capture_edge-launch_edge)
         if pulse:
@@ -179,9 +175,9 @@ def measure(sim, label, slice_, *, lumped=False):
                 settled = trace.samples[-1][trace.columns[pin]]
                 if abs(before-old) > .2 or abs(settled-new) > .2:
                     raise ValueError(f'{label}: side input {pin} did not reproduce its witnessed bits')
-                edges = trace.crossings(pin, .5, bool(new), BEFORE, STOP)
+                edges = trace.crossings(pin, .5, bool(new), BEFORE, stop)
                 if len(edges) == 1:
-                    _, slew = trace.edge(pin, bool(new), BEFORE, STOP)
+                    _, slew = trace.edge(pin, bool(new), BEFORE, stop)
                 else:
                     slew = None
                 result['side_edges'][pin] = dict(crossings_ps=[t-LAUNCH for t in edges], slew_ps=slew)
@@ -206,15 +202,13 @@ def isolated_hold(sim, label, design, pin, lookup):
     def trial(offset):
         circuit = Circuit()
         old = int(not pin.rising)
-        circuit.voltage('D', wave(1-old, [(1000., bool(old)), (LAUNCH, pin.rising)],
-                                  lookup.input_ps, STOP))
+        circuit.voltage('D', wave(1-old, [(1000., bool(old)), (LAUNCH, pin.rising)], lookup.input_ps, STOP))
         circuit.voltage('CLK', clock_wave(lookup.second, LAUNCH+offset, capture=True))
         if 'RN' in design.pin_order[pin.master]:
             circuit.voltage('RN', 1)
-        circuit.cell(pin.master, design.pin_order[pin.master])
+        circuit.cell(pin.master, tuple('VSS' if p in ('SI', 'SE') else p for p in design.pin_order[pin.master]))
         circuit.cap('Q', 4.)
-        trace = sim.trace(f'{label}-{trial.cache_info().misses:02d}', circuit,
-                          {Q: 'Q', CLK: 'CLK'}, STOP, step=.1)
+        trace = sim.trace(f'{label}-{trial.cache_info().misses:02d}', circuit, {Q: 'Q', CLK: 'CLK'}, STOP, step=.1)
         return captured(trace, bool(old))
     return hold_search(trial, guess=-lookup.value_ps)
 
@@ -235,8 +229,7 @@ def lookup_min(native, out, base, name, path, liberty):
     result = {}
     for i, (arc, block) in enumerate(zip(arcs, blocks, strict=True)):
         check = constraint and i == len(arcs)-1
-        result[arc.key] = read_lookup(block, liberty, arc,
-                                      path.hold_ps if check else arc.sink.delay_ps, hold=check)
+        result[arc.key] = read_lookup(block, liberty, arc, path.hold_ps if check else arc.sink.delay_ps, hold=check)
     return result
 
 
@@ -293,8 +286,7 @@ def selected_vectors(vectors):
     # Prioritize simultaneous changes at path gates, then fewer upstream
     # changes. Preserve distinct switching-side sets before filling the quota.
     ordered = sorted(vectors, key=lambda row: (-row.proof['sta_edge_agreement'],
-                                               -len(row.proof['switching_side_nets']),
-                                               len(row.changes)))
+                                               -len(row.proof['switching_side_nets']), len(row.changes)))
     distinct = {}
     for vector in ordered:
         distinct.setdefault(tuple(vector.proof['switching_side_nets']), vector)
@@ -331,15 +323,13 @@ def compare_hold(top, flow, out, pdk, native, corner, *, jobs):
               ('overall', report_command(group, mode='min'))]
     for i, (through, _, sinks) in enumerate(targets):
         collection = '[get_pins [list '+ ' '.join(quote(pin) for pin in sinks)+']]'
-        probes.append((f'side-load-{i}', report_command(group, mode='min', to=collection,
-                                                       through=through)))
+        probes.append((f'side-load-{i}', report_command(group, mode='min', to=collection, through=through)))
     log = openroad(native, out, 'sta-paths', base,
                    ['write_sdc -no_timestamp -digits 12 canonical.sdc',
                     *(line for name, command in probes for line in ('puts HOLD_PATH_'+name, command))])
     sections = re.split(r'^HOLD_PATH_(\S+)$', log, flags=re.M)[1:]
     paths = {name: read_path(block, detailed=True, mode='min')
-             for name, block in zip(sections[::2], sections[1::2], strict=True)
-             if 'Startpoint:' in block}
+             for name, block in zip(sections[::2], sections[1::2], strict=True) if 'Startpoint:' in block}
     overall = paths['overall']
     check_same_path(compact, overall)
     port_loads = canonical_port_loads((out/'canonical.sdc').read_text(), design.ports)
@@ -363,12 +353,10 @@ def compare_hold(top, flow, out, pdk, native, corner, *, jobs):
         flops |= set(constraints)
 
     def build(path, stimulus, **kwargs):
-        return HoldSlice(design, path, liberty, spef, nets, port_loads, stimulus,
-                         port_stimulus=port_timing, **kwargs)
+        return HoldSlice(design, path, liberty, spef, nets, port_loads, stimulus, port_stimulus=port_timing, **kwargs)
 
     result = dict(design=top, corner=corner, machine=machine(), status='measuring', paths={},
-                  side_load_candidates=[dict(launch=q, direct_d=d, reachable_d=sinks)
-                                        for q, d, sinks in branches],
+                  side_load_candidates=[dict(launch=q, direct_d=d, reachable_d=sinks) for q, d, sinks in branches],
                   inputs_sha256={file.name: sha(file) for file in
                                  (sdc, cdl_path, *timing_views, routed, flow/'routed.odb',
                                   spef_path, compact_file, model)})
@@ -385,8 +373,7 @@ def compare_hold(top, flow, out, pdk, native, corner, *, jobs):
         seen[path.signature()] = name
         print(f'{top} {corner} {name}: {path.data[0].pin} to {path.data[-1].pin}', flush=True)
         held = list(held_vectors(design, path))
-        if not held:
-            raise ValueError('No consistent constant-side sensitization')
+        reject_if(not held, 'No consistent constant-side sensitization')
         measured = []
         for i, vector in enumerate(held):
             slice_ = build(path, vector)
@@ -429,8 +416,7 @@ def compare_hold(top, flow, out, pdk, native, corner, *, jobs):
         record['arcs'] = arc_rows
         record['lumped'] = lumped
         record['split_ps'] = dict(delta=delta, table=table, wire=wire, arc_sense=arc_sense,
-                                  capture_phase=capture_phase,
-                                  remaining=delta-table-wire-arc_sense-capture_phase)
+                                  capture_phase=capture_phase, remaining=delta-table-wire-arc_sense-capture_phase)
         write_json(report, result)
         candidates, stationary = search_vectors(design, path, cases, flops, functional=True)
         record['stationary_side_witness'] = next(iter(stationary.values()), None)
@@ -473,8 +459,7 @@ def compare_hold(top, flow, out, pdk, native, corner, *, jobs):
                                      timing_base(pdk, timing_views, sdc, flow, loaded_file),
                                      [report_command(group, path, mode='min')])
             loaded_path = read_path(loaded_report, detailed=True, mode='min')
-            if path.signature() != loaded_path.signature():
-                raise ValueError('Hold load control changed the timing path')
+            reject_if(path.signature() != loaded_path.signature(), 'Hold load control changed the timing path')
             loaded = HoldSlice(design, loaded_path, liberty, read_spef(loaded_file.read_text()), nets,
                                port_loads, vector)
             value = measure(sim, 'added-load', loaded)

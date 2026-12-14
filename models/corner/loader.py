@@ -6,9 +6,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
+from string import whitespace
 
 
 CARD_SHA256 = "9e7e16aa58d81e2e14ff000e51615f347fa624a06d95f40aa2ea86f0966955b7"
+# Digest of the complete library emitted by models.corner.generate.
+_CORNER_SHA256 = "66561b3310b2614dd2b59b9dc47b86abcacaf80d116e5f6c4c9b7f3258d9b261"
 CALIBRATION_CARD_SHA256 = "b192697cbc1f9d81ca171c43616c99572a9b605ef29de6a57d082562383a225d"
 CORNERS = {"ff": (-1, -1), "ss": (1, 1), "fs": (-1, 1), "sf": (1, -1)}
 CALIBRATION = Path(__file__).with_name("calibration.json")
@@ -144,40 +148,93 @@ def embedded_model(card, model):
     return matches[0].replace(name, b"zpdk45_" + name, 1).decode()
 
 
+def _verify_card(card):
+    try:
+        if not card.is_file():
+            raise ValueError(f"cannot read tt card {card}")
+        digest = sha256(card)
+    except OSError as error:
+        raise ValueError(f"cannot read tt card {card}") from error
+    if digest != CARD_SHA256:
+        raise ValueError(f"tt card SHA-256 mismatch: {card}")
+
+
+def _verify_legacy_card(token, search_directory, directory):
+    quoted = token[0] in "\"'"
+    name = token[1:-1] if quoted else token
+    if any(char in name for char in "\"'\0") or (not quoted and (";" in name or "//" in name)):
+        raise ValueError("invalid tt card path")
+    # ngspice 44.2 splits nested .lib paths at the first whitespace even inside quotes.
+    first = name.lstrip(whitespace)
+    end = next((i for i, char in enumerate(first) if char in whitespace), len(first))
+    first = first[:end]
+    if not first or first.startswith(("$", "~/")):
+        raise ValueError("invalid or environment-dependent tt card path")
+    try:
+        if first != name and ((search_directory / first).exists() or (directory / first).exists()):
+            raise ValueError(f"ambiguous quoted tt card path: {name}")
+        local = search_directory / name
+        _verify_card(local if local.exists() else directory / name)
+    except OSError as error:
+        raise ValueError(f"cannot resolve tt card {name}") from error
+
+
 def verify_base(library, working_directory=None):
-    """Verify legacy tt includes or every wrapper-local renamed base copy."""
+    """Verify the canonical embedded corner library or legacy tt includes."""
     library = Path(library)
     directory = library.parent
-    installed_kit = directory.resolve().parts[-2:] == ("libs.tech", "ngspice")
-    search_directory = directory if installed_kit else Path(working_directory or directory)
-    text = library.read_text()
-    includes = re.findall(r"^\.lib\s+(\S+)\s+tt\s*$", text, re.M | re.I)
-    for name in includes:
-        candidate = Path(name)
-        if not candidate.is_absolute():
-            local = search_directory / candidate
-            candidate = local if local.exists() else directory / candidate
-        if sha256(candidate) != CARD_SHA256:
-            raise ValueError("tt include SHA-256 mismatch")
-    embedded = re.findall(r"(?m)^\.model (zpdk45_[np]fet_core\.1) [^\n]+\n(?:\+[^\n]*\n)+", text)
-    if embedded:
-        if re.search(r"(?m)^\.model [np]fet_core(?:\.[0-9]+)? ", text):
-            raise ValueError("embedded base SHA-256 mismatch")
-        header = re.findall(r"^\* (?:Required tt SHA-256|base-card-sha256): ([0-9a-f]{64})$", text, re.M)
-        if header != [CARD_SHA256]:
-            raise ValueError("embedded base SHA-256 mismatch")
+    search_directory = Path(working_directory or directory)
+    data = library.read_bytes()
+    if hashlib.sha256(data).hexdigest() == _CORNER_SHA256:
         card = directory / "zpdk45.lib"
-        if not installed_kit:
+        if directory.resolve().parts[-2:] != ("libs.tech", "ngspice"):
             candidates = (search_directory / card.name, card,
                           Path(__file__).resolve().parents[2] / "models/lib" / card.name)
-            card = next((p for p in candidates if p.exists()), None)
-        if card is None or sha256(card) != CARD_SHA256:
-            raise ValueError("embedded base SHA-256 mismatch")
-        for model in ("nfet_core", "pfet_core"):
-            expected = embedded_model(card, model)
-            blocks = re.findall(r"(?m)^\.model zpdk45_" + model + r"\.1 [^\n]+\n(?:\+[^\n]*\n)+", text)
-            if not blocks or any(block != expected for block in blocks):
-                raise ValueError("embedded base SHA-256 mismatch")
-    elif not includes:
-        raise ValueError("missing tt include or embedded base")
+            card = next((p for p in candidates if p.exists()), card)
+        _verify_card(card)
+        return CARD_SHA256
+
+    if b"\0" in data:
+        raise ValueError("NUL in corner library")
+    found_include = False
+    previous_lib = False
+    directory = library.resolve().parent
+    for line in data.decode("utf-8-sig").replace("\r", "").split("\n"):
+        card = line.lstrip(" \t").rstrip(whitespace)
+        directive = card.lstrip().lower()
+        # ngspice 44.2 scans signed bytes through ASCII space when stitching cards.
+        stitch_card = re.sub(r"^[\x01-\x20\x80-\U0010ffff]+", "", card)
+        trailing_backslashes = card.endswith("\\\\")
+        if previous_lib and stitch_card.startswith(("+", "\\\\")):
+            raise ValueError("continued .lib directive in corner library")
+        # ngspice treats .title and .end as comments before joining continuations.
+        if (not stitch_card or stitch_card.startswith(("*", "#", "$"))
+                or directive.startswith((";", "//", ".title"))
+                or directive.split(maxsplit=1)[0] == ".end"):
+            # Some comments can still give the following card an implicit '+'.
+            if (previous_lib and trailing_backslashes
+                    and not card.lower().startswith(("*", "$", ".title", ".end"))):
+                raise ValueError("continued .lib directive in corner library")
+            continue
+        previous_lib = directive.startswith(".lib")
+        if directive.startswith((".model", ".inc")):
+            raise ValueError("unexpected model or include in corner library")
+        if not previous_lib:
+            continue
+        if trailing_backslashes:
+            raise ValueError("continued .lib directive in corner library")
+        lexer = shlex.shlex(line, posix=False)
+        lexer.whitespace = whitespace
+        lexer.whitespace_split = True
+        # Inline comments are not allowed on the legacy .lib directives we verify.
+        lexer.commenters = ""
+        fields = list(lexer)
+        if fields[0].lower() == ".lib" and len(fields) == 2 and fields[1].lower() in (*CORNERS, "tt"):
+            continue
+        if len(fields) != 3 or fields[0].lower() != ".lib" or fields[2].lower() != "tt":
+            raise ValueError("unexpected .lib directive in corner library")
+        _verify_legacy_card(fields[1], search_directory, directory)
+        found_include = True
+    if not found_include:
+        raise ValueError("missing tt include or canonical embedded corner library")
     return CARD_SHA256

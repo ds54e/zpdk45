@@ -195,6 +195,14 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_55"
+text = '''
+| 5.5 | Measured analog layout, mixed-signal fault and timing table records | [5.5 release notes](release-notes.md#55) · [5.5 limits](limits.md#release-55-evidence-cards) |
+| 6.0 (planned) | Fix the leave-one-seed-out tolerance and remeasure with a stimulus that distinguishes the 27 unresolved mixed-signal fault pairs | [Mixed-signal results](limits.md#release-55-evidence-cards) |
+| 7.0 (planned) | Add a dedicated, version-gated silicide-blocked sheet resistance for `res_poly` and preserve the shipped 4.5–5.5 models. | Use the dedicated sheet resistance when selecting 7.0 |
+'''
+
+[[blocks]]
 when = "release_15"
 text = '''
 

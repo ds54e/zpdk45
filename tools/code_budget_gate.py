@@ -50,6 +50,10 @@ V50_VERIF_LIMIT = 155_500
 VERIF_HARD_LIMIT = 165_000
 V50_PROD_LIMIT = 124_500
 V50_TOOLS_LIMIT = 60
+# Release 5.5 limits. They count the same lines as release 5.0.
+V55_VERIF_LIMIT = 165_000
+V55_PROD_LIMIT = 128_000
+V55_TOOLS_LIMIT = 60
 VERSIONED_NAME = re.compile(r'(^|/|test_)v\d+_')
 VERSIONED_DIRS = ('generators', 'models', 'tools', 'checks', 'tests')
 PRODUCT_CODE_DIRS = ('generators', 'models', 'tools')
@@ -605,7 +609,7 @@ def budget_report(root=ROOT, stage=None):
         folder = relative.parts[0]
         name = relative.as_posix()
         if _case_json(relative):
-            # Only release 5.0 reads these files, so a bad one must not stop the earlier stages.
+            # Only releases 5.0 and 5.5 read these files, so a bad one must not stop the earlier stages.
             try:
                 raw = _read_budget_file(root / relative)
             except (OSError, ValueError) as error:
@@ -616,7 +620,7 @@ def budget_report(root=ROOT, stage=None):
             continue
         suffixes = VERIFICATION_SUFFIXES if folder in VERIFICATION_DIRS else {'.py'}
         counted_before_50 = relative.suffix in suffixes
-        # Release 5.0 matches the whole name: Path('.py').suffix is empty, yet *.py matches it.
+        # Releases 5.0 and 5.5 match the whole name: Path('.py').suffix is empty, yet *.py matches it.
         if not relative.name.endswith(tuple(suffixes)):
             continue
         python = relative.name.endswith('.py')
@@ -630,7 +634,7 @@ def budget_report(root=ROOT, stage=None):
         except (OSError, ValueError) as error:
             if counted_before_50:
                 raise
-            # Only release 5.0 reads a bare-suffix file, so a bad one must not stop the earlier stages.
+            # Only releases 5.0 and 5.5 read a bare-suffix file, so a bad one must not stop the earlier stages.
             unreadable_cases.add(f'{name}: {type(error).__name__}')
             continue
         frozen = FROZEN_REFERENCES.get(relative.as_posix())
@@ -651,7 +655,7 @@ def budget_report(root=ROOT, stage=None):
         elif relative.parent == Path('tools') and relative.name.startswith('v'):
             unpromoted_count += 1
             unpromoted_loc += lines
-            # Release 5.0 counts helpers whose names merely start with v as product code.
+            # Releases 5.0 and 5.5 count helpers whose names merely start with v as product code.
             if not VERSIONED_NAME.search(name):
                 v_helper_loc += lines
         else:
@@ -671,12 +675,17 @@ def budget_report(root=ROOT, stage=None):
               and v50_prod_loc <= V50_PROD_LIMIT and v50_verif_loc * 100 <= v50_prod_loc * 150
               and tools_py_count <= V50_TOOLS_LIMIT
               and not (versioned or stage0_imports or unreadable_cases or any(limits.values())))
+    v55_ok = (v50_prod_loc > 0 and v50_verif_loc <= min(V55_VERIF_LIMIT, VERIF_HARD_LIMIT)
+              and v50_prod_loc <= V55_PROD_LIMIT and v50_verif_loc * 100 <= v50_prod_loc * 150
+              and tools_py_count <= V55_TOOLS_LIMIT
+              and not (versioned or stage0_imports or unreadable_cases or any(limits.values())))
     status = {stage: 'pass' if ok else 'fail'
-              for stage, ok in (('stage0', stage0_ok), ('v40', v40_ok), ('v50', v50_ok))}
+              for stage, ok in (('stage0', stage0_ok), ('v40', v40_ok), ('v50', v50_ok), ('v55', v55_ok))}
     stage_counts = {name: {'prod_loc': prod, 'verif_loc': verif}
                     for name, prod, verif in (('stage0', prod_loc, base_verif_loc),
                                               ('v40', prod_loc, base_verif_loc),
-                                              ('v50', v50_prod_loc, v50_verif_loc))}
+                                              ('v50', v50_prod_loc, v50_verif_loc),
+                                              ('v55', v50_prod_loc, v50_verif_loc))}
     selected = stage_counts[stage or 'stage0']
     return {
         'verif_loc': selected['verif_loc'],
@@ -697,7 +706,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--report', action='store_true', help='print the counts and status for every stage')
     mode.add_argument('--enforce', action='store_true', help='exit with failure when the selected budget is exceeded')
-    parser.add_argument('--stage', choices=('stage0', 'v40', 'v50'))
+    parser.add_argument('--stage', choices=('stage0', 'v40', 'v50', 'v55'))
     args = parser.parse_args(argv)
     if args.enforce != (args.stage is not None):
         parser.error('--stage is required with --enforce and applies only to --enforce')

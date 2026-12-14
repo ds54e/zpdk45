@@ -27,17 +27,13 @@ from examples.analog.sim.netlist import specification
 from tools.zpdk45_drc import CLIError, add_timeout_argument, run_tool
 from tools.zpdk45_lvs import report_aliases_input
 
-
 def os_reason(exc):
     """Keep the OS reason without either filename (including temporary files)."""
-    if exc.strerror:
-        return exc.strerror
+    if exc.strerror: return exc.strerror
     return str(exc.args[0]) if exc.args else 'Operating-system error'
-
 
 def _reject_report_constant(constant):
     raise ValueError(f'Invalid JSON report constant {constant}')
-
 
 def io_mask_check(folder, tech):
     """Run a marker-only layout read in the pinned application before extraction."""
@@ -77,7 +73,6 @@ except Exception as error:
 ''')
     return ['-rm', str(script)]
 
-
 def run(layout, design, output, application, section_limit=5000, section_store=None, *, timeout=None):
     if type(section_limit) is not int or section_limit<1:
         raise ValueError("--section-limit must be a positive integer")
@@ -94,8 +89,7 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
     def diagnostic(cause, folder=None):
         # Native readers can include their resolved input or staging path.
         replacements = {str(path): typed[label] for label, path in paths.items()}
-        if folder is not None:
-            replacements[str(folder)] = 'temporary extraction files'
+        if folder is not None: replacements[str(folder)] = 'temporary extraction files'
         for path in sorted(replacements, key=len, reverse=True):
             cause = cause.replace(path, replacements[path])
         return cause
@@ -105,8 +99,7 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
             present = path.is_file()
         except OSError as exc:
             raise ValueError(f'{label} {typed[label]}: {os_reason(exc)}') from exc
-        if not present:
-            raise ValueError(f'{label} {typed[label]}: file does not exist or is not a regular file')
+        if not present: raise ValueError(f'{label} {typed[label]}: file does not exist or is not a regular file')
     if any(report_aliases_input(output, source) for source in (layout, design)):
         raise ValueError(f'Output {typed["Output"]}: must differ from both inputs')
     try:
@@ -114,8 +107,7 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
         tech = lvs.load_tech()
         for device in circuit['devices']:
             model = device['device']
-            if model in tech.get('io_devices', {}):
-                raise ValueError('PEX_UNSUPPORTED_THICK_OXIDE_IO: '+model)
+            if model in tech.get('io_devices', {}): raise ValueError('PEX_UNSUPPORTED_THICK_OXIDE_IO: '+model)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         cause = os_reason(exc) if isinstance(exc, OSError) else diagnostic(str(exc))
         raise ValueError(f'Design input {typed["Design input"]}: {cause}') from exc
@@ -142,8 +134,7 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
         ancestor = output.parent
         while not ancestor.exists():
             ancestor = ancestor.parent
-        if not ancestor.is_dir():
-            raise ValueError(f'Output {typed["Output"]}: parent path is not a directory')
+        if not ancestor.is_dir(): raise ValueError(f'Output {typed["Output"]}: parent path is not a directory')
         with tempfile.TemporaryDirectory(prefix='zpdk45-pex-', dir=ancestor) as folder:
             folder = Path(folder)
             command.extend(io_mask_check(folder, tech))
@@ -152,16 +143,13 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
             error = folder/'error.json'
             report = folder/'report.json'
             request.write_text(json.dumps(dict(layout=str(layout), design=str(design),
-                                              output=str(destination), error=str(error),
-                                              section_limit=section_limit, report=str(report),
-                                              section_store=str(Path(section_store).resolve()) if section_store else None)))
+                        output=str(destination), error=str(error), section_limit=section_limit, report=str(report),
+                        section_store=str(Path(section_store).resolve()) if section_store else None)))
             try:
-                invoke(['-b', '-r', str(ROOT/'generators/pex/command.py'),
-                        '-rd', 'request='+str(request)])
+                invoke(['-b', '-r', str(ROOT/'generators/pex/command.py'), '-rd', 'request='+str(request)])
             except subprocess.TimeoutExpired as exc:
                 layout_name = typed['Layout input']
-                if Path(layout_name).is_absolute():
-                    layout_name = Path(layout_name).name
+                if Path(layout_name).is_absolute(): layout_name = Path(layout_name).name
                 raise ValueError(f'Layout input {layout_name}: native extraction timed out after '
                                  f'{exc.timeout:g} seconds with --section-limit {section_limit}') from exc
             except subprocess.CalledProcessError as exc:
@@ -188,13 +176,11 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
                     try:
                         parent.mkdir()
                     except FileExistsError:
-                        if not parent.is_dir():
-                            raise
+                        if not parent.is_dir(): raise
                     else:
                         created.append(parent)
                 destination.replace(output)
-                if report_text is not None:
-                    print(report_text, file=sys.stderr)
+                if report_text is not None: print(report_text, file=sys.stderr)
             except OSError:
                 for parent in reversed(created):
                     try:
@@ -205,7 +191,6 @@ def run(layout, design, output, application, section_limit=5000, section_store=N
     except OSError as exc:
         raise ValueError(f'Output {typed["Output"]}: {os_reason(exc)}') from exc
     return 0
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -243,8 +228,7 @@ def main(argv=None):
             if args.routed_io_prototype:
                 from generators.pex import routed_io
                 report = routed_io.run(args.layout, args.cell, args.netlist, args.output, args.klayout,
-                                       args.section_limit, args.section_store, selector, args.field_reference,
-                                       timeout=args.timeout)
+                    args.section_limit, args.section_store, selector, args.field_reference, timeout=args.timeout)
             elif args.placements is None:
                 from generators.pex import thkox
                 report = thkox.run(args.layout, args.cell, args.netlist, args.output, args.klayout,
@@ -252,8 +236,7 @@ def main(argv=None):
             else:
                 from generators.pex import layout_rc
                 report = layout_rc.run(args.layout, args.cell, args.netlist, args.placements, args.output,
-                                       args.klayout, args.section_limit, args.section_store, selector,
-                                       timeout=args.timeout)
+                    args.klayout, args.section_limit, args.section_store, selector, timeout=args.timeout)
             print(report, file=sys.stderr)
             return 0
         return run(args.layout, args.design, args.output, args.klayout, args.section_limit,
@@ -265,11 +248,8 @@ def main(argv=None):
         elif isinstance(exc, subprocess.TimeoutExpired):
             app_name = Path(args.klayout).name if Path(args.klayout).is_absolute() else args.klayout
             cause = f'Application {app_name}: timed out after {exc.timeout:g} seconds'
-        elif isinstance(exc, OSError):
-            cause = os_reason(exc)
+        elif isinstance(exc, OSError): cause = os_reason(exc)
         print('Extraction failed: '+cause, file=sys.stderr)
         return 2
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

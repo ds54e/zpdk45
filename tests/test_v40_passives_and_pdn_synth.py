@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import numpy as np
 
 from checks.common import single_thread_env
@@ -24,7 +25,7 @@ from generators.pex.coefficients import Coefficients
 from generators.pex.field_solver import Rectangle, graded_axis, solve
 from generators.pex.rules import load_stack
 from generators.pcells.zpdk45_pcells import ParasiticOwnershipLedger, cap_mom_v40, res_poly_hr
-from tools.zpdk45_pdn_synth import PORTS, synthesize, verify_zpdn
+from tools.zpdk45_pdn_synth import PORTS, _solve_kcl, synthesize, verify_zpdn
 from generators.pcells.res_poly_hr_spec import load_res_poly_hr_spec, write_res_poly_hr_json
 
 def budget(currents=(10, 6, 3), limits=(7, 6, 5), *, width=100, height=100):
@@ -185,6 +186,40 @@ with TestCase().assertRaises(ValueError):
                 self.assertTrue(row['max_rel_err'] <= 1e-9 and row['peak_em_fraction'] <= 1)
                 np.testing.assert_array_equal(z, np.add(row['R_metal_ohm'], row['R_via_ohm']))
                 self.assertTrue(all(v <= spec['domains'][p]['ir_max_mv'] for p, v in row['ir_drop_mv'].items()))
+
+    def test_pdn_layer_specific_widths(self):
+        spec = budget((0.1,)*3, (0.33,)*3, width=80, height=10)
+        report = synthesize(spec)
+        high = verify_zpdn(report)['corners']['high']
+        for port in PORTS:
+            self.assertLessEqual(high['ir_drop_mv'][port], 0.33)
+        widths = report['rails']['VSS']['widths_nm']
+        self.assertGreater(widths['metal6'], widths['metal7'])
+        arrays = report['rails']['VSS']['via_arrays']
+        self.assertGreater(arrays['via5']['pad']['rows'], arrays['via6']['pad']['rows'])
+
+    def test_pdn_nonmonotone_via_columns(self):
+        spec = budget((16.36,)*3, (150,)*3, width=200, height=10)
+        report = synthesize(spec)
+        for row in verify_zpdn(report)['corners'].values():
+            self.assertLessEqual(row['peak_em_fraction'], 1.0)
+            for port in PORTS:
+                self.assertLessEqual(row['ir_drop_mv'][port], 150)
+        return_rail = report['rails']['VSS']
+        self.assertEqual(set(return_rail['widths_nm'].values()), {1000})
+        # Both endpoints (2 and 333) fail at this width. Column 45 fits first.
+        self.assertEqual(return_rail['via_arrays']['via4']['pad']['columns'], 45)
+
+    def test_pdn_large_die_bounds_nodal_solves(self):
+        for width, current, limit in ((80, 0.1, 0.01), (5000, 0.1, 0.01), (5000, 0.1, 20),
+                                      (5000, 16.5, 5000), (5000, 16.225795, 3316.9897)):
+            spec = budget((current,)*3, (limit,)*3, width=width, height=10)
+            with patch('tools.zpdk45_pdn_synth._solve_kcl', wraps=_solve_kcl) as solve, self.subTest(spec=spec):
+                if limit == 0.01:
+                    self.assertRaisesRegex(ValueError, 'cannot satisfy.*IR/EM budgets', synthesize, spec)
+                else:
+                    verify_zpdn(synthesize(spec))
+                self.assertLessEqual(solve.call_count, 6 if limit == 0.01 else 160)
 
     def test_pdn_negative_controls(self):
         narrow = synthesize(budget(limits=(25,)*3, height=14))

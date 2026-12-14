@@ -37,7 +37,15 @@ def selected_corner(kit, selector, root=ROOT):
         if release.read(kit/'libs.tech/pex/rules.json') != release.read(root/'generators/pex/rules.json'):
             raise ValueError('stale installed extraction technology: libs.tech/pex/rules.json')
         for name in READERS:
-            if (kit/name).read_bytes() != (root/name).read_bytes():
+            if name == MODULE and selected_release < (4, 0):
+                expected = (root/name).read_bytes()
+            elif name == 'generators/pex/layout_ports.py' and (4, 0) <= selected_release < (5, 5):
+                from generators.pex.generate import layout_ports_bytes
+
+                expected = layout_ports_bytes(selected_release, root=root)
+            else:
+                expected = release.installed_text(name, omitted=projection.omitted, root=root).encode()
+            if (kit/name).read_bytes() != expected:
                 raise ValueError(f'stale installed reader: {name}')
     except FileNotFoundError as exc:
         path = Path(exc.filename)

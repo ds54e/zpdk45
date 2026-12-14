@@ -30,6 +30,12 @@ Set `TOOLS_PREFIX` to the installed tool prefix, or set `PYTHON` to choose an
 interpreter explicitly. An older Python is refused before work starts.
 Without a native tool installation, use the container below.
 
+Keep scripts loaded by KLayout compatible with its embedded Python 3.9 on
+AlmaLinux 9 ([compatibility test](../tests/test_klayout_python.py)), and run
+`make pdk`, `make check`, `make check-fast` and `make check-full-tests` as a
+non-root user, using root only for OS package installation via
+`sudo ./env/install-tools.sh --system-packages`.
+
 First install the OS prerequisites, explicitly as root:
 
 ```sh
@@ -126,10 +132,19 @@ The system packages provide Qt, Ruby and the Python 3.9 runtime required by
 the RPM. The separate wheel uses Python 3.12. All tools are selected from
 `TOOLS_PREFIX/bin`, including the Python virtual environment. A missing tool
 is an error; the version check never falls back to a different tool on `PATH`.
-`make check-fast` needs no EDA tools and can run before they are installed,
-using Python 3.12 or later. The check runner uses its own interpreter for
-every check and the pure Python suite; the result table records that suite's
-Python version. With the pinned tool prefix, the whole run uses Python 3.12.
+`make check-fast` runs the fast suite in `tests/` using the pinned Python 3.12
+interpreter at `TOOLS_PREFIX/bin/python` with the `klayout` wheel, NumPy and
+SciPy. Put `TOOLS_PREFIX/bin` first on `PATH` so the installed command tests
+find `python3` version 3.12 or later. The suite needs ngspice 44.2 at
+`TOOLS_PREFIX/bin/ngspice`, the pinned KLayout application at
+`TOOLS_PREFIX/bin/klayout` for batch DRC and LVS, and `tclsh` on `PATH` from
+the system `tcl` package. Put the pinned `ngspice-44.2.tar.gz` source archive
+in `TOOLS_CACHE` (default `build/cache`). The suite can run without `openroad`,
+`sta`, `yosys`, `netgen` or a display.
+`make check` runs the full checks in `checks/`, including the external EDA
+tools. Use `make check-in-container` for the full checks in the container.
+The check runner uses its own interpreter for every check and the Python
+suite. The result table records the suite's Python version.
 In the result table, "pass" means the kit meets the check; "fail" means the
 kit does not meet it. "Could not run" means the check did not complete,
 whatever the cause: a missing tool, a time limit, or a tool or script that

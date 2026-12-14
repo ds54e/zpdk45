@@ -47,6 +47,11 @@ RELEASE_REPORT_FIELDS = {'kind', 'run_id', 'tool_lock_sha256', 'plan_sha256', 'k
 REPORT_BINDING_FIELDS = {'rc_corner', 'characterization_sha256', 'liberty_sha256'}
 
 
+def _require(condition, message, error=EvidenceError):
+    if not condition:
+        raise error(message() if callable(message) else message)
+
+
 @dataclass(frozen=True)
 class Readback:
     grid: tuple
@@ -56,28 +61,23 @@ class Readback:
 
 def named_groups(group, kind, expected):
     children = group.children(kind)
-    if any(len(child.args) != 1 for child in children):
-        raise EvidenceError(f'{kind}: expected named groups')
+    _require(not any(len(child.args) != 1 for child in children), lambda: f'{kind}: expected named groups')
     indexed = {child.args[0]: child for child in children}
-    if len(children) != len(indexed) or indexed.keys() != set(expected):
-        raise EvidenceError(f'{kind}: inventory differs')
+    _require(len(children) == len(indexed) and indexed.keys() == set(expected), lambda: f'{kind}: inventory differs')
     return indexed
 
 
 def read_matrix(table, grid):
-    if table.args != (lib.TIMING_TEMPLATE,):
-        raise EvidenceError('unexpected timing table template')
+    _require(table.args == (lib.TIMING_TEMPLATE,), 'unexpected timing table template')
     for axis, key in zip(grid, ('index_1', 'index_2'), strict=True):
         if key in table.attrs and tuple(numbers(table.attrs[key])) != axis:
             raise EvidenceError('timing table indices differ from template')
     rows = table.attrs['values']
-    if not isinstance(rows, tuple):
-        raise EvidenceError('timing values require a matrix')
+    _require(isinstance(rows, tuple), 'timing values require a matrix')
     matrix = tuple(tuple(numbers(row)) for row in rows)
     if len(matrix) != len(grid[0]) or any(len(row) != len(grid[1]) for row in matrix):
         raise EvidenceError('timing table shape differs from slew × load indices')
-    if any(value < 0 for row in matrix for value in row):
-        raise EvidenceError('timing table contains a negative value')
+    _require(not any(value < 0 for row in matrix for value in row), 'timing table contains a negative value')
     return matrix
 
 
@@ -101,7 +101,7 @@ def read_library(path, cfg, provenance):
                     voltage_unit='1V', current_unit='1mA', nom_process='1.0', nom_voltage=str(cfg.v_core),
                     nom_temperature='25.0', default_operating_conditions='nominal')
     for edge in ('rise', 'fall'):
-        expected.update({f'{key}_{edge}_pct': value for key, value in
+        expected.update({f'{key}_pct_{edge}': value for key, value in
                          (('input_threshold', '50'), ('output_threshold', '50'),
                           ('slew_lower_threshold', '10'), ('slew_upper_threshold', '90'))})
     if tree.args != ('zpdk45_io_v16',) or any(tree.attrs.get(key) != value for key, value in expected.items()):
@@ -114,8 +114,7 @@ def read_library(path, cfg, provenance):
             'input_net_transition', 'total_output_net_capacitance'):
         raise EvidenceError('timing template axes are not slew × load')
     grid = tuple(tuple(numbers(template.attrs[key])) for key in ('index_1', 'index_2'))
-    if grid not in (lib.SMOKE_GRID, lib.FULL_GRID):
-        raise EvidenceError('timing grid is unknown or nonmonotonic')
+    _require(grid in (lib.SMOKE_GRID, lib.FULL_GRID), 'timing grid is unknown or nonmonotonic')
 
     pins, tables = {}, {}
     for cell, cell_group in named_groups(tree, 'cell', lib.ROLES).items():
@@ -134,19 +133,17 @@ def read_library(path, cfg, provenance):
                 raise EvidenceError(f'{cell}.{pin}: Liberty logic function or pin direction differs')
             if direction in ('input', 'inout'):
                 cap, = numbers(group.attrs['capacitance'])
-                if cap < 0:
-                    raise EvidenceError(f'{cell}.{pin}: negative input capacitance')
+                _require(not cap < 0, lambda: f'{cell}.{pin}: negative input capacitance')
             for timing in group.children('timing'):
                 arc = (cell, timing.attrs['related_pin'], pin, timing.attrs['timing_type'],
                        timing.attrs.get('when', ''), timing.attrs['timing_sense'])
-                if arc in tables or arc not in lib.ARCS:
-                    raise EvidenceError(f'{cell}.{pin}: unexpected or duplicate Liberty arc')
+                _require(arc not in tables and arc in lib.ARCS,
+                         lambda: f'{cell}.{pin}: unexpected or duplicate Liberty arc')
                 metrics = {group.name: group for group in timing.groups}
                 if len(timing.groups) != len(lib.METRICS) or metrics.keys() != set(lib.METRICS):
                     raise EvidenceError(f'{cell}.{pin}: timing metric inventory differs')
                 tables[arc] = {metric: read_matrix(table, grid) for metric, table in metrics.items()}
-    if tables.keys() != set(lib.ARCS):
-        raise EvidenceError('Liberty is missing a required arc')
+    _require(tables.keys() == set(lib.ARCS), 'Liberty is missing a required arc')
     return Readback(grid, pins, tables)
 
 
@@ -183,8 +180,7 @@ def sta_matches(actual, expected):
 
 
 def sta_extrapolation_rel_tol(grid, slew):
-    if not math.isfinite(slew):
-        raise EvidenceError('OpenSTA extrapolation requires a finite slew')
+    _require(math.isfinite(slew), 'OpenSTA extrapolation requires a finite slew')
     xs = grid[0]
     if slew < xs[0]:
         edge_span, distance = xs[1] - xs[0], xs[0] - slew
@@ -192,8 +188,7 @@ def sta_extrapolation_rel_tol(grid, slew):
         edge_span, distance = xs[-1] - xs[-2], slew - xs[-1]
     else:
         return BASE_STA_REL_TOL
-    if not edge_span > 0:
-        raise EvidenceError('OpenSTA extrapolation requires a positive slew edge span')
+    _require(edge_span > 0, 'OpenSTA extrapolation requires a positive slew edge span')
     # Linear extrapolation amplifies binary32 rounding by the distance in edge intervals.
     return BASE_STA_REL_TOL + F32_EPS * (distance / edge_span)
 
@@ -219,13 +214,12 @@ def sta_arc_readback(body, arc, readback, point, *, extra_vertex):
         out = edges[launch, edge]
         slews = re.findall(r'input_net_transition = (\S+)$', section, re.M)
         loads = re.findall(r'total_output_net_capacitance = (\S+)$', section, re.M)
-        if len(slews) != 2 or len(loads) != 2:
-            raise EvidenceError(f'{label}: OpenSTA delay and slew coordinates are missing')
+        _require(len(slews) == 2 and len(loads) == 2,
+                 lambda: f'{label}: OpenSTA delay and slew coordinates are missing')
         metrics = f'cell_{out}', f'{out}_transition'
         for field, metric, x, y in zip(('Delay', 'Slew'), metrics, slews, loads, strict=True):
             values = re.findall(rf'^{field} = (\S+)$', section, re.M)
-            if len(values) != 1:
-                raise EvidenceError(f'{label}: expected one OpenSTA {field} for {out}')
+            _require(len(values) == 1, lambda: f'{label}: expected one OpenSTA {field} for {out}')
             value, slew, load = map(float, (values[0], x, y))
             if not all(math.isfinite(v) and v >= 0 for v in (value, slew, load)):
                 raise EvidenceError(f'{label}: invalid OpenSTA {field} or coordinates')
@@ -260,6 +254,18 @@ def opensta(path, work, readback, probes=()):
     script = ['read_liberty candidate.lib', 'read_verilog probe.v', 'link_design probe',
               f'set_input_transition {grid[0][0]} [all_inputs]', f'set_load {grid[1][0]} [all_outputs]',
               'set_max_delay 100000 -from [all_inputs] -to [all_outputs]', 'report_checks']
+    script.extend((
+        'set saved_bidirect_paths $sta_internal_bidirect_instance_paths_enabled',
+        'set sta_internal_bidirect_instance_paths_enabled 1',
+        'foreach oe {1 0} {',
+        '    puts "SELF_READ $oe"',
+        '    set_case_analysis $oe [get_ports bidir_oe]',
+        '    report_checks -from [get_ports bidir_a] -to [get_ports bidir_y] -fields {input}',
+        '}',
+        'puts END_SELF_READ',
+        'unset_case_analysis [get_ports bidir_oe]',
+        'set sta_internal_bidirect_instance_paths_enabled $saved_bidirect_paths',
+    ))
     for cell in lib.ROLES:
         script.extend((f'puts "CELL {cell}"', f'report_lib_cell {cell}', 'puts END_CELL'))
     pairs = tuple(dict.fromkeys((cell, source, target) for cell, source, target, *_ in lib.ARCS))
@@ -277,10 +283,18 @@ def opensta(path, work, readback, probes=()):
                             capture_output=True, text=True, timeout=30,
                             env={**os.environ, 'OMP_NUM_THREADS': '1'})
     (work/'opensta.log').write_text(result.stdout + result.stderr)
-    if not clean(result, allow_readline=True):
-        raise EvidenceError('OpenSTA readback reported an error or warning, see opensta.log')
-    if not re.search(r'^Startpoint:', result.stdout, re.M):
-        raise EvidenceError('OpenSTA report_checks did not map any paths')
+    _require(clean(result, allow_readline=True), 'OpenSTA readback reported an error or warning, see opensta.log')
+
+    self_read = re.search(r'^SELF_READ 1\n(.*?)^SELF_READ 0\n(.*?)^END_SELF_READ$', result.stdout, re.M | re.S)
+    _require(self_read, 'OpenSTA IO_BIDIR_IO self-read reports are missing')
+    _require(re.search(r'^Startpoint:', result.stdout[:self_read.start()], re.M),
+             'OpenSTA report_checks did not map any paths')
+    enabled, disabled = self_read.groups()
+    inst = instances['IO_BIDIR_IO']
+    _require(re.search(r'^Startpoint: bidir_a \(input port\)\nEndpoint: bidir_y \(output port\)$', enabled, re.M)
+             and re.findall(rf'{inst}/(\w+) \(IO_BIDIR_IO\)$', enabled, re.M) == ['A', 'PAD', 'Y'],
+             'OpenSTA IO_BIDIR_IO OE=1 did not map the A -> PAD -> Y path')
+    _require(disabled.strip() == 'No paths found.', 'OpenSTA IO_BIDIR_IO OE=0 did not report no path')
 
     cells = re.findall(r'^CELL (\w+)\n(.*?)^END_CELL$', result.stdout, re.M | re.S)
     if len(cells) != len(lib.ROLES) or {name for name, _ in cells} != lib.ROLES.keys():
@@ -369,8 +383,7 @@ def replay(context, work, grid, arcs=lib.ARCS):
             violations = []
             measured = edge_timing(violations, 'off-grid replay', axis, *traces[:2], source_v, output_v, interval,
                                    rising=rising, output_rising=edge == 'rise', delay_band=(0, math.inf))
-            if violations:
-                raise EvidenceError(f'{arc}: {violations[0]["diagnostic"]}')
+            _require(not violations, lambda: f'{arc}: {violations[0]["diagnostic"]}')
             timings[f'cell_{edge}'] = 1000 * measured['delay_ns']
             timings[f'{edge}_transition'] = 1000 * measured['edge_ns']
         return (arc, slew, load), timings
@@ -404,8 +417,7 @@ def require_agreement(rows):
 
 
 def mutate_once(text, old, new):
-    if text.count(old) != 1:
-        raise ValueError('expected exactly one fault injection site')
+    _require(text.count(old) == 1, 'expected exactly one fault injection site', ValueError)
     return text.replace(old, new, 1)
 
 
@@ -419,8 +431,7 @@ def swapped_rail(text):
 def corrupt_delay(text, index):
     start = text.index('        cell_rise (', text.index('  cell (IO_UP) {'))
     table = re.search(r'values \(([^)]*)\);', text[start:])
-    if table is None:
-        raise ValueError('missing IO_UP delay fault injection site')
+    _require(table is not None, 'missing IO_UP delay fault injection site', ValueError)
     values = list(re.finditer(r'[0-9.eE+-]+', table[1]))
     value = values[index]
     offset = start + table.start(1)
@@ -511,18 +522,15 @@ def validate_deck_digests(record, decks, cells):
 
 def validate_characterization_points(rows, grid):
     missing = set(lib.points(grid))
-    if not isinstance(rows, (list, tuple)) or len(rows) != len(missing):
-        raise EvidenceError('incomplete characterization grid')
+    _require(isinstance(rows, (list, tuple)) and len(rows) == len(missing), 'incomplete characterization grid')
     for index, row in enumerate(rows):
         label = f'characterization points[{index}]'
-        if not isinstance(row, (list, tuple)) or len(row) != 4:
-            raise EvidenceError(f'{label}: expected four fields')
+        _require(isinstance(row, (list, tuple)) and len(row) == 4, lambda: f'{label}: expected four fields')
         point = tuple(row[:3])
         if any(type(value) is not int for value in point) or point not in missing:
             raise EvidenceError(f'{label}: invalid or duplicate arc or grid coordinate')
         missing.remove(point)
-        if not isinstance(row[3], dict):
-            raise EvidenceError(f'{label}: expected a metrics object')
+        _require(isinstance(row[3], dict), lambda: f'{label}: expected a metrics object')
         lib.validate_metrics(row[3])
 
 
@@ -544,8 +552,7 @@ def characterization_binding(raw, snapshot, cfg, provenance, grid):
             or record['arcs'] != [list(arc) for arc in lib.ARCS]):
         raise EvidenceError('characterization differs from the checked conditions, grid or arcs')
     digest = sha256(snapshot)
-    if record['liberty_sha256'] != digest:
-        raise EvidenceError('characterization Liberty digest differs from the checked Liberty')
+    _require(record['liberty_sha256'] == digest, 'characterization Liberty digest differs from the checked Liberty')
     validate_characterization_points(record['points'], grid)
     if lib.emit(cfg, grid, reported, record['points']).encode() != snapshot:
         raise EvidenceError('characterization differs from the checked Liberty')
@@ -556,8 +563,7 @@ def validate_sta_support(support, binding, record):
     label = 'supplemental STA report'
     fields(support, RELEASE_REPORT_FIELDS | REPORT_BINDING_FIELDS, label)
     for field, expected in binding.items():
-        if support[field] != expected:
-            raise EvidenceError(f'{label}: {field} differs from checked corner')
+        _require(support[field] == expected, lambda: f'{label}: {field} differs from checked corner')
     fields(support['data'], {'outside', 'bidir'}, label)
     if support['kind'] != 'sta' or support['tool_lock_sha256'] != record['provenance']['tool_lock_sha256']:
         raise EvidenceError(f'{label}: kind or tool lock differs')
@@ -565,12 +571,10 @@ def validate_sta_support(support, binding, record):
     for key in ('plan_sha256', 'kit_sha256'):
         release_contract._digest(support[key], label)
     outside = support['data']['outside']
-    if not isinstance(outside, list):
-        raise EvidenceError(f'{label}: expected an array of outside refusals')
+    _require(isinstance(outside, list), lambda: f'{label}: expected an array of outside refusals')
     expected = set(release_contract._outside(*record['grid']))
     for index, row in enumerate(outside):
-        if not isinstance(row, list) or len(row) != 9:
-            raise EvidenceError(f'{label}: outside[{index}] requires nine fields')
+        _require(isinstance(row, list) and len(row) == 9, lambda: f'{label}: outside[{index}] requires nine fields')
         point = tuple(row[6:8])
         if any(type(value) not in (int, Decimal) for value in point) or point not in expected:
             raise EvidenceError(f'{label}: outside[{index}] coordinates differ from the checked grid: {point}')
@@ -618,8 +622,7 @@ def verify(path, cfg, work, *, controls=False, characterization=None, sta_suppor
 
     def validate():
         nonlocal context, readback, record, support, timings
-        if sta_support is not None and characterization is None:
-            raise EvidenceError('release reports require characterization')
+        _require(not (sta_support is not None and characterization is None), 'release reports require characterization')
         try:
             context = lib.prepare(cfg, work)
             shutil.copyfile(path, snapshot)

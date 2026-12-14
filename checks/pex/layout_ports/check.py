@@ -227,13 +227,16 @@ def qualify(work):
     except ImportError as error:
         raise layout_ports.LayoutPortUnavailable('KLayout Python module is unavailable') from error
     from checks.pex.layout_ports import fixtures
-
+    from generators import pex
+    pex.__path__.append(str(ROOT/'generators/pex'))
+    from generators.pex.generate import layout_ports_bytes
     kit = KIT
     for module, relative in ((layout_ports, 'generators/pex/layout_ports.py'),
                              (fixtures, 'checks/pex/layout_ports/fixtures.py')):
         installed = kit/relative
         if (Path(module.__file__).resolve() != installed.resolve() or not installed.is_file() or
-                installed.read_bytes() != (ROOT/relative).read_bytes()):
+                installed.read_bytes() != (layout_ports_bytes(root=ROOT) if module is layout_ports
+                                           else (ROOT/relative).read_bytes())):
             raise layout_ports.LayoutPortUnavailable('run make pdk for kit 1.4')
     inputs = Inputs(kit)
     guide = fixtures.guide(work/'guide', kit)

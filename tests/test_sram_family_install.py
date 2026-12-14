@@ -26,11 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MASTER_4X2 = 'ZPDK45_SRAM_4X2'
 MASTER_8X2 = 'ZPDK45_SRAM_8X2'
 MASTER_8X4 = 'ZPDK45_SRAM_8X4'
-LIBRARIES = {
-    MASTER_4X2: Path('libs.ref/zpdk45_sram'),
-    MASTER_8X2: Path('libs.ref/zpdk45_sram_8x2'),
-    MASTER_8X4: Path('libs.ref/zpdk45_sram_8x4'),
-}
+LIBRARIES = {MASTER_4X2: Path('libs.ref/zpdk45_sram'),
+             MASTER_8X2: Path('libs.ref/zpdk45_sram_8x2'), MASTER_8X4: Path('libs.ref/zpdk45_sram_8x4')}
 PROVENANCE = {MASTER_8X2: SYNTHETIC, MASTER_8X4: SYNTHETIC}
 LOADER = Path('libs.tech/openroad/zpdk45_sram.tcl')
 STANDARD_LEFS = ('libs.tech/lef/zpdk45.tech.lef', 'libs.ref/zpdk45_std/lef/zpdk45_std.lef')
@@ -40,8 +37,7 @@ def snapshot(kit):
     paths = [kit / LOADER]
     for library in LIBRARIES.values():
         paths.extend(path for path in (kit / library).rglob('*') if path.is_file())
-    return {path.relative_to(kit).as_posix(): sha256(path.read_bytes()).hexdigest()
-            for path in paths}
+    return {path.relative_to(kit).as_posix(): sha256(path.read_bytes()).hexdigest() for path in paths}
 
 
 def view(kit, master, extension):
@@ -55,10 +51,8 @@ def liberty(kit, master, corner, side):
 
 def fixture_release(directory, master):
     contract = resolve_member(master)
-    pairs = {corner: tuple(fixture(contract, corner, side) for side in ('min', 'max'))
-             for corner in CORNERS}
-    record = release_record(pairs, freeze_sha256='1' * 64, collection_sha256='2' * 64,
-                            contract=contract)
+    pairs = {corner: tuple(fixture(contract, corner, side) for side in ('min', 'max')) for corner in CORNERS}
+    record = release_record(pairs, freeze_sha256='1' * 64, collection_sha256='2' * 64, contract=contract)
     directory.mkdir()
     (directory / 'record.json').write_bytes(json_bytes(record))
     for filename, raw in regenerate_release(record, contract=contract).items():
@@ -78,6 +72,8 @@ class SramFamilyInstall(unittest.TestCase):
             cls.sources[master] = source
         cls.legacy = cls.work / 'legacy kit'
         _release_kit(cls.legacy)
+        marker = cls.legacy / 'tech/kit.json'
+        marker.write_text(json.dumps(dict(json.loads(marker.read_bytes()), version='4.5')))
         install.install_views(cls.legacy)
         cls.family = shutil.copytree(cls.legacy, cls.work / 'family kit')
         cls.installed = install.install_family(cls.family, cls.sources, provenance=PROVENANCE)
@@ -145,11 +141,9 @@ if {[catch {zpdk45::load_sram {*}[lrange $argv 1 end]} reason]} {
             library = kit / LIBRARIES[master]
             self.assertEqual(contract, resolve_member(master))
             self.assertEqual((library / 'macro.json').read_bytes(), contract.raw)
-            self.assertEqual(views, (
-                *(view(kit, master, extension) for extension in ('gds', 'cdl', 'lef')),
-                library / 'verilog' / f'{master}.v',
-                library / 'verilog' / f'{master}_blackbox.v',
-            ))
+            self.assertEqual(views,
+                             (*(view(kit, master, extension) for extension in ('gds', 'cdl', 'lef')),
+                              library / 'verilog' / f'{master}.v', library / 'verilog' / f'{master}_blackbox.v'))
             for source in self.sources[master].iterdir():
                 self.assertEqual((library / 'liberty' / source.name).read_bytes(), source.read_bytes())
 
@@ -166,8 +160,7 @@ if {[catch {zpdk45::load_sram {*}[lrange $argv 1 end]} reason]} {
                 self.assert_loads(self.kit, corner)
 
     def test_copied_and_moved_family(self):
-        self.assertEqual(self.installed, {master: self.family / path
-                                          for master, path in LIBRARIES.items()})
+        self.assertEqual(self.installed, {master: self.family / path for master, path in LIBRARIES.items()})
         self.assert_verified(self.kit, LIBRARIES)
         self.kit = self.kit.rename(self.case / 'moved kit')
         self.assert_verified(self.kit, LIBRARIES)
@@ -189,7 +182,6 @@ if {[catch {zpdk45::load_sram {*}[lrange $argv 1 end]} reason]} {
                 result, calls = self.load(kit, 'tt', masters)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(calls, expected)
-
         target = view(alias, MASTER_8X4, 'lef')
         outside = target.rename(self.case / target.name)
         target.symlink_to(outside)
@@ -234,12 +226,10 @@ for master, (contract, views) in verify_family(sys.argv[2], provenance=json.load
     assert all(path.is_file() for path in views)
     print(master, contract.data['master'], len(views))
 '''
-        for path, kinds, masters in ((self.kit, PROVENANCE, LIBRARIES),
-                                     (kit, synthetic, synthetic)):
+        for path, kinds, masters in ((self.kit, PROVENANCE, LIBRARIES), (kit, synthetic, synthetic)):
             with self.subTest(kit=path.name):
-                result = subprocess.run(
-                    [sys.executable, '-I', '-B', '-c', script, str(code), str(path), json.dumps(kinds)],
-                    cwd=code, capture_output=True, text=True, timeout=60)
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(code), str(path),
+                                         json.dumps(kinds)], cwd=code, capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [f'{m} {m} 5' for m in masters])
 
@@ -314,12 +304,10 @@ for master, (contract, views) in verify_family(sys.argv[2], provenance=json.load
         self.assert_refuses_loads(f'{target.name}: SHA-256 differs', tuple(LIBRARIES), corner='ss')
 
     def test_matching_external_links_are_refused_before_loading(self):
-        paths = (
-            (view(self.kit, MASTER_8X4, 'lef'), 'expected a regular SRAM view file'),
-            (liberty(self.kit, MASTER_8X4, 'tt', 'min'), 'symbolic links are unsafe'),
-            (read(self.kit / LIBERTY_PATH).timing('tt')[0], 'resolves outside the installed kit'),
-            (self.kit / STANDARD_LEFS[0], 'resolves outside the installed kit'),
-        )
+        paths = ((view(self.kit, MASTER_8X4, 'lef'), 'expected a regular SRAM view file'),
+                 (liberty(self.kit, MASTER_8X4, 'tt', 'min'), 'symbolic links are unsafe'),
+                 (read(self.kit / LIBERTY_PATH).timing('tt')[0], 'resolves outside the installed kit'),
+                 (self.kit / STANDARD_LEFS[0], 'resolves outside the installed kit'))
         for target, reason in paths:
             with self.subTest(path=target.name):
                 outside = target.rename(self.case / target.name)
@@ -371,13 +359,11 @@ for master, (contract, views) in verify_family(sys.argv[2], provenance=json.load
 
     def test_manifest_and_loader_bindings_reject_relocated_changes(self):
         library = self.kit / LIBRARIES[MASTER_8X4]
-        cases = (
-            (library / 'macro.json', 'contract differs from catalog master'),
-            (library / 'views.json', 'bytes differ from regenerated SRAM family loader'),
-            (library / 'liberty/record.json', 'bytes differ from regenerated SRAM family loader'),
-            (library / 'verilog' / f'{MASTER_8X4}_blackbox.v', 'SHA-256 differs'),
-            (self.kit / LOADER, 'bytes differ from regenerated SRAM family loader'),
-        )
+        cases = ((library / 'macro.json', 'contract differs from catalog master'),
+                 (library / 'views.json', 'bytes differ from regenerated SRAM family loader'),
+                 (library / 'liberty/record.json', 'bytes differ from regenerated SRAM family loader'),
+                 (library / 'verilog' / f'{MASTER_8X4}_blackbox.v', 'SHA-256 differs'),
+                 (self.kit / LOADER, 'bytes differ from regenerated SRAM family loader'))
         for path, reason in cases:
             with self.subTest(path=path.name):
                 original = path.read_bytes()
@@ -423,15 +409,13 @@ for master, (contract, views) in verify_family(sys.argv[2], provenance=json.load
         (source / missing).unlink()
         before = snapshot(self.kit)
         with self.assertRaisesRegex(ValueError, f'{MASTER_8X2}.*{missing}.*missing'):
-            install.install_family(self.kit, {MASTER_8X2: source},
-                                   provenance={MASTER_8X2: SYNTHETIC})
+            install.install_family(self.kit, {MASTER_8X2: source}, provenance={MASTER_8X2: SYNTHETIC})
         self.assertEqual(snapshot(self.kit), before)
         self.assert_verified(self.kit, LIBRARIES)
 
     def test_publication_failure_rolls_back_libraries_and_loader(self):
         before = snapshot(self.kit)
         rename = Path.rename
-
         for renamed in (False, True):
             with self.subTest(renamed=renamed):
                 def fail_loader(source, destination):
@@ -476,9 +460,8 @@ zpdk45::load_sram tt [lrange $argv 1 end]
 ''', encoding='ascii')
         old_calls = self.expected_loads(self.kit, 'tt', LIBRARIES)
         old_lef = view(self.kit, MASTER_8X2, 'lef').resolve()
-        with subprocess.Popen(['tclsh', str(script), str(self.kit / LOADER), *LIBRARIES],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True) as reader:
+        with subprocess.Popen(['tclsh', str(script), str(self.kit / LOADER), *LIBRARIES], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as reader:
             try:
                 self.assertTrue(select([reader.stdout], [], [], 30)[0], 'Tcl reader did not reach reads')
                 self.assertEqual(reader.stdout.readline(), 'checked\n')

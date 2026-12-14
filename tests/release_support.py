@@ -5,10 +5,13 @@ from generators.klayout import release
 
 
 _CONFIG = release.read(release.ROOT/'tech/kit.json')
-OLDER, NEWER = SELECTABLE = tuple(release.selectable_versions(_CONFIG))
+SELECTABLE = tuple(release.selectable_versions(_CONFIG))
+OLDER, NEWER = SELECTABLE[0], SELECTABLE[-1]
 DEVELOPMENT = _CONFIG['version']
-OLDER_NUMBER, NEWER_NUMBER = map(release.version, SELECTABLE)
-SELECT_MESSAGE = f'Select {OLDER} or {NEWER}'
+OLDER_NUMBER, NEWER_NUMBER = map(release.version, (OLDER, NEWER))
+SELECT_MESSAGE = f'Select {", ".join(SELECTABLE[:-1])} or {NEWER}'
+PUBLISHED_LIMITS_SHA256 = {(4, 5): '6e069a016ed967a64dce82ed94eaabf503ac515b25c8de72306c51137ddaa88a',
+                           (5, 0): '2908d7f4cafbe478bd6d1400a69cbe2f4ae15cbd5991e2d3072286a3f13c46e5'}
 
 _old_major, _old_minor = OLDER_NUMBER
 OBSOLETE = f'{_old_major}.{_old_minor - 1}' if _old_minor else f'{_old_major - 1}.0'

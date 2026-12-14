@@ -16,10 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))  # generators/ is deliberately a namespace package.
 from generators.pex.rules import (  # noqa: E402
     MissingValueError, build_coupons, build_rule_table, check_consistency,
-    compare_coupon, load_stack, plate_capacitance, via_chain_resistance,
-    wire_resistance,
-)
-
+    compare_coupon, load_stack, plate_capacitance, via_chain_resistance, wire_resistance)
 
 class PexRulesTests(unittest.TestCase):
     @classmethod
@@ -46,8 +43,7 @@ class PexRulesTests(unittest.TestCase):
                 if layer == 'via9':
                     stack['via_resistance_exceptions'][0]['stated_ohm'] = target['via_res_ohm']['value']
                 with self.subTest(layer=layer, scale=scale):
-                    with self.assertRaises(ValueError):
-                        check_consistency(self.table, stack)
+                    self.assertRaises(ValueError, check_consistency, self.table, stack)
                     table = build_rule_table(stack)
                     updated = {r['layer']: r for r in table['rows'] if r['type'] == 'via'}
                     self.assertEqual({name for name in baseline if updated[name] != baseline[name]}, {layer})
@@ -60,17 +56,11 @@ class PexRulesTests(unittest.TestCase):
                 expected = (json.dumps(generate(self.stack), indent=2, allow_nan=False) + '\n').encode()
                 self.assertEqual((ROOT / f'generators/pex/{name}.json').read_bytes(), expected)
 
-
-
-
-
     def test_missing_nominal_does_not_fall_back_to_formula(self):
         stack = deepcopy(self.stack)
         stack['rows'][3]['via_res_ohm'] = {'value': None, 'provenance': {
             'class': 'MISSING', 'reason': 'Missing nominal negative control'}}
-        table = build_rule_table(stack)
-        with self.assertRaises(MissingValueError):
-            via_chain_resistance(table, 'via1', 1)
+        self.assertRaises(MissingValueError, via_chain_resistance, build_rule_table(stack), 'via1', 1)
         coupon = next(c for c in build_coupons(stack)['coupons'] if c['id'] == 'chain_via1')
         self.assertEqual(coupon['status'], 'NOT_EVALUABLE')
 
@@ -84,12 +74,10 @@ class PexRulesTests(unittest.TestCase):
                         shutil.copyfile(ROOT / f'tech/{name}.json', Path(folder) / f'{name}.json')
                     Path(folder, 'stack.json').write_text(json.dumps(stack))
                     for generate, arg in ((build_rule_table, stack),):
-                        with self.assertRaises(ValueError):
-                            generate(arg)
+                        self.assertRaises(ValueError, generate, arg)
         stack = deepcopy(self.stack)
         stack['rows'][-2]['via_res_ohm']['value'] = 0.6
-        with self.assertRaisesRegex(ValueError, 'exception disagrees'):
-            build_rule_table(stack)
+        self.assertRaisesRegex(ValueError, 'exception disagrees', build_rule_table, stack)
 
     def test_every_layer_exactly_once_and_values_with_provenance(self):
         expected_layers = [r.get("layer", r.get("via_layer")) for r in self.stack["rows"]]
@@ -126,8 +114,7 @@ class PexRulesTests(unittest.TestCase):
                                source["via_length_nm"]["value"] /
                                source["via_size_nm"]["value"] ** 2)
                     self.assertEqual(row["formula_res_ohm"]["value"], formula)
-                    nominal = source["via_res_ohm"]["value"]
-                    self.assertEqual(row["res_per_cut_ohm"]["value"], nominal)
+                    self.assertEqual(row["res_per_cut_ohm"]["value"], source["via_res_ohm"]["value"])
                     self.assertEqual(row["res_per_cut_ohm"], source["via_res_ohm"])
         self.assertEqual(self.table["missing"], self.stack["missing"])
 
@@ -179,9 +166,8 @@ class PexRulesTests(unittest.TestCase):
                     # Independent series-dielectric computation in nm, converting C/nm to F.
                     start = self.stack["rows"].index(conductors[g["lower"]])
                     end = self.stack["rows"].index(conductors[g["upper"]])
-                    electrical_nm = math.fsum(
-                        row["thickness_nm"]["value"] / row["eps_r"]["value"]
-                        for row in self.stack["rows"][start+1:end])
+                    electrical_nm = math.fsum(row["thickness_nm"]["value"] / row["eps_r"]["value"]
+                                              for row in self.stack["rows"][start+1:end])
                     expected = 8.8541878128e-12 * 1e-9 * g["length_nm"] * g["width_nm"] / electrical_nm
                 self.assertTrue(math.isclose(coupon["expected"], expected, rel_tol=1e-9, abs_tol=0))
         self.assertEqual(seen_wire, set(conductors))
@@ -198,8 +184,7 @@ class PexRulesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "stack.json"
             path.write_text(json.dumps(mutated))
-            with self.assertRaises(ValueError):
-                check_consistency(self.table, load_stack(path))
+            self.assertRaises(ValueError, lambda: check_consistency(self.table, load_stack(path)))
 
     def test_negative_sheet_resistance_mutation(self):
         self._mutated_stack_file("metal1", "sheet_res_ohm_sq")
@@ -218,8 +203,7 @@ class PexRulesTests(unittest.TestCase):
             row["bottom_nm"]["value"] = z
             z += row["thickness_nm"]["value"]
             row["top_nm"]["value"] = z
-        with self.assertRaisesRegex(ValueError, "differs"):
-            check_consistency(self.table, mutated)
+        self.assertRaisesRegex(ValueError, "differs", check_consistency, self.table, mutated)
         self._mutated_stack_file("metal2", "eps_r")
 
     def test_comparison_detects_outside_tolerance_for_every_evaluable_coupon(self):
@@ -244,8 +228,7 @@ class PexRulesTests(unittest.TestCase):
         for invalid in [True, -0.1, float("inf"), float("nan")]:
             mutated = deepcopy(coupon)
             mutated["tolerance"]["relative"] = invalid
-            with self.assertRaises(ValueError):
-                compare_coupon(mutated, coupon["expected"], "ohm")
+            self.assertRaises(ValueError, compare_coupon, mutated, coupon["expected"], "ohm")
 
     def test_missing_values_remain_explicit_and_cannot_be_evaluated(self):
         for name, key in [("metal1", "sheet_res_ohm_sq"), ("ild1", "eps_r")]:
@@ -257,12 +240,10 @@ class PexRulesTests(unittest.TestCase):
             if key == "sheet_res_ohm_sq":
                 row = next(r for r in table["rows"] if r["layer"] == name)
                 self.assertEqual(row[key], source[key])
-                with self.assertRaises(MissingValueError):
-                    wire_resistance(table, name, 1000, 100)
+                self.assertRaises(MissingValueError, wire_resistance, table, name, 1000, 100)
                 selected = next(c for c in coupons if c["id"] == "wire_metal1")
             else:
-                with self.assertRaises(MissingValueError):
-                    plate_capacitance(mutated, "metal1", "metal2", 1000, 1000)
+                self.assertRaises(MissingValueError, plate_capacitance, mutated, "metal1", "metal2", 1000, 1000)
                 selected = next(c for c in coupons if c["id"] == "area_metal1_metal2")
             self.assertEqual(selected["status"], "NOT_EVALUABLE")
             self.assertIn(f"{name}.{key}", selected["missing"])
@@ -270,8 +251,7 @@ class PexRulesTests(unittest.TestCase):
                           {"value": None, "provenance": {"class": "SOURCE", "source": "x", "locator": "x"}}]:
             mutated = deepcopy(self.stack)
             mutated["rows"][0]["sheet_res_ohm_sq"] = malformed
-            with self.assertRaises(ValueError):
-                build_rule_table(mutated)
+            self.assertRaises(ValueError, build_rule_table, mutated)
 
     def test_series_dielectrics_use_individual_eps_and_skipped_metal_thickness(self):
         stack = deepcopy(self.stack)
@@ -280,8 +260,7 @@ class PexRulesTests(unittest.TestCase):
             stack["rows"][index]["eps_r"]["value"] = eps
         expected = 8.8541878128e-12 * 1e-9 * 10000 * 20000 / (120/2 + 140/4 + 120/8)
         self.assertTrue(math.isclose(plate_capacitance(stack, "metal1", "metal3", 10000, 20000), expected, rel_tol=1e-12))
-        with self.assertRaises(ValueError):
-            plate_capacitance(stack, "metal3", "metal1", 10000, 20000)
+        self.assertRaises(ValueError, plate_capacitance, stack, "metal3", "metal1", 10000, 20000)
 
     def test_geometry_range_and_seeded_resistance_scaling(self):
         rng = random.Random(4)
@@ -296,13 +275,10 @@ class PexRulesTests(unittest.TestCase):
                     ref = source["via_res_ohm"]["value"]
                     self.assertEqual(via_chain_resistance(self.table, source["via_layer"], cuts), ref * cuts)
         for invalid in [0, -1, True, None, float("nan"), float("inf")]:
-            with self.assertRaises(ValueError):
-                wire_resistance(self.table, "metal1", invalid, 100)
-            with self.assertRaises(ValueError):
-                plate_capacitance(self.stack, "metal1", "metal2", 100, invalid)
+            self.assertRaises(ValueError, wire_resistance, self.table, "metal1", invalid, 100)
+            self.assertRaises(ValueError, plate_capacitance, self.stack, "metal1", "metal2", 100, invalid)
         for invalid in [0, -1, 1.5, True, None]:
-            with self.assertRaises(ValueError):
-                via_chain_resistance(self.table, "via1", invalid)
+            self.assertRaises(ValueError, via_chain_resistance, self.table, "via1", invalid)
 
     def test_negative_duplicate_layer_and_exception_mutations(self):
         for mutation in ["duplicate", "exception"]:
@@ -311,5 +287,4 @@ class PexRulesTests(unittest.TestCase):
                 stack["rows"][2]["layer"] = "poly"
             else:
                 stack["via_resistance_exceptions"][0]["note2_ohm"] = 0.5
-            with self.assertRaises(ValueError):
-                build_rule_table(stack)
+            self.assertRaises(ValueError, build_rule_table, stack)

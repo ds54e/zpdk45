@@ -21,50 +21,40 @@ import math
 import os
 import stat
 
-
 KINDS = ('check', 'standalone')
 SRAM_REPLAY = ('sram/core', 'sram/functional')
 MANIFEST_FIELDS = {'schema_version', 'kind', 'name', 'script', 'typical_seconds',
                    'colocation_group'}
 
-
 def _unique_object(pairs):
     result = {}
     for key, value in pairs:
-        if key in result:
-            raise ValueError(f'Duplicate JSON key: {key!r}')
+        if key in result: raise ValueError(f'Duplicate JSON key: {key!r}')
         result[key] = value
     return result
 
-
 def _finite_float(literal):
     value = float(literal)
-    if not math.isfinite(value):
-        raise ValueError(f'Nonfinite JSON number: {literal}')
+    if not math.isfinite(value): raise ValueError(f'Nonfinite JSON number: {literal}')
     return value
-
 
 def _read_manifest(directory, name):
     try:
         mode = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mode
-        if not stat.S_ISREG(mode):
-            raise ValueError('Expected a regular file without symlinks')
+        if not stat.S_ISREG(mode): raise ValueError('Expected a regular file without symlinks')
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
         with os.fdopen(os.open(name, flags, dir_fd=directory), encoding='utf-8') as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError('Manifest changed file type')
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode): raise ValueError('Manifest changed file type')
             return json.load(stream, object_pairs_hook=_unique_object,
                              parse_float=_finite_float, parse_constant=_finite_float)
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f'{name}: {error}') from error
-
 
 def _name(value, label):
     if (not isinstance(value, str) or not value or value != value.strip()
             or any(ord(char) < 32 or ord(char) == 127 for char in value)):
         raise ValueError(f'Invalid {label}: {value!r}')
     return value
-
 
 def _script(value):
     value = _name(value, 'script')
@@ -74,52 +64,39 @@ def _script(value):
         raise ValueError(f'Expected a repository-relative script path: {value!r}')
     return value
 
-
 def _duration(value):
-    if (type(value) not in (int, float) or value <= 0
-            or (type(value) is float and not math.isfinite(value))):
+    if (type(value) not in (int, float) or value <= 0 or (type(value) is float and not math.isfinite(value))):
         raise ValueError('typical_seconds must be a finite positive number')
     return Fraction(str(value))
-
 
 def _timing_entry(entry):
     name = _name(entry.get('name'), 'name')
     duration = _duration(entry.get('typical_seconds'))
     group = entry.get('colocation_group')
-    if 'colocation_group' in entry:
-        _name(group, 'colocation_group')
+    if 'colocation_group' in entry: _name(group, 'colocation_group')
     return name, duration, group
 
-
 def _manifest(entry):
-    if not isinstance(entry, dict):
-        raise ValueError('Expected a JSON object')
+    if not isinstance(entry, dict): raise ValueError('Expected a JSON object')
     unknown = entry.keys() - MANIFEST_FIELDS
-    if unknown:
-        raise ValueError(f'Unknown manifest keys: {", ".join(sorted(unknown))}')
+    if unknown: raise ValueError(f'Unknown manifest keys: {", ".join(sorted(unknown))}')
     if type(entry.get('schema_version')) is not int or entry['schema_version'] != 1:
         raise ValueError('Expected schema_version 1')
-    if entry.get('kind') not in KINDS:
-        raise ValueError(f'Unknown kind: {entry.get("kind")!r}')
+    if entry.get('kind') not in KINDS: raise ValueError(f'Unknown kind: {entry.get("kind")!r}')
     _timing_entry(entry)
     _script(entry.get('script'))
     return entry
 
-
 def _base_entries(entries, kind):
     if isinstance(entries, Mapping):
         for name, entry in sorted(entries.items()):
-            if isinstance(entry, str):
-                entry = {'script': entry}
-            if entry.get('name', name) != name:
-                raise ValueError(f'Base registry name differs from key: {name!r}')
+            if isinstance(entry, str): entry = {'script': entry}
+            if entry.get('name', name) != name: raise ValueError(f'Base registry name differs from key: {name!r}')
             yield dict(entry, name=name, kind=kind)
     elif entries is not None:
         for entry in entries:
-            if kind == 'standalone' and isinstance(entry, str):
-                entry = {'name': entry, 'script': entry}
+            if kind == 'standalone' and isinstance(entry, str): entry = {'name': entry, 'script': entry}
             yield dict(entry, kind=kind)
-
 
 def load_registry(registry_dir, *, base_checks=None, base_standalone=None):
     """Return checks and standalone maps keyed by name, with unique names and scripts.
@@ -134,10 +111,8 @@ def load_registry(registry_dir, *, base_checks=None, base_standalone=None):
     def add(entry):
         name = _name(entry.get('name'), 'name')
         script = _script(entry.get('script'))
-        if name in names:
-            raise ValueError(f'Duplicate check name: {name!r}')
-        if script in scripts:
-            raise ValueError(f'Duplicate script path: {script!r}')
+        if name in names: raise ValueError(f'Duplicate check name: {name!r}')
+        if script in scripts: raise ValueError(f'Duplicate script path: {script!r}')
         names.add(name)
         scripts.add(script)
         bucket = 'checks' if entry['kind'] == 'check' else 'standalone'
@@ -145,14 +120,12 @@ def load_registry(registry_dir, *, base_checks=None, base_standalone=None):
 
     for kind, entries in zip(KINDS, (base_checks, base_standalone)):
         for entry in _base_entries(entries, kind):
-            if 'typical_seconds' in entry:
-                _timing_entry(entry)
+            if 'typical_seconds' in entry: _timing_entry(entry)
             add(entry)
 
     path = Path(registry_dir).absolute()
     for part in (*reversed(path.parents), path):
-        if part.is_symlink():
-            raise ValueError(f'Symlink in registry path: {part}')
+        if part.is_symlink(): raise ValueError(f'Symlink in registry path: {part}')
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for name in sorted(os.listdir(fd)):
@@ -166,7 +139,6 @@ def load_registry(registry_dir, *, base_checks=None, base_standalone=None):
         os.close(fd)
     return result
 
-
 def partition_lpt_shards(items, *, shard_count, shard_index):
     """Return the input rows assigned to the given one-based LPT shard.
 
@@ -174,25 +146,20 @@ def partition_lpt_shards(items, *, shard_count, shard_index):
     The SRAM replay pair also forms one job, joining their groups if necessary.
     Ties use the first member name alphabetically and then the lowest shard index.
     """
-    if (type(shard_count) is not int or type(shard_index) is not int
-            or not 1 <= shard_index <= shard_count):
+    if (type(shard_count) is not int or type(shard_index) is not int or not 1 <= shard_index <= shard_count):
         raise ValueError('Expected integers with 1 <= shard_index <= shard_count')
 
     groups, rows, seconds, memberships = {}, {}, {}, {}
     for entry in items:
         name, duration, group = _timing_entry(entry)
-        if name in rows:
-            raise ValueError(f'Duplicate check name: {name!r}')
+        if name in rows: raise ValueError(f'Duplicate check name: {name!r}')
         key = ('group', group) if group is not None else ('name', name)
         groups.setdefault(key, []).append(name)
         rows[name], seconds[name], memberships[name] = entry, duration, key
     if all(name in memberships for name in SRAM_REPLAY):
         core, replay = (memberships[name] for name in SRAM_REPLAY)
-        if core != replay:
-            groups[core].extend(groups.pop(replay))
-
-    jobs = [(sum(seconds[name] for name in members), min(members), members)
-            for members in groups.values()]
+        if core != replay: groups[core].extend(groups.pop(replay))
+    jobs = [(sum(seconds[name] for name in members), min(members), members) for members in groups.values()]
     # More shards than jobs just produce trailing empty shards.
     loads = [(0, index) for index in range(1, min(shard_count, len(jobs)) + 1)]
     shards = {}
@@ -204,7 +171,6 @@ def partition_lpt_shards(items, *, shard_count, shard_index):
     if len(assigned) != len(rows) or set(assigned) != rows.keys():
         raise RuntimeError('Shards must assign every item exactly once')
     return [rows[name] for name in shards.get(shard_index, ())]
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -226,6 +192,4 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         parser.exit(2, f'{parser.prog}: {error}\n')
 
-
-if __name__ == '__main__':
-    main()
+if __name__ == '__main__': main()

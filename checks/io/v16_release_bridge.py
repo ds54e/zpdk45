@@ -10,6 +10,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
+from checks.io.dual_domain_switching import _require
 from checks.io import liberty_v16_check as readback
 from checks.io import v16_liberty_release_contract as contract
 from checks.io.views import gds_geometry, openroad_geometry
@@ -47,24 +48,21 @@ class ActiveViews:
 def _json_object(payload, label):
     if type(payload) is dict:
         payload = canonical(payload)
-    if type(payload) is not bytes:
-        raise ValueError(f'{label}: expected UTF-8 JSON bytes or an object')
+    _require(type(payload) is bytes, lambda: f'{label}: expected UTF-8 JSON bytes or an object')
     return contract._mapping(parse_json(payload), label)
 
 
 def _characterization(payload):
     record = _json_object(payload, 'characterization')
     required = {'provenance', 'rails_v', 'temperature_c', 'grid', 'arcs', 'liberty_sha256', 'peak_thin_voltage_v'}
-    if not required <= record.keys():
-        raise ValueError('characterization is missing release fields')
+    _require(required <= record.keys(), 'characterization is missing release fields')
     provenance = contract._mapping(record['provenance'], 'characterization provenance')
     rails = contract._mapping(record['rails_v'], 'characterization rails')
     if rails.keys() != lib.PG_PINS.keys() or any(type(value) not in (float, int) for value in rails.values()):
         raise ValueError('invalid characterization rails')
     cfg = lib.Conditions(record['temperature_c'], rails[BANKS[Bank.CORE].rails[1]], rails[BANKS[Bank.IO].rails[1]],
                          provenance.get('rc_corner'), provenance.get('core_corner'), provenance.get('frozen_sha'))
-    if type(cfg.temp) not in (float, int) or not isinstance(cfg.frozen_sha, str):
-        raise ValueError('invalid characterization conditions')
+    _require(type(cfg.temp) in (float, int) and isinstance(cfg.frozen_sha, str), 'invalid characterization conditions')
     cfg.validate()
     peak = record['peak_thin_voltage_v']
     if rails != cfg.rails() or type(peak) not in (float, int) or not 0 <= peak <= lib.THIN_MAX_V:
@@ -74,16 +72,14 @@ def _characterization(payload):
             or any(type(axis) is not list or any(type(x) not in (float, int) for x in axis)
                    or not contract._increasing(axis) for axis in grid)):
         raise ValueError('invalid characterization grid')
-    if record['arcs'] != [list(arc) for arc in lib.ARCS]:
-        raise ValueError('characterization arc inventory differs')
+    _require(record['arcs'] == [list(arc) for arc in lib.ARCS], 'characterization arc inventory differs')
     contract._digest(record['liberty_sha256'], 'characterization Liberty')
     return record, cfg
 
 
 def _layout_digests(provenance):
     decks = contract._mapping(provenance.get('decks'), 'characterization decks')
-    if decks.keys() != lib.ROLES.keys():
-        raise ValueError('characterization deck inventory differs from the active IO masters')
+    _require(decks.keys() == lib.ROLES.keys(), 'characterization deck inventory differs from the active IO masters')
     return {cell: contract._digest(contract._mapping(deck, f'{cell} characterization deck').get('layout_sha256'),
                                    f'{cell} characterized GDS')
             for cell, deck in decks.items()}
@@ -91,8 +87,8 @@ def _layout_digests(provenance):
 
 def _check_layout_hashes(record, active_digests):
     for cell, digest in _layout_digests(record['provenance']).items():
-        if digest != active_digests[cell]['gds']:
-            raise ValueError(f'{cell}: characterized GDS digest differs from staged master')
+        _require(digest == active_digests[cell]['gds'],
+                 lambda: f'{cell}: characterized GDS digest differs from staged master')
 
 
 def check_ring_integration_receipts(ring_receipts, active_digests):
@@ -107,11 +103,10 @@ def check_ring_integration_receipts(ring_receipts, active_digests):
     if ring_receipts is None:
         return
     for source, payload in contract._mapping(ring_receipts, 'ring receipts').items():
-        if source not in _RING_VIEWS:
-            raise ValueError(f'unknown ring receipt: {source}')
+        _require(source in _RING_VIEWS, lambda: f'unknown ring receipt: {source}')
         record = _json_object(payload, f'{source} ring receipt')
-        if source != 'die' and record.get('status') != 'pass':
-            raise ValueError(f'{source}: ring receipt did not pass')
+        _require(not (source != 'die' and record.get('status') != 'pass'),
+                 lambda: f'{source}: ring receipt did not pass')
         field = 'masters' if source == 'die' else 'active_digests'
         masters = contract._mapping(record.get(field), f'{source} master digests')
         for cell in lib.ROLES:
@@ -133,8 +128,7 @@ def _cdl(text, name):
     instances = {}
     for instance, *tokens in body:
         core = [word for word in tokens if '=' not in word]
-        if not core or instance in instances:
-            raise ValueError(f'{name}: invalid CDL instance {instance}')
+        _require(core and instance not in instances, lambda: f'{name}: invalid CDL instance {instance}')
         *nets, model = core
         instances[instance] = dict(model=model, nets=nets)
     return dict(pins=pins, instances=instances)
@@ -149,11 +143,9 @@ def _verilog(payload, scratch, name, vectors):
             [executable('yosys'), '-Q', '-T', '-p', 'read_verilog model.v; proc; write_json model.json'],
             cwd=work, capture_output=True, text=True, timeout=60,
         )
-        if result.returncode:
-            raise ValueError(f'{name}: Yosys could not read staged Verilog: {result.stderr.strip()}')
+        _require(not result.returncode, lambda: f'{name}: Yosys could not read staged Verilog: {result.stderr.strip()}')
         modules = parse_json((work/'model.json').read_bytes())['modules']
-    if modules.keys() != {name}:
-        raise ValueError(f'{name}: expected one functional Verilog master')
+    _require(modules.keys() == {name}, lambda: f'{name}: expected one functional Verilog master')
     ports = modules[name]['ports']
     return dict(pins=list(ports), directions={pin: data['direction'] for pin, data in ports.items()}, vectors=vectors)
 
@@ -170,19 +162,17 @@ def _lef(path, scratch, tech_lef, name, frame):
     records, _ = openroad_geometry(path, scratch, tech_lef)
     geometry, rectangles = {}, []
     dbu = int(1000 / frame.inputs.dbu_nm)
-    if records[f'DBU {dbu}'] != 1:
-        raise ValueError(f'{name}: LEF database unit differs')
+    _require(records[f'DBU {dbu}'] == 1, lambda: f'{name}: LEF database unit differs')
     for row, count in records.items():
         kind, *fields = row.split()
         if kind == 'PIN':
             master, pin, use, direction = fields
-            if master != name or count != 1 or pin in geometry:
-                raise ValueError(f'{name}: unexpected OpenROAD pin record')
+            _require(master == name and count == 1 and pin not in geometry,
+                     lambda: f'{name}: unexpected OpenROAD pin record')
             geometry[pin] = dict(direction=direction.lower(), use=use.lower(), shapes=[])
         elif kind == 'RECT':
             master, pin, layer, *coords = fields
-            if master != name:
-                raise ValueError(f'{name}: unexpected OpenROAD rectangle master')
+            _require(master == name, lambda: f'{name}: unexpected OpenROAD rectangle master')
             rectangles.append((pin, [layer, *map(int, coords)], count))
     for pin, rect, count in rectangles:
         geometry[pin]['shapes'].extend([rect] * count)
@@ -224,8 +214,7 @@ def collect_active_views(stage, *, scratch, tech_lef, verilog_readback,
                                  for name in passive_cells)
             or not physical_cells or any(active.SPECS[name].kind not in active.PHYSICAL for name in physical_cells)):
         raise ValueError('invalid passive or physical specimen inventory')
-    if verilog_readback.keys() != lib.ROLES.keys():
-        raise ValueError('incomplete Verilog observation inventory')
+    _require(verilog_readback.keys() == lib.ROLES.keys(), 'incomplete Verilog observation inventory')
     roles = lib.ROLES | dict.fromkeys(passive_cells, 'passive') | dict.fromkeys(physical_cells, 'physical')
     frame = Frame()
     circuits = all_contracts()
@@ -244,8 +233,7 @@ def collect_active_views(stage, *, scratch, tech_lef, verilog_readback,
         # GDS groups shapes by layer. Use the catalog's terminal order after
         # reading the connected labels, without deriving order from another view.
         pins = [pin for pin in ref['pins'] if pin in shapes]
-        if set(pins) != shapes.keys():
-            raise ValueError(f'{name}: unexpected GDS pin labels')
+        _require(set(pins) == shapes.keys(), lambda: f'{name}: unexpected GDS pin labels')
         gds = dict(pins=pins, nets=[[pin] for pin in pins],
                    shapes={pin: [list(rect) for rect in boxes.elements()] for pin, boxes in shapes.items()})
         cdl = _cdl(payloads['cdl'].decode('utf-8'), name)
@@ -259,8 +247,7 @@ def collect_active_views(stage, *, scratch, tech_lef, verilog_readback,
             if observed['sha256'] != digests[name]['verilog']:
                 raise ValueError(f'{name}: Verilog readback digest differs from staged model')
             model = _verilog(payloads['verilog'], scratch, name, observed['vectors'])
-            if model['pins'] != ref['pins']:
-                raise ValueError(f'{name}: Verilog ordered pins differ from the catalog')
+            _require(model['pins'] == ref['pins'], lambda: f'{name}: Verilog ordered pins differ from the catalog')
             if model['directions'] != {pin: data['direction'] for pin, data in ref['lef'].items()}:
                 raise ValueError(f'{name}: Verilog pin directions differ from the catalog')
             spice = stage/f'{_LIBRARY_PATH}/spice/{name}.spice'
@@ -316,12 +303,11 @@ def _parse_library(text):
             continue
         if first < index:
             name, *fields = (match[0] for match in tokens[first:index])
-            if fields[:1] == [':'] and len(fields) != 2:
-                raise ValueError(f'Liberty {name}: expected one value token')
+            _require(not (fields[:1] == [':'] and len(fields) != 2),
+                     lambda: f'Liberty {name}: expected one value token')
             args = _liberty_arguments(name, fields) if fields[:1] == ['('] else []
             if name == 'voltage_map' and depth == 1:
-                if end[0] != ';' or len(args) != 2:
-                    raise ValueError('Liberty voltage_map: expected two arguments')
+                _require(end[0] == ';' and len(args) == 2, 'Liberty voltage_map: expected two arguments')
                 pin, voltage = args
                 fragments.extend((text[start:tokens[first].start()], f'voltage_map ({pin}) {{ voltage : {voltage}; }}'))
                 start = end.end()
@@ -344,8 +330,7 @@ def _liberty_arguments(name, fields):
 
 
 def _attribute(attrs, name, scope):
-    if name not in attrs:
-        raise ValueError(f'{scope}: missing {name}')
+    _require(name in attrs, lambda: f'{scope}: missing {name}')
     return attrs[name]
 
 
@@ -363,15 +348,14 @@ def _number(attrs, name, scope):
 def _thresholds(attrs):
     names = {'input': 'input_threshold', 'output': 'output_threshold',
              'lower': 'slew_lower_threshold', 'upper': 'slew_upper_threshold'}
-    return {f'{key}_{edge}': _number(attrs, f'{name}_{edge}_pct', 'Liberty library')
+    return {f'{key}_{edge}': _number(attrs, f'{name}_pct_{edge}', 'Liberty library')
             for key, name in names.items() for edge in ('rise', 'fall')}
 
 
 def _liberty_cell(group, cell, rails, thresholds, grid):
     pg_pins = {}
     for pin, node in readback.named_groups(group, 'pg_pin', lib.PG_PINS).items():
-        if node.attrs.get('voltage_name') != pin:
-            raise ValueError(f'{cell}.{pin}: Liberty voltage name differs')
+        _require(node.attrs.get('voltage_name') == pin, lambda: f'{cell}.{pin}: Liberty voltage name differs')
         pg_pins[pin] = _attribute(node.attrs, 'pg_type', f'Liberty {cell}.{pin}')
     pins, arcs = {}, []
     for pin, node in readback.named_groups(group, 'pin', contract.ACTIVE_PINS[lib.ROLES[cell]]).items():
@@ -379,8 +363,7 @@ def _liberty_cell(group, cell, rails, thresholds, grid):
         scope = f'Liberty {cell}.{pin}'
         direction, power, ground = (_attribute(attrs, key, scope)
                                     for key in ('direction', 'related_power_pin', 'related_ground_pin'))
-        if ground not in rails or power not in rails:
-            raise ValueError(f'{scope}: related rail is missing from voltage maps')
+        _require(ground in rails and power in rails, lambda: f'{scope}: related rail is missing from voltage maps')
         floor, ceiling = (Decimal(str(rails[rail])) for rail in (ground, power))
         opposite = {'input': 'output_', 'output': 'input_'}.get(direction)
         volts = {key: [percent, float(floor + Decimal(str(percent)) * (ceiling - floor) / 100)]
@@ -391,8 +374,7 @@ def _liberty_cell(group, cell, rails, thresholds, grid):
             tables = {table.name: dict(time_unit='ps', load_unit='ff', slew=list(grid[0]), load=list(grid[1]),
                                        values=[list(row) for row in readback.read_matrix(table, grid)])
                       for table in timing.groups}
-            if len(tables) != len(timing.groups):
-                raise ValueError(f'{scope}: duplicate timing table')
+            _require(len(tables) == len(timing.groups), lambda: f'{scope}: duplicate timing table')
             arc = timing.attrs
             source, kind, sense = (_attribute(arc, key, f'{scope} timing')
                                    for key in ('related_pin', 'timing_type', 'timing_sense'))
@@ -403,8 +385,7 @@ def _liberty_cell(group, cell, rails, thresholds, grid):
 
 def _check_liberty_provenance(text, provenance):
     header = LEX.match(text.lstrip())
-    if header is None or not header[0].startswith('/*'):
-        raise ValueError('Liberty is missing the emitter provenance header')
+    _require(header is not None and header[0].startswith('/*'), 'Liberty is missing the emitter provenance header')
     expected = {key: provenance.get(key) for key in (
         'frozen_sha', 'thkox_sha256', 'rc_corner', 'core_corner', 'ngspice_version', 'tool_lock_sha256',
     )}
@@ -481,11 +462,9 @@ def build_bundle(anchors, characterization, active_views, lib_text, receipts):
         if spec['views'].keys() != reference.keys():
             raise ValueError(f'{name}: plan view inventory differs from staged references')
         for kind, path in spec['views'].items():
-            if path != reference[kind]:
-                raise ValueError(f'{name} {kind}: plan view path differs from staged reference')
+            _require(path == reference[kind], lambda: f'{name} {kind}: plan view path differs from staged reference')
             digest = contract._digest(active_views.digests[name].get(kind), f'{name} staged {kind}')
-            if manifest.get(path) != digest:
-                raise ValueError(f'{name} {kind}: installed view digest differs at {path}')
+            _require(manifest.get(path) == digest, lambda: f'{name} {kind}: installed view digest differs at {path}')
     liberty = _normalize_liberty(lib_text, record, cfg)
     path = plan['liberty_files'].get(cfg.core_corner)
     if path is None or manifest.get(path) != record['liberty_sha256']:

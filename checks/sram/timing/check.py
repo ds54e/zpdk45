@@ -23,7 +23,7 @@ from checks.common import ROOT, job_budget, main, write_json
 from checks.digital.tools.check import clean
 from checks.mixed.execution import InvocationTimeout, timed_command as command
 from checks.sram.timing.inputs import resolve_release
-from checks.sram.timing.samples import neighbor_read_timing
+from checks.sram.timing.samples import _require, neighbor_read_timing
 from generators.digital.flow.scripts import quote, read_liberty
 from generators.digital.library import LIBERTY_PATH, read
 from generators.digital.liberty.characterize.config import GRIDS
@@ -85,13 +85,11 @@ def output_arc_faults(text, bit, read_when, write_when):
     """Edit a single output's timing group in a serialized fixture."""
     pattern = rf'^      pin \("{re.escape(bit)}"\) \{{\n.*?^(        timing \(\) \{{\n.*?^        \}}\n)'
     match = re.search(pattern, text, flags=re.M | re.S)
-    if match is None:
-        raise ValueError(f'Cannot locate {bit} timing group')
+    _require(match is not None, lambda: f'Cannot locate {bit} timing group')
     arc = match[1]
     predicate = rf'(\bwhen\s*:\s*"){re.escape(read_when)}("\s*;)'
     write_arc, count = re.subn(predicate, lambda m: f'{m[1]}{write_when}{m[2]}', arc)
-    if count != 1:
-        raise ValueError(f'Expected one read predicate on {bit}, found {count}')
+    _require(count == 1, lambda: f'Expected one read predicate on {bit}, found {count}')
     start, end = match.span(1)
     return {
         'missing-read': text[:start] + text[end:],
@@ -224,8 +222,7 @@ def _check_margins(stdout, checks, constraints, *, error_type=AssertionError):
     actual = {}
     for label, pin, role, value in re.findall(r'^MARGIN\t([^\t\n]+)\t([^\t\n]+)\t([^\t\n]+)\t(\S+)$',
                                                 stdout, flags=re.M):
-        if label in actual:
-            raise error_type(f'{label}: duplicate OpenSTA constraint report')
+        _require(label not in actual, lambda: f'{label}: duplicate OpenSTA constraint report', error_type)
         actual[label] = pin, role, float(value)
     if actual.keys() != checks.keys():
         raise error_type(f'OpenSTA constraint reports differ. Missing {sorted(checks.keys() - actual.keys())}, '
@@ -245,15 +242,12 @@ def _check_clock_limits(stdout, clock, expected, *, error_type=AssertionError):
             continue
         for value, edge in re.findall(r'^\s+(\S+)\s+required pulse width \((high|low)\)$', report, flags=re.M):
             limit = f'min_pulse_width_{edge}'
-            if limit in limits:
-                raise error_type(f'{pin}: duplicate {limit} report')
+            _require(limit not in limits, lambda: f'{pin}: duplicate {limit} report', error_type)
             limits[limit] = float(value)
         for value in re.findall(r'^\s+(\S+)\s+min period$', report, flags=re.M):
-            if 'minimum_period' in limits:
-                raise error_type(f'{pin}: duplicate minimum period report')
+            _require('minimum_period' not in limits, lambda: f'{pin}: duplicate minimum period report', error_type)
             limits['minimum_period'] = -float(value)
-    if limits.keys() != expected.keys():
-        raise error_type(f'{clock}: OpenSTA clock limits differ: {limits}')
+    _require(limits.keys() == expected.keys(), lambda: f'{clock}: OpenSTA clock limits differ: {limits}', error_type)
     for limit, value in limits.items():
         _compare_reported_time(f'dut/{clock} {limit}', value, expected[limit], error_type)
 
@@ -282,8 +276,7 @@ def _probe_timing(work, label, loading, contract, probe, *, tool, constraints=No
                      mode='timing-query', cwd=cwd or work,
                      timeout=OPENROAD_HANG_GUARD_S if tool == 'openroad' else TIMING_HANG_GUARD_S)
     error_type = AssertionError if contract.data['version'] == 1 else ValueError
-    if not clean(result, allow_readline=tool == 'sta'):
-        raise error_type(f'{tool} diagnostic in {log.name}')
+    _require(clean(result, allow_readline=tool == 'sta'), lambda: f'{tool} diagnostic in {log.name}', error_type)
     if tool == 'openroad':
         linked = re.findall(r'^MACRO_LINK (.+)$', result.stdout, flags=re.M)
         assert linked == [f'{contract.data["master"]} 1'], f'{label}: SRAM block link differs: {linked}'
@@ -616,8 +609,7 @@ def _reduce_samples(rows, contract, *, propagation_bounds=()):
                 for quantity, table in (('delay_ps', f'cell_{direction}'),
                                         ('transition_ps', f'{direction}_transition')):
                     key = (arc, table, case['clock_ps'], case['load_ff'])
-                    if table not in inventory.get(arc, ()):
-                        raise ValueError(f'{corner}: unexpected read sample {key}')
+                    _require(table in inventory.get(arc, ()), lambda: f'{corner}: unexpected read sample {key}')
                     reads[corner, key].append(observation(timing[quantity], (corner, key, quantity)))
                 if following:
                     neighbor = neighbor_read_timing(timing)
@@ -625,8 +617,7 @@ def _reduce_samples(rows, contract, *, propagation_bounds=()):
                         direction, delay, transition = neighbor
                         for table, value in ((f'cell_{direction}', delay), (f'{direction}_transition', transition)):
                             key = (arc, table, case['clock_ps'], case['load_ff'])
-                            if table not in inventory.get(arc, ()):
-                                raise ValueError(f'{corner}: unexpected read sample {key}')
+                            _require(table in inventory.get(arc, ()), lambda: f'{corner}: unexpected read sample {key}')
                             reads[corner, key].append(observation(value, (corner, key)))
         elif kind in ('setup', 'hold'):
             pin, mode = case['pin'], case['mode']
@@ -700,8 +691,7 @@ def _installed_values(measurements):
 
 def _compare_sample_values(label, actual, expected):
     def compare(quantity, value, measured):
-        if value != measured:
-            raise AssertionError(f'{label}: {quantity}: expected {measured}, got {value}')
+        _require(value == measured, lambda: f'{label}: {quantity}: expected {measured}, got {value}', AssertionError)
 
     for field in ('propagation', 'constraints', 'clock_limits', 'capacitances'):
         installed, measured = getattr(actual, field), getattr(expected, field)
@@ -935,8 +925,8 @@ def qualify_member_timing(work, kit, master, release_dir):
     """Probe an SRAM member's six measured-format views with the installed standard cells."""
     kit = Path(kit)
     contract = resolve_member(master)
-    if contract.data['version'] == 1:
-        raise ValueError(f'{master}: member timing qualification requires a version 2 contract')
+    _require(contract.data['version'] != 1,
+             lambda: f'{master}: member timing qualification requires a version 2 contract')
 
     directory = Path(release_dir).absolute()
     if directory.is_symlink() or not directory.is_dir():
@@ -949,8 +939,7 @@ def qualify_member_timing(work, kit, master, release_dir):
         record = json.loads(record_path.read_bytes())
         provenance = SYNTHETIC if isinstance(record, dict) and record.get('provenance') == SYNTHETIC else MEASURED
         macro = read_release_pairs(directory, contract, provenance=provenance)
-        if 'bounds' not in record:
-            raise ValueError('record.json: member timing qualification requires measured evidence')
+        _require('bounds' in record, 'record.json: member timing qualification requires measured evidence')
         expected = _reduce_release_bounds(record['bounds'], contract)
     else:
         macro = {corner: tuple(directory / (library_name(contract, corner, view) + '.lib') for view in _VIEWS)

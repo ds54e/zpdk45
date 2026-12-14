@@ -210,7 +210,7 @@ def centroid(channels):
 
 
 def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
-    """Extract channel connectivity and M3 imbalance. Supply W and L to check dimensions and NF."""
+    """Extract a matched pair and M3 imbalance. Supply W and L to verify the declared dimensions."""
     import klayout.db as db
 
     inputs = Inputs(root)
@@ -286,14 +286,16 @@ def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
 
     meters = inputs.dbu_nm * NM
     groups = {"A": [], "B": [], "S": []}
+    active_dims = set()
     for island in sorted(active.each(), key=lambda p: p.bbox().left):
         channels = (db.Region(island) & layers["poly"]).merged()
         if channels.is_empty() or (dims and channels.count() != dims["NF"]):
             raise ValueError("GDS finger count differs from the declared device")
-        side, gates = set(), []
+        side, gates, sizes = set(), [], set()
         for channel in sorted(channels.each(), key=lambda p: p.bbox().left):
             box = channel.bbox()
-            if not channel.is_box() or (dims and (box.height(), box.width()) != (dims["W"], dims["L"])):
+            size = box.height(), box.width()
+            if not channel.is_box() or (dims and size != (dims["W"], dims["L"])):
                 raise ValueError("GDS channel width or length differs from the declared device")
             if layers["diffusion"].interacting(db.Region(channel)).count() != 2:
                 raise ValueError("Channel does not separate two diffusion regions")
@@ -307,11 +309,17 @@ def read_gds(path, *, W=None, L=None, NF=1, device=None, root=ROOT):
             else:
                 raise ValueError("Channel gate, drain and source do not reach the expected terminals")
             gates.append(_channel(channel, meters))
+            sizes.add(size)
         if len(side) != 1:
             raise ValueError("Fingers on an active island reach different terminal pairs")
-        groups[side.pop()].append(tuple(gates))
+        owner = side.pop()
+        groups[owner].append(tuple(gates))
+        if owner != "S":
+            active_dims.update((len(gates), *size) for size in sizes)
     if len(groups["A"]) != 2 or len(groups["B"]) != 2 or len(groups["S"]) not in (0, 2):
         raise ValueError("Expected two active units per side and zero or two source-tied dummies")
+    if len(active_dims) != 1:
+        raise ValueError("GDS active units differ in finger count or channel width or length")
     gates = {f"{side}{i}": group for side in "AB" for i, group in enumerate(groups[side])}
     routing = {f"{pin.lower()}_bus_a_minus_b_ohm": bus_ohms[f"{pin}A"] - bus_ohms[f"{pin}B"]
                for pin in ("G", "D")}

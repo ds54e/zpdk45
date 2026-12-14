@@ -5,7 +5,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from checks.liberty.check import CONSTRAINT_ABSOLUTE_NS, RELATIVE_TOLERANCE, kind, validate
+from checks.liberty.check import (
+    COMPATIBLE_RELEASE_SOURCE_SHA256, CONSTRAINT_ABSOLUTE_NS, MAX_HISTORY_VIEW_RATIO,
+    RELATIVE_TOLERANCE, kind, validate,
+)
 from checks.liberty.interpolation import measure
 from checks.liberty.validation import ordering
 
@@ -91,6 +94,10 @@ def verify_final(directory, release, *, checked=True):
         raise ValueError('Invalid final release cell set')
     specs = contracts(names)
     inputs = dict(common=common_inputs('final'), cells=cell_inputs(specs))
+    source = 'generators/digital/liberty/characterize/release.py'
+    files = inputs['common']['files']
+    if release['inputs'] != inputs and files.get(source) == COMPATIBLE_RELEASE_SOURCE_SHA256:
+        files[source] = '2348cb420f27c340fb065e9659a42c68fc0c3e3693538e78800d6846202f0e91'
     selection = dict(mode='complete', sha256=record.digest(
         json_bytes(history.complete_report(inputs, history.inventory(specs)))))
     if release['inputs'] != inputs or release['selection'] != selection:
@@ -110,18 +117,26 @@ def verify_final(directory, release, *, checked=True):
             entry = release['files'][name]
             if entry['sha256'] != record.digest(raw) or entry['view'] != view or entry['corner'] != corner:
                 raise ValueError(f'Changed final Liberty file {name}')
-            text = raw.decode()
-            data = writer.read_library(text, corner, names=names, grid=GRIDS['final'],
-                                       library_suffix='' if view == 'default' else f'__{view}')
+            try:
+                data = writer.read_library(raw.decode(), corner, names=names, grid=GRIDS['final'],
+                                           library_suffix='' if view == 'default' else f'__{view}')
+            except ValueError as exc:
+                if requested != FINAL_VIEWS[1]:
+                    raise
+                raise ValueError(f'Invalid final minimum and maximum values at {corner} ({view}): {exc}') from exc
             if entry['counts'] != record.counts(data):
                 raise ValueError(f'Changed final measurement counts in {name}')
             all_values[view][corner] = writer.validated(data)
     if requested == FINAL_VIEWS[1]:
         for corner in CORNERS:
             low, high = (all_values[v][corner] for v in requested)
-            if any(low[key] > high[key] or (kind(key) not in ('delay', 'transition') and low[key] != high[key])
-                   for key in low):
-                raise ValueError(f'Invalid final minimum and maximum values at {corner}')
+            for key, minimum in low.items():
+                maximum = high[key]
+                timing = kind(key) in ('delay', 'transition')
+                if (minimum > maximum or (not timing and minimum != maximum)
+                        or (timing and maximum > 0 and maximum > minimum * MAX_HISTORY_VIEW_RATIO)
+                        or (timing and maximum <= 0 and minimum < maximum * MAX_HISTORY_VIEW_RATIO)):
+                    raise ValueError(f'Invalid final minimum and maximum values at {corner}: {key}')
     if checked:
         comparison = release['checks']['independent']
         interpolation = release['checks']['interpolation']

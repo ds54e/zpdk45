@@ -112,7 +112,7 @@ The loaded circuit reaches only `V_SB` = +0.582 V for nMOS and −0.542 V
 for pMOS. Only the low-drain threshold sweep reaches the declared endpoints.
 Under reverse bias, the sweep checked only the direction and monotonicity of
 the threshold shift, the sign of the body current and an upper bound on
-its magnitude. Body-effect values are unfitted BSIM4 defaults.
+its magnitude. In the release 1.3 AC cards, `k1` is fitted to the reverse-bias rows at `V_SB` = 0, +0.325 and +0.65 V for nMOS (`k1` = 0.13626) and 0, −0.375 and −0.75 V for pMOS (`k1` = 0.20212), with `k2` fixed at 0.
 The simulator’s minimum conductance sets the body current seen in the sweep,
 so these results give no leakage value.
 
@@ -387,17 +387,23 @@ not project values.
 
 ## Library section selection
 
-Select one transistor subcircuit section and one passive section per run
-when both are needed. The base `zpdk45.lib` may also supply direct
+When you use passives, select one passive section per run. If you use
+transistor subcircuits, select one transistor section per run.
+The base `zpdk45.lib` may also supply direct
 instances alongside global-corner or typical subcircuits. Those direct
 instances always simulate the typical corner.
 
 When two transistor sections define the same subcircuit, the pinned
 ngspice exits with status zero and retains the first definition. Look for
 `Warning: redefinition of .subckt …, ignored` in its output. The libraries
-cannot reliably reject this combination. Combining passive sections
-currently causes a parameter error. A zero exit status does not prove
-that the intended corner was selected.
+cannot reliably reject this combination.
+
+With `zpdk45_mc.lib` or `zpdk45_corner.lib` loaded, combining passive
+sections can make pinned ngspice 44.2 print
+`Warning: redefinition of .subckt res_poly, ignored`, keep the first section's
+definition and exit with status 0. Combining passive sections in a standalone
+passive run can give a parameter error. Check the log for redefinition warnings
+even if ngspice exits successfully.
 
 Loading the base library beside a global-corner section produces no
 warning about mixing corners: direct instances stay at the typical
@@ -493,10 +499,10 @@ memory with two jobs.
 
 ## Passive and multiplier checks
 
-The poly resistor loads in all three sections. Its resistance follows
-the formula and project temperature coefficients in the passive library
-header, checked within 0.1 % at -40, 27 and 125 °C. The low, typical
-and high multipliers are project values, not measured process spread.
+The shipped `res_poly` model uses the generic `poly` sheet resistance of 7.8 ohm/sq from
+`tech/stack.json` as a placeholder pending a dedicated silicide-blocked sheet resistance in v7.0.
+All three sections follow the library formula within 0.1 % at -40, 27 and 125 °C.
+Temperature coefficients and section multipliers are project values.
 
 The square spiral is a nominal series R–L model for DC and low frequency.
 The `typ`, `high` and `low` sections of `zpdk45_inductor.lib`
@@ -2439,3 +2445,167 @@ simulated arrival, so that design is not decided. These explanations remain open
 Next measurement: Transient of the macro output pin after the clock edge for a read of the first and of the last row with the routed bit-line RC, against both Liberty arcs.
 
 SHA-256 of the combined card: `c8e4c80198d7083dcf4a2c26d9ddc045024a4d2cdd65915962df2bdae685ebf2`.
+
+## Release 5.5 evidence cards
+
+Frozen v4.0 (`liberty/v40/`) and v5.0 (`liberty/v50/`) tables retain an internal-power settling-window artifact
+at 128 fF (SS 0.90 V, 125 °C). The original calculation subtracted unfinished load charging as after-state leakage
+in cells with long transistor stacks, such as `NOR4_X1` on a rising output. The characterizer measures static DC
+leakage separately, extends settling and rejects unsettled arcs. Corrected tables are scheduled to be resealed in v6.0.
+
+The tables quote the records in `models/lib/v55_receipts/`. Building this page checks
+their form, verdict, body digest and negative controls, and that they kept no waveform data.
+It does not rerun them or compare a source hash with its file. A verdict applies only to the
+inputs of its record. No record is a foundry qualification or a release timing sign-off.
+
+| Evidence card | Not covered or limited to |
+| --- | --- |
+| Common-centroid pair matching | DC offset from a linear threshold gradient only; random mismatch is not included. |
+| Current mirror layout pair | Layout readback and DC at the typical corner and 27 °C; no design rule, LVS or extraction result. |
+| Cascode layout pair | Layout readback and DC at the typical corner and 27 °C; no design rule, LVS or extraction result. |
+| Mixed-signal fault robustness | The 20 faults of a calibration matrix; other faults are not covered. |
+| Variation and crosstalk timing tables | The audit covers 1 routed-SI case (`metal1 L50 tt`) and 1 sequential LVF case (`DLH_X1 tt`). The current consumer excludes 71 of 106 LVF records, all combinational, including 4 with negative values tracked for 6.0. |
+
+| Evidence card | Record | Verdict | Negative controls passed | Source SHA-256 |
+| --- | --- | --- | ---: | --- |
+| Common-centroid pair matching | `matching.json` | PASS | 1 | `795eb76fa0c6798f33c717d9619be936dc163aa5802c26b2441a16751baab224` |
+| Current mirror layout pair | `mirror.json` | PASS | 1 | `5e52a59bb52ca274c125b66b02c5e7d3722027be38b50150103cd04a16d3a74c` |
+| Cascode layout pair | `cascode.json` | PASS | 2 | `cba18ac576064664d8cfe51ac71ad2202447b4d22103b102f6108e46541a24e5` |
+| Mixed-signal fault robustness | `robustness.json` | UNSUPPORTED | 7 | `a92a261fab7df5f9cef194d1f8b8452d57b94914c865e9a63698ea43d36e5258` |
+| Variation and crosstalk timing tables | `timing.json` | PASS | 6 | `175b911fb509ff943e3b958879b14a501112533574be62cc72ed7adb0af8fe59` |
+
+In the zero-margin leave-one-seed-out check, 240 of 4,320 trials exceeded their own fault’s `[min, max]` calibration interval across 120 corner–fault cells. Of those 240, 58 fell outside every fault’s interval and the other 182 fell inside another fault’s interval. The record’s verdict is UNSUPPORTED.
+Detection was 98.66% (4,262/4,320), with zero false alarms and zero threshold misses. All 7 negative controls passed, as did Icarus Verilog cycle parity on all 1,024 codes. The current stimuli left 27 fault pairs indistinguishable.
+Release 6.0 plans to correct the leave-one-seed-out margin and remeasure with stimuli that distinguish those pairs.
+
+### Compact-model limits
+
+Typical corner at 27 °C.
+
+- The core fit lacks a reverse-body-bias monotonicity constraint. With the base cards at `W = 1 µm`,
+  `L = 50 nm`, `NF = 1` and `|V_DS| = 1 V`, 0.36 V of reverse bias lowers the threshold magnitude.
+  From `|V_SB|` = 0 to 1 V at `|V_GS| = 1 V`, `Ion` rises by 31% for nMOS and 63% for pMOS.
+  Release 4.0 nMOS drive falls by 1.3% in that sweep. At `|V_GS| = 0.1 V`, base pMOS subthreshold
+  drain current rises 5× from `|V_SB|` = 0 to 0.36 V. At `L = 1 µm` with the same width and drain bias,
+  base pMOS threshold magnitude rises 4.2 mV from 0 to 0.5 V, then falls 0.8 mV from 0.75 to 1 V of reverse bias.
+  This can affect stacked logic, cascodes and source followers. Release 7.0 plans a constrained refit and new Liberty and SRAM checks.
+- At `L = 180 nm`, the release 1.3 thick-oxide AC cards have negative effective `pvag`
+  (`pvag + lpvag / L_um` is about −0.10). At `W = 1 µm`, `V_SB = 0` and `|V_DS| = 1.8 V`, saturation current
+  steepens near the top of the gate sweep. The nMOS `gm` rises 2.7× as `|V_GS|` goes from 1.0 to 1.8 V.
+  Release 7.0 plans a refit that keeps effective `pvag` nonnegative and new IO checks.
+- Before release 6.0, direct `nfet_hvt` and `pfet_hvt` omit `dmcg` and `dmci`, leaving zero default source and drain area.
+  With the base cards at `W = 1 µm`, `L = 50 nm` and `NF = 1`, omitting `AS/AD/PS/PD` gives 43–44% lower zero-bias
+  drain junction capacitance than in checked `*_hvt_x` instances. Release 6.0 fixes the direct defaults without changing DC.
+- BSIM4 defaults `K3 = 80` and `W0 = 2.5 µm` (explicit in release 4.0) shift threshold and current per unit width.
+  Core and high-threshold widths span 90 nm to 20 µm. Thick-oxide widths span 1–1.25 µm with one finger.
+  For base `nfet_core` (`L = 50 nm`, `NF = 1`, `V_DS = 50 mV`, `V_SB = 0`), the linear threshold
+  at `|I_S| = 100 nA × W/L` crosses below the `N-S-01` band near `W = 3.7 µm`. At the same length and body
+  bias with `V_GS = 0`, `V_DS = 1 V` and 8 µm total width, `NF = 40` gives 0.33× the source leakage of `NF = 1`.
+  Release 7.0 plans to calibrate the width effect of shallow trench isolation and refit.
+
+### Additional simulation and layout limits
+
+- **MOS body bias, capacitance and noise.** At `L = 50 nm`, base high-threshold MOS and optional `v40`
+  `pfet_core` and `pfet_hvt` reverse the expected body-effect sign under reverse bias. Off-current rises
+  5.6× for `pfet_hvt_x` and 23.7× for `v40` `pfet_core`. At the typical corner and 27 °C with
+  `W = L = 1 µm`, `NF = 1`, `V_GS = V_DS = 1 V` and `V_SB = 0`, `v40` `nfet_core` (`k2 = +0.206`)
+  gives `Cgb ≈ −0.22 × Cgg` at 1 MHz. `nfet_hvt` (`k2 = +0.0775`) gives `Cgb ≈ −0.087 × Cgg`.
+  Both give `Cgs > Cgg` there. At `V_DS = 0` and `|V_GS| = 0.35 V`, `v40` drain noise is 12–16% above `4kT × Re(Ydd)`.
+  The [default dominance ledger](../models/lib/v40/default_dominance_ledger.json) audits only `L = 1 µm`.
+  Undeclared `drout = 0.56` has sensitivity 0.809 at 50 nm. Before 6.0, `length=1u` silently selects `L = 50 nm`.
+  Release 6.0 plans audits at more lengths and rejection of unknown wrapper parameters. Release 7.0 plans a refit.
+  The gm/Id lookup reports `ft = gm/(2πCgg)`, 12–15% below the short-circuit unity current-gain frequency.
+- **Diode temperature and capacitance.** Before 6.0, level-3 `dio_np` and `dio_pn` use default `EG = 1.11 eV`
+  and a different junction potential temperature law. The diode-to-BSIM4 drain junction ratio of saturation-current
+  temperature multipliers from 27 °C is 0.41× at 125 °C and 2.4× at −40 °C. At zero bias, typical 10 µm square
+  diodes have about 7% higher capacitance at 125 °C and 4% lower at −40 °C than the matched TT BSIM4 drain junction.
+  Typical 1 µm square diodes at 27 °C match the small-signal capacitance of the matched TT BSIM4 source junction
+  at ≤ 0 V and are 12% higher at +0.5 V. Release 6.0 plans to align the laws. The models omit contact series resistance.
+- **Passive layouts and varactor.** Before 6.0, `res_poly` and `res_poly_hr` use one 65 × 65 nm corner contact, giving 2.45× and 2.07× the
+  spreading resistance at `W = 5 µm`. The single midpoint capacitor omits differential capacitance of `C/12`. The typical two-finger M4–M5
+  `cap_mom_v40` at `L = 280 nm` gives 24.93 aF differential, 33.0% below the 37.19 aF direct-gap lower bound, and 30.06 aF single-ended
+  with the other terminal and substrate grounded. On M5 the 128-finger extrapolation drops common-mode capacitance by 0.16 fF. Equal
+  sharing gives 5.83 Ω common-mode series resistance versus 8.26 Ω with per-finger loss. Release 6.0 plans passive updates. The intrinsic
+  varactor omits poly-bridge RC (46.4% discrepancy at 1 MHz with `NF = 64` and 20 µm width), deferred to 7.0.
+- **Macro and utility-cell abstracts.** Before 6.0, SRAM and IO LEFs omit core `ANTENNA*` properties and `IO_VDD` wide-metal spacing
+  (`METAL1.9`). Euler v2 leaves `FA_X1`, `SDFFR_X1` and `CLKBUF_X4` out of `FINAL_CELLS`. Its `lef_text` omits utility cells and
+  `SITE mirrored_70nm`, and `rcx/geometry.py` checks only `metal1` pins. `ICG_X2` is 41,040 dbu wide against the 40,000 dbu `tapcell.tcl`
+  limit. `ICG_X*` internal metal3 overlaps `pdn.tcl` stripes without LEF abstracts. Release 6.0 plans platform updates. The `v40` Liberty
+  omits Euler cells’ internal wire capacitance (+2.87 ps on `AND2_X1` output `Z` when included), with new characterization planned for 7.0.
+- **Co-simulation latch delay and rail charge.** Before 6.0, `zpdk45_cosim` uses fixed latch delays with `xspice`. The `bsource_ks1`
+  backend calibrates `zco_delay` over 0.70–1.00 V, clamps it above 1.0 V and holds near-aperture intermediate outputs (0.425 V) with the
+  gate closed, without regeneration. The reduced Stage 0 `bsource_latch` draws 0 fC from the rail versus 813–1,010 fC in flat simulation.
+  The reported charge residual covers only aggressor event packets.
+- **DRC, LVS and F0 benchmark.** Before 6.0, `METALn.5–.9` Euclidean width and run checks miss narrow junctions and 2.5 nm jogs.
+  `PRJ.WELL.TAP.1` counts uncontacted tap diffusion, and odd-dbu GDS `PATH` widths round outward before DRC (129 dbu, or 64.5 nm, becomes
+  65 nm). Legacy LVS treats `res_poly_hr` as two-terminal `res_poly`, with three-terminal recognition deferred to 7.0. Before 6.0, the F0
+  counterfactual shares one eight-way CDAC (15.5 mV), drives the package far plate with the positive droop magnitude `+Z*I`, labels a
+  6-to-12 Ω increase in `Rreturn` `kelvin_return_shorted` and bypasses `Vdig` for SRAM bitlines. It samples 6-bit MSB attribution at 91.888
+  ns while transparent (closure at 91.904 ns). At 8 and 16 banks, `|V_GS|` reaches 1.106 and 1.179 V, above 1.1 V. Banks 1–15 and SRAM
+  slices lack direct drive to `asub` in `zpdk45_f0_die.py`. From 1 to 16 banks, `|S|` rises only 6.8% with isolation (TT, seed 1). The
+  static `LEDGER` is unaudited, and `sample_ac_f` has no absolute magnitude bound.
+- **Wire extraction.** Before 6.0, the `width > run` end-face cutoff underestimates near-square pad steps by 18% and gives zero
+  facing-plate capacitance. A 2.5 nm M2/M3 shift cuts mutual capacitance by 45.4%. `SquareCounting` shorts transverse ports of square pads
+  (0 Ω). The default `present` model underestimates dense M3 comb capacitance by 23.9% and drops differential capacitance from 0.6365 to
+  0.6071 fF with an intervening floating M1 wire. Use `wire_model="complete"` for this case. `field_rc.compute()` lumps net capacitance at
+  one node, giving 0.22×–2.0× the Elmore delay. The banked `IO_DOWN` resistance-only 200 µm `res_poly` omits about 14 fF of body
+  capacitance, deferred to 7.0.
+- **Standard-cell Liberty timing and power.** Before 6.0, the tables omit `min_pulse_width` and characterize `DFFR` clear only with `CLK`
+  high. `DFFR_X1` `RN` fall capacitance is 0.437 fF at `D=0` and `Q=0`, 26% below 0.590 fF for a falling `Q`. `DLH_X1` slow-corner setup
+  uses 4 fF (at 8 fF it loses data at 50 ps). `SDFF_X1` select setup uses ideal static drivers (`BUF_X1` fails at 56 ps). `DFF_X1` setup
+  and hold uses 512 ps edge separation (joint 22/3 ps fails), and 10 flip-flops on a shared data net cause kickback with `BUF_X1`. Release
+  6.0 plans guards for these cases and the `v40` power entries for returning data on `DFF_X1`, DC-start `NOR4_X2` (36× repeated-transition
+  power), and `DFFR_X1` clear at `D=0` only (+18.5%). At the fast corner, the `DFFR_X1` state `!D & CLK & !RN` gives 3.720 nW in the 5–6 ns
+  window, 54% above settled DC leakage of 2.422 nW. Release 7.0 plans new characterization.
+- **Release 5.0 scan-input capacitance.** In `liberty/v50/`, the `SDFFR_X1` pin `SI` capacitance is about
+  0.22 fF at all three corners with scan deselected (`SE=0`). With scan selected (`SE=1`), the load is about
+  2.27 fF at the typical corner (`tt`). Release 7.0 plans new Liberty characterization.
+- **Release 5.0 internal power.** The `liberty/v50/` `internal_power` tables for `CLKBUF_X4`, `FA_X1` and `SDFFR_X1`
+  contain scattered negative entries, mainly at 2–20 ps input slews. The minima are -23.2 fJ (`tt`), -14.3 fJ (`ss`)
+  and -49.6 fJ (`ff`). At `ff`, `CLKBUF_X4` `fall_power` differs by up to 10.5 fJ from `BUF_X4`, which uses the
+  same netlist. The delay and transition tables match ngspice. Release 7.0 plans new Liberty characterization.
+- **Release 4.5 filler abutment.** In the 53-cell library, 47 logic cells end their p-wells at 485 nm. The
+  p-wells in `FILL_X1`, `FILL_X2`, `FILL_X4`, `TAPCELL_X1`, `INV_X1` and `NAND2_X1` extend to 520 nm.
+  Placing one-site `FILL_X1` (190 nm wide) between two of the 47 logic cells leaves a 190 × 35 nm p-well tab
+  below `WELL.4` (200 nm) for 2,209 of 2,809 ordered neighbour pairs. Use `FILL_X2` or `FILL_X4`, place
+  `FILL_X1` next to `TAPCELL_X1`, `INV_X1`, `NAND2_X1` or another filler, or select the 56-cell library
+  in release 5.0 or later, where all 56 cells have a 520 nm p-well top.
+- **SAR CDAC extraction fixture.** The `sar_cdac` coupon in releases 5.0 and 5.5
+  (`generators/mixed/mom_cdac_array.py`) is an extraction fixture that fails DRC under `tools/zpdk45_drc.py`.
+  `VIA1.1` flags 128 merged cuts on `cap_mom` terminals. `METAL4.2` flags 18 riser gaps of 132.5 nm against
+  a 140 nm minimum. `METAL5.6` reports 36 markers across 18 rail pairs spaced 200 nm apart against a 270 nm
+  wide-metal spacing minimum.
+  A DRC-clean re-layout and re-measurement of the fixture are scheduled for release 6.0.
+- **SRAM timing, reduced paths and terminal voltages.** The shipped 4×2 Liberty assumes symmetric clock slews, 50% duty and separate setup
+  and hold edges. Its early `cell_leakage_power` is 42% above the settled value at 55.75 ns. Release 6.0 plans a convergence check and 7.0
+  plans new characterization. Before 6.0, `reduce_path` defaults to `extra=()`, dropping unselected active-row columns on 8×4. For column
+  0, `pair_probe` omits columns 2–3 on `adj` and `far` and checks one `DOUT` bit. A constant-supply fast-corner read reaches pull-down and
+  access `|V_GS|` peaks of 1.123, 1.108 and 1.126 V, above 1.1 V. Release 6.0 plans peak reporting.
+- **Optional models and example operating limits.** The `v40` model discrepancies include a +14.88% deviation for `pfet_hvt` at 1 µm,
+  `Css = −1.07 fF` for `nfet_hvt`, and `nfet_core` on-current rising 1.9–2.1% from 100 to 125 °C (refit planned for 7.0). Before 6.0, the
+  `SAR10B` fast corner reaches `|V_GD| = 1.178 V` and the nominal input range from 0.52 to 0.96 times `VDD` covers codes 0–1022. The 0.75 V
+  `single_die` comparator misses `VIN = 0.72 V`. `pnp_bandgap` startup requires a ramp of at most 1.3 ms. Adding asymmetric emitter M2/VIA1
+  resistance omitted by the schematic corner shifts the error from 0.455% to 0.581%. The mirrored-row IR/EM probe taps `INV_X1` at x = 380
+  nm. At the 310 nm stem, current density rises from 0.9988 to 1.0049 mA/µm. The mixed-converter `supply_budget` hashes omit
+  `BENCH_SAMPLING["bias_a"]` and the models. Before 6.0, `TANK.gds` connects `cap_mom` through 175 nm `metal1` and 1×1 via stacks, adding
+  98.51 Ω to the capacitor branch and overdamping it (Q falls from 1.80 to 0.32).
+- **Optional v40 model cards and corners.** Before 6.0, `v40_m1_physics_closure.declare()` writes `igcmod=0` and `igbmod=0`
+  to the optional `zpdk45_v40*.lib` cards, leaving fitted `aigc`, `bigc` and `cigc` unused. `v40_pipeline.Card` rejects these
+  cards with `igbmod must be 1`, blocking `gm_id_lut.generate_lut()`. The cards omit `nfet_core_x`, `pfet_core_x`,
+  `nfet_hvt_x` and `pfet_hvt_x`. Direct `M` cards omit `dmcg` and `dmci`. For `nfet_core` at `W = 1 µm` and `L = 50 nm`,
+  zero-bias `Cdd` drops from 620.09 aF to 403.87 aF (-34.9%). `m2_liberty_reseal.py` applies ±0.030 V to `vth0` in
+  `zpdk45_v40_corner.lib` without poly-depletion calibration. Shifts are +33.68/-33.88 mV for `pfet_core` (up to +12.9% in
+  magnitude) and +32.56/-32.66 mV for `nfet_core`. Thick-oxide shifts of ±32 mV diverge from the published limits.
+  Release 6.0 plans pipeline and corner generator fixes. Release 7.0 plans the library refit and reseal. [Thick-oxide limits](#thick-oxide-transistors)
+- **Power-grid and circuit benches.** Before 6.0, `mirrored_flow_ir_em.py` leaves metal2 strap current density ungated (`m2_gated=False`).
+  With `cuts=1`, the check passes 2.55–3.12 mA/µm, or 2.36×–2.90× the thickness-consistent 1.0769 mA/µm. `noise_transient_ir.py`
+  uses a fixed 80 Ω loop feed with 0 nH, 267× the nominal [package loop resistance](../tech/package.json), masking a 6× increase in
+  on-die mesh resistance. `Vin{i}` uses global ground `0` and gives 76.45 mV of droop versus 79.72 mV with local `{vss}`.
+  `v45_sram_kib.py` hashes bundled `.dat` traces in `verify()` without replaying ngspice. `simulate` skips the generated
+  `sram_bank` and `sram_<size>` subcircuits. In `array.spice`, `Brow` subtraction leaves 0.3 V at the selected row inverter input with
+  `VDD = 1.1 V` and `EN = 0.8 V`. At `VDD = 0.45 V`, the fixed 0.5 V `bank_mux` threshold keeps both switches off, leaving bitlines floating.
+  `v45_dnwell_sub.py` ties the guard ring directly to victim `body_g` after `Rspread` (`kelvin_return_shorted` gives 163.96 mV versus
+  117.40 mV for bare `psub`). `Vdigital` uses global ground `0` even when `ref` shifts with `psub_v`. Release 6.0 plans fixes for all four benches.
+
+The kit uses two-part `X.Y` release numbers. `X` advances for changes requiring re-signoff and `Y` for compatible changes.
+[Release numbering policy](decisions.md#release-numbering)

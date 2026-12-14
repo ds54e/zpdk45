@@ -41,11 +41,8 @@ from generators.sram.contract import CATALOG_CONTRACT_SHA256, member_names, reso
 from generators.sram.core import layout
 from generators.sram.core.schematic import render
 from tools import zpdk45_drc as drc
-from tools._receipt_io import (
-    RECEIPT, RECEIPT_LIMIT, canonical, pinned_directory, private_entry, private_group,
-    read_file, receipt_bytes, receipt_directory, stage_output, trusted_parent,
-    unchanged, write_private_file,
-)
+from tools._receipt_io import (RECEIPT, RECEIPT_LIMIT, canonical, pinned_directory, private_entry, private_group,
+    read_file, receipt_bytes, receipt_directory, stage_output, trusted_parent, unchanged, write_private_file)
 from tools.shard_plan import parse_json
 from tools.release_closure import open_directory, safe_path
 
@@ -97,25 +94,19 @@ HARDENING = (
     'symlink', 'duplicate_key', 'boolean_integer', 'existing_output', 'shared_group', 'world_writable',
 )
 
-
 class Regression(Exception):
     """The measured records differ from the expected physical result."""
-
 
 def digest(raw):
     return sha256(raw).hexdigest()
 
-
 def write_receipt(stage, record):
     write_private_file(stage/RECEIPT, canonical({**record, 'receipt_sha256': digest(canonical(record))}))
 
-
 def match_artifact(raw, recorded, frozen, path):
     actual = digest(raw)
-    if actual != recorded or actual != frozen:
-        raise ValueError(f'Artifact SHA-256 mismatch: {path}')
+    if actual != recorded or actual != frozen: raise ValueError(f'Artifact SHA-256 mismatch: {path}')
     return actual
-
 
 def expected_pdk(tech):
     """Keep the frozen deck rules and bind the selected release's report title."""
@@ -126,7 +117,6 @@ def expected_pdk(tech):
     if deck.count(title) != 1 or digest(deck.replace(title, baseline_title, 1)) != FROZEN_PDK[DECK]:
         raise ValueError('Selected DRC deck differs from the frozen baseline beyond its report title')
     return {**FROZEN_PDK, DECK: digest(deck)}, deck
-
 
 def pdk_artifacts(pdk, tech, *, recorded=None):
     """Check the selected installed files and keep the exact deck bytes for DRC."""
@@ -147,71 +137,56 @@ def pdk_artifacts(pdk, tech, *, recorded=None):
                 if raw != expected_deck:
                     raise ValueError('Installed PDK deck differs from the selected technology')
                 deck = raw
-        if not unchanged(before, pdk.lstat()):
-            raise ValueError('Installed PDK changed during read')
+        if not unchanged(before, pdk.lstat()): raise ValueError('Installed PDK changed during read')
     return hashes, deck
-
 
 def dimensions(rect):
     return rect.x1, rect.y1, rect.x2, rect.y2
-
 
 def layers(inputs, name, purpose='drawing'):
     data = inputs.layers[name]
     return data['gds_layer'], data['purposes'][purpose]
 
-
 def rail_boxes(cell, width):
     return ((0, 0, cell.width, width), (0, cell.height-width, cell.width, cell.height))
-
 
 def drawn_metal1(cell, inputs):
     drawing = layers(inputs, 'metal1')
     return tuple(dimensions(r) for r in cell.rectangles if (r.layer, r.datatype) == drawing)
 
-
 def assert_rails(cell, width, inputs):
     expected = rail_boxes(cell, width)
     metal = drawn_metal1(cell, inputs)
     rails = tuple(box for box in metal if (box[0], box[2]) == (0, cell.width))
-    if rails:
-        continuous = rails == expected
+    if rails: continuous = rails == expected
     else:
         # An abutted cell retains the separate rail rectangles on both sides of each seam.
         bottom, top = (sorted((x1, x2) for x1, y1, x2, y2 in metal if (y1, y2) == (lo, hi))
                        for _, lo, _, hi in expected)
-        continuous = (bool(bottom) and bottom == top
-                      and [start for start, _ in bottom] == [0, *(end for _, end in bottom[:-1])]
-                      and bottom[-1][1] == cell.width)
+        continuous = (bool(bottom) and bottom == top and [start for start,
+                _ in bottom] == [0, *(end for _, end in bottom[:-1])] and bottom[-1][1] == cell.width)
     supply_pins = cell.pins[:2]
     if (not continuous or len(supply_pins) != 2 or any(
             pin.y1 != rail[1] or pin.y2 != rail[3] for pin, rail in zip(supply_pins, expected))):
         raise Regression(f'{cell.name}: wrong follow-pin rail geometry')
 
-
 def abut_with_profile(cell, *, rail_profile=None, root=ROOT):
     """Append a tap cell with the same drawn follow-pin rails."""
-    if rail_profile is not None:
-        profile_rail_width(rail_profile, root=root)
+    if rail_profile is not None: profile_rail_width(rail_profile, root=root)
     rails = tuple(sorted(box for box in drawn_metal1(cell, Inputs(root)) if (box[0], box[2]) == (0, cell.width)))
     matches = [profile for profile in (FROZEN_PROFILE, MIRRORED_PROFILE)
                if rails == rail_boxes(cell, profile_rail_width(profile, root=root))]
     if len(matches) != 1 or (rail_profile is not None and rail_profile != matches[0]):
         raise ValueError(f'{cell.name}: drawn rails do not match one requested or supported profile')
     tap = stdcells.build('TAPCELL_X1', root=root, rail_profile=matches[0])
-    if cell.height != tap.height:
-        raise ValueError(f'{cell.name}: row height does not match {tap.name}')
+    if cell.height != tap.height: raise ValueError(f'{cell.name}: row height does not match {tap.name}')
     x = cell.width
 
     def move(rect):
         return replace(rect, x1=rect.x1+x, x2=rect.x2+x)
-
-    return replace(cell, width=x+tap.width,
-                   rectangles=cell.rectangles+tuple(move(rect) for rect in tap.rectangles),
-                   labels=cell.labels+tuple((layer, datatype, text, px+x, py)
-                                            for layer, datatype, text, px, py in tap.labels),
-                   pins=cell.pins+tuple(move(pin) for pin in tap.pins))
-
+    return replace(cell, width=x+tap.width, rectangles=cell.rectangles+tuple(
+            move(rect) for rect in tap.rectangles), labels=cell.labels+tuple((layer, datatype, text, px+x, py)
+            for layer, datatype, text, px, py in tap.labels), pins=cell.pins+tuple(move(pin) for pin in tap.pins))
 
 @contextmanager
 def clean_standard_cache():
@@ -223,7 +198,6 @@ def clean_standard_cache():
         layout.standard.cache_clear()
         layout.signal_pins.cache_clear()
 
-
 def peripheral_hashes(core, *, rail=None):
     names = sorted({name for name, _, _ in core.instances})
     cells = {name: layout.standard(name) for name in names}
@@ -232,11 +206,9 @@ def peripheral_hashes(core, *, rail=None):
             assert_rails(cell, rail, core.tech)
     return {name: digest(cell.canonical_bytes()) for name, cell in cells.items()}
 
-
 def make_private_directory(path):
     path.mkdir(mode=0o700)
     path.chmod(0o700)
-
 
 def sync_directory(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -244,7 +216,6 @@ def sync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
-
 
 def build_members(work):
     if set(member_names()) != FROZEN_MEMBERS.keys() or CATALOG_CONTRACT_SHA256.keys() != FROZEN_MEMBERS.keys():
@@ -254,8 +225,7 @@ def build_members(work):
     with clean_standard_cache():
         for master in member_names():
             contract = resolve_member(master)
-            if contract.sha256 != CATALOG_CONTRACT_SHA256[master]:
-                raise Regression(f'{master}: contract changed')
+            if contract.sha256 != CATALOG_CONTRACT_SHA256[master]: raise Regression(f'{master}: contract changed')
             core = layout.Core(contract)
             directory = work/master
             make_private_directory(directory)
@@ -270,17 +240,11 @@ def build_members(work):
             write_private_file(directory/'core.cdl', cdl)
             write_private_file(directory/'macro.lef', macro)
             sync_directory(directory)
-            records[master] = {
-                'contract.sha256': contract.sha256,
-                'peripherals': peripheral_hashes(core, rail=width),
-                'core.gds': digest(raw_gds),
-                'core.cdl': digest(cdl),
-                'macro.lef': digest(macro),
-            }
+            records[master] = {'contract.sha256': contract.sha256, 'peripherals': peripheral_hashes(core,
+                    rail=width), 'core.gds': digest(raw_gds), 'core.cdl': digest(cdl), 'macro.lef': digest(macro)}
             cores[master] = core
     validate_members(records)
     return records, cores
-
 
 def tap_groups(cells, tap, reach):
     """A same-row tap must be within reach of every point in its group."""
@@ -296,14 +260,11 @@ def tap_groups(cells, tap, reach):
         width += cell.width
     return (*row, tap)
 
-
 def make_coupon(target):
     import klayout.db as db
-
     inputs = Inputs()
     half = profile_rail_width(MIRRORED_PROFILE)
-    cells = [stdcells.build(name, rail_profile=MIRRORED_PROFILE)
-             for name in ('INV_X1', 'NAND2_X1', 'TAPCELL_X1')]
+    cells = [stdcells.build(name, rail_profile=MIRRORED_PROFILE) for name in ('INV_X1', 'NAND2_X1', 'TAPCELL_X1')]
     for cell in cells:
         assert_rails(cell, half, inputs)
     row = tap_groups(cells[:-1], cells[-1], inputs.rule('PRJ.WELL.TAP.1'))
@@ -332,17 +293,14 @@ def make_coupon(target):
     options.gds2_write_timestamps = False
     gds.write(str(target), options)
 
-
 def supply_landings(core):
     tech = core.tech
     size = int(tech.value('cut_size', 'via1'))
     h = int(size // (2*tech.grid) * tech.grid)
     for ident, (net, layer, (x, y)) in sorted(core.contacts.items()):
-        if len(ident) != 2 or ident[1] not in ('VSS', 'VDD') or layer != 'metal1':
-            continue
+        if len(ident) != 2 or ident[1] not in ('VSS', 'VDD') or layer != 'metal1': continue
         cut = x-h, y-h, x-h+size, y-h+size
         yield net, list(cut), list(map(int, tech.landing('metal1', [('via1', cut)])))
-
 
 def rail_drc(core):
     """Keep drawn top-cell landings and child-cell rails distinct in native DRC."""
@@ -380,12 +338,10 @@ end
 """
     return rule + f'sram_rail_errors.output("{RAIL_PROTRUSION}", "error: M1 supply landing beyond rail")\n'
 
-
 def drc_tech(tech):
     rules = tech['rules.json']
     protrusion = dict(id=RAIL_PROTRUSION, kind='sram_rail_protrusion', applies_from='v0.5')
     return {**tech, 'rules.json': {**rules, 'rules': [*rules['rules'], protrusion]}}
-
 
 def drc_result(path, work, deck, tech, application, *, core=None):
     name = path.parent.name if path.name == 'core.gds' else path.stem
@@ -401,30 +357,21 @@ def drc_result(path, work, deck, tech, application, *, core=None):
     errors = sum(n for rule, n in markers.items() if rule not in warnings)
     warning_count = sum(markers[rule] for rule in warnings)
     print(f'{name} DRC: {errors} violations, {warning_count} warnings', file=sys.stderr)
-    return dict(markers=dict(markers), non_density_errors=errors,
-                metal1_protrusions=markers[RAIL_PROTRUSION])
-
+    return dict(markers=dict(markers), non_density_errors=errors, metal1_protrusions=markers[RAIL_PROTRUSION])
 
 def fields(record, names, label):
-    if not isinstance(record, dict) or record.keys() != set(names):
-        raise ValueError(f'Invalid {label} fields')
-
+    if not isinstance(record, dict) or record.keys() != set(names): raise ValueError(f'Invalid {label} fields')
 
 def check_digest(value):
-    if not isinstance(value, str) or not DIGEST.fullmatch(value):
-        raise ValueError('Invalid SHA-256 field')
-
+    if not isinstance(value, str) or not DIGEST.fullmatch(value): raise ValueError('Invalid SHA-256 field')
 
 def integer(value, *, minimum=0):
-    if type(value) is not int or value < minimum:
-        raise ValueError('Expected an integer count')
+    if type(value) is not int or value < minimum: raise ValueError('Expected an integer count')
     return value
-
 
 def validate_members(members):
     fields(members, FROZEN_MEMBERS, 'SRAM members')
-    if CATALOG_CONTRACT_SHA256.keys() != FROZEN_MEMBERS.keys():
-        raise Regression('SRAM catalog membership changed')
+    if CATALOG_CONTRACT_SHA256.keys() != FROZEN_MEMBERS.keys(): raise Regression('SRAM catalog membership changed')
     for master, member in members.items():
         fields(member, (*FROZEN_FIELDS, 'peripherals'), master)
         peripherals = member['peripherals']
@@ -436,11 +383,9 @@ def validate_members(members):
         actual = (*hashes, digest(canonical(peripherals)))
         expected = FROZEN_MEMBERS[master]
         for name, found, frozen in zip((*FROZEN_FIELDS, 'peripherals'), actual, expected, strict=True):
-            if found != frozen:
-                raise Regression(f'{master}: {name} differs from the frozen baseline')
+            if found != frozen: raise Regression(f'{master}: {name} differs from the frozen baseline')
         if member['contract.sha256'] != CATALOG_CONTRACT_SHA256[master]:
             raise Regression(f'{master}: contract differs from the catalog')
-
 
 def validate_drc(results, rules, *, control=False):
     expected = FROZEN_MEMBERS if control else (*FROZEN_MEMBERS, COUPON)
@@ -450,19 +395,15 @@ def validate_drc(results, rules, *, control=False):
         errors = integer(record['non_density_errors'])
         protrusions = integer(record['metal1_protrusions'])
         markers = record['markers']
-        if not isinstance(markers, dict) or markers.keys() - rules.keys():
-            raise ValueError('Unknown DRC markers')
+        if not isinstance(markers, dict) or markers.keys() - rules.keys(): raise ValueError('Unknown DRC markers')
         for count in markers.values():
             integer(count, minimum=1)
         if errors != sum(n for rule, n in markers.items() if rules[rule] != 'warning'):
             raise ValueError('DRC marker totals disagree')
-        if protrusions != markers.get(RAIL_PROTRUSION, 0):
-            raise ValueError('DRC rail protrusion totals disagree')
-        if control and not (errors and protrusions):
-            raise Regression(f'{name}: leaked half rails escaped M1 DRC')
+        if protrusions != markers.get(RAIL_PROTRUSION, 0): raise ValueError('DRC rail protrusion totals disagree')
+        if control and not (errors and protrusions): raise Regression(f'{name}: leaked half rails escaped M1 DRC')
         if not control and errors:
             raise Regression(f'{name}: DRC detected {errors} errors and {protrusions} rail protrusions')
-
 
 def validate_controls(controls, rules):
     fields(controls, ('rail_leak', 'rail_coordinate', 'invalid_profiles', 'hardening'), 'negative controls')
@@ -473,19 +414,15 @@ def validate_controls(controls, rules):
     fields(hardening, HARDENING, 'hardening control')
     statuses = ((leak['status'], 1), (controls['rail_coordinate'], 1), (controls['invalid_profiles'], 2))
     for value, expected in (*statuses, *((code, 2) for code in hardening.values())):
-        if integer(value) != expected:
-            raise Regression('Negative control was not detected')
-
+        if integer(value) != expected: raise Regression('Negative control was not detected')
 
 def drc_rules(tech):
     return {rule['id']: klayout.rule_severity(rule) for rule in klayout.output_rules(tech)}
-
 
 def validate_pdk_root(root):
     if (not isinstance(root, str) or not root or root == '.' or Path(root).is_absolute()
             or '\\' in root or '\x00' in root or '..' in Path(root).parts or root != os.path.normpath(root)):
         raise ValueError('Expected a normalized PDK root strictly inside the repository')
-
 
 def validate_receipt(raw, tech, *, allow_partial):
     record = parse_json(raw)
@@ -494,8 +431,7 @@ def validate_receipt(raw, tech, *, allow_partial):
     if (integer(record['schema']) != SCHEMA or record['baseline'] != BASE_COMMIT
             or record['rail_profile'] != FROZEN_PROFILE):
         raise ValueError('Unsupported receipt schema, baseline or rail profile')
-    if raw != canonical(record):
-        raise ValueError('Receipt is not canonical JSON')
+    if raw != canonical(record): raise ValueError('Receipt is not canonical JSON')
     check_digest(record['receipt_sha256'])
     validate_members(record['members'])
     pdk = record['pdk']
@@ -506,15 +442,12 @@ def validate_receipt(raw, tech, *, allow_partial):
         check_digest(value)
     rules = drc_rules(drc_tech(tech))
     for key, validate in (('drc', validate_drc), ('controls', validate_controls)):
-        if record[key] is not None:
-            validate(record[key], rules)
+        if record[key] is not None: validate(record[key], rules)
         elif not allow_partial:
             raise ValueError(f'Missing {key} evidence; partial verification requires --allow-partial')
     checksum = record.pop('receipt_sha256')
-    if checksum != digest(canonical(record)):
-        raise Regression('Receipt SHA-256 mismatch')
+    if checksum != digest(canonical(record)): raise Regression('Receipt SHA-256 mismatch')
     return record
-
 
 def verify_member_files(directory, members):
     if set(os.listdir(directory)) != {RECEIPT, 'members'}:
@@ -530,7 +463,6 @@ def verify_member_files(directory, members):
                     raw = read_file(member, name, limit=ARTIFACT_LIMIT, private=True)
                     match_artifact(raw, members[master][name], expected, Path('members')/master/name)
 
-
 def verify(path, pdk=None, *, allow_partial=False):
     tech = klayout.load_tech()
     with receipt_directory(path) as directory:
@@ -540,14 +472,12 @@ def verify(path, pdk=None, *, allow_partial=False):
     installed = record['pdk']
     pdk_artifacts(ROOT/installed['root'] if pdk is None else pdk, tech, recorded=installed['files'])
 
-
 def require_refusal(probe, error=ValueError):
     try:
         probe()
     except error:
         return 2
     raise Regression('Negative control was accepted')
-
 
 def hardening_controls(work, record):
     out = work/'existing'
@@ -559,8 +489,7 @@ def hardening_controls(work, record):
     publish(out)
     original = receipt_bytes(out)
     refused = {'existing_output': require_refusal(lambda: publish(out), FileExistsError)}
-    if receipt_bytes(out) != original:
-        raise Regression('No-clobber control changed the existing receipt')
+    if receipt_bytes(out) != original: raise Regression('No-clobber control changed the existing receipt')
     alias = work/'alias'
     alias.symlink_to(out, target_is_directory=True)
     refused['symlink'] = require_refusal(lambda: verify(alias/'..'/out.name))
@@ -568,8 +497,7 @@ def hardening_controls(work, record):
     malformed = work/'malformed'
     malformed.mkdir(mode=0o700)
     file = malformed/RECEIPT
-    for name, raw in (
-            ('duplicate_key', b'{"schema":1,"schema":1}\n'),
+    for name, raw in (('duplicate_key', b'{"schema":1,"schema":1}\n'),
             ('boolean_integer', canonical({**parse_json(original), 'schema': True}))):
         file.write_bytes(raw)
         file.chmod(0o600)
@@ -584,7 +512,6 @@ def hardening_controls(work, record):
         refused['shared_group'] = require_refusal(lambda: publish(insecure/'receipt'))
     return refused
 
-
 def check_mutation(path, core, *, name=None):
     """Require both the peripheral identity and the streamed layout to change."""
     master = core.contract.data['master']
@@ -596,7 +523,6 @@ def check_mutation(path, core, *, name=None):
     if name is not None and actual[name] == digest(stdcells.build(name, rail_profile=FROZEN_PROFILE).canonical_bytes()):
         raise Regression(f'{name}: modified peripheral cell hash matched its full-rail hash')
     return 1
-
 
 def run_negative_controls(work, record, deck, tech, application):
     rules = drc_rules(tech)
@@ -616,7 +542,6 @@ def run_negative_controls(work, record, deck, tech, application):
             rail, *other = cell.rectangles
             cell = replace(cell, rectangles=(replace(rail, y2=rail.y2+step), *other))
         return cell
-
     inputs = Inputs()
     # GRID.1 is 5 DBU (2.5 nm). Also exercise the 5 nm offset.
     for step in (int(inputs.grid), int(2*inputs.grid)):
@@ -628,7 +553,6 @@ def run_negative_controls(work, record, deck, tech, application):
         profile_status = require_refusal(lambda: stdcells.build('INV_X1', **keywords))
     return dict(rail_leak=dict(status=leak_status, drc=bad_drc), rail_coordinate=coordinate_status,
                 invalid_profiles=profile_status, hardening=hardening_controls(work, record))
-
 
 def capture(out, pdk, *, run_drc=False, run_controls=False):
     pdk = safe_path(pdk)
@@ -662,8 +586,7 @@ def capture(out, pdk, *, run_drc=False, run_controls=False):
                     coupon = work/f'{COUPON}.gds'
                     make_coupon(coupon)
                     results = {master: drc_result(members.resolve()/master/'core.gds', work, deck,
-                                                  native_tech, application, core=core)
-                               for master, core in cores.items()}
+                            native_tech, application, core=core) for master, core in cores.items()}
                     results[COUPON] = drc_result(coupon, work, deck, native_tech, application)
                     validate_drc(results, rules)
                     record['drc'] = results
@@ -671,7 +594,6 @@ def capture(out, pdk, *, run_drc=False, run_controls=False):
                     record['controls'] = run_negative_controls(work, record, deck, native_tech, application)
                     validate_controls(record['controls'], rules)
         write_receipt(stage, record)
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -699,6 +621,4 @@ def main(argv=None):
         return 2
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == '__main__': sys.exit(main())

@@ -64,8 +64,7 @@ def _digital_handoffs(paths, environment):
     clock.setUpClass()
     source_reader = test_sram_ctrl_spef_handoff.HandoffTests()
     native_sources = (physical.functional.CONTROLLER, physical.functional.SDC)
-    native_rating = physical.validate_rating
-    openroad = Path(executable('openroad'))
+    native_rating, openroad = physical.validate_rating, Path(executable('openroad'))
     if not openroad.is_file():
         bin_dir = paths['pdk'].parent / 'fixture-tools' / 'bin'
         openroad = bin_dir / 'openroad'
@@ -75,8 +74,7 @@ def _digital_handoffs(paths, environment):
         stack.callback(source_reader.doCleanups)
         source_reader.setUp()
         pdk, kit, route = source_reader.pdk, source_reader.kit, source_reader.route
-        timing = clock.timing
-        record_path = pdk / LIBERTY_PATH / 'record.json'
+        timing, record_path = clock.timing, pdk / LIBERTY_PATH / 'record.json'
         record = read_json(record_path)
         base = {}
         for name, row in record['files'].items():
@@ -97,8 +95,7 @@ def _digital_handoffs(paths, environment):
                                          junction_geometry='match', truth_table='pass',
                                          netlist_sha256=sha256(clock.physical['cdl']).hexdigest()))
         qualification = clkbuf_source / clkbuf_handoff.QUALIFICATION
-        write_json(qualification, dict(
-            master=physical.DRIVER, wire_ff=physical.WIRE_LIMIT_FF,
+        write_json(qualification, dict(master=physical.DRIVER, wire_ff=physical.WIRE_LIMIT_FF,
             observations=[dict(corner=corner, design={'violations': []}) for corner in physical.CORNERS],
             evidence_sha256={'physical/result.json': routed.digest(physical_result)},
             base_liberty_sha256={name: sha256(raw).hexdigest() for name, raw in base.items()},
@@ -156,18 +153,17 @@ def _write_routed_power(paths, standard, driver):
         schema_version=1, status='pass', top='counter4', power_record_sha256=std_sha,
         timing_record_sha256=routed.digest(paths['pdk'] / LIBERTY_PATH / 'record.json'),
         candidate_liberties_sha256=std_views))
-    corners = {}
-    for corner, label in routed_power.WIRE_CORNER.items():
-        logic = dict(internal=0.1, switching=0.2, leakage=0.3, total=0.6)
-        clock = dict(internal=0.2, switching=0.3, leakage=0.4, total=0.9)
-        combined = {key: value + clock[key] for key, value in logic.items()}
-        deltas = {'buffer': dict(opensta_w=0.1, independent_w=0.11), 'driver': dict(opensta_w=0.2, independent_w=0.19)}
-        modes = {mode: dict(controller_logic_w=logic, clock_driver_w=clock, characterized_w=combined,
-                            instance_switching_delta_w=deltas,
-                            switching_delta_w=math.fsum(row['opensta_w'] for row in deltas.values()),
-                            independent_delta_w=math.fsum(row['independent_w'] for row in deltas.values()))
-                 for mode in physical.functional.MODES}
-        corners[corner] = dict(spef_corner=label, spef_sha256=manifest['corner_spef_sha256'][label], modes=modes)
+    logic = dict(internal=0.1, switching=0.2, leakage=0.3, total=0.6)
+    clock = dict(internal=0.2, switching=0.3, leakage=0.4, total=0.9)
+    combined = {key: value + clock[key] for key, value in logic.items()}
+    deltas = {'buffer': dict(opensta_w=0.1, independent_w=0.11), 'driver': dict(opensta_w=0.2, independent_w=0.19)}
+    modes = {mode: dict(controller_logic_w=logic, clock_driver_w=clock, characterized_w=combined,
+                        instance_switching_delta_w=deltas,
+                        switching_delta_w=math.fsum(row['opensta_w'] for row in deltas.values()),
+                        independent_delta_w=math.fsum(row['independent_w'] for row in deltas.values()))
+             for mode in physical.functional.MODES}
+    corners = {corner: dict(spef_corner=label, spef_sha256=manifest['corner_spef_sha256'][label], modes=modes)
+               for corner, label in routed_power.WIRE_CORNER.items()}
     write_json(paths['sram_ctrl_power'], dict(
         status='pass', power_record_sha256=std_sha, driver_record_sha256=driver_sha, corners=corners,
         sha256=dict(standard_power=std_views | {'power-record.json': std_sha},
@@ -302,9 +298,8 @@ class ReleaseClosureTests(unittest.TestCase):
 
     def test_verify_defaults_to_the_production_power_pin(self):
         self._publish_fixture()
-        self.verify(2, 'Sealed standard-cell power record pin')
-        self.verify(2, 'Sealed standard-cell power record pin', live=fixture_args(self.paths))
-        self.verify(2, 'Sealed standard-cell power record pin', live=['--std-power-record-sha256', WRONG_SHA])
+        for live in ((), fixture_args(self.paths), ['--std-power-record-sha256', WRONG_SHA]):
+            self.verify(2, 'Sealed standard-cell power record pin', live=live)
 
     def test_01_file_and_directory_symlinks_and_special_files(self):
         pdk = self.paths['pdk']
@@ -346,8 +341,7 @@ class ReleaseClosureTests(unittest.TestCase):
                             for key in ('clkbuf_handoff', 'ctrl_spef_handoff')])
 
     def test_04_each_qualification_link_is_required(self):
-        self._reject_edits((
-            (self.paths['clkbuf_handoff'] / closure.HANDOFF, ('qualification_sha256',), WRONG_SHA,
+        self._reject_edits(((self.paths['clkbuf_handoff'] / closure.HANDOFF, ('qualification_sha256',), WRONG_SHA,
              'Clock driver handoff qualification SHA-256'),
             (self.paths['driver_power_dir'] / closure.POWER_RECORD, ('qualification_sha256',), WRONG_SHA,
              'Power-view qualification SHA-256'),
@@ -365,8 +359,7 @@ class ReleaseClosureTests(unittest.TestCase):
                             (self.paths['sram_ctrl_power'], ('power_record_sha256',), WRONG_SHA,
                              'SRAM controller power record SHA-256')))
         record = self.paths['std_power_dir'] / 'power-record.json'
-        raw = record.read_bytes()
-        record.write_bytes(raw[:-1] + b' ')
+        record.write_bytes(record.read_bytes()[:-1] + b' ')
         self.seal(2, 'Standard-cell power record SHA-256')
 
     def test_06_tool_lock_is_bound_to_spef(self):
@@ -407,8 +400,7 @@ finally:
     def test_07_both_sram_members_require_complete_passing_receipts(self):
         member = self.paths['sram_8x2']
         pipeline = member / closure.PIPELINE
-        self._reject_edits((
-            (member / closure.REDUCE, ('present_count',), 254, 'present_count'),
+        self._reject_edits(((member / closure.REDUCE, ('present_count',), 254, 'present_count'),
             (pipeline, ('mode',), 'plan', 'pipeline mode'),
             (pipeline, ('stages', 'opensta', 'status'), 'unavailable', 'opensta status'),
             (pipeline, ('stages', 'install', 'status'), 'fail', 'install status'),
@@ -422,8 +414,7 @@ finally:
             (pipeline, ('stages', 'opensta', 'qualification', 'opensta_version'), 'wrong', 'tool version'),
             (pipeline, ('stages', 'publish', 'record_sha256'), WRONG_SHA, 'publish record SHA-256'),
             (pipeline, ('stages', 'publish', 'freeze_sha256'), WRONG_SHA, 'publish freeze SHA-256'),
-            (member / closure.COLLECTION, ('missing',), ['case'], 'collection missing'),
-        ))
+            (member / closure.COLLECTION, ('missing',), ['case'], 'collection missing')))
         repeated = self.paths | {'sram_8x4': member}
         self.seal(2, 'pipeline master', live=[*fixture_args(repeated), '--std-power-record-sha256', self.pin])
         collection = member / closure.COLLECTION
@@ -542,8 +533,7 @@ finally:
         self.verify(2, 'Closure manifest SHA-256')
 
     def test_lexical_and_normalized_symlink_guards_and_output_overlap(self):
-        pdk = self.paths['pdk']
-        link = self.root / 'link'
+        pdk, link = self.paths['pdk'], self.root / 'link'
         link.symlink_to(pdk, target_is_directory=True)
         for path in (link / '..' / 'output', self.root / 'missing' / '..' / 'link' / 'output'):
             self.seal(2, 'Symlink in artifact path', out=path)
@@ -552,8 +542,7 @@ finally:
 
     def test_rejects_replaced_entry_and_uses_captured_bytes_for_native_checks(self):
         path = self.paths['clkbuf_handoff'] / closure.HANDOFF
-        original = path.read_bytes()
-        saved = self.root / 'original-manifest'
+        original, saved = path.read_bytes(), self.root / 'original-manifest'
         open_file = os.open
         def swap(name, flags, *args, **kwargs):
             if name == path.name and not saved.exists():
@@ -576,8 +565,7 @@ finally:
     def test_driver_ast_spef_and_exact_power_totals(self):
         controller = self.paths['sram_ctrl_power']
         modes = ('corners', 'tt', 'modes', 'idle')
-        row = read_json(controller)['corners']['tt']['modes']['idle']
-        total = row['characterized_w']['internal']
+        total = read_json(controller)['corners']['tt']['modes']['idle']['characterized_w']['internal']
         self._reject_edits(((controller, ('sha256', 'routed_spef_result'), WRONG_SHA, 'routed_spef_result'),
                             (controller, ('driver_record_sha256',), WRONG_SHA, 'driver record SHA-256'),
                             (controller, (*modes, 'characterized_w', 'internal'), math.nextafter(total, math.inf),
@@ -609,8 +597,7 @@ finally:
             for name in ('power-record.json', liberty):
                 self._reject_edits((
                     (controller, ('sha256', field), {key: value for key, value in good.items() if key != name}, field),
-                    (controller, ('sha256', field), good | {name: WRONG_SHA}, field),
-                ))
+                    (controller, ('sha256', field), good | {name: WRONG_SHA}, field)))
             self._reject_edits(((controller, ('sha256', field), good | {'extra.lib': WRONG_SHA}, field),))
 
     def test_counter4_timing_record_digest_is_required(self):

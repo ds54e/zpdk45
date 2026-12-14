@@ -73,9 +73,8 @@ SOURCE_HASHES = {
 }
 REGRESSION = sram.Regression
 
-# Origins are in 190 nm placement sites. Match opposite edges at selected
-# seams while offsetting row origins and tap intervals. Leave the 150th and
-# 300th sites clear for the PDN.
+# Origins are in 190 nm placement sites. Match opposite edges at selected seams while offsetting row origins
+# and tap intervals. Leave the 150th and 300th sites clear for the PDN.
 DESIGN = (
     ((0, TAP, ()), (5, 'INV_X1', ('EDGE0', 'EDGE0_Y')),
      (28, 'INV_X1', ('CLK', 'clk_buf')), (95, 'NAND2_X1', ('NA', 'NB', 'NY')),
@@ -96,14 +95,10 @@ DESIGN = (
 )
 ROUTED = {'clk_buf': 1, 'gated': 2, 'delayed': 3}
 
-
 def fixture(inputs):
     names = {name for row in DESIGN for _, name, _ in row} | set(FILLERS)
-    cells = {
-        name: (utilities.build_utility_cell if name in UTILITY_NAMES else stdcells.build)(
-            name, rail_profile=PROFILE)
-        for name in sorted(names)
-    }
+    cells = {name: (utilities.build_utility_cell if name in UTILITY_NAMES else stdcells.build)(
+            name, rail_profile=PROFILE) for name in sorted(names)}
     site = cells['FILL_X1'].width
     width = 303 * site
     height = cells[TAP].height
@@ -133,14 +128,12 @@ def fixture(inputs):
     grid = pdn.power_grid(plan, inputs, strap_pitch_um=float(150 * site * dbu_um))
     for cell in cells.values():
         sram.assert_rails(cell, outer, inputs)
-        if cell.height != height or cell.width % site:
-            raise REGRESSION(f'{cell.name}: wrong cell envelope')
+        if cell.height != height or cell.width % site: raise REGRESSION(f'{cell.name}: wrong cell envelope')
     if (width <= reach or width % inputs.grid or outer < inputs.rule('METAL1.1')
             or (site * inputs.dbu_nm, height * inputs.dbu_nm) != (190, 1400)
             or (outer * inputs.dbu_nm, shared * inputs.dbu_nm) != (70, 140)):
         raise REGRESSION('Wrong block envelope or rail widths')
     return plan, grid, spans
-
 
 def diagonal_contacts(plan):
     """Enumerate touching opposite corners at exact shared row boundaries."""
@@ -149,8 +142,7 @@ def diagonal_contacts(plan):
         key = 'vdd_seam_pairs' if index % 2 else 'vss_seam_pairs'
         for a in lower:
             for b in upper:
-                if (a.master in UTILITY_NAMES) == (b.master in UTILITY_NAMES):
-                    continue
+                if (a.master in UTILITY_NAMES) == (b.master in UTILITY_NAMES): continue
                 a_right = a.x + plan.cells[a.master].width
                 b_right = b.x + plan.cells[b.master].width
                 if a_right == b.x or b_right == a.x:
@@ -165,17 +157,14 @@ def diagonal_contacts(plan):
         raise REGRESSION('Diagonal contacts lack shipped logic, well tap or filler neighbors')
     return contacts
 
-
 def geometry_record(plan, grid, spans, inputs):
     active_layer = sram.layers(inputs, 'active')
     active_bounds = []
     for row in plan.rows:
-        bounds = [(placed.x + r.x1, placed.x + r.x2) for placed in row
-                  if placed.master not in (TAP, *FILLERS) for r in plan.cells[placed.master].rectangles
-                  if (r.layer, r.datatype) == active_layer]
+        bounds = [(placed.x + r.x1, placed.x + r.x2) for placed in row if placed.master not in (TAP,
+                *FILLERS) for r in plan.cells[placed.master].rectangles if (r.layer, r.datatype) == active_layer]
         left, right = min(a for a, _ in bounds), max(b for _, b in bounds)
-        if right - left <= plan.reach:
-            raise REGRESSION('Active devices do not span multiple tap intervals')
+        if right - left <= plan.reach: raise REGRESSION('Active devices do not span multiple tap intervals')
         active_bounds.append([left, right])
     return dict(width_dbu=plan.width, height_dbu=plan.top, row_height_dbu=plan.height, dbu_nm=str(inputs.dbu_nm),
                 orientations=['R0', 'MX', 'R0', 'MX'], site_dbu=plan.cells['FILL_X1'].width,
@@ -185,7 +174,6 @@ def geometry_record(plan, grid, spans, inputs):
                 placements=[[dict(master=p.master, x_dbu=p.x, nets=list(p.nets)) for p in row] for row in plan.rows],
                 straps=[dict(net=s.net, left_dbu=s.left, right_dbu=s.right, cut_xs_dbu=list(s.cut_xs))
                         for s in grid.straps], rail_cut_ys_dbu=list(grid.rail_ys))
-
 
 def draw_cells(db, layout, top, plan):
     endpoints = defaultdict(list)
@@ -198,8 +186,7 @@ def draw_cells(db, layout, top, plan):
             for rect in cell.rectangles:
                 shapes = top.shapes(layout.layer(rect.layer, rect.datatype))
                 shapes.insert(db.Box(*sram.dimensions(rect)).transformed(xf))
-            if placed.master in (TAP, *FILLERS):
-                continue
+            if placed.master in (TAP, *FILLERS): continue
             utility = placed.master in UTILITY_NAMES
             ports = (cell.ports if utility else stdcells.topology(placed.master)[0])[:-2]
             bindings = dict(zip(ports, placed.nets, strict=True))
@@ -209,20 +196,17 @@ def draw_cells(db, layout, top, plan):
             diodes += sum(line.startswith('XJ ') for line in cell.cdl.splitlines()) if utility else 0
             accesses = mirrored.ports_at(cell, db)
             for layer, purpose, name, x, y in cell.labels:
-                if name in ('VDD', 'VSS'):
-                    continue
+                if name in ('VDD', 'VSS'): continue
                 point = xf * db.Point(x, y)
                 if name in bindings:
                     net = bindings[name]
                     endpoints[net].append((layer, accesses[name].transformed(xf)))
-                    if net in ROUTED and len(endpoints[net]) != 1:
-                        continue
+                    if net in ROUTED and len(endpoints[net]) != 1: continue
                     label = netlist_ref.hierarchy_name((), net) if net in ROUTED else net
                 else:
                     label = netlist_ref.hierarchy_name((instance.lower(),), name)
                 top.shapes(layout.layer(layer, purpose)).insert(db.Text(label, point.x, point.y))
     return endpoints, instances, mos, diodes
-
 
 def route_signals(db, layout, top, inputs, plan, endpoints):
     numbers = {name: layout.layer(*sram.layers(inputs, name))
@@ -272,7 +256,6 @@ def route_signals(db, layout, top, inputs, plan, endpoints):
             xs.append(x)
         shapes['metal3'].insert(db.Box(min(xs)-radius, track-radius, max(xs)+radius, track+radius))
 
-
 def plant_corner_fault(db, layout, top, inputs, geometry, fault):
     if fault == IMPLANT_FAULT:
         # Retract the DECAP corner at the shared VDD seam. The cut is
@@ -295,7 +278,6 @@ def plant_corner_fault(db, layout, top, inputs, geometry, fault):
     shapes.clear()
     shapes.insert(changed)
     return [x, y]
-
 
 def build_diagonal_abutment_block(directory, *, fault=None):
     """Write deterministic block GDS and CDL to an existing scratch directory."""
@@ -336,19 +318,16 @@ def build_diagonal_abutment_block(directory, *, fault=None):
     (directory/VIEWS[1]).write_text(definitions + '\n'.join(cdl), encoding='ascii')
     return dict(geometry, transistors=mos, diodes=diodes, signal_accesses={net: len(endpoints[net]) for net in ROUTED})
 
-
 def build_sram_members(directory, profile):
     directory.mkdir()
     with patch.object(rail, 'DEFAULT_RAIL_PROFILE', profile):
         members, _ = sram.build_members(directory)
     return members
 
-
 def audit_v22_pillars(work, supplied=None):
     """Check all local contracts and verify the exact bytes of any supplied evidence."""
     supplied = supplied or {}
-    if supplied.keys() - {*PILLARS, DIAGMODEL}:
-        raise ValueError('Unknown pillar identifier')
+    if supplied.keys() - {*PILLARS, DIAGMODEL}: raise ValueError('Unknown pillar identifier')
 
     # Validate submitted bytes before doing the more expensive local replay.
     external = {name: verify_pillar(name, bundle, work) for name, bundle in sorted(supplied.items())}
@@ -359,9 +338,8 @@ def audit_v22_pillars(work, supplied=None):
               for profile in ('mirrored_70nm', 'full_140nm')}
     if widths != {'mirrored_70nm': 70, 'full_140nm': 140} or pdn.SITE != PROFILE or mirrored.PROFILE != PROFILE:
         raise REGRESSION('Mirrored rail profile changed')
-    if (pdn.IR_LIMITS != {'total_ir_drop_pct': 2.5}
-            or pdn.EM_LIMITS != {'max_m1_current_density_ma_per_um': 1.0, 'max_via1_current_ma': 0.25}
-            or pdn.RAIL_NETS != ('VSS', 'VDD', 'VSS', 'VDD', 'VSS')):
+    if (pdn.IR_LIMITS != {'total_ir_drop_pct': 2.5} or pdn.EM_LIMITS != {'max_m1_current_density_ma_per_um': 1.0,
+            'max_via1_current_ma': 0.25} or pdn.RAIL_NETS != ('VSS', 'VDD', 'VSS', 'VDD', 'VSS')):
         raise REGRESSION('Mirrored PDN contract changed')
     if utilities.CELL_NAMES != UTILITY_NAMES or set(utilities.PORTS) != set(UTILITY_NAMES):
         raise REGRESSION('Utility cell inventory changed')
@@ -376,12 +354,10 @@ def audit_v22_pillars(work, supplied=None):
 
     # These ten promoted v2.2 tools are the fixed inventory for the schema-1 ledger.
     impacts = {}
-    for relative in (
-        'tools/analog_pex_ext.py', 'tools/fast_characterization.py', 'tools/integrated_closure.py',
+    for relative in ('tools/analog_pex_ext.py', 'tools/fast_characterization.py', 'tools/integrated_closure.py',
         'tools/mirrored_block_closure.py', 'tools/mirrored_flow_ir_em.py', 'tools/multicell_fast_harness.py',
         'tools/openrcx_diagmodel.py', 'tools/openrcx_rules.py', 'tools/sram_tile_invariance.py',
-        'tools/utility_cells.py',
-    ):
+        'tools/utility_cells.py'):
         impact = ledger.affected_artifacts([relative])
         if impact['direct'] != ['release_status'] or impact['transitive']:
             raise REGRESSION(f'{relative}: unexpected artifact ledger impact')
@@ -397,34 +373,27 @@ def audit_v22_pillars(work, supplied=None):
         else:
             baseline = build_sram_members(folder/'baseline', profiles[0])
             migrated = build_sram_members(folder/'migrated', profiles[1])
-    if baseline != migrated:
-        raise REGRESSION('SRAM members changed with the mirrored default')
-    local = {
-        'sram_invariance': dict(baseline=baseline, mirrored_default=migrated,
-                                catalog_contract_sha256=sram.CATALOG_CONTRACT_SHA256),
+    if baseline != migrated: raise REGRESSION('SRAM members changed with the mirrored default')
+    local = {'sram_invariance': dict(baseline=baseline, mirrored_default=migrated,
+            catalog_contract_sha256=sram.CATALOG_CONTRACT_SHA256),
         'mirrored_block': dict(rails_nm={name: int(width) for name, width in widths.items()}),
         'mirrored_pdn': dict(ir_limits=pdn.IR_LIMITS, em_limits=pdn.EM_LIMITS, rail_nets=list(pdn.RAIL_NETS)),
-        'utility_cells': dict(cells=list(utilities.CELL_NAMES)),
-        'openrcx_rules': dict(selectors=openrcx.SELECTORS),
-        'analog_pex': dict(via_relative_tolerance=analog.VIA_RELATIVE_TOLERANCE),
-        'fast_characterization': dict(source_sha256=SOURCE_HASHES),
-    }
+        'utility_cells': dict(cells=list(utilities.CELL_NAMES)), 'openrcx_rules': dict(
+            selectors=openrcx.SELECTORS), 'analog_pex': dict(via_relative_tolerance=analog.VIA_RELATIVE_TOLERANCE),
+        'fast_characterization': dict(source_sha256=SOURCE_HASHES)}
     pillars = {name: dict(local=record, **external.get(name, {'status': 'not_supplied'}))
                for name, record in local.items()}
     deferred = 'not_supplied' if find_spec(DIAGMODULE) else 'deferred_slot'
     pillars[DIAGMODEL] = external.get(DIAGMODEL, {'status': deferred})
     return dict(pillars=pillars, artifact_ledger=impacts)
 
-
 def read_pillar(name, path):
     """Snapshot a pillar receipt and the companion files its seal refers to."""
     path = safe_path(path)
-    if name not in (*PILLARS, DIAGMODEL):
-        raise ValueError(f'Unknown pillar {name}')
+    if name not in (*PILLARS, DIAGMODEL): raise ValueError(f'Unknown pillar {name}')
     default = {'mirrored_pdn': 'closure.json', 'openrcx_rules': openrcx.MANIFEST,
                'analog_pex': analog.RECEIPT}.get(name, sram.RECEIPT)
-    if path.is_dir():
-        path /= default
+    if path.is_dir(): path /= default
     parent = path.parent
     primary = path.name
     with open_directory(parent) as fd:
@@ -446,8 +415,7 @@ def read_pillar(name, path):
                 if len(candidates) != 1:
                     raise ValueError('Select the OpenRCX rules file when its directory contains multiple rules')
                 primary = candidates[0]
-            if not primary.endswith('.rules'):
-                raise ValueError('Expected an OpenRCX rules file or its manifest')
+            if not primary.endswith('.rules'): raise ValueError('Expected an OpenRCX rules file or its manifest')
             bundle = {openrcx.MANIFEST: read(openrcx.MANIFEST), 'openrcx.rules': read(primary)}
         elif name == DIAGMODEL:
             if primary not in (DIAGMANIFEST, DIAGRULES, sram.RECEIPT):
@@ -461,14 +429,11 @@ def read_pillar(name, path):
         else:
             stored_name = primary if name == 'mirrored_pdn' and primary == 'ir-em-receipt.json' else default
             bundle = {stored_name: read(primary)}
-            if name == 'sram_invariance':
-                bundle.update(member_files())
-            if name == 'mirrored_block':
-                bundle.update({file: read(file) for file in VIEWS})
+            if name == 'sram_invariance': bundle.update(member_files())
+            if name == 'mirrored_block': bundle.update({file: read(file) for file in VIEWS})
         if not sram.unchanged(before, parent.lstat()):
             raise ValueError(f'{name}: pillar directory changed during read')
     return bundle
-
 
 def verify_diagmodel(bundle, work):
     """Verify the published DIAGMODEL ON schema, including an optional correlation receipt."""
@@ -479,13 +444,11 @@ def verify_diagmodel(bundle, work):
     mesh = ('base_mesh_convergence_max_pct', 'diagunder_mesh_convergence_max_pct')
     sram.fields(manifest, (*digests, *mesh, 'corner', 'schema_version'), 'DIAGMODEL manifest')
     if (sram.integer(manifest['schema_version']) != 1 or manifest['corner'] not in tuple(openrcx.SELECTORS)
-            or any(manifest[key] != value for key, value in digests.items())
-            or any(not pdn.finite_number(manifest[key]) or not 0 <= manifest[key] <= openrcx.MAX_MESH_DELTA
-                   for key in mesh)
-            or rules.splitlines()[2:3] != [b'DIAGMODEL ON'] or b' DIAGUNDER\n' not in rules):
+        or any(manifest[key] != value for key, value in digests.items())
+        or any(not pdn.finite_number(manifest[key]) or not 0 <= manifest[key] <= openrcx.MAX_MESH_DELTA
+            for key in mesh) or rules.splitlines()[2:3] != [b'DIAGMODEL ON'] or b' DIAGUNDER\n' not in rules):
         raise ValueError('Invalid DIAGMODEL manifest, digest or rules')
-    if sram.RECEIPT not in bundle:
-        return DIAGMANIFEST
+    if sram.RECEIPT not in bundle: return DIAGMANIFEST
 
     def native_json(record):
         return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + '\n').encode('utf-8')
@@ -494,23 +457,20 @@ def verify_diagmodel(bundle, work):
     body_keys = ('schema_version', 'status', 'extraction_version', 'files', 'openroad_version', 'corners')
     gate_statuses = ('total_cap_gate_status', 'mutual_cap_gate_status')
     qualification = ('qualification_outcome', *gate_statuses)
-    if any(key in receipt for key in qualification):
-        body_keys += qualification
+    if any(key in receipt for key in qualification): body_keys += qualification
     else:
         gate_statuses = ()
-    if 'controls' in receipt:
-        body_keys += ('controls',)
+    if 'controls' in receipt: body_keys += ('controls',)
     sram.fields(receipt, (*body_keys, 'receipt_sha256'), 'DIAGMODEL receipt')
     body = {key: receipt[key] for key in body_keys}
     sram.fields(body['corners'], openrcx.SELECTORS, 'DIAGMODEL corners')
     if (manifest['corner'] != 'typ' or bundle[DIAGMANIFEST] != native_json(manifest)
-            or bundle[sram.RECEIPT] != native_json(receipt)
-            or body['extraction_version'] != '2.0' or sram.integer(body['schema_version']) != 1
-            or sram.integer(body['status']) not in (0, 1)
-            or not isinstance(body['openroad_version'], str) or not body['openroad_version']
-            or receipt['receipt_sha256'] != sram.digest(native_json(body))
-            or body['files'] != {key: sram.digest(raw) for key, raw in bundle.items() if key != sram.RECEIPT}
-            or body['corners']['typ'].get('on_rules_sha256') != digests['openrcx_rules_sha256']):
+        or bundle[sram.RECEIPT] != native_json(receipt)
+        or body['extraction_version'] != '2.0' or sram.integer(body['schema_version']) != 1
+        or sram.integer(body['status']) not in (0, 1) or not isinstance(body['openroad_version'],
+            str) or not body['openroad_version'] or receipt['receipt_sha256'] != sram.digest(native_json(body))
+        or body['files'] != {key: sram.digest(raw) for key, raw in bundle.items() if key != sram.RECEIPT}
+        or body['corners']['typ'].get('on_rules_sha256') != digests['openrcx_rules_sha256']):
         raise ValueError('Stale or invalid DIAGMODEL correlation receipt')
 
     if (body['status'] != 0 or body.get('qualification_outcome', 'qualified') != 'qualified'
@@ -539,7 +499,6 @@ def verify_diagmodel(bundle, work):
             import_module(DIAGMODULE).verify_receipt(snapshot)
     return sram.RECEIPT
 
-
 def verify_block_drc(record):
     sram.fields(record, ('status', 'non_density_errors', 'markers', 'density_warnings'), 'block DRC')
     rules = sram.drc_rules(drc_deck.load_tech())
@@ -548,14 +507,12 @@ def verify_block_drc(record):
     errors = warnings = 0
     for rule, severity in rules.items():
         count = sram.integer(markers[rule])
-        if severity == 'warning':
-            warnings += count
+        if severity == 'warning': warnings += count
         else:
             errors += count
     if (sram.integer(record['status']) or errors or sram.integer(record['non_density_errors'])
             or sram.integer(record['density_warnings']) != warnings):
         raise ValueError('Unsuccessful or inconsistent block DRC evidence')
-
 
 def verify_block_lvs(record):
     sram.fields(record, ('status', 'message', 'rail_short', 'extracted_mos', 'reference_mos'), 'block LVS')
@@ -563,7 +520,6 @@ def verify_block_lvs(record):
             or record['message'] != lvs.lvs_message('match')
             or sram.integer(record['extracted_mos'], minimum=1) != sram.integer(record['reference_mos'], minimum=1)):
         raise ValueError('Unsuccessful or inconsistent block LVS evidence')
-
 
 def verify_block_controls(controls):
     sram.fields(controls, mirrored.CONTROLS, 'mirrored-block controls')
@@ -579,7 +535,6 @@ def verify_block_controls(controls):
     if controls['hardening_probes'] != dict.fromkeys(refusals, 2) | {'upg_0775_umask_0002': 0}:
         raise ValueError('Unsuccessful mirrored-block hardening controls')
 
-
 def verify_pdn_evidence(record):
     if (sram.integer(record['schema']) != 1 or record.get('passed') is not True
             or record.get('limits') != pdn.IR_LIMITS | pdn.EM_LIMITS
@@ -589,35 +544,29 @@ def verify_pdn_evidence(record):
     sram.fields(record.get('rails'), ('outer', 'shared'), 'measured PDN rails')
     for key, width in (('outer', 0.07), ('shared', 0.14)):
         group = record['rails'][key]
-        if group.get('rail_width_um') != width:
-            raise ValueError('IR/EM receipt has incompatible rail widths')
+        if group.get('rail_width_um') != width: raise ValueError('IR/EM receipt has incompatible rail widths')
         for metric in (*pdn.EM_LIMITS, 'worst_vdd_drop_mv', 'worst_vss_bounce_mv'):
             if not pdn.finite_number(group.get(metric)) or not 0 <= group[metric] <= record[metric]:
                 raise ValueError(f'Invalid PDN rail measurement: {metric}')
 
-
 def verify_flow_evidence(record):
     sram.fields(record, ('passed', 'klayout_version', 'drc', 'lvs', 'ir_em', 'sram', 'controls'), 'flow evidence')
     pin = validate_manifest()['tools']['klayout']['version']
-    if record['klayout_version'] != pin:
-        raise ValueError(f'Expected KLayout version {pin} in flow evidence')
+    if record['klayout_version'] != pin: raise ValueError(f'Expected KLayout version {pin} in flow evidence')
     if (record['passed'] is not True or sorted(record['sram']['members']) != sorted(sram.FROZEN_MEMBERS)
             or sram.integer(record['sram']['default_cells']) != 54):
         raise ValueError('Unsuccessful mirrored flow evidence')
     verify_block_drc(record['drc'])
     verify_block_lvs(record['lvs'])
     verify_pdn_evidence(record['ir_em'])
-
     controls = record['controls']
     sram.fields(controls, (pdn.MISSING_TAP, pdn.UNFLIPPED, pdn.MISSING_STRAPS, pdn.OVERLOAD), 'flow controls')
     tap, seam = controls[pdn.MISSING_TAP], controls[pdn.UNFLIPPED]
-    if (tap['passed'] is not False or tap['reason'] != pdn.TAP_RULE
-            or [sram.integer(row) for row in tap['affected_rows']] != [0, 1, 2, 3]
-            or sram.integer(tap['markers']) < 4):
+    if (tap['passed'] is not False or tap['reason'] != pdn.TAP_RULE or [sram.integer(
+                row) for row in tap['affected_rows']] != [0, 1, 2, 3] or sram.integer(tap['markers']) < 4):
         raise ValueError('Invalid missing-tap control evidence')
     if (seam['passed'] is not False or seam['reason'] != 'rail_polarity_collision'
-            or [sram.integer(row) for row in seam['seams']] != [1, 2]
-            or sram.integer(seam['lvs']['status']) != 1
+            or [sram.integer(row) for row in seam['seams']] != [1, 2] or sram.integer(seam['lvs']['status']) != 1
             or seam['lvs']['message'] != lvs.lvs_message('mismatch')):
         raise ValueError('Invalid unflipped-row control evidence')
     for fault, reason, required in ((pdn.MISSING_STRAPS, 'ir_drop_exceeded', pdn.IR_LIMITS),
@@ -632,7 +581,6 @@ def verify_flow_evidence(record):
     if not pdn.finite_number(outer) or outer <= pdn.EM_LIMITS['max_m1_current_density_ma_per_um']:
         raise ValueError('Invalid overload control outer rail evidence')
 
-
 def verify_utility_evidence(record):
     sram.fields(record, ('schema_version', 'physical', 'electrical', 'scan', 'controls'), 'utility receipt')
     if (sram.integer(record['schema_version']) != 1
@@ -643,8 +591,7 @@ def verify_utility_evidence(record):
     for cases in profiles.values():
         sram.fields(cases, UTILITY_NAMES, 'utility physical cases')
         for case in cases.values():
-            if (case['drc']['report_complete'] is not True
-                    or sram.integer(case['drc']['non_density_errors']) != 0
+            if (case['drc']['report_complete'] is not True or sram.integer(case['drc']['non_density_errors']) != 0
                     or any(sram.integer(value) for value in case['drc']['violations'].values())
                     or case['lvs'] != {'match': True, 'message': lvs.lvs_message('match')}):
                 raise ValueError('Unsuccessful utility physical evidence')
@@ -663,7 +610,6 @@ def verify_utility_evidence(record):
             raise ValueError('Missing utility negative-control refusal')
     if record['controls']['shorted_decap']['lvs'] != {'match': False, 'message': lvs.lvs_message('mismatch')}:
         raise ValueError('Missing shorted decap LVS mismatch')
-
 
 def verify_analog_evidence(record):
     fields = ('schema_version', 'tool_versions', 'drc', 'mos', 'kelvin', 'mom', 'controls')
@@ -693,7 +639,6 @@ def verify_analog_evidence(record):
         row = controls[name]
         if row.get('error') != error or not isinstance(row.get('reason'), str) or not row['reason'].strip():
             raise ValueError(f'Invalid analog control evidence: {name}')
-
 
 def verify_pillar(name, bundle, work):
     """Apply the original verifier or the published receipt schema to a snapshot."""
@@ -747,14 +692,11 @@ def verify_pillar(name, bundle, work):
         else:
             (primary,) = bundle
             record = parse_json(bundle[primary])
-            if name == 'mirrored_pdn' and primary == 'closure.json':
-                verify_flow_evidence(record)
+            if name == 'mirrored_pdn' and primary == 'closure.json': verify_flow_evidence(record)
             elif name == 'mirrored_pdn' and primary == 'ir-em-receipt.json':
                 raise ValueError('requires closure.json with the KLayout version and all four controls')
-            elif name == 'utility_cells' and primary == sram.RECEIPT:
-                verify_utility_evidence(record)
-            elif name == 'analog_pex' and primary == analog.RECEIPT:
-                verify_analog_evidence(record)
+            elif name == 'utility_cells' and primary == sram.RECEIPT: verify_utility_evidence(record)
+            elif name == 'analog_pex' and primary == analog.RECEIPT: verify_analog_evidence(record)
             elif name == 'fast_characterization' and primary == sram.RECEIPT:
                 characterization.verify_receipt(record, root=ROOT)
             else:
@@ -765,17 +707,13 @@ def verify_pillar(name, bundle, work):
     return dict(status='verified', receipt_sha256=sram.digest(bundle[primary]),
                 files={file: sram.digest(raw) for file, raw in sorted(bundle.items())})
 
-
 def bind_decks(pdk, work):
     """Audit the installed decks against the live generator, then stage the audited bytes."""
     tech = drc_deck.load_tech()
     expected_drc = drc_deck.render(tech)['drc/zpdk45.drc'].encode('utf-8')
     expected_lvs = lvs.deck(work/'expected')
-    expected = {
-        sram.DECK: expected_drc,
-        mirrored.LVS_SCRIPT: expected_lvs.read_bytes(),
-        mirrored.LVS_HELPER: expected_lvs.with_name(mirrored.LVS_HELPER.name).read_bytes(),
-    }
+    expected = {sram.DECK: expected_drc, mirrored.LVS_SCRIPT: expected_lvs.read_bytes(),
+        mirrored.LVS_HELPER: expected_lvs.with_name(mirrored.LVS_HELPER.name).read_bytes()}
     installed = {}
     with open_directory(safe_path(pdk)) as root_fd:
         with sram.pinned_directory(root_fd, 'libs.tech') as tech_fd:
@@ -789,7 +727,6 @@ def bind_decks(pdk, work):
                     installed[path.as_posix()] = sram.digest(raw)
     return tech, installed
 
-
 def drc_result(case, deck, tech, application):
     report = case/'block.lyrdb'
     drc.invoke_deck(application, deck, ['-rd', f'input={case/VIEWS[0]}', '-rd', f'report={report}',
@@ -801,10 +738,8 @@ def drc_result(case, deck, tech, application):
     return dict(status=int(bool(errors)), report_complete=1, non_density_errors=errors, markers=markers,
                 density_warnings=sum(counts[rule] for rule in warnings))
 
-
 def lvs_result(case, work, tools, application):
     import klayout.db as db
-
     reference = case/'reference.json'
     native, report = case/'reference.native', case/'block.lvsdb'
     reference.write_text(lvs.parse_netlist(case/VIEWS[1], BLOCK_NAME, None), encoding='utf-8')
@@ -819,14 +754,12 @@ def lvs_result(case, work, tools, application):
 
     def counts(netlist):
         circuit = netlist.circuit_by_name(BLOCK_NAME)
-        if circuit is None:
-            raise ValueError('LVS report is missing the block circuit')
+        if circuit is None: raise ValueError('LVS report is missing the block circuit')
         mos = [d for d in circuit.each_device() if d.device_class().name in ('nfet_core', 'pfet_core')]
         diode = sum(d.device_class().name == 'dio_np' for d in circuit.each_device())
         supplies = {pin.name(): circuit.net_for_pin(pin.id()).name for pin in circuit.each_pin()
                     if pin.name() in ('VSS', 'VDD')}
-        if set(supplies.values()) != {'VDD', 'VSS'}:
-            raise REGRESSION('LVS report lacks two distinct supply nets')
+        if set(supplies.values()) != {'VDD', 'VSS'}: raise REGRESSION('LVS report lacks two distinct supply nets')
         return int(sum(d.parameter('M') for d in mos)), len(mos), diode
 
     extracted_mos, extracted_classes, extracted_diodes = counts(database.netlist())
@@ -837,18 +770,14 @@ def lvs_result(case, work, tools, application):
                 extracted_mos_after_combining=extracted_classes, reference_mos_after_combining=reference_classes,
                 extracted_diodes=extracted_diodes, reference_diodes=reference_diodes)
 
-
 def sealed_read(raw, fields, label):
     record = parse_json(raw)
     sram.fields(record, (*fields, 'receipt_sha256'), label)
-    if sram.canonical(record) != raw:
-        raise ValueError(f'{label} must use canonical UTF-8 JSON')
+    if sram.canonical(record) != raw: raise ValueError(f'{label} must use canonical UTF-8 JSON')
     stored = record.pop('receipt_sha256')
     sram.check_digest(stored)
-    if sram.digest(sram.canonical(record)) != stored:
-        raise ValueError(f'{label} SHA-256 disagrees')
+    if sram.digest(sram.canonical(record)) != stored: raise ValueError(f'{label} SHA-256 disagrees')
     return record
-
 
 def hardening_probes(work):
     """Exercise the same publication, read and JSON guards as a block receipt."""
@@ -906,7 +835,6 @@ def hardening_probes(work):
     refused['boolean_integer'] = sram.require_refusal(lambda: sram.integer(True))
     return {**refused, 'upg_0775_umask_0002': 0}
 
-
 def tamper_control(work):
     """Drive a wrong bench digest through the capture entry point."""
     source = work/'characterization.json'
@@ -923,10 +851,8 @@ def tamper_control(work):
         raise REGRESSION('Tampered pillar receipt escaped capture refusal')
     return dict(status=status, published=0, source=bench)
 
-
 def check_marker_location(report, rule, corner, dbu_um):
     import klayout.rdb as rdb
-
     database = rdb.ReportDatabase()
     database.load(str(report))
     category = next(c for c in database.each_category() if c.name() == rule)
@@ -935,10 +861,8 @@ def check_marker_location(report, rule, corner, dbu_um):
         for value in item.each_value():
             if value.is_edge_pair():
                 box = value.edge_pair().bbox()
-                if box.left <= x <= box.right and box.bottom <= y <= box.top:
-                    return
+                if box.left <= x <= box.right and box.bottom <= y <= box.top: return
     raise REGRESSION(f'{rule} markers did not intersect the planted seam corner')
-
 
 def run_controls(work, tech, app, tools):
     controls = {}
@@ -964,7 +888,6 @@ def run_controls(work, tech, app, tools):
         controls[name] = probe(folder)
     return {**controls, LVS_FAULT: result}
 
-
 def build_record(work, pdk, supplied, *, run_drc, run_lvs, controls):
     audit = audit_v22_pillars(work, supplied)
     case = work/'block'
@@ -973,9 +896,7 @@ def build_record(work, pdk, supplied, *, run_drc, run_lvs, controls):
     views = {name: (case/name).read_bytes() for name in VIEWS}
     record = dict(schema=SCHEMA, block=BLOCK_NAME, rail_profile=PROFILE, geometry=geometry, audit=audit,
                   artifacts=mirrored.artifact_hashes(views), kit=None, drc=None, lvs=None, controls=None)
-    if not (run_drc or run_lvs or controls):
-        return record, views
-
+    if not (run_drc or run_lvs or controls): return record, views
     tools = validate_manifest()['tools']
     version = tools['klayout']['application']['version']
     app = executable('klayout')
@@ -998,17 +919,14 @@ def build_record(work, pdk, supplied, *, run_drc, run_lvs, controls):
                     or result['reference_diodes'] != geometry['diodes']):
                 raise REGRESSION(f'KLayout LVS failed: {result}')
             record['lvs'] = result
-        if controls:
-            record['controls'] = run_controls(work, tech, app, tools)
+        if controls: record['controls'] = run_controls(work, tech, app, tools)
     return record, views
-
 
 def capture(out, pdk=ROOT/'build/pdk', *, run_drc=False, run_lvs=False, run_controls=False, pillar_receipts=None):
     """Publish a new private closure directory atomically after all requested gates pass."""
     out = safe_path(out)
     with sram.stage_output(out) as stage, TemporaryDirectory(prefix='v22-integrated-') as scratch:
-        if os.path.lexists(out):
-            raise FileExistsError('Closure output already exists')
+        if os.path.lexists(out): raise FileExistsError('Closure output already exists')
         supplied = {name: read_pillar(name, path) for name, path in (pillar_receipts or {}).items()}
         record, views = build_record(Path(scratch), pdk, supplied, run_drc=run_drc, run_lvs=run_lvs,
                                      controls=run_controls)
@@ -1026,13 +944,11 @@ def capture(out, pdk=ROOT/'build/pdk', *, run_drc=False, run_lvs=False, run_cont
         sram.write_receipt(stage, record)
     return record
 
-
 def read_publication(path, *, allow_partial):
     with sram.receipt_directory(path) as directory:
         raw = sram.read_file(directory, sram.RECEIPT, limit=sram.RECEIPT_LIMIT, private=True)
         keys = ('schema', 'block', 'rail_profile', 'geometry', 'audit', 'artifacts', 'kit', 'drc', 'lvs', 'controls')
-        if 'klayout_version' in parse_json(raw):
-            keys += ('klayout_version',)
+        if 'klayout_version' in parse_json(raw): keys += ('klayout_version',)
         record = sealed_read(raw, keys, 'integrated closure receipt')
         if (sram.integer(record['schema']) != SCHEMA or record['block'] != BLOCK_NAME
                 or record['rail_profile'] != PROFILE):
@@ -1041,8 +957,7 @@ def read_publication(path, *, allow_partial):
             if record[key] is None:
                 if not allow_partial:
                     raise ValueError(f'Missing {key} evidence; partial verification requires --allow-partial')
-            elif not isinstance(record[key], dict):
-                raise ValueError(f'Invalid {key} evidence')
+            elif not isinstance(record[key], dict): raise ValueError(f'Invalid {key} evidence')
         views = {name: sram.read_file(directory, name, limit=sram.ARTIFACT_LIMIT, private=True) for name in VIEWS}
         if mirrored.artifact_hashes(views) != record['artifacts']:
             raise ValueError('Block GDS or CDL digest differs from the receipt')
@@ -1051,7 +966,6 @@ def read_publication(path, *, allow_partial):
             raise ValueError('Unexpected integrated closure directory contents')
     return record, views, supplied
 
-
 def read_companions(directory, audit):
     sram.fields(audit, ('pillars', 'artifact_ledger'), 'pillar audit')
     sram.fields(audit['pillars'], (*PILLARS, DIAGMODEL), 'pillar audit results')
@@ -1059,8 +973,7 @@ def read_companions(directory, audit):
     expected = {name: row['files'] for name, row in audit['pillars'].items() if row['status'] == 'verified'}
     if expected:
         with sram.pinned_directory(directory, 'pillars', private=True) as parent:
-            if set(os.listdir(parent)) != expected.keys():
-                raise ValueError('Unexpected pillar directories')
+            if set(os.listdir(parent)) != expected.keys(): raise ValueError('Unexpected pillar directories')
             for name, files in expected.items():
                 with sram.pinned_directory(parent, name, private=True) as child:
                     if not isinstance(files, dict) or set(os.listdir(child)) != files.keys():
@@ -1070,7 +983,6 @@ def read_companions(directory, audit):
                 if mirrored.artifact_hashes(supplied[name]) != files:
                     raise ValueError(f'Bound receipt artifact digest differs for pillar {name}')
     return supplied
-
 
 def verify(path, pdk=ROOT/'build/pdk', *, allow_partial=False):
     """Verify private bytes and replay all recorded checks against the current tree."""
@@ -1091,7 +1003,6 @@ def verify(path, pdk=ROOT/'build/pdk', *, allow_partial=False):
     if rebuilt != views or sram.canonical(record) != sram.canonical(actual):
         raise REGRESSION('Live checks or deterministic views disagree with the closure receipt')
     return record
-
 
 def main(argv=None, *, announce=True):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
@@ -1123,18 +1034,13 @@ def main(argv=None, *, announce=True):
         else:
             verify(args.receipt, args.pdk, allow_partial=args.allow_partial)
     except REGRESSION as error:
-        if announce:
-            print(f'Integrated closure regression: {error}', file=sys.stderr)
+        if announce: print(f'Integrated closure regression: {error}', file=sys.stderr)
         return 1
     except (drc.CLIError, AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError,
             ParseError) as error:
-        if announce:
-            print(f'Integrated closure refused: {error}', file=sys.stderr)
+        if announce: print(f'Integrated closure refused: {error}', file=sys.stderr)
         return 2
-    if announce:
-        print(f'Integrated closure {args.action}: pass')
+    if announce: print(f'Integrated closure {args.action}: pass')
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == '__main__': sys.exit(main())

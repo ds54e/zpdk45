@@ -38,6 +38,10 @@ from generators.digital.stdcells.generate import ALL_NAMES, build, cdl
 # A 1 ps absolute bound covers that quantization without hiding a missing bracket.
 RELATIVE_TOLERANCE = .02
 CONSTRAINT_ABSOLUTE_NS = .001
+# The largest shipped min/max spread for positive timing values is below 1.52.
+MAX_HISTORY_VIEW_RATIO = 2.0
+# This verifier-only revision can read the original sealed final release.
+COMPATIBLE_RELEASE_SOURCE_SHA256 = '332798691f03af1057f32aad2134b535c9a5aa95792dbd858d79c20a78e52908'
 
 
 def kind(key):
@@ -227,10 +231,15 @@ def control_error(expected, controls):
 
 def compare_release_value(category, expected, observed, view):
     result = compare_value(category, expected, observed)
-    # With history bounds the independent DC start can lie inside the interval.
-    if view in ('min', 'max') and category in ('delay', 'transition') and math.isfinite(observed):
-        inside = observed >= expected if view == 'min' else observed <= expected
-        result['passed'] |= inside
+    if view not in ('min', 'max') or category not in ('delay', 'transition'):
+        return result
+    if (not (math.isfinite(expected) and math.isfinite(observed))
+            or (category == 'transition' and min(expected, observed) <= 0)):
+        result['passed'] = False
+    elif expected > 0 and observed > 0:
+        # The independent DC start can lie inside the bounded history interval.
+        low, high = (expected, observed) if view == 'min' else (observed, expected)
+        result['passed'] |= low <= high <= low * MAX_HISTORY_VIEW_RATIO
     return result
 
 

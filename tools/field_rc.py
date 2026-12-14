@@ -21,6 +21,8 @@ from heapq import merge
 from itertools import groupby, pairwise
 from math import ceil, fsum, isfinite
 import multiprocessing
+import os
+from threading import Lock
 
 from generators.digital.rcx import geometry, spef
 from generators.pex import corners
@@ -34,6 +36,9 @@ MESH_TOL = 0.015
 EXTRACTOR = 'zpdk45-stage0-spef-probe'
 SUBSTRATE = -1
 OPEN = -2
+STRIPE_SPAWN_LOCK = Lock()
+STRIPE_THREAD_LIMITS = dict.fromkeys(
+    ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_THREAD_LIMIT'), '1')
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,6 +250,7 @@ class UncappedCoefficients(Coefficients):
     def bracket(self, layer, width, lower, upper, neighbor=0, gap=0):
         """Return open and grounded plane and mutual terms in F/m."""
         from generators.pex.field_solver import Rectangle, graded_axis, solve
+        from generators.pex.section_store import matrix_key, obtain
 
         _, _, env = self.environment(layer, lower, upper)
         metal_top = env.height + env.thickness
@@ -277,7 +283,12 @@ class UncappedCoefficients(Coefficients):
         grounded_faces = faces if env.upper is not None else {**faces, 'top': 'exterior'}
 
         def values(grid, conductors, boundaries):
-            solution = solve(grid, y, conductors, bands, boundaries)
+            mesh = grid, y, conductors, bands, boundaries
+            if self.store is None:
+                solution = solve(*mesh)
+            else:
+                key = matrix_key(self.store.identity, mesh)
+                solution, _, _ = obtain(self.store.directory, (key, mesh))
             wire_index = solution.terminals.index('wire')
             row = solution.matrix_F_per_m[wire_index]
             return tuple(-float(row[solution.terminals.index(target)])
@@ -709,15 +720,12 @@ def field_stripe(shared, owned):
     return rows, hits
 
 
-_STRIPE_INPUT = None
-
-
-def run_stripe(owned):
-    return field_stripe(_STRIPE_INPUT, owned)
+def run_stripe(item):
+    shared, owned = item
+    return field_stripe(shared, owned)
 
 
 def scan_field(design, stripes, hash_bits, corner):
-    global _STRIPE_INPUT
     segments = design.segments
     if not segments:
         raise ValueError('No routed metal segments')
@@ -744,12 +752,20 @@ def scan_field(design, stripes, hash_bits, corner):
     for index, segment in enumerate(segments):
         owner = (segment.box[1] + segment.box[3] - 2 * ymin) * stripes // (2 * (ymax - ymin))
         owners[owner].append(index)
-    _STRIPE_INPUT = shared
-    try:
-        with ProcessPoolExecutor(max_workers=stripes, mp_context=multiprocessing.get_context('fork')) as pool:
-            result = list(pool.map(run_stripe, owners))
-    finally:
-        _STRIPE_INPUT = None
+    with ProcessPoolExecutor(max_workers=stripes, mp_context=multiprocessing.get_context('spawn')) as pool:
+        # Spawn inherits the environment before Python imports NumPy in each child.
+        with STRIPE_SPAWN_LOCK:
+            previous = {name: os.environ.get(name) for name in STRIPE_THREAD_LIMITS}
+            try:
+                os.environ.update(STRIPE_THREAD_LIMITS)
+                pending = [pool.submit(run_stripe, (shared, owner)) for owner in owners]
+            finally:
+                for name, value in previous.items():
+                    if value is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = value
+        result = [future.result() for future in pending]
     return merge(*(rows for rows, _ in result), key=lambda row: row[0]), sum(hits for _, hits in result)
 
 

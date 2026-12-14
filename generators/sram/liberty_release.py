@@ -15,8 +15,8 @@ from generators.digital.liberty.config import CORNERS
 from generators.digital.liberty.record import digest
 from generators.sram.contract import load_contract
 from generators.sram.timing.liberty import (
-    Arc, Measurements, arc_tables, capacitance_pf, check_pair_bounds, emit_pair, emit_release_pair,
-    library_name, measured_units, read_library, release_units, sampling, time_ns,
+    Arc, Measurements, arc_tables, capacitance_pf, check_pair_bounds, emit_pair, emit_release_pair, format_macro_area,
+    library_name, macro_area_um2, measured_units, read_library, release_units, sampling, time_ns,
 )
 from generators.sram.timing.stimulus import SETTLED_HIGH, SETTLED_LOW, TIME_TOLERANCE_PS, ports_by_role
 from generators.sram.timing.view_guard import refuse_power_only
@@ -24,6 +24,12 @@ from generators.sram.timing.view_guard import refuse_power_only
 
 _RECORD = 'record.json'
 _VIEWS = ('min', 'max')
+SOURCE = 'sram/liberty'
+AREA_FIRST = (5, 5)
+
+
+def release_source(selected):
+    return 'sram/liberty_v55' if selected >= AREA_FIRST else SOURCE
 
 
 def _metadata(contract):
@@ -215,6 +221,8 @@ def _release_bindings(record, contract, *, provenance):
     if not measured and record['provenance'] == MEASURED:
         raise ValueError(f'{_RECORD}: measured provenance requires the measured evidence schema')
     current = _release_metadata(contract, measured=measured)
+    if measured and record['provenance'] == MEASURED and 'macro_area_um2' in record:
+        current['macro_area_um2'] = format_macro_area(macro_area_um2(contract))
     content = {'cases', 'inputs', 'tool', 'shards', 'bounds', 'brackets', 'clock_endpoints'}
     if measured and 'replay_reference' in record:
         content.add('replay_reference')
@@ -257,11 +265,11 @@ def _measurements(value, corner, view):
     return Measurements(corner, tables, value['clock_limits'])
 
 
-def _render_pairs(pairs, contract, label):
+def _render_pairs(pairs, contract, label, *, area_um2=None):
     files = {}
     for corner, (early, late) in pairs.items():
         try:
-            pair = emit_release_pair(early, late, contract=contract)
+            pair = emit_release_pair(early, late, contract=contract, area_um2=area_um2)
         except ValueError as exc:
             raise ValueError(f'{_RECORD}: {label}.{corner}: {exc}') from exc
         files.update({name: text.encode('ascii') for name, text in pair.items()})
@@ -406,7 +414,8 @@ def _compare_evidence_view(view, expected, label):
 
 def _render_record(record, contract):
     if record['schema'] == _RELEASE_SCHEMA:
-        files = _render_pairs(_evidence_measurements(record, contract), contract, 'bounds')
+        files = _render_pairs(_evidence_measurements(record, contract), contract, 'bounds',
+                              area_um2=record.get('macro_area_um2'))
         if record['provenance'] == SYNTHETIC:
             label = b'/* Synthetic SRAM timing fixture. */\n'
             return {name: label + raw for name, raw in files.items()}

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Compare the guide table with command source and stubbed outcomes."""
+"""Compare the guide table with command source and exercised outcomes."""
 import ast
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
@@ -34,29 +34,26 @@ COMMAND_TABLE = re.compile(
 
 
 def literal_codes(value):
-    match value:
-        case ast.Constant(value=code) if type(code) is int:
-            return {code}
-        case ast.UnaryOp(op=ast.UAdd(), operand=ast.Constant(value=code)) if type(code) is int:
-            return {code}
-        case ast.UnaryOp(op=ast.USub(), operand=ast.Constant(value=code)) if type(code) is int:
-            return {-code}
-        case ast.IfExp(body=body, orelse=orelse):
-            return literal_codes(body) | literal_codes(orelse)
+    if isinstance(value, ast.Constant) and type(value.value) is int:
+        return {value.value}
+    if isinstance(value, ast.UnaryOp) and isinstance(value.operand, ast.Constant):
+        code = value.operand.value
+        if type(code) is int and isinstance(value.op, (ast.UAdd, ast.USub)):
+            return {-code if isinstance(value.op, ast.USub) else code}
+    if isinstance(value, ast.IfExp):
+        return literal_codes(value.body) | literal_codes(value.orelse)
     return set()
 
 
 def source_exit_codes(source, filename):
     codes = set()
     for node in ast.walk(ast.parse(source, filename=filename)):
-        match node:
-            case ast.Return(value=value):
-                codes.update(literal_codes(value))
-            case ast.Call(func=ast.Attribute(value=ast.Name(id='parser'), attr='exit'), args=[value, *_]):
-                codes.update(literal_codes(value))
-            case ast.Call(func=(ast.Attribute(value=ast.Name(id='sys'), attr='exit')
-                               | ast.Name(id='SystemExit')), args=[value]):
-                codes.update(literal_codes(value))
+        if isinstance(node, ast.Return):
+            codes.update(literal_codes(node.value))
+        elif isinstance(node, ast.Call) and node.args:
+            target = ast.unparse(node.func)
+            if target == 'parser.exit' or (len(node.args) == 1 and target in ('sys.exit', 'SystemExit')):
+                codes.update(literal_codes(node.args[0]))
     return codes
 
 
@@ -75,8 +72,8 @@ class GuideExitCodes(unittest.TestCase):
         self.reference = self.work/'ref.json'
         self.reference.write_text('{"schema_version":1,"circuit":"TOP","expected_nets":[["A"]]}')
         self.output = self.work/'output.gds'
-        self.enterContext(redirect_stdout(io.StringIO()))
-        self.enterContext(redirect_stderr(io.StringIO()))
+        self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
+        self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
 
     def opening_table(self, guide):
         # Keep source offsets and line boundaries when hiding Markdown blocks.
@@ -322,25 +319,43 @@ class GuideExitCodes(unittest.TestCase):
             yield 'Invalid input or tool or report error', zpdk45_drc.main(self.native_args)
 
     def cases_fill(self):
+        import klayout.db as db
+
         args = self.args + ['--output', str(self.output), '--layers', 'metal1']
-        residual = False
+        layout = db.Layout()
+        layout.dbu = 0.0005
+        shapes = layout.create_cell('TOP').shapes
+        boundary = shapes(layout.layer(239, 0))
+        metal = shapes(layout.layer(11, 0))
+        zero_height = db.Box(4000, -20000, 30000, -20000)
+        boundary.insert(db.Box(0, 0, 40000, 40000))
+        boundary.insert(zero_height)
+        metal.insert(db.Box(0, 0, 6000, 6000))
+        layout.write(str(self.layout))
+        yield 'All selected density windows meet the limits', zpdk45_fill.main(args)
+        self.assertEqual(json.loads(self.report.read_text())['region_nm'], [0.0, 0.0, 20000.0, 20000.0])
+        drc_args = ['--layout', str(self.output), '--report', str(self.work/'fill-drc.lyrdb')]
+        self.assertEqual(zpdk45_drc.main(drc_args), 0)
+        self.assertIn('PRJ.DENSITY.1: 9 (warning)', self.stdout.getvalue().splitlines())  # Nine empty metals.
+        self.assertNotIn('PRJ.DENSITY.2:', self.stdout.getvalue())
 
         def produce(argv, **kwargs):
             job = json.loads(Path(argv[-1]).read_text())
             Path(job['output']).touch()
             Path(job['report']).write_text(json.dumps({'layers': [
                 {'layer': 'metal1', 'fill_shapes': 1,
-                 'after': [{'fraction': 0.0 if residual else 0.5,
-                            'below_minimum': residual, 'above_maximum': False}]}
+                 'after': [{'fraction': 0.0, 'below_minimum': True, 'above_maximum': False}]}
             ]}))
             return CompletedProcess(argv, 0, b'', b'')
 
         with patch.object(zpdk45_fill.subprocess, 'run', side_effect=produce):
-            yield 'All selected density windows meet the limits', zpdk45_fill.main(args)
-            residual = True
             yield 'Output written with density windows still outside the limits', zpdk45_fill.main(args)
             self.assertTrue(self.output.is_file() and self.report.is_file())
-        yield 'Input refused or resource or tool failure', zpdk45_fill.main([*args, 'poly'])
+        self.assertEqual(zpdk45_fill.main([*args, 'poly']), 2)
+        metal.insert(zero_height)
+        layout.write(str(self.layout))
+        yield 'Input refused or resource or tool failure', zpdk45_fill.main(args)
+        self.assertIn('ZERO_AREA', self.stderr.getvalue())
 
     def cases_flow(self):
         args = ['--top', 'TOP', '--verilog', 'design.v', '--sdc', 'timing.sdc',
@@ -434,3 +449,43 @@ class GuideExitCodes(unittest.TestCase):
             yield 'Requested LVS or supply pad counts did not match', zpdk45_top.main(args)
             lvs.return_value = 2
             yield 'Invalid input or assembly or LVS error', zpdk45_top.main(args)
+
+    def test_top_reference_checks_ring_supply_bindings(self):
+        definitions = '.subckt IO_VDD VSS VDD\n.ends\n.subckt IO_VSS VSS VDD\n.ends\n'
+        calls = 'Xpower VSS VDD IO_VDD\nXground VSS VDD IO_VSS\n'
+        top = '.subckt TOP VSS VDD\n{}.ends\n'
+        reference = definitions + top.format(calls)
+        nested = (definitions + '.subckt SUPPLY LOW HIGH\n'
+                  + calls.replace(' VSS VDD ', ' LOW HIGH ') + '.ends\n'
+                  + top.format('Xbank VSS VDD SUPPLY\n'))
+        pads = [dict(cell='IO_VDD', port='VDD'), dict(cell='IO_VSS', port='VSS')]
+        (self.work/'placement.json').write_text(json.dumps({'pads': pads}))
+        marker = self.work/'tech/kit.json'
+        marker.parent.mkdir()
+        args = ['chip.json', '--out', str(self.work), '--pdk', str(self.work), '--reference', str(self.reference)]
+        short = reference.replace('Xpower VSS VDD', 'Xpower VSS VSS')
+        with (patch.object(zpdk45_top, 'assemble', return_value='TOP'),
+              patch.object(zpdk45_top.zpdk45_lvs, 'main', return_value=0),
+              patch.dict('os.environ', PDK_ROOT=str(self.work.parent), PDK=self.work.name)):
+            for label, text, status, diagnostic in (
+                ('legacy short', short, 0, ''),
+                ('flat', reference, 0, ''),
+                ('nested', nested, 0, ''),
+                ('short', short, 1, 'IO_VDD on VSS, VSS'),
+                ('swapped', reference.replace('Xground VSS VDD', 'Xground VDD VSS'), 1, 'IO_VSS on VDD, VSS'),
+                ('private', nested.replace('Xpower LOW HIGH', 'Xpower LOW VDD'), 1, 'IO_VDD on VSS, Xbank/VDD'),
+                ('missing pin', reference.replace('IO_VDD VSS VDD', 'IO_VDD VSS'), 2, 'IO_VDD: expected reference pins'),
+                ('swapped pins', reference.replace('IO_VSS VSS VDD', 'IO_VSS VDD VSS'), 2, 'IO_VSS: expected reference pins'),
+            ):
+                with self.subTest(label=label), redirect_stderr(io.StringIO()) as errors:
+                    marker.write_text(json.dumps({'version': '5.0' if label == 'legacy short' else '5.5'}))
+                    self.reference.write_text(text)
+                    self.assertEqual(zpdk45_top.main(args), status)
+                    self.assertEqual(bool(errors.getvalue()), bool(diagnostic))
+                    self.assertIn(diagnostic, errors.getvalue())
+                    mismatches = zpdk45_top.supply_pad_mismatches(pads, text, 'TOP')
+                    if status == 2:
+                        with self.assertRaisesRegex(ValueError, diagnostic):
+                            list(mismatches)
+                    else:
+                        self.assertEqual(list(mismatches), errors.getvalue().splitlines())

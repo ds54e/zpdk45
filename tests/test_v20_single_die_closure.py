@@ -28,13 +28,9 @@ LOAD = ('trunks', 'VDDC', 'loads', 'core_load')
 
 class ClosureTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
-        root = patch.object(closure, 'ROOT', self.root)
-        root.start()
-        self.addCleanup(root.stop)
-        self.pdk = self.root/'build/pdk'
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(closure, 'ROOT', self.root))
+        self.pdk, self.out = self.root/'build/pdk', self.root/'published'
         self.pdk.mkdir(parents=True)
         (self.pdk/'kit').write_bytes(b'test kit')
         (self.root/'env').mkdir()
@@ -74,8 +70,7 @@ class ClosureTests(unittest.TestCase):
                         netgen={**lvs['netgen'], 'verdict': 'mismatch'})
         pad_counts = ("Banked supply pad count mismatch {'IO_VSSC': {'plan': 2, 'reference': 2, 'layout': 3}, "
                       "'IO_VDDC': {'plan': 2, 'reference': 2, 'layout': 1}}")
-        physical_controls = dict(
-            boundary_spacing=dict(non_density=1, exit=1, violations={'METAL3.2': 1}),
+        physical_controls = dict(boundary_spacing=dict(non_density=1, exit=1, violations={'METAL3.2': 1}),
             cut_supply_via=dict(**mismatch, vddc_terminal_counts=[6, 912], reference_vddc_terminal_count=918),
             exchanged_converter_routes=dict(self_lvs=lvs, reference_lvs=mismatch,
                                             swapped_nets={'conv_vin': 'conv_vramp', 'conv_vramp': 'conv_vin'}),
@@ -149,6 +144,10 @@ class ClosureTests(unittest.TestCase):
     def verify(self):
         return closure.verify(self.pdk, self.handoff)
 
+    def verify_refreshed_manifest(self, diagnostic):
+        self.refresh_manifest()
+        self.assertRaisesRegex(closure.ClosureError, diagnostic, self.verify)
+
     def reject_edit(self, relative, diagnostic, fields, value):
         target = self.handoff/relative
         original = target.read_bytes()
@@ -160,8 +159,7 @@ class ClosureTests(unittest.TestCase):
         parent[fields[-1]] = value
         try:
             self.write_json(relative, document)
-            self.refresh_manifest()
-            self.assertRaisesRegex(closure.ClosureError, diagnostic, self.verify)
+            self.verify_refreshed_manifest(diagnostic)
         finally:
             target.write_bytes(original)
             (self.handoff/closure.MANIFEST).write_bytes(manifest)
@@ -189,8 +187,7 @@ class ClosureTests(unittest.TestCase):
                 original = target.read_bytes()
                 target.write_bytes(bytes([original[0] ^ 1]) + original[1:])
                 self.assertRaisesRegex(closure.ClosureError, 'manifest digest mismatch', self.verify)
-                self.refresh_manifest()
-                self.assertRaisesRegex(closure.ClosureError, diagnostic, self.verify)
+                self.verify_refreshed_manifest(diagnostic)
                 target.write_bytes(original)
                 self.refresh_manifest()
 
@@ -259,8 +256,8 @@ class ClosureTests(unittest.TestCase):
         report = closure.parse_json(self.handoff/LDO)
         cases = report['cases']
         self.reject_edit(LDO, 'expected 9 PVT/ESR cases', ('cases',), cases[:-1])
-        self.reject_edit(LDO, 'a PVT/ESR case failed', ('cases', 0, 'status'), 'fail')
-        self.reject_edit(LDO, 'a PVT/ESR case failed', ('cases', 0, 'failed_checks'), ['headroom'])
+        for field, value in (('status', 'fail'), ('failed_checks', ['headroom'])):
+            self.reject_edit(LDO, 'a PVT/ESR case failed', ('cases', 0, field), value)
         self.reject_edit(LDO, 'unexpected PVT/ESR matrix', ('cases', 1), cases[0])
         one_ohm = next(i for i, case in enumerate(cases) if case['esr_ohm'] == 1)
         self.reject_edit(LDO, 'unexpected PVT/ESR matrix', ('cases', one_ohm, 'esr_ohm'), True)
@@ -289,9 +286,9 @@ class ClosureTests(unittest.TestCase):
                                  ('cases', 0, 'transient', 'recovery_s', delay), 1e-6)
 
     def test_physical_gates_with_refreshed_manifest(self):
-        self.reject_edit(LVS, 'non-density DRC', ('counts', 'non_density_drc'), 1)
-        self.reject_edit(LVS, '1252 extracted devices', ('counts', 'extracted_devices'), 1250)
-        self.reject_edit(LVS, 'expected 4 controls', ('counts', 'controls'), 3)
+        for field, invalid, diagnostic in (('non_density_drc', 1, 'non-density DRC'),
+                ('extracted_devices', 1250, '1252 extracted devices'), ('controls', 3, 'expected 4 controls')):
+            self.reject_edit(LVS, diagnostic, ('counts', field), invalid)
         for comparison in ('self_lvs', 'reference_lvs'):
             for engine in ('klayout', 'netgen'):
                 with self.subTest(comparison=comparison, engine=engine):
@@ -349,8 +346,7 @@ class ClosureTests(unittest.TestCase):
                 self.write_json('die_lvs/placement.json', {**original, field: value})
                 report['sha256']['placement_json'] = closure.sha256_file(target)
                 self.write_json(LVS, report)
-                self.refresh_manifest()
-                self.assertRaisesRegex(closure.ClosureError, diagnostic, self.verify)
+                self.verify_refreshed_manifest(diagnostic)
 
     def test_floorplan_gates_with_refreshed_manifest(self):
         self.reject_edit(FLOOR, 'non-density DRC', ('counts', 'non_density_drc_violations'), 1)
@@ -442,8 +438,7 @@ class ClosureTests(unittest.TestCase):
                                  (b'{"value":1e999}', 'non-finite JSON number'), (b'\xff', 'utf-8')):
             with self.subTest(data=data):
                 target.write_bytes(data)
-                self.refresh_manifest()
-                self.assertRaisesRegex(closure.ClosureError, diagnostic, self.verify)
+                self.verify_refreshed_manifest(diagnostic)
 
     def test_cli_verifies_with_documented_or_existing_flags(self):
         for flags in (('--closure',), ('--pdk', str(self.pdk), '--handoff-dir')):
@@ -503,60 +498,59 @@ class ClosureTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob('.v20-closure-*')), [])
         self.assertEqual(list(self.pdk.parent.glob('v20-closure-work-*')), [])
 
+    def intercept_publication_lock(self, action):
+        lock = closure.output_lock
+
+        @contextmanager
+        def contested(parent):
+            with lock(parent):
+                action()
+                yield
+
+        return patch.object(closure, 'output_lock', contested)
+
     def test_publish_and_restore_environment(self):
-        out = self.root/'published'
         with self.stages(), patch.dict(os.environ, {'OMP_THREAD_LIMIT': '4', 'OMP_NUM_THREADS': '4'}):
-            self.assertEqual(closure.run(self.pdk, out), self.summary)
-            self.assertEqual(os.environ['OMP_THREAD_LIMIT'], '4')
-            self.assertEqual(os.environ['OMP_NUM_THREADS'], '4')
-        self.assertEqual(closure.verify(self.pdk, out), self.summary)
+            self.assertEqual(closure.run(self.pdk, self.out), self.summary)
+            for name in ('OMP_THREAD_LIMIT', 'OMP_NUM_THREADS'):
+                self.assertEqual(os.environ[name], '4', name)
+        self.assertEqual(closure.verify(self.pdk, self.out), self.summary)
         self.assert_clean_scratch()
 
     def test_rehash_under_lock_before_publication(self):
-        out = self.root/'published'
-        lock = closure.output_lock
-        @contextmanager
-        def tampering_lock(parent):
-            with lock(parent):
-                stage, = self.root.glob('.v20-closure-*')
-                (stage/'die_lvs/top.cdl').write_bytes(b'changed after manifest')
-                yield
-        with self.stages(), patch.object(closure, 'output_lock', tampering_lock):
-            self.assertRaisesRegex(closure.ClosureError, 'manifest digest mismatch', closure.run, self.pdk, out)
-        self.assertFalse(out.exists())
+        def tamper():
+            stage, = self.root.glob('.v20-closure-*')
+            (stage/'die_lvs/top.cdl').write_bytes(b'changed after manifest')
+        with self.stages(), self.intercept_publication_lock(tamper):
+            self.assertRaisesRegex(closure.ClosureError, 'manifest digest mismatch', closure.run, self.pdk, self.out)
+        self.assertFalse(self.out.exists())
         self.assert_clean_scratch()
 
     def test_pdk_and_tool_lock_drift_prevent_publication(self):
         for input_file in (self.pdk/'kit', self.root/'env/tools.lock.json'):
             with self.subTest(input_file=input_file):
-                out = self.root/'published'
                 original = input_file.read_bytes()
                 def drift(pdk, directory, scratch):
                     summary = self.staged_fixture(pdk, directory, scratch)
                     input_file.write_bytes(b'changed during the run')
                     return summary
                 with self.stages(drift):
-                    self.assertRaisesRegex(closure.ClosureError, 'changed during closure', closure.run, self.pdk, out)
-                self.assertFalse(out.exists())
+                    self.assertRaisesRegex(closure.ClosureError, 'changed during closure',
+                                           closure.run, self.pdk, self.out)
+                self.assertFalse(self.out.exists())
                 self.assert_clean_scratch()
                 input_file.write_bytes(original)
 
     def test_existing_out_refused_again_under_lock(self):
-        out = self.root/'published'
-        lock = closure.output_lock
-        @contextmanager
-        def contested_lock(parent):
-            with lock(parent):
-                out.mkdir()
-                (out/'sentinel').write_bytes(b'concurrent publisher')
-                yield
-        with self.stages(), patch.object(closure, 'output_lock', contested_lock):
-            self.assertRaisesRegex(closure.PathError, 'output already exists', closure.run, self.pdk, out)
-        self.assertEqual((out/'sentinel').read_bytes(), b'concurrent publisher')
+        def claim_destination():
+            self.out.mkdir()
+            (self.out/'sentinel').write_bytes(b'concurrent publisher')
+        with self.stages(), self.intercept_publication_lock(claim_destination):
+            self.assertRaisesRegex(closure.PathError, 'output already exists', closure.run, self.pdk, self.out)
+        self.assertEqual((self.out/'sentinel').read_bytes(), b'concurrent publisher')
         self.assert_clean_scratch()
 
     def test_final_publication_never_replaces_concurrent_empty_directory(self):
-        out = self.root/'published'
         publish = closure.publish
         competing = None
         def collide(parent_fd, staged_name, out_name):
@@ -565,10 +559,10 @@ class ClosureTests(unittest.TestCase):
             competing = closure.entry_stat(parent_fd, out_name)
             publish(parent_fd, staged_name, out_name)
         with self.stages(), patch.object(closure, 'publish', side_effect=collide):
-            self.assertRaisesRegex(closure.PathError, 'output already exists', closure.run, self.pdk, out)
+            self.assertRaisesRegex(closure.PathError, 'output already exists', closure.run, self.pdk, self.out)
         self.assertIsNotNone(competing)
-        self.assertEqual(out.stat().st_ino, competing.st_ino)
-        self.assertEqual(list(out.iterdir()), [])
+        self.assertEqual(self.out.stat().st_ino, competing.st_ino)
+        self.assertEqual(list(self.out.iterdir()), [])
         self.assert_clean_scratch()
 
     def test_publication_stays_in_pinned_parent_after_path_becomes_symlink(self):
@@ -602,19 +596,18 @@ class LiveClosureTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout
-        with tempfile.TemporaryDirectory() as work:
-            scratch = Path(work)
-            self.assertFalse(scratch.is_relative_to(closure.ROOT), 'the proof requires out-of-tree scratch space')
-            handoffs = []
-            for seed in ('1', '42'):
-                env['PYTHONHASHSEED'] = seed
-                out = scratch/f'seed{seed}'
-                options = ('--run-controls',) if seed == '1' else ()
-                log = invoke('run', '--pdk', 'build/pdk', '--out', str(out), *options)
-                if seed == '1':
-                    self.assertEqual(sum(line.startswith('control ') for line in log.splitlines()), 6)
-                invoke('verify', '--pdk', 'build/pdk', '--handoff-dir', str(out))
-                handoffs.append(out)
-            for name in sorted(closure.PAYLOAD | {closure.MANIFEST}):
-                with self.subTest(name=name):
-                    self.assertEqual((handoffs[0]/name).read_bytes(), (handoffs[1]/name).read_bytes())
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertFalse(scratch.is_relative_to(closure.ROOT), 'the proof requires out-of-tree scratch space')
+        handoffs = []
+        for seed in ('1', '42'):
+            env['PYTHONHASHSEED'] = seed
+            out = scratch/f'seed{seed}'
+            options = ('--run-controls',) if seed == '1' else ()
+            log = invoke('run', '--pdk', 'build/pdk', '--out', str(out), *options)
+            if seed == '1':
+                self.assertEqual(sum(line.startswith('control ') for line in log.splitlines()), 6)
+            invoke('verify', '--pdk', 'build/pdk', '--handoff-dir', str(out))
+            handoffs.append(out)
+        for name in sorted(closure.PAYLOAD | {closure.MANIFEST}):
+            with self.subTest(name=name):
+                self.assertEqual((handoffs[0]/name).read_bytes(), (handoffs[1]/name).read_bytes())

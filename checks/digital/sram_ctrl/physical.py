@@ -28,8 +28,7 @@ from checks.sram.core.reference import reference_cdl
 from examples.digital.sram_ctrl.binding import EXAMPLE, INSTANCE, TOP, render_top, roles
 from generators.digital.flow import scripts
 from generators.digital.flow.physical import (
-    check_placements, inventory, load_master, placement_rows, terminal_boxes,
-)
+    check_placements, inventory, load_master, placement_rows, terminal_boxes)
 from generators.digital.flow.run import Runner, run as flow, sha
 from generators.digital.flow.validate import macro_clock, macro_plan
 from generators.digital.liberty.config import CORNERS
@@ -60,14 +59,17 @@ SUPPLIES = ('VDD', 'VSS')
 GEOMETRY_SCRIPT = ROOT / 'checks/digital/paths/route_geometry.tcl'
 
 
+def reject_if(failed, message, error=ValueError):
+    """Raise `error(message)` when `failed` is true."""
+    if failed:
+        raise error(message)
+
+
 def pin_bindings(contract):
-    logical_nets = {
-        'clock': DRIVER_NET, 'select': 'macro_request', 'write_enable': 'macro_write_enable',
-        'word_address': 'macro_address', 'write_data': 'macro_write_data',
-        'read_data': 'macro_read_data', 'primary_power': 'VDD', 'primary_ground': 'VSS',
-    }
-    return {pin: logical_nets[role] + pin[len(port['name']):]
-            for role, port in roles(contract).items()
+    logical_nets = {'clock': DRIVER_NET, 'select': 'macro_request', 'write_enable': 'macro_write_enable',
+                    'word_address': 'macro_address', 'write_data': 'macro_write_data',
+                    'read_data': 'macro_read_data', 'primary_power': 'VDD', 'primary_ground': 'VSS'}
+    return {pin: logical_nets[role] + pin[len(port['name']):] for role, port in roles(contract).items()
             for pin in contract.port_bits[port['name']]}
 
 
@@ -104,8 +106,7 @@ def master_views(root, master):
 
 def qualified_driver(clock_driver, base):
     qualified = clock_driver / 'qualification.json'
-    if not qualified.is_file():
-        raise ValueError('Supply the qualified CLKBUF_X4 handoff with --clock-driver')
+    reject_if(not qualified.is_file(), 'Supply the qualified CLKBUF_X4 handoff with --clock-driver')
     receipt = json.loads(qualified.read_text())
     if (receipt['master'] != DRIVER or receipt['wire_ff'] != WIRE_LIMIT_FF
             or {row['corner'] for row in receipt['observations']} != CORNERS.keys()
@@ -149,8 +150,7 @@ def overlay(pdk, out, clock_driver, contract):
     write_models(macro_views['verilog'].parent, contract)
     blackbox = macro_views['verilog'].with_name(f'{MASTER}_blackbox.v')
     check_abstract(macro_views['gds'], macro_views['lef'], macro_views['cdl'],
-                   outline_layer=OUTLINE_LAYER, contract=contract,
-                   verilog_paths=(macro_views['verilog'], blackbox))
+                   outline_layer=OUTLINE_LAYER, contract=contract, verilog_paths=(macro_views['verilog'], blackbox))
 
     for kind, data in qualified_views.items():
         driver_views[kind].write_bytes(data)
@@ -217,8 +217,7 @@ def installed_decks(pdk):
         work = Path(directory)
         drc_deck, doc = drc.deck(work)
         lvs_deck = lvs.deck(work)
-        sources = (drc_deck, lvs_deck, lvs_deck.with_name('zpdk45.lvs'),
-                   lvs_deck.with_name('zpdk45_reference.py'))
+        sources = (drc_deck, lvs_deck, lvs_deck.with_name('zpdk45.lvs'), lvs_deck.with_name('zpdk45_reference.py'))
         digests = {}
         for source in sources:
             relative = source.relative_to(work)
@@ -265,11 +264,9 @@ def mixed_lvs(directory, gds, reference, top, kit):
     return status, database, dict(
         physical_devices=dict(Counter(device.device_class().name for device in physical.each_device())),
         reference_devices=dict(Counter(device.device_class().name for device in schematic.each_device())),
-        physical_mos_with_multiplicity=mos_counts(physical),
-        reference_mos_with_multiplicity=mos_counts(schematic),
+        physical_mos_with_multiplicity=mos_counts(physical), reference_mos_with_multiplicity=mos_counts(schematic),
         physical_pins=sorted(pin.name() for pin in physical.each_pin()),
-        reference_pins=sorted(pin.name() for pin in schematic.each_pin()),
-    )
+        reference_pins=sorted(pin.name() for pin in schematic.each_pin()))
 
 
 def check_expanded_lvs(status, devices, reference, kit, ports, *, leaf_mos=0):
@@ -296,8 +293,7 @@ def qualify_leaf(out, kit, contract, macro_views, doc):
     out.mkdir()
     gds = macro_views['gds']
     drc_report = drc_result(out, gds, MASTER, doc)
-    if drc_report['status'] or drc_report['non_density']:
-        raise ValueError('SRAM master DRC has non-density markers')
+    reject_if(drc_report['status'] or drc_report['non_density'], 'SRAM master DRC has non-density markers')
     independent = out / 'independent.cdl'
     independent.write_text(reference_cdl(MASTER))
     results = {}
@@ -307,8 +303,7 @@ def qualify_leaf(out, kit, contract, macro_views, doc):
         status, database, counts = mixed_lvs(case, gds, reference, MASTER, kit)
         if status != 0 or not set(contract.terminals) <= set(counts['physical_pins']):
             raise ValueError(f'SRAM master LVS mismatch against the {name} reference')
-        devices, wordlines, sense = sram_devices(database, contract.data['words'],
-                                                  contract.data['bits_per_word'])
+        devices, wordlines, sense = sram_devices(database, contract.data['words'], contract.data['bits_per_word'])
         results[name] = dict(expanded_mos=devices, wordlines=wordlines, sense_pairs=sense,
                              reference_sha256=sha(reference), **counts)
     return dict(gds_sha256=sha(gds), ordered_terminals=contract.terminals, drc=drc_report, lvs=results)
@@ -331,10 +326,8 @@ def replay_design(out, route, top, kit, contract, macro_views, driver_views):
     bench.write_text(functional.bench_source(contract, cycles))
     harness = bench, period, expected, windows
     results = {}
-    for name, sources, powered in (
-            ('rtl', (top, functional.CONTROLLER), False),
-            ('mapped', (route / 'synth.v',), False),
-            ('routed', (route / 'routed.v',), True)):
+    for name, sources, powered in (('rtl', (top, functional.CONTROLLER), False),
+                                   ('mapped', (route / 'synth.v',), False), ('routed', (route / 'routed.v',), True)):
         results[name] = simulate(out / name, contract, harness, sources, kit,
                                  macro_views, driver_views, power_pins=powered)
     if any(result['history'] != results['rtl']['history'] for result in results.values()):
@@ -452,15 +445,13 @@ def swap_reference_bits(text, contract):
     port = roles(contract)['write_data']['name']
     first, second = contract.port_bits[port]
     master = contract.data['master']
-    definition = next(line.split()[2:] for line in text.splitlines()
-                      if line.startswith(f'.subckt {master} '))
+    definition = next(line.split()[2:] for line in text.splitlines() if line.startswith(f'.subckt {master} '))
     left, right = 1 + definition.index(first), 1 + definition.index(second)
     head, circuit = text.rsplit(f'.subckt {TOP} ', 1)
     lines = circuit.splitlines()
     index, = (i for i, line in enumerate(lines) if line.endswith(' '+master))
     instance = lines[index].split()
-    if instance[left] == instance[right]:
-        raise ValueError('Data swap needs distinct CDL bindings')
+    reject_if(instance[left] == instance[right], 'Data swap needs distinct CDL bindings')
     instance[left], instance[right] = instance[right], instance[left]
     lines[index] = ' '.join(instance)
     return f'{head}.subckt {TOP} ' + '\n'.join(lines) + '\n'
@@ -498,8 +489,7 @@ def remove_pg_feed(layout, top, boxes):
     layer, (x0, y0, x1, _) = boxes[INSTANCE, 'VDD'][0]
     width = x1-x0
     window = db.Box(x0, y0-3*width, x1, y0-2*width)
-    return dict(pin='VDD', layer=layer, window=str(window),
-                removed_dbu2=cut_metal(layout, top, layer, window))
+    return dict(pin='VDD', layer=layer, window=str(window), removed_dbu2=cut_metal(layout, top, layer, window))
 
 
 def short_pg_feeds(layout, top, boxes):
@@ -571,8 +561,7 @@ def open_macro_input(layout, top, boxes, pins, geometry, contract):
                 if instance.cell.name.startswith(ROUTE_VIA_PREFIX) and instance.bbox().overlaps(cut):
                     instance.flatten(1)
             layer_id = layer_index(layout, inputs, name)
-            matches = [shape for shape in top.shapes(layer_id).each_overlapping(cut)
-                       if shape.bbox() == cut]
+            matches = [shape for shape in top.shapes(layer_id).each_overlapping(cut) if shape.bbox() == cut]
             if len(matches) != 1:
                 raise ValueError(f'Expected sole routed {name} cut at {pin}')
             matches[0].delete()
@@ -590,8 +579,7 @@ def spacing_fault(layout, top):
     gap = (spacing//(2*grid))*grid
     layer = layer_index(layout, inputs, 'metal1')
     x, y = 20*width, 20*width
-    rectangles = (db.Box(x, y, x+2*width, y+16*width),
-                  db.Box(x+2*width+gap, y, x+4*width+gap, y+16*width))
+    rectangles = (db.Box(x, y, x+2*width, y+16*width), db.Box(x+2*width+gap, y, x+4*width+gap, y+16*width))
     occupied = db.Region(top.begin_shapes_rec(layer))
     if any(not (occupied & db.Region(box.enlarged(spacing))).is_empty() for box in rectangles):
         raise ValueError('Spacing control must be isolated from the good route')
@@ -622,8 +610,7 @@ def master_faults(out, driver_gds, macro_digest):
     save_drawing(layout, top, out / 'renamed.gds')
     return {name: require_rejection(lambda: load_master(out / f'{name}.gds', MASTER, macro_digest), reason)
             for name, reason in (('absent', 'Missing GDS master'), ('empty', 'Empty GDS master'),
-                                 ('substituted', 'Substituted GDS master'),
-                                 ('renamed', 'drawing digest differs'))}
+                                 ('substituted', 'Substituted GDS master'), ('renamed', 'drawing digest differs'))}
 
 
 def bypass_driver(out, route, macro, kit, jobs):
@@ -641,8 +628,7 @@ write_db bypassed.odb
 ''' + scripts.INVENTORY
     runner.openroad('bypass', script, executable('openroad'), outputs=['bypassed.odb', 'inventory.tsv'])
     cells, pins, ports, _ = inventory(out / 'inventory.tsv')
-    if pins[INSTANCE]['CLK'] != 'clk':
-        raise ValueError('Bypass control did not connect the SRAM to the top clock')
+    reject_if(pins[INSTANCE]['CLK'] != 'clk', 'Bypass control did not connect the SRAM to the top clock')
     return require_rejection(lambda: macro_clock(cells, pins, macro, ports), 'exactly one sink')
 
 
@@ -652,18 +638,21 @@ def controls(out, route, gds, reference, kit, macro, contract, driver_views, doc
     for case in ('open-input', 'spacing', 'open-power', 'shorted-power', 'swapped-data', 'invalid-master',
                  'bypassed-driver'):
         (out / case).mkdir()
+    def layout_fault(name, filename, edit):
+        """Write one faulted layout and probe its merged metal."""
+        fault = out / name / filename
+        results[name] = fault_layout(gds, fault, edit)
+        layout, top = read_drawing(fault, TOP)
+        return fault, metal_connectivity(layout, top, pins, ports, boxes)
+
     case = out / 'open-input'
-    fault = case / 'open.gds'
-    results['open-input'] = fault_layout(
-        gds, fault, lambda layout, top: open_macro_input(layout, top, boxes, pins, geometry, contract))
-    layout, top = read_drawing(fault, TOP)
-    disconnected = metal_connectivity(layout, top, pins, ports, boxes)
+    fault, disconnected = layout_fault(
+        'open-input', 'open.gds', lambda layout, top: open_macro_input(layout, top, boxes, pins, geometry, contract))
     if ({pin for pin, connected in disconnected['signals'].items() if not connected}
             != {results['open-input']['pin']} or not all(disconnected['supplies'].values())):
         raise ValueError('Open-input control did not isolate exactly the selected macro terminal')
     status, _, _ = mixed_lvs(case, fault, reference, TOP, kit)
-    if status != 1:
-        raise ValueError('Severed SRAM input escaped mixed LVS')
+    reject_if(status != 1, 'Severed SRAM input escaped mixed LVS')
     results['open-input']['lvs'] = 'mismatch'
 
     case = out / 'spacing'
@@ -674,20 +663,13 @@ def controls(out, route, gds, reference, kit, macro, contract, driver_views, doc
         raise ValueError('Injected routing spacing fault did not fire METAL1.2')
     results['spacing']['drc'] = result
 
-    case = out / 'open-power'
-    fault = case / 'open.gds'
-    results['open-power'] = fault_layout(gds, fault, lambda layout, top: remove_pg_feed(layout, top, boxes))
-    layout, top = read_drawing(fault, TOP)
-    connectivity = metal_connectivity(layout, top, pins, ports, boxes)
+    _, connectivity = layout_fault('open-power', 'open.gds', lambda layout, top: remove_pg_feed(layout, top, boxes))
     if connectivity['supplies'] != {'VDD': False, 'VSS': True}:
         raise ValueError('Severed macro VDD feed escaped the physical connectivity check')
     results['open-power']['connectivity'] = connectivity['supplies']
 
-    case = out / 'shorted-power'
-    fault = case / 'shorted.gds'
-    results['shorted-power'] = fault_layout(gds, fault, lambda layout, top: short_pg_feeds(layout, top, boxes))
-    layout, top = read_drawing(fault, TOP)
-    connectivity = metal_connectivity(layout, top, pins, ports, boxes)
+    _, connectivity = layout_fault('shorted-power', 'shorted.gds',
+                                   lambda layout, top: short_pg_feeds(layout, top, boxes))
     if not connectivity['supply_short'] or any(connectivity['supplies'].values()):
         raise ValueError('Shorted macro supplies escaped the physical connectivity check')
     results['shorted-power']['connectivity'] = connectivity
@@ -696,8 +678,7 @@ def controls(out, route, gds, reference, kit, macro, contract, driver_views, doc
     swapped = case / 'swapped.cdl'
     swapped.write_text(swap_reference_bits(reference.read_text(), contract))
     status, _, _ = mixed_lvs(case, gds, swapped, TOP, kit)
-    if status != 1:
-        raise ValueError('Swapped reference data bits escaped mixed LVS')
+    reject_if(status != 1, 'Swapped reference data bits escaped mixed LVS')
     results['swapped-data'] = 'mismatch'
     results['invalid-master'] = master_faults(out / 'invalid-master', driver_views['gds'],
                                              macro['gds_sha256'][MASTER])
@@ -707,8 +688,7 @@ def controls(out, route, gds, reference, kit, macro, contract, driver_views, doc
 
 def run(pdk, out, clock_driver):
     pdk, out, clock_driver = (p.resolve() for p in (pdk, out, clock_driver))
-    if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty')
+    reject_if(out.exists() and any(out.iterdir()), 'Output directory must be empty')
     if out == pdk or pdk in out.parents or out in pdk.parents:
         raise ValueError('The overlay output must be separate from the installed kit')
     doc, decks = installed_decks(pdk)
@@ -730,11 +710,10 @@ def run(pdk, out, clock_driver):
     units, nets = read_geometry(geometry.read_text())
     clock = clock_load(units, nets)
     route_summary = json.loads((route / 'physical.json').read_text())
-    route_summary.update(
-        detailed_route_violations=0, antenna_violations=0, regular_nets=len(nets),
-        regular_vias=sum(len(net.vias) for net in nets.values()),
-        regular_wire_um=sum(abs(x1-x0) + abs(y1-y0) for net in nets.values()
-                            for _, _, x0, y0, x1, y1 in net.segments) / units)
+    route_summary.update(detailed_route_violations=0, antenna_violations=0, regular_nets=len(nets),
+                         regular_vias=sum(len(net.vias) for net in nets.values()),
+                         regular_wire_um=sum(abs(x1-x0) + abs(y1-y0) for net in nets.values()
+                                             for _, _, x0, y0, x1, y1 in net.segments) / units)
     cells, pins, ports, counts = inventory(route / 'inventory.tsv')
     boxes = terminal_boxes(route / 'terminal-boxes.tsv')
     layout, merged_top = macro_access(contract, kit, macro_views, gds, route, cells, boxes, counts['UNITS'])
@@ -748,8 +727,7 @@ def run(pdk, out, clock_driver):
     nominal = out / 'nominal'
     nominal.mkdir()
     reports = drc_result(nominal, gds, TOP, doc)
-    if reports['status'] or reports['non_density']:
-        raise ValueError('Merged controller has non-density DRC markers')
+    reject_if(reports['status'] or reports['non_density'], 'Merged controller has non-density DRC markers')
     status, _, devices = mixed_lvs(nominal, gds, reference, TOP, kit)
     actual_mos = check_expanded_lvs(status, devices, reference, kit, ports,
                                     leaf_mos=leaf['lvs']['independent']['expanded_mos'])
@@ -759,8 +737,7 @@ def run(pdk, out, clock_driver):
     identities = {path.name: sha(path) for path in good}
     faults = controls(out / 'faults', route, gds, reference, kit, macro, contract,
                       driver_views, doc, geometry, pins, ports, boxes)
-    if any(sha(path) != identities[path.name] for path in good):
-        raise ValueError('Fault controls changed the good design')
+    reject_if(any(sha(path) != identities[path.name] for path in good), 'Fault controls changed the good design')
     restored = out / 'restored'
     restored.mkdir()
     if mixed_lvs(restored, gds, reference, TOP, kit)[0] or drc_result(restored, gds, TOP, doc)['status']:

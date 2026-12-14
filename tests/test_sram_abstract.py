@@ -7,12 +7,10 @@ import re
 from tempfile import TemporaryDirectory
 import unittest
 
-from checks.sram.abstract.check import (
-    Abstract, PROBE_LAYER, RoutingFixture, STEPPED_RAIL_BAND, STEPPED_RAIL_PIECES,
-    _check_parallel_runs, _check_route_outputs, _check_route_readback, _faults,
-    _probe_obstruction, _read_checked_abstract, _region, _replace_rectangle, _route_fixture,
-    check, read_lef,
-)
+from checks.sram.abstract.check import (Abstract, PROBE_LAYER, RoutingFixture, STEPPED_RAIL_BAND,
+                                        STEPPED_RAIL_PIECES, _check_parallel_runs, _check_route_outputs,
+                                        _check_route_readback, _faults, _probe_obstruction, _read_checked_abstract,
+                                        _region, _replace_rectangle, _route_fixture, check, read_lef)
 from generators.pcells.tapvia import Inputs, ROOT
 from generators.sram.contract import load_contract
 from generators.sram.lef import _obstruction_groups, generate
@@ -28,7 +26,6 @@ PROBE_OBSTRUCTION = (39340, 350, 59380, 490)
 
 def draw(path, inputs, contract, *, missing_label=None, omit_via=False, short_labels=False):
     import klayout.db as db
-
     layout = db.Layout()
     layout.dbu = float(inputs.dbu_nm / 1000)
     top = layout.create_cell(contract.data['master'])
@@ -51,7 +48,6 @@ def draw(path, inputs, contract, *, missing_label=None, omit_via=False, short_la
             shapes(top, 'metal1', 'label').insert(db.Text(name, x + 110, 510))
         if name != clock:
             shapes(top, 'metal1', 'pin').insert(db.Box(x + 35, 440, x + 195, 580))
-
     if short_labels:
         shapes(top, 'metal1').insert(db.Box(150, 500, 1150, 520))
     shapes(top, 'metal2').insert(db.Path([db.Point(115, 400), db.Point(115, 805)], 200))
@@ -160,27 +156,19 @@ class SramAbstract(unittest.TestCase):
     test_lef_pin_on_unconnected_metal = pin_fault(
         'clock', 'RECT 0.0175 0.22 0.0975 0.29', 'RECT 0.0175 0.47 0.0975 0.54',
         'LEF {pin}:.*off its metal2 conductor')
-    test_rectangle_extending_past_conductor = pin_fault(
-        'clock', '0.0975 0.29', '0.1125 0.29',
-        'LEF {pin}:.*off its metal2 conductor')
-    test_wrong_supply_use = pin_fault(
-        'ground', 'USE GROUND', 'USE POWER',
-        'LEF {pin}: USE POWER, expected GROUND')
-    test_wrong_direction = pin_fault(
-        'output', 'DIRECTION OUTPUT', 'DIRECTION INPUT',
-        'LEF {pin}: DIRECTION INPUT, expected OUTPUT')
-    test_fractional_database_coordinate = pin_fault(
-        'clock', 'RECT 0.0175', 'RECT 0.01751',
-        'LEF coordinate 0.01751 is off the database grid')
-    test_rectangle_outside_outline = pin_fault(
-        'clock', 'RECT 0.0175 0.22 0.0975 0.29', 'RECT 0.0175 0.22 3000000 0.29',
-        'LEF {pin}:.*outside the outline')
-    test_access_on_same_conductor_but_outside_marker = pin_fault(
-        'clock', '0.22 0.0975 0.29', '0.30 0.0975 0.37',
-        'metal2: port access differs from GDS pin markers')
-    test_access_on_cut_layer = pin_fault(
-        'clock', 'LAYER metal2', 'LAYER via1',
-        'LEF CLK: via1 is not an access metal')
+    test_rectangle_extending_past_conductor = pin_fault('clock', '0.0975 0.29',
+                                                        '0.1125 0.29', 'LEF {pin}:.*off its metal2 conductor')
+    test_wrong_supply_use = pin_fault('ground', 'USE GROUND', 'USE POWER', 'LEF {pin}: USE POWER, expected GROUND')
+    test_wrong_direction = pin_fault('output', 'DIRECTION OUTPUT',
+                                     'DIRECTION INPUT', 'LEF {pin}: DIRECTION INPUT, expected OUTPUT')
+    test_fractional_database_coordinate = pin_fault('clock', 'RECT 0.0175',
+                                                    'RECT 0.01751', 'LEF coordinate 0.01751 is off the database grid')
+    test_rectangle_outside_outline = pin_fault('clock', 'RECT 0.0175 0.22 0.0975 0.29',
+                                               'RECT 0.0175 0.22 3000000 0.29', 'LEF {pin}:.*outside the outline')
+    test_access_on_same_conductor_but_outside_marker = pin_fault('clock', '0.22 0.0975 0.29', '0.30 0.0975 0.37',
+                                                                 'metal2: port access differs from GDS pin markers')
+    test_access_on_cut_layer = pin_fault('clock',
+                                         'LAYER metal2', 'LAYER via1', 'LEF CLK: via1 is not an access metal')
 
     def test_missing_via_breaks_port_connection(self):
         draw(self.gds, self.inputs, self.contract, omit_via=True)
@@ -213,10 +201,8 @@ class SramAbstract(unittest.TestCase):
 
     def test_invalid_obstruction_rectangles(self):
         source = self.lef.read_text()
-        for layer, box, reason in [
-            ('metal1', '0 0 1 1', 'obstruction extends outside the outline'),
-            ('absent', '1 0.5 2 1', 'unknown obstruction layer'),
-        ]:
+        for layer, box, reason in [('metal1', '0 0 1 1', 'obstruction extends outside the outline'),
+                                   ('absent', '1 0.5 2 1', 'unknown obstruction layer')]:
             with self.subTest(layer=layer):
                 self.lef.write_text(source.replace('  OBS\n', f'  OBS\n    LAYER {layer} ;\n'
                                                               f'      RECT {box} ;\n'))
@@ -234,40 +220,33 @@ class SramAbstract(unittest.TestCase):
 
     def test_crossing_wide_obstructions_retain_both_parallel_runs(self):
         import klayout.db as db
-
         horizontal = (0, 3900, 10000, 4100)
         vertical = (4700, 0, 5300, 8000)
         occupied = db.Region([db.Box(*box) for box in (horizontal, vertical)])
         clipped = (20, 3900, 160, 4100)
-        groups = list(_obstruction_groups('metal1', occupied, [clipped], self.inputs,
-                                          preserve_runs=True))
-        self.assertTrue(any(width == 200 and (160, 3900, 10000, 4100) in boxes
-                            for width, boxes in groups))
+        groups = list(_obstruction_groups('metal1', occupied, [clipped], self.inputs, preserve_runs=True))
+        self.assertTrue(any(width == 200 and (160, 3900, 10000, 4100) in boxes for width, boxes in groups))
         self.assertTrue(any(width == 600 and vertical in boxes for width, boxes in groups))
         drawn = db.Region([db.Box(*box) for _, boxes in groups for box in boxes])
         self.assertTrue((drawn ^ (occupied - db.Region(db.Box(*clipped)))).is_empty())
 
     def test_stepped_wide_obstruction_retains_full_band_in_both_axes(self):
         import klayout.db as db
-
         layer = 'metal1'
         tiers = [(rule['conditions']['width_gt_nm'] / self.inputs.dbu_nm,
                   rule['conditions']['length_gt_nm'] / self.inputs.dbu_nm)
                  for rule in self.inputs.rules if rule['kind'] == 'wide_space' and layer in rule['layers']]
         for transform in (db.Trans(), db.Trans.M45):
             with self.subTest(transform=str(transform)):
-                occupied = db.Region([db.Box(*box).transformed(transform)
-                                      for box in STEPPED_RAIL_PIECES]).merged()
+                occupied = db.Region([db.Box(*box).transformed(transform) for box in STEPPED_RAIL_PIECES]).merged()
                 band = db.Box(*STEPPED_RAIL_BAND).transformed(transform)
                 expected = (band.left, band.bottom, band.right, band.top)
                 legacy = list(_obstruction_groups(layer, occupied, [], self.inputs))
-                preserved = list(_obstruction_groups(layer, occupied, [], self.inputs,
-                                                     preserve_runs=True))
+                preserved = list(_obstruction_groups(layer, occupied, [], self.inputs, preserve_runs=True))
                 self.assertFalse(any(width == 280 and expected in boxes for width, boxes in legacy))
                 self.assertTrue(any(width == 280 and expected in boxes for width, boxes in preserved))
                 for groups in (legacy, preserved):
-                    widths = {(layer, box): width for width, boxes in groups if width is not None
-                              for box in boxes}
+                    widths = {(layer, box): width for width, boxes in groups if width is not None for box in boxes}
                     boxes = [box for _, rectangles in groups for box in rectangles]
                     exported = Abstract('fixture', (0, 0), (4000, 4000), {}, {layer: boxes}, widths)
                     drawn = db.Region([db.Box(*box) for box in boxes])
@@ -279,8 +258,7 @@ class SramAbstract(unittest.TestCase):
                         _check_parallel_runs(layer, occupied, db.Region(), exported, tiers)
 
     def test_untested_orientation(self):
-        self.lef.write_text(re.sub(r'(  SIZE .*? ;\n)', r'\1  SYMMETRY X Y ;\n',
-                                   self.lef.read_text()))
+        self.lef.write_text(re.sub(r'(  SIZE .*? ;\n)', r'\1  SYMMETRY X Y ;\n', self.lef.read_text()))
         self.assertRaisesRegex(ValueError, 'only supports the drawn orientation', self.check_views)
 
 
@@ -288,7 +266,6 @@ class SramRealAbstract(unittest.TestCase):
     def test_drawn_core_and_independent_lef_fault_copies(self):
         from generators.sram.core.layout import Core, OUTLINE_LAYER
         from generators.sram.core.schematic import write_cdl
-
         build = ROOT/'build'
         build.mkdir(exist_ok=True)
         work = Path(self.enterContext(TemporaryDirectory(prefix='sram-real-abstract-', dir=build)))
@@ -305,8 +282,7 @@ class SramRealAbstract(unittest.TestCase):
         self.assertEqual(actual.rule_widths['metal1', WIDE_RAIL], 280)
         self.assertEqual(actual.origin, (0, 980))
         self.assertEqual(actual.size, (65360, 80430))
-        self.assertEqual(set(actual.obstructions), {'metal1', 'metal2', 'metal3', 'metal4',
-                                                    'via1', 'via2', 'via3'})
+        self.assertEqual(set(actual.obstructions), {'metal1', 'metal2', 'metal3', 'metal4', 'via1', 'via2', 'via3'})
         fixture = _route_fixture(work/'access.def', actual, core.tech, physical.conductors)
         self.assertEqual(fixture.pitch, core.pitch)
         self.assertEqual(set(fixture.supplies), {'VDD', 'VSS'})
@@ -316,12 +292,10 @@ class SramRealAbstract(unittest.TestCase):
             self.assertEqual((left + right) // 2, expected_x)
             self.assertEqual(expected_x % fixture.pitch, 0)
             self.assertEqual((bottom, top), (fixture.track[1], fixture.track[3]))
-
         faults = _faults(gds, lef, cdl, actual, units, options, PROBE_OBSTRUCTION)
         self.assertEqual(lef.read_text(), source)
         self.assertRegex(faults['off-metal'], r'^LEF CLK: .*off its metal4 conductor')
         self.assertRegex(faults['missing-obstruction'], r'^LEF metal3: obstruction differs')
-
         off_metal = read_lef(work/'off-metal.lef', units)
         changed_pins = [pin for pin in actual.pins if actual.pins[pin] != off_metal.pins[pin]]
         self.assertEqual(changed_pins, ['CLK'])
@@ -341,15 +315,12 @@ class SramRouteReadback(unittest.TestCase):
         endpoints = {('TOP', 'probe', 'left', 'metal3'): (0, 10, 10, 20),
                      ('TOP', 'probe', 'right', 'metal3'): (90, 10, 100, 20)}
         obstruction = (25, 10, 75, 20)
-        self.fixture = RoutingFixture(2000, (0, 0), (0, 0), 10, endpoints, (),
-                                      (5, 10, 95, 20), obstruction)
+        self.fixture = RoutingFixture(2000, (0, 0), (0, 0), 10, endpoints, (), (5, 10, 95, 20), obstruction)
         self.abstract = Abstract('fixture', (0, 0), (100, 100), {}, {'metal3': [obstruction]})
         self.ports = ('PLACEMENT 2000 0 0 0 0\n'
-                      'TOP probe left metal3 0 10 10 20\n'
-                      'TOP probe right metal3 90 10 100 20\n')
+                      'TOP probe left metal3 0 10 10 20\n' 'TOP probe right metal3 90 10 100 20\n')
         self.detour = ('WIRE probe - metal3 0 10 10 30\n'
-                       'WIRE probe - metal3 0 20 100 30\n'
-                       'WIRE probe - metal3 90 10 100 30\n')
+                       'WIRE probe - metal3 0 20 100 30\n' 'WIRE probe - metal3 90 10 100 30\n')
         self.straight = 'WIRE probe - metal3 5 10 95 20\n'
 
     def test_probe_obstruction_skips_floating_metal(self):
@@ -376,18 +347,15 @@ class SramRouteReadback(unittest.TestCase):
         endpoints = {('MACRO', 'n0', 'CLK', 'metal4'): (0, 0, 10, 10),
                      ('TOP', 'n0', 'term_0', 'metal4'): (0, 90, 10, 100)}
         fixture = replace(self.fixture, endpoints=self.fixture.endpoints | endpoints)
-        ports = (self.ports + self.detour + 'MACRO n0 CLK metal4 0 0 10 10\n'
-                 'TOP n0 term_0 metal4 0 90 10 100\n')
+        ports = (self.ports + self.detour + 'MACRO n0 CLK metal4 0 0 10 10\n' 'TOP n0 term_0 metal4 0 90 10 100\n')
         _check_route_readback(ports+'WIRE n0 - metal4 0 0 10 100\n', fixture, self.abstract)
         with self.assertRaisesRegex(AssertionError, 'CLK.*route n0 endpoints are disconnected'):
             _check_route_readback(ports+'WIRE n0 - metal4 0 0 10 30\nWIRE n0 - metal4 0 70 10 100\n',
                                   fixture, self.abstract)
 
     def test_layer_change_needs_a_contacting_via(self):
-        bridge = (self.ports + 'WIRE probe - metal3 0 10 10 20\n'
-                  'WIRE probe - metal3 90 10 100 20\n'
-                  'WIRE probe - metal4 0 10 100 20\n'
-                  'WIRE probe - via3 2 12 8 18\n')
+        bridge = (self.ports + 'WIRE probe - metal3 0 10 10 20\n' 'WIRE probe - metal3 90 10 100 20\n'
+                  'WIRE probe - metal4 0 10 100 20\n' 'WIRE probe - via3 2 12 8 18\n')
         _check_route_readback(bridge+'WIRE probe - via3 92 12 98 18\n', self.fixture, self.abstract)
         for cut in ('', 'WIRE probe - via2 92 12 98 18\n', 'WIRE probe - via3 82 12 88 18\n'):
             with (self.subTest(cut=cut),
@@ -395,10 +363,9 @@ class SramRouteReadback(unittest.TestCase):
                 _check_route_readback(bridge+cut, self.fixture, self.abstract)
 
     def test_placement_and_endpoint_readback(self):
-        for old, new, reason in [
-            ('2000 0 0 0 0', '2000 0 0 0 1', 'macro placement, origin or DBU differs'),
-            ('right metal3 90', 'right metal3 91', 'right: TOP access or net probe differs on metal3'),
-        ]:
+        for old, new, reason in [('2000 0 0 0 0', '2000 0 0 0 1', 'macro placement, origin or DBU differs'),
+                                 ('right metal3 90',
+                                  'right metal3 91', 'right: TOP access or net probe differs on metal3')]:
             with self.subTest(change=old), self.assertRaisesRegex(AssertionError, reason):
                 _check_route_readback(self.ports.replace(old, new)+self.detour, self.fixture, self.abstract)
 
@@ -423,7 +390,6 @@ class SramRouteReadback(unittest.TestCase):
             ('ROUTE 0 0', '', component, 'Incomplete SRAM fixture route'),
             ('ROUTE 0 1', 'metal3 spacing violation', component, 'emitted a DRC report'),
             ('ROUTE 0 1', '', component.replace('FIXED', 'PLACED'), 'fixed N placement'),
-            ('ROUTE 0 1', '', component.replace(' N ;', ' S ;'), 'fixed N placement'),
-        ]:
+            ('ROUTE 0 1', '', component.replace(' N ;', ' S ;'), 'fixed N placement')]:
             with self.subTest(verdict=verdict, drc=drc, placed=placed), self.assertRaisesRegex(AssertionError, reason):
                 _check_route_outputs(verdict, drc, placed, self.fixture, self.abstract)

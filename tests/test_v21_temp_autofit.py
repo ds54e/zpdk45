@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Exercise target isolation, candidate byte preservation, and a live parallel fit."""
+from contextlib import contextmanager
 from concurrent.futures import Future
 from hashlib import sha256
 import json
@@ -19,19 +20,14 @@ from tools import temp_qualification_diag as diagnostics
 FIT = [-40, 27, 85, 125]
 HOLDOUT = [25, 40, 100]
 
-
 def target_spec():
     # Project test values for a synthetic contract exercising the TC fitter.
     def rows(temperatures):
-        return {str(temp): dict(vth_slope_range_v_per_c=[-2.5e-3, -0.15e-3],
-                               ioff_ratio_range=[0.001, 1000], ion_monotonic_tt=True, vsat_zero_min_c=150)
-                for temp in temperatures}
-
+        return {str(temp): dict(vth_slope_range_v_per_c=[-2.5e-3, -0.15e-3], ioff_ratio_range=[0.001, 1000],
+                                ion_monotonic_tt=True, vsat_zero_min_c=150) for temp in temperatures}
     return dict(schema_version=1, device='nfet_hvt', supply_v=1, length_nm=50, width_nm=1000,
-                fit_temperatures_c=FIT.copy(), holdout_temperatures_c=HOLDOUT.copy(),
-                param_bounds={'kt1': [-0.65, -0.43], 'ute': [-5.0, -3.5]},
-                targets=rows(FIT), holdout_targets=rows(HOLDOUT))
-
+        fit_temperatures_c=FIT.copy(), holdout_temperatures_c=HOLDOUT.copy(), param_bounds={'kt1': [-0.65, -0.43],
+            'ute': [-5.0, -3.5]}, targets=rows(FIT), holdout_targets=rows(HOLDOUT))
 
 def freeze(work, spec):
     raw = json.dumps(spec).encode('ascii')
@@ -39,15 +35,17 @@ def freeze(work, spec):
     path.write_bytes(raw)
     return path, sha256(raw).hexdigest()
 
-
 def scratch():
     return TemporaryDirectory(prefix='v21-autofit-test-')
 
+@contextmanager
+def temporary_path():
+    with scratch() as directory:
+        yield Path(directory)
 
 def passing_samples(temperatures):
     return {temp: dict(converged=True, returncode=0, error_summary='', ion_a=0.002 - temp * 5e-6,
                        ioff_a=(temp + 41) * 1e-10, vth_v=0.50 - temp * 0.001) for temp in temperatures}
-
 
 def source_snapshot(root):
     # Git metadata may be unavailable. Snapshot the source tree, excluding local and generated files.
@@ -66,17 +64,14 @@ def source_snapshot(root):
                 files[path.relative_to(root)] = (path.lstat().st_mode, content)
     return files
 
-
 class TargetSpecTests(unittest.TestCase):
     def test_exact_hash_and_duplicate_json_keys(self):
         with scratch() as folder:
             path, digest = freeze(Path(folder), target_spec())
             self.assertEqual(autofit.load_target_spec(path, digest.upper())['target_spec_sha256'], digest)
             path.write_bytes(path.read_bytes() + b'\n')
-            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
-                autofit.load_target_spec(path, digest)
-            with self.assertRaisesRegex(ValueError, '64 hexadecimal'):
-                autofit.load_target_spec(path, '')
+            self.assertRaisesRegex(ValueError, 'SHA-256 mismatch', autofit.load_target_spec, path, digest)
+            self.assertRaisesRegex(ValueError, '64 hexadecimal', autofit.load_target_spec, path, '')
             raw = path.read_bytes().replace(b'"kt1":', b'"kt1": [-0.5, -0.3], "kt1":')
             path.write_bytes(raw)
             with self.assertRaisesRegex(ValueError, 'appears twice'):
@@ -91,12 +86,10 @@ class TargetSpecTests(unittest.TestCase):
 
     def test_empty_holdout_grid_is_refused(self):
         spec = dict(target_spec(), holdout_temperatures_c=[], holdout_targets={})
-        with self.assertRaisesRegex(ValueError, 'holdout_temperatures_c must be nonempty'):
-            autofit.validate_target_spec(spec)
+        self.assertRaisesRegex(ValueError, 'holdout_temperatures_c must be nonempty', autofit.validate_target_spec, spec)
 
     def test_forbidden_parameter_in_spec_and_writer(self):
-        with scratch() as folder:
-            work = Path(folder)
+        with temporary_path() as work:
             for key in ('vsat', 'vth0', 'lvsat', 'tnom', 'binunit', *diagnostics.VSAT_LENGTH_OFFSETS):
                 with self.subTest(parameter=key):
                     spec = target_spec()
@@ -120,8 +113,7 @@ class TargetSpecTests(unittest.TestCase):
                     spec = target_spec()
                     spec['param_bounds'][key] = [-1, 1]
                     message = f'{key} is unobservable at Vbs=0; requires body-bias targets'
-                    with self.assertRaisesRegex(ValueError, message):
-                        autofit.validate_target_spec(spec)
+                    self.assertRaisesRegex(ValueError, message, autofit.validate_target_spec, spec)
                     with self.assertRaisesRegex(ValueError, message):
                         autofit.emit_candidate_library('nfet_hvt', {'kt1': -0.5, key: 0}, out=out, length_nm=50)
             self.assertFalse(out.exists())
@@ -129,9 +121,8 @@ class TargetSpecTests(unittest.TestCase):
     def test_single_length_spec_refuses_kt1l_and_writer_accepts_it(self):
         spec = target_spec()
         spec['param_bounds']['kt1l'] = [-1e-8, 1e-8]
-        with self.assertRaisesRegex(ValueError, 'kt1l is unobservable in single-length schema v1'):
-            autofit.validate_target_spec(spec)
-
+        message = 'kt1l is unobservable in single-length schema v1'
+        self.assertRaisesRegex(ValueError, message, autofit.validate_target_spec, spec)
         with scratch() as folder:
             candidate = autofit.emit_candidate_library('nfet_hvt', {'kt1l': 2.5e-9}, out=folder, length_nm=50)
             source, _ = autofit._shipped_library('nfet_hvt')
@@ -151,8 +142,7 @@ class TargetSpecTests(unittest.TestCase):
                     autofit.validate_target_spec(spec)
             spec = target_spec()
             spec[label][key + '.0'] = spec[label][key]
-            with self.assertRaisesRegex(ValueError, 'unexpected or repeated'):
-                autofit.validate_target_spec(spec)
+            self.assertRaisesRegex(ValueError, 'unexpected or repeated', autofit.validate_target_spec, spec)
 
     def test_ion_ratio_band_requires_positive_ordered_bounds_in_both_splits(self):
         for label, key in (('targets', '125'), ('holdout_targets', '100')):
@@ -160,26 +150,21 @@ class TargetSpecTests(unittest.TestCase):
             for bounds in ([0, 0.95], [-0.8, 0.95], [0.95, 0.8], [0.8, float('inf')]):
                 with self.subTest(split=label, bounds=bounds):
                     spec[label][key]['ion_ratio_range'] = bounds
-                    with self.assertRaisesRegex(ValueError, 'ion_ratio_range'):
-                        autofit.validate_target_spec(spec)
+                    self.assertRaisesRegex(ValueError, 'ion_ratio_range', autofit.validate_target_spec, spec)
             spec[label][key]['ion_ratio_range'] = [0.8, 0.95]
             row = autofit.validate_target_spec(spec)[label][float(key)]
             self.assertEqual(row['ion_ratio_range'], (0.8, 0.95))
 
-
 class CandidateLibraryTests(unittest.TestCase):
     def test_unselected_line_byte_change_blocks_emission(self):
         render = autofit._render_candidate
-
         def corrupt(base, model, params):
             candidate = render(base, model, params)
             start, end = autofit._model_body(candidate, model).span(2)
             body = candidate[start:end]
             self.assertIn(b'+ u0=', body)
             return candidate[:start] + body.replace(b'+ u0=', b'+  u0=', 1) + candidate[end:]
-
-        with scratch() as folder, patch.object(autofit, '_render_candidate', side_effect=corrupt):
-            out = Path(folder)
+        with temporary_path() as out, patch.object(autofit, '_render_candidate', side_effect=corrupt):
             with self.assertRaisesRegex(ValueError, 'changed bytes outside the selected temperature parameters'):
                 autofit.emit_candidate_library('nfet_hvt', {'kt1': -0.5}, out=out, length_nm=50)
             self.assertEqual(list(out.iterdir()), [])
@@ -187,8 +172,7 @@ class CandidateLibraryTests(unittest.TestCase):
     def test_deterministic_temperature_only_emission_for_both_libraries(self):
         for device, length, suffix in (('nfet_hvt', 50, 'models/lib/zpdk45_hvt.lib'),
                                        ('pfet_thkox', 180, 'models/fit/thkox/ac13/zpdk45_thkox.lib')):
-            with self.subTest(device=device), scratch() as folder:
-                work = Path(folder)
+            with self.subTest(device=device), temporary_path() as work:
                 source, declaration = autofit._shipped_library(device)
                 self.assertEqual(source.relative_to(autofit.qualification.ROOT).as_posix(), suffix)
                 base = source.read_bytes()
@@ -201,7 +185,6 @@ class CandidateLibraryTests(unittest.TestCase):
                         device, dict(reversed(list(params.items()))), out=work / 'second', length_nm=length)
                     with self.assertRaises(FileExistsError):
                         autofit.emit_candidate_library(device, params, out=first.parent, length_nm=length)
-
                 content = first.read_bytes()
                 self.assertEqual(first.name, f'{device}_v21_candidate.lib')
                 self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o644)
@@ -212,7 +195,6 @@ class CandidateLibraryTests(unittest.TestCase):
                 self.assertEqual(list(first.parent.iterdir()), [first])
                 self.assertEqual(source.read_bytes(), base)
                 self.assertEqual(shipped.read_bytes(), base)
-
                 audit = diagnostics.audit_model_temperature_params(first, declaration['spice_model'], length_nm=length)
                 self.assertEqual(audit['unsupported_vsat_params'], {})
                 self.assertGreater(audit['vsat_eff_m_s'], 0)
@@ -223,10 +205,8 @@ class CandidateLibraryTests(unittest.TestCase):
                     self.assertAlmostEqual(default['t_vsat_zero_c'], 98.48, places=2)
 
     def test_existing_coefficient_is_updated_and_an_unsafe_candidate_is_discarded(self):
-        with scratch() as folder:
-            work = Path(folder)
-            first = autofit.emit_candidate_library('pfet_thkox', {'at': 15000, 'ute': -1.5},
-                                                   out=work, length_nm=180)
+        with temporary_path() as work:
+            first = autofit.emit_candidate_library('pfet_thkox', {'at': 15000, 'ute': -1.5}, out=work, length_nm=180)
             _, row = autofit._shipped_library('pfet_thkox')
             with patch.object(autofit, '_shipped_library', return_value=(first, row)):
                 second = autofit.emit_candidate_library('pfet_thkox', {'at': 0}, out=work / 'updated', length_nm=180)
@@ -242,9 +222,7 @@ class CandidateLibraryTests(unittest.TestCase):
             autofit._pinned_ngspice()
             self.assertEqual(launch.call_args.kwargs['env']['OMP_THREAD_LIMIT'], '1')
             banner.stdout = 'ngspice-44.20'
-            with self.assertRaisesRegex(RuntimeError, 'ngspice 44.2'):
-                autofit._pinned_ngspice()
-
+            self.assertRaisesRegex(RuntimeError, 'ngspice 44.2', autofit._pinned_ngspice)
 
 class FitIsolationTests(unittest.TestCase):
     def test_interior_margin_preserves_inclusive_band_limits_and_strict_ion_order(self):
@@ -293,8 +271,7 @@ class FitIsolationTests(unittest.TestCase):
     def check_fit_and_final_samples(self, holdout, gate_only):
         optimizing = False
         simulations = []
-        fit_measure_temps = tuple(sorted((*FIT, *gate_only)))
-        final_temps = tuple(sorted(FIT + HOLDOUT))
+        fit_measure_temps, final_temps = tuple(sorted((*FIT, *gate_only))), tuple(sorted(FIT + HOLDOUT))
         target_metrics = autofit._target_metrics
 
         class GuardedTemperatures(tuple):
@@ -331,7 +308,6 @@ class FitIsolationTests(unittest.TestCase):
             if optimizing:
                 self.assertEqual(tuple(temperatures), tuple(FIT))
             return target_metrics(samples, temperatures, targets, audit)
-
         raw_spec = target_spec()
         raw_spec['holdout_temperatures_c'] = list(holdout)
         raw_spec['holdout_targets'] = {str(temp): raw_spec['holdout_targets'][str(temp)] for temp in holdout}
@@ -356,7 +332,6 @@ class FitIsolationTests(unittest.TestCase):
             self.assertEqual([row['temperature_c'] for row in receipt['fit_metrics']], FIT)
             self.assertEqual([row['temperature_c'] for row in receipt['holdout_metrics']], list(holdout))
             self.assertEqual(receipt['gate_verdict']['metrics']['failed_temperatures_c'], [])
-
             simulations.clear()
             spec['holdout_targets'][100]['ioff_ratio_range'] = (5, 6)
             with self.assertRaisesRegex(ValueError, 'ioff_ratio_range'):
@@ -365,7 +340,6 @@ class FitIsolationTests(unittest.TestCase):
             self.assertFalse((work / 'failed').exists())
             self.assertEqual(tuple(temp for in_fit, name, temp in simulations if name == candidate and not in_fit),
                              final_temps)
-
 
 class FitPublicationTests(unittest.TestCase):
     def setUp(self):
@@ -395,28 +369,24 @@ class FitPublicationTests(unittest.TestCase):
         violation, _ = autofit._band_errors(1.0 + 1e-11, (0.5, 1.0))
         self.assertGreater(violation, 0)
         self.assertLess(violation, 1e-10)
-        fail = autofit._candidate_rank([violation], [0.0], 0)
-        worse = autofit._candidate_rank([0.0], [0.02], 1)
+        fail, worse = autofit._candidate_rank([violation], [0.0], 0), autofit._candidate_rank([0.0], [0.02], 1)
         late = autofit._candidate_rank([0.0], [0.01], 3)
         early = autofit._candidate_rank([0.0], [0.01], 2)
         self.assertEqual(fail, (1, violation, 0.0, 0))
         self.assertLess(fail, autofit._candidate_rank([2 * violation], [0.0], 0))
         receipt = self.fit((fail, dict(self.first, kt1=-0.53)), (worse, dict(self.first, kt1=-0.55)),
-                           (late, dict(self.first, kt1=-0.54)),
-                           (early, self.first))
+                           (late, dict(self.first, kt1=-0.54)), (early, self.first))
         self.assertEqual(receipt['fitted_params'], self.first)
 
     def test_nominal_dc_delta_limit_blocks_publication(self):
         for field in diagnostics.DC_FIELDS:
             with self.subTest(field=field):
                 self.out = self.work / field
-
                 def drift(probe, library, temperatures, directory):
                     samples = passing_samples(temperatures)
                     if library.name == 'nfet_hvt_v21_candidate.lib':
                         samples[27][field] *= 1 + 2e-9
                     return samples
-
                 self.measure.side_effect = drift
                 with self.assertRaisesRegex(ValueError, '27 C relative DC delta .* exceeds 1e-09'):
                     self.fit(((0, 0.0, 0.0, 0), self.first))
@@ -432,7 +402,6 @@ class FitPublicationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'candidate failed requalification'):
                     self.fit(((0, 0.0, 0.0, 0), self.first))
                 self.assertFalse(self.out.exists())
-
 
 class PublicationFitterInputTests(unittest.TestCase):
     def setUp(self):
@@ -460,7 +429,6 @@ class PublicationFitterInputTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'exactly one diagnostics import'):
                     temp_publish.fitter_input(self.root, historical=True)
 
-
 class LiveFitTests(unittest.TestCase):
     def test_pinned_parallel_hvt_fit_and_thick_oxide_convergence(self):
         if os.environ.get('ZPDK45_TEST_MODE') == 'fast':
@@ -480,17 +448,14 @@ class LiveFitTests(unittest.TestCase):
             spec['targets']['40'] = spec['holdout_targets'].pop('40')
             # Use a single emittable ute so the regression isolates movement in kt1.
             spec['param_bounds']['ute'] = [-4.200000000001, -4.199999999999]
-            device = spec['device']
-            length = spec['length_nm']
+            device, length = spec['device'], spec['length_nm']
             spice = autofit._pinned_ngspice()
             source, row = autofit._shipped_library(device)
             probe = autofit.Probe(device, row, spice, spec['supply_v'], length, spec['width_nm'])
-
             # Derive a narrow slope band around a feasible shifted candidate.
             shifted = autofit.emit_candidate_library(device, {'kt1': -0.53, 'ute': -4.2},
                                                      out=work / 'shifted', length_nm=length)
-            grid = sorted(fit + holdout)
-            shifted_samples = autofit._measure(probe, shifted, grid, shifted.parent)
+            shifted_samples = autofit._measure(probe, shifted, sorted(fit + holdout), shifted.parent)
             audit = diagnostics.audit_model_temperature_params(shifted, row['spice_model'], length_nm=length)
             self.assertEqual(diagnostics.evaluate_requalification_gate(
                 device, audit, shifted_samples, supply_v=probe.supply_v)['status'], 'pass')
@@ -498,10 +463,8 @@ class LiveFitTests(unittest.TestCase):
             fit_targets = autofit.validate_target_spec(spec)['targets']
             _, _, shifted_metrics = autofit._target_metrics(shifted_fit, fit, fit_targets, audit)
             for metric in shifted_metrics:
-                temp = metric['temperature_c']
-                slope = metric['vth_slope_v_per_c']
+                temp, slope = metric['temperature_c'], metric['vth_slope_v_per_c']
                 spec['targets'][str(temp)]['vth_slope_range_v_per_c'] = [slope - 2e-7, slope + 2e-7]
-
             bounds = autofit._emittable_bounds(autofit.validate_target_spec(spec)['param_bounds'])
             self.assertEqual(autofit._default_fraction('kt1', *bounds['kt1']), 1.0)
             default_kt1 = bounds['kt1'][1]
@@ -512,10 +475,8 @@ class LiveFitTests(unittest.TestCase):
             fit_targets = autofit.validate_target_spec(spec)['targets']
             _, _, start_metrics = autofit._target_metrics(samples, fit, fit_targets, audit)
             self.assertTrue(any('vth_slope_range_v_per_c' in metric['failed_targets'] for metric in start_metrics))
-
             path, digest = freeze(work, spec)
-            out = work / 'hvt'
-            temporary = work / 'scratch'
+            out, temporary = work / 'hvt', work / 'scratch'
             temporary.mkdir()
             with patch.dict(os.environ, {'TMPDIR': str(temporary)}), patch('tempfile.tempdir', None):
                 receipt = autofit.fit_temperature_params(path, target_spec_sha256=digest, out=out,
@@ -533,14 +494,12 @@ class LiveFitTests(unittest.TestCase):
             self.assertEqual([row['temperature_c'] for row in receipt['holdout_metrics']], holdout)
             for label in ('fit_metrics', 'holdout_metrics'):
                 self.assertTrue(all(not row['failed_targets'] for row in receipt[label]))
-            candidate = out / 'nfet_hvt_v21_candidate.lib'
-            report = out / 'fit-receipt.json'
+            candidate, report = out / 'nfet_hvt_v21_candidate.lib', out / 'fit-receipt.json'
             source, _ = autofit._shipped_library('nfet_hvt')
             self.assertEqual(receipt['base_library_sha256'], sha256(source.read_bytes()).hexdigest())
             self.assertEqual(receipt['candidate_library_sha256'], sha256(candidate.read_bytes()).hexdigest())
             self.assertEqual(json.loads(report.read_bytes()), receipt)
             self.assertEqual(set(out.iterdir()), {candidate, report})
-
             device = 'pfet_thkox'
             source, row = autofit._shipped_library(device)
             shipped = work / source.name

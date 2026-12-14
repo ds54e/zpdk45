@@ -171,8 +171,11 @@ def write_views(gds, cdl, *, root=ROOT, **parameters):
     for r in geometry.rectangles:
         cell.shapes(layout.layer(r.layer, r.datatype)).insert(db.Box(*_box(r)))
     metal = cell.shapes(layout.layer(*_layer(inputs, "metal1", "label")))
+    grid = int(inputs.grid)
     for pin, (r,) in labels.items():
-        metal.insert(db.Text(pin, db.Trans((r.x1 + r.x2) // 2, (r.y1 + r.y2) // 2)))
+        x = (r.x1 + r.x2) // (2 * grid) * grid
+        y = (r.y1 + r.y2) // (2 * grid) * grid
+        metal.insert(db.Text(pin, db.Trans(x, y)))
     options = db.SaveLayoutOptions()
     options.set_format_from_filename("switch.gds")
     options.gds2_write_timestamps = False

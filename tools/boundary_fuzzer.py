@@ -66,17 +66,14 @@ FAULTS = (
     'non_canonical_receipt_bytes',
 )
 
-
 class BoundaryFailure(ValueError):
     """The fixture is invalid or the verifier did not refuse the named fault."""
-
 
 @dataclass(frozen=True)
 class BoundaryFixture:
     input: Path
     output: Path
     root: Path | None = None
-
 
 @dataclass(frozen=True)
 class ContractSpec:
@@ -99,9 +96,8 @@ class ContractSpec:
     # When refresh is used, supply this callback for numeric faults too. Use
     # the provided encoder to hash payload bytes containing the injected token.
     refresh_numeric: Callable[[dict | list, Callable[[dict | list], bytes]], None] | None = None
-    # Encode the document or its payload with the repeated member still present
-    # when computing raw-byte bindings. The callback may update digest_field
-    # and any additional bindings declared here.
+    # Encode the document or its payload with the repeated member still present when computing raw-byte
+    # bindings. The callback may update digest_field and any additional bindings declared here.
     refresh_duplicate: Callable[[dict | list], None] | None = None
     duplicate_binding_fields: tuple[tuple[str | int, ...], ...] = ()
     # For fixtures with a fixed inventory, return a prepared in-package target
@@ -109,10 +105,8 @@ class ContractSpec:
     # same input at its original relative path within the linked directory.
     symlink_target: Callable[[BoundaryFixture, str], Path] | None = None
 
-
 def _member(document, path):
-    if not path or type(path[-1]) is not str:
-        raise BoundaryFailure('a field path must name an object member')
+    if not path or type(path[-1]) is not str: raise BoundaryFailure('a field path must name an object member')
     for key in path[:-1]:
         if (type(key) is int and key >= 0 and isinstance(document, list)
                 or type(key) is str and isinstance(document, dict)):
@@ -123,12 +117,9 @@ def _member(document, path):
         raise BoundaryFailure(f'no object member at {path!r}')
     return document, path[-1]
 
-
 def _encode(spec, document):
-    if spec.refresh is not None:
-        spec.refresh(document)
+    if spec.refresh is not None: spec.refresh(document)
     return spec.encode(document)
-
 
 class _RepeatedMember(dict):
     def __init__(self, members, key):
@@ -138,35 +129,28 @@ class _RepeatedMember(dict):
     def items(self):
         for key, value in super().items():
             yield key, value
-            if key == self.key:
-                yield key, value
-
+            if key == self.key: yield key, value
 
 def _same_json(left, right):
-    if type(left) is not type(right):
-        return False
+    if type(left) is not type(right): return False
     if isinstance(left, dict):
         return left.keys() == right.keys() and all(_same_json(left[key], right[key]) for key in left)
     if isinstance(left, list):
         return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
-    if isinstance(left, Decimal):
-        return left.compare_total(right) == 0
+    if isinstance(left, Decimal): return left.compare_total(right) == 0
     return left == right
-
 
 def _duplicate_fault(spec, raw, document):
     path = spec.integer_field
     parent, key = _member(document, path)
     repeated = _RepeatedMember(parent, key)
-    if len(path) == 1:
-        document = repeated
+    if len(path) == 1: document = repeated
     else:
         container = document
         for part in path[:-2]:
             container = container[part]
         container[path[-2]] = repeated
-    if spec.refresh_duplicate is not None:
-        spec.refresh_duplicate(document)
+    if spec.refresh_duplicate is not None: spec.refresh_duplicate(document)
     changed = spec.encode(document)
 
     duplicates = []
@@ -200,34 +184,28 @@ def _duplicate_fault(spec, raw, document):
         raise BoundaryFailure('duplicate probe changed a field outside its declared bindings')
     return changed
 
-
 def _token_fault(spec, document, parent, key, token):
     # The marker addresses this specific member even when values elsewhere in
     # the fixture have the same spelling. Encode before injecting raw JSON.
     marker = '__zpdk45_boundary_fuzzer_token__'
     placeholder = json.dumps(marker).encode()
     original = spec.encode(document)
-    if placeholder in original:
-        raise BoundaryFailure('fixture contains the reserved token marker')
+    if placeholder in original: raise BoundaryFailure('fixture contains the reserved token marker')
     parent[key] = marker
     if spec.refresh_numeric is not None:
         spec.refresh_numeric(document, lambda payload: spec.encode(payload).replace(placeholder, token))
     elif spec.refresh is not None:
         raise BoundaryFailure('fixture needs a numeric binding refresh callback')
     marked = spec.encode(document)
-    if marked.count(placeholder) != 1:
-        raise BoundaryFailure('encoder did not preserve the token marker')
+    if marked.count(placeholder) != 1: raise BoundaryFailure('encoder did not preserve the token marker')
     return marked.replace(placeholder, token, 1)
 
-
 def _json_fault(spec, fault, raw, document):
-    if fault == 'non_canonical_receipt_bytes':
-        return b' ' + raw
+    if fault == 'non_canonical_receipt_bytes': return b' ' + raw
     if fault == 'unexpected_extra_field':
         parent = document if isinstance(document, dict) else _member(document, spec.required_field)[0]
         key = '__boundary_extra__'
-        if key in parent:
-            raise BoundaryFailure('fixture contains the reserved extra field')
+        if key in parent: raise BoundaryFailure('fixture contains the reserved extra field')
         parent[key] = 0
         return _encode(spec, document)
     if fault == 'missing_required_field':
@@ -246,28 +224,19 @@ def _json_fault(spec, fault, raw, document):
         parent[key] = bool(parent[key])
         return _encode(spec, document)
 
-    if fault == 'duplicate_json_key':
-        return _duplicate_fault(spec, raw, document)
-
-    token = {
-        'json_nan_constant': b'NaN',
-        'json_infinity_constant': b'Infinity',
-        'json_float_overflow_1e999': b'1e999',
-    }[fault]
+    if fault == 'duplicate_json_key': return _duplicate_fault(spec, raw, document)
+    token = {'json_nan_constant': b'NaN', 'json_infinity_constant': b'Infinity',
+        'json_float_overflow_1e999': b'1e999'}[fault]
     parent, key = _member(document, spec.number_field or spec.integer_field)
     return _token_fault(spec, document, parent, key, token)
 
-
 def _unique_pairs(pairs):
     document = dict(pairs)
-    if len(document) != len(pairs):
-        raise BoundaryFailure('fixture contains a duplicate JSON key')
+    if len(document) != len(pairs): raise BoundaryFailure('fixture contains a duplicate JSON key')
     return document
-
 
 def _invalid_constant(token):
     raise BoundaryFailure(f'fixture contains a nonfinite JSON constant {token}')
-
 
 def _fixture(spec, root):
     fixture = spec.build(root)
@@ -287,37 +256,28 @@ def _fixture(spec, root):
     if not isinstance(document, (dict, list)) or spec.encode(document) != raw:
         raise BoundaryFailure('fixture input must be a canonical JSON object or array')
     for path, types in ((spec.integer_field, (int,)),
-                        (spec.number_field or spec.integer_field, (int, float, Decimal)),
-                        (spec.digest_field, (str,))):
+        (spec.number_field or spec.integer_field, (int, float, Decimal)), (spec.digest_field, (str,))):
         parent, key = _member(document, path)
-        if type(parent[key]) not in types:
-            raise BoundaryFailure(f'fixture field has the wrong type at {path!r}')
+        if type(parent[key]) not in types: raise BoundaryFailure(f'fixture field has the wrong type at {path!r}')
     parent, key = _member(document, spec.digest_field)
-    if not SHA256.fullmatch(parent[key]):
-        raise BoundaryFailure('fixture digest must be lowercase SHA-256')
+    if not SHA256.fullmatch(parent[key]): raise BoundaryFailure('fixture digest must be lowercase SHA-256')
     _member(document, spec.required_field)
     parent, key = _member(document, spec.number_field or spec.integer_field)
-    if not math.isfinite(parent[key]):
-        raise BoundaryFailure('fixture number must be finite')
+    if not math.isfinite(parent[key]): raise BoundaryFailure('fixture number must be finite')
     return BoundaryFixture(source, output, root), raw, document
-
 
 def _output_state(path):
     entries = [path]
-    if stat.S_ISDIR(path.lstat().st_mode):
-        entries.extend(sorted(path.rglob('*')))
+    if stat.S_ISDIR(path.lstat().st_mode): entries.extend(sorted(path.rglob('*')))
     state = []
     for entry in entries:
         info = entry.lstat()
-        if stat.S_ISREG(info.st_mode):
-            payload = entry.read_bytes()
-        elif stat.S_ISLNK(info.st_mode):
-            payload = entry.readlink()
+        if stat.S_ISREG(info.st_mode): payload = entry.read_bytes()
+        elif stat.S_ISLNK(info.st_mode): payload = entry.readlink()
         else:
             payload = None
         state.append((entry, info.st_dev, info.st_ino, info.st_mode, info.st_nlink, payload))
     return state
-
 
 def _input_link(spec, fixture, fault, stack):
     source, root = fixture.input, fixture.root
@@ -341,64 +301,49 @@ def _input_link(spec, fixture, fault, stack):
         target_input = safe_path(target / source.relative_to(entry)) if parent_link else target
         if not target_input.is_file() or target_input.read_bytes() != source.read_bytes():
             raise BoundaryFailure('symlink target must have the original input bytes')
-        if parent_link:
-            shutil.rmtree(entry)
+        if parent_link: shutil.rmtree(entry)
         else:
             entry.unlink()
     entry.symlink_to(os.path.relpath(target, entry.parent), target_is_directory=parent_link)
-
 
 def _verify(spec, fixture):
     if callable(spec.verify):
         try:
             result = spec.verify(fixture)
         except SystemExit as exit_status:
-            if exit_status.code is None or isinstance(exit_status.code, int):
-                return int(exit_status.code or 0), ''
+            if exit_status.code is None or isinstance(exit_status.code, int): return int(exit_status.code or 0), ''
             return 1, str(exit_status.code)
-        if isinstance(result, ContractResult):
-            return result.status, '\n'.join(result.diagnostics)
+        if isinstance(result, ContractResult): return result.status, '\n'.join(result.diagnostics)
         return result, ''
-
     root = fixture.root
     args = []
     for template in spec.verify:
         for name, value in (('input', fixture.input), ('output', fixture.output), ('root', root)):
             template = template.replace('{' + name + '}', str(value))
         args.append(template)
-    completed = run_process(
-        args, cwd=root, env=single_thread_env(extra={'TMPDIR': str(root)}),
+    completed = run_process(args, cwd=root, env=single_thread_env(extra={'TMPDIR': str(root)}),
         timeout=spec.timeout, text=True, errors='replace', stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, check=False,
-    )
+        stderr=subprocess.STDOUT, check=False)
     return completed.returncode, completed.stdout
-
 
 def _require_refusal(spec, fixture, pattern):
     code, diagnostic = _verify(spec, fixture)
     if type(code) is not int or code <= 0 or not diagnostic.strip() or not pattern.search(diagnostic):
         raise BoundaryFailure(f'expected refusal /{pattern.pattern}/, got {code!r}: {diagnostic.strip()}')
 
-
 def _user_xattrs(path):
-    if not hasattr(os, 'listxattr'):
-        return {}
+    if not hasattr(os, 'listxattr'): return {}
     try:
         names = os.listxattr(path, follow_symlinks=False)
     except OSError as error:
-        if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
-            return {}
+        if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP): return {}
         raise
-    return {name: os.getxattr(path, name, follow_symlinks=False)
-            for name in names if name.startswith('user.')}
-
+    return {name: os.getxattr(path, name, follow_symlinks=False) for name in names if name.startswith('user.')}
 
 def _make_fixture_directory_writable(path, info, mode):
     writable = mode | stat.S_IRWXU
-    if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-            and stat.S_IMODE(info.st_mode) != writable):
+    if (stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) != writable):
         path.chmod(writable, follow_symlinks=False)
-
 
 def _remove_fixture_entry(path, info):
     if stat.S_ISDIR(info.st_mode):
@@ -408,7 +353,6 @@ def _remove_fixture_entry(path, info):
         path.rmdir()
     else:
         path.unlink()
-
 
 def _restore_publication_metadata(original, path):
     # copystat merges attributes, so remove publication-only attributes first.
@@ -421,10 +365,8 @@ def _restore_publication_metadata(original, path):
         for name in current_attrs.keys() - original_attrs.keys():
             os.removexattr(path, name, follow_symlinks=False)
         for name, value in original_attrs.items():
-            if current_attrs.get(name) != value:
-                os.setxattr(path, name, value, follow_symlinks=False)
+            if current_attrs.get(name) != value: os.setxattr(path, name, value, follow_symlinks=False)
     shutil.copystat(original, path, follow_symlinks=False)
-
 
 def _snapshot_publication_fixture(root, snapshot):
     copies = {}
@@ -432,33 +374,28 @@ def _snapshot_publication_fixture(root, snapshot):
     def copy_file(source, target):
         info = os.lstat(source)
         inode = info.st_dev, info.st_ino
-        if inode in copies:
-            os.link(copies[inode], target)
+        if inode in copies: os.link(copies[inode], target)
         else:
             shutil.copy2(source, target)
             copies[inode] = target
 
     shutil.copytree(root, snapshot, symlinks=True, copy_function=copy_file)
 
-
 def _remove_publication_entries(snapshot, directory, output, link_counts):
     # Each live directory has been checked before descending into it. Unlink
     # replaced symlinks without following them into the receipt or elsewhere.
     _make_fixture_directory_writable(directory, directory.lstat(), stat.S_IMODE(snapshot.stat().st_mode))
     for path in directory.iterdir():
-        if path == output:
-            continue
+        if path == output: continue
         original = snapshot / path.name
         info = path.lstat()
         original_info = original.lstat() if os.path.lexists(original) else None
         if original_info is None or stat.S_IFMT(info.st_mode) != stat.S_IFMT(original_info.st_mode):
             _remove_fixture_entry(path, info)
-        elif stat.S_ISDIR(info.st_mode):
-            _remove_publication_entries(original, path, output, link_counts)
+        elif stat.S_ISDIR(info.st_mode): _remove_publication_entries(original, path, output, link_counts)
         elif stat.S_ISREG(info.st_mode):
             group = original_info.st_dev, original_info.st_ino
             link_counts[(info.st_dev, info.st_ino), group] += 1
-
 
 def _restore_publication_fixture(snapshot, directory, link_counts, restored):
     for original in snapshot.iterdir():
@@ -476,8 +413,7 @@ def _restore_publication_fixture(snapshot, directory, link_counts, restored):
             group = original_info.st_dev, original_info.st_ino
             member = restored.get(group)
             if path.exists():
-                if member is not None and path.samefile(member):
-                    continue
+                if member is not None and path.samefile(member): continue
                 info = path.lstat()
                 links = (info.st_dev, info.st_ino), group
                 # Only update inodes whose links all belong to this restored group.
@@ -494,7 +430,6 @@ def _restore_publication_fixture(snapshot, directory, link_counts, restored):
             else:
                 path.hardlink_to(member)
     _restore_publication_metadata(snapshot, directory)
-
 
 def _verify_existing_output(spec, fixture, pattern):
     root, output = fixture.root, fixture.output
@@ -518,7 +453,6 @@ def _verify_existing_output(spec, fixture, pattern):
     if not os.path.lexists(output) or _output_state(output) != previous:
         raise BoundaryFailure('verifier changed the pre-existing output')
 
-
 def _verify_writable_parent(spec, fixture, pattern, other_write_only):
     output = fixture.output
     with ExitStack() as stack:
@@ -530,11 +464,9 @@ def _verify_writable_parent(spec, fixture, pattern, other_write_only):
         try:
             _require_refusal(spec, fixture, pattern)
             safe_path(output.parent)
-            if os.path.lexists(output):
-                raise BoundaryFailure('verifier created an output in the writable parent')
+            if os.path.lexists(output): raise BoundaryFailure('verifier created an output in the writable parent')
         except BoundaryFailure as error:
             raise BoundaryFailure(f'parent mode {mode:04o}: {error}') from error
-
 
 def _verify_case(spec, root, fault, pattern, other_write_only):
     fixture, raw, document = _fixture(spec, root)
@@ -548,8 +480,7 @@ def _verify_case(spec, root, fault, pattern, other_write_only):
     with ExitStack() as stack:
         if fault in FAULTS[:8] or fault == 'non_canonical_receipt_bytes':
             changed = _json_fault(spec, fault, raw, document)
-            if changed == raw:
-                raise BoundaryFailure('generated fault did not change the fixture')
+            if changed == raw: raise BoundaryFailure('generated fault did not change the fixture')
             fixture.input.write_bytes(changed)
         elif fault == 'dangling_symlink_output':
             auxiliary = Path(stack.enter_context(TemporaryDirectory(prefix='boundary-path-', dir=root.parent)))
@@ -562,7 +493,6 @@ def _verify_case(spec, root, fault, pattern, other_write_only):
             safe_path(output.parent)
             if not output.is_symlink() or output.readlink() != target or os.path.lexists(target):
                 raise BoundaryFailure('verifier changed the dangling output or its target')
-
 
 def run(spec):
     """Return the number of faults refused; raise on the first invalid verdict."""
@@ -590,20 +520,17 @@ def run(spec):
                     probes = (False, True) if fault == 'world_writable_parent_0777' else (False,)
                     for other_write_only in probes:
                         with case_directory() as directory:
-                            _verify_case(spec, Path(directory).resolve(), fault, patterns[fault],
-                                         other_write_only)
+                            _verify_case(spec, Path(directory).resolve(), fault, patterns[fault], other_write_only)
             except (Exception, SystemExit) as error:
                 raise BoundaryFailure(f'{fault or "valid_fixture"}: {error}') from error
     return len(FAULTS)
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('spec', metavar='MODULE:FACTORY')
     args = parser.parse_args(argv)
     module, separator, factory = args.spec.partition(':')
-    if not separator or not module or not factory:
-        parser.error('spec must name MODULE:FACTORY')
+    if not separator or not module or not factory: parser.error('spec must name MODULE:FACTORY')
     try:
         count = run(getattr(importlib.import_module(module), factory)())
     except (ValueError, ImportError, AttributeError, re.error, TypeError, SystemExit) as error:
@@ -612,6 +539,4 @@ def main(argv=None):
     print(f'{count}/{len(FAULTS)} boundary faults refused')
     return 0
 
-
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == '__main__': sys.exit(main())

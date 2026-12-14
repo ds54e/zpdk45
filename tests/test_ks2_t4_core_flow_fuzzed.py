@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise report boundaries and the handoffs between core design flows."""
 from hashlib import sha256
-from math import inf, nextafter
+import json
+from math import inf, nan, nextafter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,13 +18,15 @@ from checks.models import qualification_matrix as qualification
 from checks.techlef.oracle import check_lef
 from checks.top.pin_tests import expected_pad_centre
 from examples.analog.sim import netlist
+from generators.digital.flow import run as flow, scripts
 from generators.digital.techlef.generate import generate as tech_lef
 from generators.fill import FillEngine
 from generators.fill.gds import MAX_SIDE_NM, validate_metal, validate_region
 from generators.io.frame import Frame
-from generators.klayout import lvs, netlist_ref, pdk
+from generators.klayout import lvs, manifest, netlist_ref, pdk
 from models.corner.generate import render as corner_library
 from models.passive.generate import render as passive_library, render_inductor
+from tests.sampling_support import fast
 from tools import boundary_fuzzer, mirrored_block_closure as block
 from tools._receipt_io import RECEIPT, canonical, stage_output, write_private_file
 
@@ -63,6 +66,38 @@ def reseal(record, encode=canonical):
 
 
 class CoreFlowTests(unittest.TestCase):
+    def test_verilog_include_receipts(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        top, cfg, leaf, b = (root / name for name in ('rtl/top.v', 'cfg.vh', 'rtl/sub/leaf.vh', 'rtl/b.vh'))
+        runner = flow.Runner(leaf.parent/'out', [top], 1)
+        top.write_bytes(b'// \xff\r/*\r\n`define MSG(name) `"value `\\`"name`\\`" here`"\nmodule top(input a, b, output y);\n'
+                        b'wire \\x/* ;\n`include "sub/cfg.vh"\n`include "b.vh"\nassign y = `USE_AND ? a & b : a | b;\nendmodule\n')
+        cfg.write_text('`define COMMENT_TEXT "/*"\n// `include "missing.vh"\n`include "leaf.vh"\n')
+        leaf.with_name('cfg.vh').symlink_to(cfg)
+        b.write_text('/*\n`include "missing.vh"\n*/\n`include "sub/leaf.vh"\n')
+        for name, error in (('missing.vh', 'Missing'), ('cfg.vh', 'Cyclic')):
+            leaf.write_text(f'`include "{name}"\n')
+            with self.assertRaisesRegex(ValueError, f'{error} Verilog include'):
+                flow.verilog_includes([top])
+        liberty = ROOT/'liberty/zpdk45_std__tt_1p00V_27C__max.lib'
+        command = [manifest.executable('yosys'), '-p', scripts.synthesis('top', [top], liberty).replace('\n', '; ')]
+        for use_and, cell in ((1, 'AND2_X1'), (0, 'OR2_X1')):
+            leaf.write_text(f'`define USE_AND {use_and}\n')
+            with self.assertRaisesRegex(ValueError, 'Inputs must be outside the output directory'):
+                flow.run('top', [top], root/'sdc', leaf.parent, root/'pdk', 1)
+            if fast() and not Path(command[0]).is_file():
+                self.skipTest('requires pinned yosys')
+            runner.stage('synthesis', command, [liberty], ['synth.v'])
+            row = json.loads((runner.out/'flow.json').read_text())['stages'][-1]
+            self.assertEqual(row['inputs'], {str(p): sha256(p.read_bytes()).hexdigest() for p in (top, liberty, cfg, leaf, b)})
+            netlist = (runner.out/'synth.v').read_bytes()
+            self.assertEqual(row['outputs']['synth.v'], sha256(netlist).hexdigest())
+            self.assertIn(f'{cell} '.encode(), netlist)
+        self.assertNotEqual(*(row['outputs']['synth.v'] for row in runner.receipt['stages']))
+        (runner.out/'leaf.vh').write_text('`define USE_AND 1\n')
+        with self.assertRaisesRegex(ValueError, 'is shadowed'):
+            runner.stage('synthesis', command, [liberty], ['synth.v'])
+
     def test_block_receipt_boundaries(self):
         spec = boundary_fuzzer.ContractSpec(
             build=block_fixture, verify=export_views, directory_output=True,
@@ -157,7 +192,7 @@ class CoreFlowTests(unittest.TestCase):
         for polarity in ('n', 'p'):
             for family, corner, temp, supply in (
                     ('core', 'ss', -40, 1.1), ('core', 'ff', 125, 1.1),
-                    ('hvt', 'tt', 27, 1.1), ('thkox', 'tt', 25, 1.8)):
+                    ('hvt', 'tt', 27, 1.0), ('thkox', 'tt', 25, 1.8), ('thkox', 'tt', 27, 1.8)):
                 device = f'{polarity}fet_{family}'
                 point = dict(corner=corner, temperature_c=temp, vdd_v=supply)
                 with self.subTest(device=device, point=point):
@@ -166,6 +201,21 @@ class CoreFlowTests(unittest.TestCase):
                         with self.subTest(supply=excess), self.assertRaisesRegex(
                                 qualification.QualificationError, 'supply'):
                             qualification.require_qualified(device, matrix=matrix, **dict(point, vdd_v=excess))
+
+    def test_nominal_only_rejects_unqualified_points(self):
+        matrix = qualification.load_matrix()
+        for device, temp, supply, reason in (
+                ('nfet_hvt', 27, 1.1, 'supply'),
+                ('pfet_hvt', 27, 0.01, 'supply'),
+                ('nfet_thkox', 26.0, 1.8, 'temperature'),
+                ('pfet_thkox', 25, 0.01, 'supply'),
+                ('pfet_thkox', 25.5, 1.8, 'temperature'),
+                ('pfet_thkox', True, 1.8, 'temperature'),
+                ('pfet_thkox', nan, 1.8, 'temperature'),
+                ('pfet_thkox', inf, 1.8, 'temperature')):
+            with self.subTest(device=device, temp=temp, supply=supply), self.assertRaisesRegex(
+                    qualification.QualificationError, reason):
+                qualification.require_qualified(device, corner='tt', temperature_c=temp, vdd_v=supply, matrix=matrix)
 
     def test_analog_netlist_round_trip(self):
         for name in ('inv', 'mirror', 'ota5t', 'comparator'):

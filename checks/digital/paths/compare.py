@@ -28,7 +28,7 @@ from checks.digital.routed_spef.reader import _node as routed_node, read_spef as
 from .combinational import combinational_vector
 from generators.digital.liberty.parse import Group, parse
 
-from .physical import Liberty, read_cdl, read_spef
+from .physical import Liberty, read_cdl, read_spef, reject_if
 from .results import (arrival_interval, blocked_control, load_control, metric, partition, render,
                       summarize, summary_values)
 from .slice import CoupledWire, card_audit, finite_number, prepare
@@ -72,8 +72,7 @@ class NativeCommands:
         try:
             with TemporaryFile(dir=log.parent) as stream:
                 result = guarded_run(command, operation=f'Path comparison {log.stem}',
-                                     cwd=cwd, env=env, stdout=stream,
-                                     stderr=subprocess.STDOUT, timeout=timeout)
+                                     cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=timeout)
                 stream.seek(0)
                 with log.open('wb') as finished:
                     copyfileobj(stream, finished)
@@ -190,20 +189,16 @@ def isolate(sim, design, path, lookups, vector, clock_branch, liberty):
         if not sequential:
             side = {pin: vector.fixed[net] for pin, net in side_pins(design, arc).items()}
             active = sensitized_lookup(liberty, arc, lookup, side)
-        values = isolated_arc(sim, f'isolated-{index:02d}', design, arc, active,
-                              vector.fixed, sequential=sequential)
+        values = isolated_arc(sim, f'isolated-{index:02d}', design, arc, active, vector.fixed, sequential=sequential)
         description = f"`{arc.source.pin} → {arc.sink.pin}`"
-        rows.extend([
-            metric(description+' delay', active.value_ps, values['delay'], active),
-            metric(description+' table slew', active.table_slew_ps, values['slew'], active),
-        ])
+        rows.extend([metric(description+' delay', active.value_ps, values['delay'], active),
+                     metric(description+' table slew', active.table_slew_ps, values['slew'], active)])
         deltas[arc.key] = values['delay'] - active.value_ps
         selections[arc.key] = active.value_ps - lookup.value_ps
         rows[-2].update(path_condition=lookup.condition, path_table_ps=lookup.value_ps,
                         condition_delta_ps=selections[arc.key])
     setup_lookup = lookups[path.capture_clock[-1].pin, path.data[-1].pin]
-    setup = setup_search(sim, 'isolated-setup', design, path,
-                         setup_lookup.input_ps, setup_lookup.second, load=4.)
+    setup = setup_search(sim, 'isolated-setup', design, path, setup_lookup.input_ps, setup_lookup.second, load=4.)
     estimate = setup['estimate_ps']
     rows.append(metric('Capture setup (4 fF Liberty bench load)', path.setup_ps, estimate,
                        setup_lookup, lookup_kind='setup'))
@@ -214,8 +209,7 @@ def measure_phase(sim, name, design, slice_, path, vector, lookups, *, branch, p
     mode = {}
     for label, lumped in (('distributed', False), ('lumped', True)):
         prefix = f'{name}-{label}'
-        trace = full_trace(sim, prefix, slice_, path, vector, clock_branch=branch,
-                           capture_phase=phase, lumped=lumped)
+        trace = full_trace(sim, prefix, slice_, path, vector, clock_branch=branch, capture_phase=phase, lumped=lumped)
         _, data, capture, _, _ = edges = path_edges(trace, path, slice_, branch, phase)
         clk, pin = path.capture_clock[-1], path.data[-1]
         data_at, data_slew = data[pin.pin]
@@ -273,8 +267,7 @@ def read_json_file(path, what):
 
     path = Path(path)
     try:
-        if path.is_symlink() or not path.is_file():
-            raise ValueError('not a regular file')
+        reject_if(path.is_symlink() or not path.is_file(), 'not a regular file')
         return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object,
                           parse_constant=reject_constant, parse_float=finite_float)
     except (OSError, ValueError, OverflowError) as error:
@@ -299,13 +292,11 @@ def macro_boundary_records(items, reserved=None):
     The card prefixes a boundary id and a measured mode and phase id with the same label, so a
     boundary id may not equal a generated `mode/phase` id (`reserved`, by default every one).
     """
-    if not isinstance(items, list) or not items:
-        raise ValueError('Macro boundary paths must be a nonempty list')
+    reject_if(not isinstance(items, list) or not items, 'Macro boundary paths must be a nonempty list')
     reserved = generated_path_ids() if reserved is None else set(reserved)
     records, seen = [], set()
     for item in items:
-        if not isinstance(item, dict):
-            raise ValueError('Each macro boundary path must be an object')
+        reject_if(not isinstance(item, dict), 'Each macro boundary path must be an object')
         name = item.get('path_id')
         if not isinstance(name, str) or not name or name in seen:
             raise ValueError(f'Macro boundary path {name!r} needs a unique nonempty path_id')
@@ -355,8 +346,7 @@ class RoutedSpef:
 
     def with_load(self, net, terminal, added_ff):
         """Return the SPEF text with `added_ff` more ground capacitance at one terminal of a net."""
-        if not finite_number(added_ff) or added_ff <= 0:
-            raise ValueError('Added load must be finite and positive')
+        reject_if(not finite_number(added_ff) or added_ff <= 0, 'Added load must be finite and positive')
         # Split lines and header fields as the reader does: a tab or leading blanks are legal.
         lines = self.text.splitlines()
         starts = [index for index, line in enumerate(lines) if line.split()[:1] == ['*D_NET']]
@@ -446,8 +436,7 @@ def merged_liberty(texts):
 
 def check_native_log(text, label):
     """Fail on any tool warning or error: the macro-design reports must be clean."""
-    found = [line for line in text.splitlines()
-             if re.match(r'\s*(\[(WARNING|ERROR)\b|Warning\b|Error\b)', line)]
+    found = [line for line in text.splitlines() if re.match(r'\s*(\[(WARNING|ERROR)\b|Warning\b|Error\b)', line)]
     if found:
         raise ValueError(f'Unexpected tool diagnostic in {label}: {found[0].strip()}')
 
@@ -674,8 +663,7 @@ def routed_inputs(top, flow, pdk):
         cdl_path = library/'cdl/zpdk45_std.cdl'
         return RoutedInputs(
             pdk, flow, flow/'routed.odb', flow/'routed.cdl', flow/'nominal.spef', flow/'timing-tt.log',
-            libraries, views, cdl_path.read_text(), [views[-1].read_text()], None,
-            lambda text: read_spef(text),
+            libraries, views, cdl_path.read_text(), [views[-1].read_text()], None, lambda text: read_spef(text),
             [cdl_path, flow/'timing-tt.log', flow/'routed.cdl', flow/'routed.odb'])
     # The SRAM controller route has its own handoff: the verified routed SPEF export. It holds
     # the route, the kit overlay with the SRAM and clock-driver views, and the coupled SPEF.
@@ -690,10 +678,9 @@ def routed_inputs(top, flow, pdk):
     # The routed CDL defines the standard cells, then the namespaced SRAM and driver masters.
     installed = installed_cdl(cdl_path.read_text(), macro['cdl'])
     liberty_texts = [views[-1].read_text(), *(path.read_text() for path in macro['liberty_max'])]
-    return RoutedInputs(
-        kit, route, route/'routed.odb', route/'routed.cdl', flow/'typ/routed.spef', None,
-        libraries, views, installed, liberty_texts, macro, RoutedSpef,
-        [cdl_path, flow/'handoff-manifest.json', route/'routed.cdl', route/'routed.odb'])
+    return RoutedInputs(kit, route, route/'routed.odb', route/'routed.cdl', flow/'typ/routed.spef', None,
+                        libraries, views, installed, liberty_texts, macro, RoutedSpef,
+                        [cdl_path, flow/'handoff-manifest.json', route/'routed.cdl', route/'routed.odb'])
 
 
 def compare(top, flow, out, pdk, native, *, boundary=None):
@@ -735,10 +722,8 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
             'puts "SUMMARY min"',
             f'report_checks -path_delay min {registers} -format full_clock_expanded -digits 9'])
         compact = read_path(summary, detailed=False)
-    detailed = openroad(native, out, 'sta-path', base, [
-        report_command(compact.group, compact),
-        'write_sdc -no_timestamp -digits 12 canonical.sdc',
-    ])
+    detailed = openroad(native, out, 'sta-path', base, [report_command(compact.group, compact),
+                                                        'write_sdc -no_timestamp -digits 12 canonical.sdc'])
     path = read_path(detailed, detailed=True)
     check_same_path(compact, path)
     worst = path
@@ -759,8 +744,7 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
             reject('A self-capture path has no separate slice stimulus')
         if top in FLOW_ROOT_DESIGNS and not low_phase_reachable(candidate):
             reject('The path is shorter than the low capture phase pulse')
-        if macro and any(point.instance in (macro['instance'], macro['driver_instance'])
-                         for point in candidate.data):
+        if macro and any(point.instance in (macro['instance'], macro['driver_instance']) for point in candidate.data):
             # The SRAM has no transistor model here: its paths are macro boundary paths.
             reject('The path crosses the SRAM macro boundary')
         if top in SMALL_DESIGNS:
@@ -770,9 +754,8 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
             return combinational_vector(directory, native, design, candidate)
         except ValueError as error:
             net = str(error).removeprefix('No combinational source for routed net ')
-            if macro and net != str(error) and any(
-                    inst.master == macro['master'] and net in inst.pins.values()
-                    for inst in design.instances.values()):
+            if macro and net != str(error) and any(inst.master == macro['master'] and net in inst.pins.values()
+                                                   for inst in design.instances.values()):
                 rejected['The cone reaches the unmodeled SRAM output'] += 1
                 raise NoStableSensitization(f'{error}: the SRAM output is not modeled') from error
             raise
@@ -787,11 +770,9 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
     early = None
     failures = []
     if pair:
-        early_log = openroad(native, out, 'sta-early-path', base,
-                                 [report_command(path.group, path, mode='min')])
+        early_log = openroad(native, out, 'sta-early-path', base, [report_command(path.group, path, mode='min')])
         early = read_path(early_log, detailed=True, mode='min')
-        if early.signature() != path.signature():
-            raise ValueError('Early timing selected a different path or edge')
+        reject_if(early.signature() != path.signature(), 'Early timing selected a different path or edge')
     port_loads = canonical_port_loads((out/'canonical.sdc').read_text(), design.ports)
     branch = top in SMALL_DESIGNS
     modes = {'ideal clocks': False}
@@ -805,8 +786,7 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
     isolated, lookup_delay, selections, lookup_setup, isolated_setup = isolate(
         sim, design, path, lookups, vector, branch, lib)
     result = dict(design=top, status='measured', corner='tt',
-                  inputs_sha256={**digests, **{p.name: sha(p) for p in (model, sdc, spef_path,
-                                                                        *inputs.pinned)}},
+                  inputs_sha256={**digests, **{p.name: sha(p) for p in (model, sdc, spef_path, *inputs.pinned)}},
                   timing_path=path_record(path), worst_setup_path=path_record(worst),
                   setup_fallback_reason=fallback, reachability=vector.proof, isolated=isolated,
                   isolated_setup=isolated_setup, modes={})
@@ -825,8 +805,7 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
                 interval = arrival_interval(early.arrival_ps, path.arrival_ps, observed)
                 runs['arrival_interval'] = interval
                 lumped = summary_values(runs['lumped'])['arrival']['spice_ps']
-                runs['lumped_arrival_interval'] = arrival_interval(early.arrival_ps, path.arrival_ps,
-                                                                  lumped)
+                runs['lumped_arrival_interval'] = arrival_interval(early.arrival_ps, path.arrival_ps, lumped)
                 if not interval['passed']:
                     failures.append(f'{name}, capture clock {phase}: DC arrival {observed:.6g} ps '
                                     f'outside the early and late interval '
@@ -834,25 +813,20 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
             phases[phase] = runs
         last = path.data_arcs[-1]
         arc_name = f'`{last.source.pin} → {last.sink.pin}`'
-        isolated_delay = next(row['spice_ps'] for row in isolated
-                              if row['metric'] == arc_name+' delay')
+        isolated_delay = next(row['spice_ps'] for row in isolated if row['metric'] == arc_name+' delay')
         high_delay, low_delay = (next(row['spice_ps'] for row in run['distributed']['rows']
-                                      if row['metric'] == 'Data '+arc_name+' delay')
-                                 for run in phases.values())
-        mode = dict(capture_phases=phases,
-                    last_arc=dict(arc=arc_name, isolated_delay_ps=isolated_delay,
-                                  high_minus_isolated_ps=high_delay-isolated_delay,
-                                  low_minus_isolated_ps=low_delay-isolated_delay,
-                                  low_minus_high_ps=low_delay-high_delay),
+                                      if row['metric'] == 'Data '+arc_name+' delay') for run in phases.values())
+        mode = dict(capture_phases=phases, last_arc=dict(arc=arc_name, isolated_delay_ps=isolated_delay,
+                                                         high_minus_isolated_ps=high_delay-isolated_delay,
+                                                         low_minus_isolated_ps=low_delay-isolated_delay,
+                                                         low_minus_high_ps=low_delay-high_delay),
                     network_audit=[card_audit(net) for net in slice_.networks.values()])
         result['modes'][name] = mode
 
     print(f'{top}: added load and controlling-value controls', flush=True)
     launch_q, capture_d = path.data[0], path.data[-1]
-    load_driver = next((p for p in path.data
-                        if p.load_ff is not None and design.signal(p.pin) in spef.wires), None)
-    if load_driver is None:
-        raise ValueError('The added-load control needs an annotated driver')
+    load_driver = next((p for p in path.data if p.load_ff is not None and design.signal(p.pin) in spef.wires), None)
+    reject_if(load_driver is None, 'The added-load control needs an annotated driver')
     control_net = design.signal(load_driver.pin)
     load_spef = out/'added-load.spef'
     load_spef.write_text(spef.with_load(control_net, load_driver.pin, ADDED_LOAD_FF))
@@ -860,19 +834,15 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
                              added_load_base(pdk, views, sdc, flow, load_spef, base, macro),
                              [report_command(path.group, path)])
     loaded_path = read_path(loaded_report, detailed=True)
-    if loaded_path.signature() != path.signature():
-        raise ValueError('Added load timing selected a different path or edge')
+    reject_if(loaded_path.signature() != path.signature(), 'Added load timing selected a different path or edge')
     loaded = prepare(design, loaded_path, lib, inputs.read_spef(load_spef.read_text()),
                      port_loads, nets, clock_branch=False)
-    trace = full_trace(sim, 'added-load', loaded, loaded_path, vector, clock_branch=False,
-                       capture_phase='low')
+    trace = full_trace(sim, 'added-load', loaded, loaded_path, vector, clock_branch=False, capture_phase='low')
     _, loaded_edges, _, _, _ = path_edges(trace, loaded_path, loaded, False, 'low')
     baseline = result['modes']['ideal clocks']['capture_phases']['low']['distributed']
     baseline_sim = summary_values(baseline)['arrival']['spice_ps']
-    load = load_control(path.arrival_ps, loaded_path.arrival_ps, baseline_sim,
-                        loaded_edges[capture_d.pin][0]-LAUNCH)
-    load.update(added_ff=ADDED_LOAD_FF, net=control_net, driver=load_driver.pin,
-                capture_data_phase='low')
+    load = load_control(path.arrival_ps, loaded_path.arrival_ps, baseline_sim, loaded_edges[capture_d.pin][0]-LAUNCH)
+    load.update(added_ff=ADDED_LOAD_FF, net=control_net, driver=load_driver.pin, capture_data_phase='low')
 
     blocked_slice = slices['ideal clocks']
     blocked_trace = full_trace(sim, 'blocked', blocked_slice, path, vector,
@@ -880,12 +850,10 @@ def compare(top, flow, out, pdk, native, *, boundary=None):
     start, stop = arrival_window(blocked_trace, path)
     blocked_trace.edge(launch_q.pin, launch_q.rising, start, stop)
     blocked = blocked_control(blocked_trace, vector.blocked_cell_output, capture_d.pin, start, stop)
-    blocked.update(net=vector.blocked_net, pin=vector.blocked_pin,
-                   value=1-vector.fixed[vector.blocked_net])
+    blocked.update(net=vector.blocked_net, pin=vector.blocked_pin, value=1-vector.fixed[vector.blocked_net])
     result['controls'] = dict(load=load, blocked=blocked)
     if boundary is not None:
-        result['macro_boundary_paths'] = macro_boundary_records(
-            boundary, generated_path_ids(result['modes']))
+        result['macro_boundary_paths'] = macro_boundary_records(boundary, generated_path_ids(result['modes']))
     failures += measured_record_problems(result, paired=pair)
     if macro:
         for log in sorted(out.glob('sta-*.log')):
@@ -915,8 +883,7 @@ def main(argv=None):
     from .hold import CORNERS, compare_hold
     from .hold_cells import characterize
     require_python()
-    parser = argparse.ArgumentParser(prog='sh checks/digital/paths/compare.sh',
-                                     description=__doc__)
+    parser = argparse.ArgumentParser(prog='sh checks/digital/paths/compare.sh', description=__doc__)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--pdk', type=Path, default=ROOT/'build/pdk')
     parser.add_argument('--design', choices=COMPARE_DESIGNS, action='append',
@@ -966,8 +933,7 @@ def main(argv=None):
             characterize(out, pdk, native, args.corner or CORNERS, args.cell, jobs=jobs)
             return 0
         passed = True
-        boundary = (macro_boundary_records(read_json_file(args.macro_boundary_paths,
-                                                          'macro boundary paths'))
+        boundary = (macro_boundary_records(read_json_file(args.macro_boundary_paths, 'macro boundary paths'))
                     if args.macro_boundary_paths else None)
         for top in dict.fromkeys(args.design or (DESIGNS if args.hold or args.clock_wires else SMALL_DESIGNS)):
             if top == 'sram_ctrl':
@@ -988,8 +954,7 @@ def main(argv=None):
                 for corner in dict.fromkeys(args.corner or ('tt',)):
                     passed = compare_hold(top, flow, out/top/corner, pdk, native, corner, jobs=jobs) and passed
             else:
-                compare(top, flow, out/top, pdk, native,
-                        boundary=boundary if top == 'sram_ctrl' else None)
+                compare(top, flow, out/top, pdk, native, boundary=boundary if top == 'sram_ctrl' else None)
     except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         return 2

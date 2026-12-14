@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Standard-library stub checks; no KLayout application or wheel is executed."""
+"""Exercise LVS command controls, reference parsing and routed comparisons."""
 import contextlib
 import io
 import json
@@ -677,6 +677,43 @@ class RoutedNormalizerHierarchy(unittest.TestCase):
 
 
 class RoutedRunnerControls(unittest.TestCase):
+    def test_unequal_parallel_lengths_match_in_both_reference_orders(self):
+        from subprocess import CompletedProcess
+        from generators.klayout import pdk, release
+
+        binary = shutil.which(cli.validate_manifest()['tools']['netgen']['binary'])
+        if binary is None:
+            self.skipTest('The pinned Netgen executable is unavailable')
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            layout, report, setup, kit = (work/name for name in ('layout.gds', 'netgen.rpt', 'setup.tcl', 'kit'))
+            pdk.install_inputs(kit, release.Projection(selected=(5, 5)))
+            layout.touch()
+            for frozen in ((4, 0), (4, 5), (5, 0)):
+                self.assertNotIn('parallel disable', pdk.netgen_setup(selected=frozen))
+            setup.write_text(pdk.netgen_setup(selected=(5, 5)))
+            short = 'M1 D G S B nfet_core W=240n L=100n NF=1 M=1\n'
+            long = 'M2 D G S B nfet_core W=240n L=200n NF=1 M=1\n'
+            template = '.subckt TOP D G S B\n{}.ends TOP\n'
+            drawn = '.model nfet_core nmos\n' + template.format(long + short)
+            args = ['--layout', str(layout), '--cell', 'TOP', '--report', str(report),
+                    '--netgen', binary, '--netgen-setup', str(setup)]
+            normalized = CompletedProcess([], 0, 'ZPDK45_ROUTED_IO_UNMARKED\n', '')
+            with (patch.object(cli, 'selected_kit', return_value=kit),
+                  patch.object(cli, 'lvs_invoke', return_value=normalized),
+                  patch.object(cli, 'run'),
+                  patch.object(cli, 'extracted_spice', return_value=drawn)):
+                for order, cards in [('ab', short + long), ('ba', long + short)]:
+                    for expected in (0, 1):
+                        with self.subTest(order=order, expected=expected):
+                            source = work/f'{order}.cdl'
+                            source.write_text(template.format(cards if expected == 0 else
+                                                              cards.replace('L=200n', 'L=180n')))
+                            with contextlib.redirect_stdout(io.StringIO()):
+                                self.assertEqual(cli.main([*args, '--routed-netlist', str(source)]), expected)
+                            verdict = cli.read_netgen_report(report.read_bytes(), 'TOP')
+                            self.assertEqual(verdict, dict(matches=expected == 0, layout_mos=2, reference_mos=2))
+
     def test_default_netgen_setup_comes_from_selected_kit(self):
         with tempfile.TemporaryDirectory() as directory:
             kit = Path(directory)/'renamed-kit'
@@ -727,6 +764,8 @@ class RoutedRunnerControls(unittest.TestCase):
         raw = (CANDIDATE_ROOT/'tests/fixtures/netgen-counter-removed.rpt').read_bytes()
         self.assertEqual(cli.read_netgen_report(raw, 'counter4'),
                          dict(matches=False, layout_mos=132, reference_mos=114))
+        self.assertFalse(cli.read_netgen_report(raw.replace(b'counter4', b'edge_mismatches'),
+                                               'edge_mismatches')['matches'])
         # Undecorated unequal counts remain an accepted mismatch.
         self.assertFalse(cli.read_netgen_report(raw.replace(b' **Mismatch**', b''), 'counter4')['matches'])
         for bad in (raw.replace(b' **Mismatch**', b'', 1), raw.replace(b'**Mismatch**', b'*Mismatch*'),
@@ -741,23 +780,37 @@ class RoutedRunnerControls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'CONTRADICTORY_MATCH'):
                 cli.read_netgen_report(bad, 'counter4')
 
+    def test_netgen_cell_name_is_not_a_diagnostic(self):
+        for cell in ('edge_mismatches', 'EDGE_MISMATCHES'):
+            report = (f'Cell {cell} (0) disconnected node: NC\nCell {cell} (1) disconnected node: NC\n'
+                      f'Subcircuit summary:\nCircuit 1: {cell} \t|Circuit 2: {cell} \t\nNumber of devices: 1 |'
+                      'Number of devices: 1\nNetlists match uniquely.\nCell pin lists are equivalent.\n'
+                      f'Device classes {cell} and {cell} are equivalent.\nFinal result: Circuits match uniquely.\n.\n')
+            for record in ('', 'ZPDK45 ordered MOS: MATCH\n'):
+                self.assertTrue(cli.read_netgen_report((report + record).encode(), cell)['matches'], (cell, record))
+                for diagnostic in ('Property errors were found.', 'Number of nets: 4 **Mismatch**',
+                                   f'Cell {cell} (1) disconnected node: {cell}'):
+                    with self.assertRaisesRegex(ValueError, 'CONTRADICTORY_MATCH', msg=(cell, record, diagnostic)):
+                        cli.read_netgen_report((diagnostic + '\n' + report + record).encode(), cell)
+
     def test_stub_reports_and_refusals(self):
+        from generators.klayout import pdk, release
+
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory)
             layout=root/'layout.gds';layout.write_bytes(b'stub')
             source=root/'reference.cdl'
             source.write_text('.subckt INV D G S B\nM0 D G S B nfet_core W=100n L=50n NF=1 M=1\n.ends INV\n')
             setup=root/'setup.tcl'
-            models=cli.generator().mos_specification(cli.generator().load_tech())['devices']
-            expected='# Generated from devices; predictive MOS-only netgen setup.\n'
-            for name,contract in sorted(models.items()):
-                for number in (1,2):
-                    expected+='model "-circuit'+str(number)+' '+name+'" '+('nmos' if contract['well']=='pwell'
-                        else 'pmos')+'\n'
-            expected+='permute default\nproperty default\n'
-            for name in sorted(models):
-                for number in (1,2):
-                    expected+='property "-circuit'+str(number)+' '+name+'" tolerance {w 0.0} {l 0.0} {nf 0.0}\n'
+            slots = [(f'"-circuit{number} {polarity}fet_{variant}"', polarity+'mos')
+                     for polarity in ('n', 'p') for variant in ('core', 'hvt') for number in (1, 2)]
+            header = '# Generated from devices; predictive MOS-only netgen setup.\n'
+            defaults = ''.join(f'model {slot} {model}\n' for slot, model in slots) + 'permute default\nproperty default\n'
+            tolerance = 'property {slot} tolerance {{w 0.0}} {{l 0.0}} {{nf 0.0}}\n'
+            legacy, modern = (header + defaults + ''.join((tolerance + disable).format(slot=slot) for slot, _ in slots)
+                              for disable in ('', 'property {slot} parallel disable\n'))
+            self.assertEqual(pdk.netgen_setup(selected=(5, 5)), modern)
+            expected = modern if release.kit_version() >= (5, 5) else legacy
             setup.write_text(expected)
             binary=root/'netgen';report=root/'report'
             pin=cli.validate_manifest()['tools']['netgen']['version']
@@ -794,6 +847,28 @@ class RoutedRunnerControls(unittest.TestCase):
 
 
 class ExtractedSpiceWriter(unittest.TestCase):
+    def test_guarded_mos_junction_defaults(self):
+        from generators.klayout import netlist_ref
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        kit = root/'build/pdk'
+        guarded = '.subckt TOP D G S B\nX1 D G S B nfet_core_x W=240n L=100n NF=1 M=1 {}\n.ends TOP\n'
+        plain = guarded.replace('X1', 'M1').replace('nfet_core_x', 'nfet_core')
+        sentinel = 'as=-1 ad=-1 ps=-1 pd=-1'
+        with patch.dict(os.environ, clear=True), patch.object(netlist_ref, 'ROOT', root):
+            for versions in (('5.5', '5.0'), ('5.0', '5.5')):
+                for path, version in zip((root, kit), versions, strict=True):
+                    (path/'tech').mkdir(parents=True, exist_ok=True)
+                    (path/'tech/kit.json').write_text(json.dumps({'version': version}))
+                self.assertEqual(netlist_ref.reference_kit_version(root), netlist_ref.reference_kit_version(root, kit=kit))
+        self.assertEqual(cli.mixed_reference(guarded.format(sentinel), 'TOP', kit=kit),
+                         cli.mixed_reference(guarded.format(''), 'TOP', kit=kit))
+        invalid = ((root, guarded, sentinel, 'AS'), (kit, plain, sentinel, 'AS'),
+                   (kit, guarded, 'as=-1 ad=0 ps=0 pd=0', 'AS'), (kit, guarded, 'pd=-2 ps=-2 ad=-2 as=-2', 'AS'),
+                   (kit, guarded, 'ad=-1 ps=-1 pd=-1', 'AD'), (kit, guarded, 'ps=-1e-12', 'PS'))
+        for selected, card, junctions, key in invalid:
+            with self.subTest(junctions=junctions), self.assertRaisesRegex(ValueError, f'^NEGATIVE_JUNCTION_PARAMETER: {key}$'):
+                cli.mixed_reference(card.format(junctions), 'TOP', kit=selected)
+
     def test_contract_corners_and_malformed_extraction(self):
         from generators.klayout import netlist_ref
         header = '#%lvsdb-klayout\nlayout(top(TOP) unit(0.0005) circuit(TOP '

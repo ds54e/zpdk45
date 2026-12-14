@@ -2,17 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Static power-domain checks for self-contained, transistor-level SPICE/CDL.
 
-Names are case insensitive. Boundary bindings map formal pins to domain names.
-A bound signal pin with a channel path inside the cell is an output. A gate
-crossing inside a boundary must lie on a path from a declared input (which
-may be tied to its domain's power rail) to a declared output. A domain can
-declare additional isolated p-well ties in its isolated_grounds list. For
-custom models without an nfet or pfet name prefix, device_limits must supply
-the polarity (nmos or pmos) for the bulk tie check.
-
-Under exact domain identity, power-gating header and footer switches between
-distinct domains (such as VDD_AON and VDD_GATED) report ERC_UNSHIFTED_CROSSING
-until explicit power-switch declarations are supported.
+Boundary bindings use case-insensitive names. Crossings must follow a declared
+input-to-output path. Custom MOS models require explicit polarity.
 """
 import sys
 sys.dont_write_bytecode = True
@@ -23,56 +14,36 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
-from collections import defaultdict
+from bisect import bisect_left
+from collections import defaultdict, namedtuple
 from dataclasses import dataclass, field
-from decimal import Decimal, DecimalException
+from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
 from heapq import heappop, heappush
 from itertools import combinations
 import json
+from math import lcm
 import os
 import re
 import stat
+from struct import unpack
 import tempfile
+from typing import NamedTuple
 
 
 class InputError(ValueError):
     """Invalid or unsupported input to the checker."""
 
 
-@dataclass(frozen=True)
-class Domain:
-    nominal: float
-    maximum: float
-
-
-@dataclass(frozen=True)
-class Rating:
-    maximum: float
-    polarity: str
-
+Domain = NamedTuple('Domain', [('nominal', float), ('maximum', float)])
+Rating = NamedTuple('Rating', [('maximum', float), ('polarity', str)])
+Rail = NamedTuple('Rail', [('name', str), ('power', bool), ('domains', frozenset[str])])
+Manifest = NamedTuple('Manifest', [('domains', dict[str, Domain]), ('rails', tuple[Rail, ...]),
+                                   ('ratings', dict[str, Rating]), ('boundaries', dict[str, dict[str, str]])])
 
 # Project values for core/HVT and the thick-oxide bound in devices/thkox/ac_range.json.
-DEFAULT_RATINGS = {
-    f'{prefix}fet_{family}': Rating(limit, f'{prefix}mos')
-    for prefix in ('n', 'p')
-    for family, limit in (('core', 1.10), ('hvt', 1.10), ('thkox', 1.80))
-}
-
-
-@dataclass(frozen=True)
-class Rail:
-    name: str
-    power: bool
-    domains: frozenset[str]
-
-
-@dataclass(frozen=True)
-class Manifest:
-    domains: dict[str, Domain]
-    rails: tuple[Rail, ...]
-    ratings: dict[str, Rating]
-    boundaries: dict[str, dict[str, str]]
+DEFAULT_RATINGS = {f'{prefix}fet_{family}': Rating(limit, f'{prefix}mos') for prefix in ('n', 'p')
+                   for family, limit in (('core', 1.10), ('hvt', 1.10), ('thkox', 1.80))}
 
 
 def object_fields(value, allowed, where):
@@ -141,7 +112,7 @@ def parse_manifest(raw):
     for key, uses in sorted(rail_uses.items()):
         members = frozenset(domain for _, domain, _, _ in uses)
         declarations = {shared for _, _, _, shared in uses}
-        shared = True in declarations and False not in declarations
+        shared = {True} <= declarations <= {True, None}
         if len(uses) != len(members) or (len(uses) > 1 and not shared):
             raise InputError(f'duplicate rail {key!r} requires an explicit shared ground')
         spelling, _, power, _ = min(uses)
@@ -149,10 +120,8 @@ def parse_manifest(raw):
 
     ratings = DEFAULT_RATINGS.copy()
     for model, entry in named_entries(data.get('device_limits', {}), 'device_limits'):
-        if isinstance(entry, dict):
-            object_fields(entry, {'max_v', 'polarity'}, f'device_limits.{model}')
-        else:
-            entry = {'max_v': entry}
+        entry = (object_fields(entry, {'max_v', 'polarity'}, f'device_limits.{model}')
+                 if isinstance(entry, dict) else {'max_v': entry})
         inferred = {'nfet': 'nmos', 'pfet': 'pmos'}.get(model.partition('_')[0])
         if inferred is None and 'polarity' not in entry:
             raise InputError(f'{model} requires an explicit MOS polarity')
@@ -179,9 +148,8 @@ def parse_manifest(raw):
 class Cell:
     name: str
     pins: tuple[str, ...] = ()
-    elements: list = field(default_factory=list)
+    elements: dict = field(default_factory=dict)
     aliases: list = field(default_factory=list)
-    instances: set = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -190,6 +158,7 @@ class Element:
     nodes: tuple[str, ...]
     model: str = ''
     resistance: Decimal | None = None
+    multiplier: Decimal = Decimal(1)
 
 
 SCALE = {name: power for name, power in zip(
@@ -197,26 +166,34 @@ SCALE = {name: power for name, power in zip(
 SPICE_NUMBER = r'([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)(meg|[tgkmunpf])?'
 
 
+def _scaled_number(match):
+    value = Decimal(match[1])
+    with localcontext() as context:
+        context.prec = max(context.prec, len(value.as_tuple().digits))
+        return value.scaleb(SCALE[match[2] or ''])
+
+
 def resistance(value, multiplier=None):
     match = re.fullmatch(SPICE_NUMBER + r'(?:ohms?)?', value.casefold())
     if not match:
         raise InputError(f'expected a literal resistor value, got {value!r}')
     try:
-        ohms = Decimal(match[1]).scaleb(SCALE[match[2] or ''])
+        ohms = _scaled_number(match)
     except DecimalException as exc:
         raise InputError(f'resistor value {value!r} is out of range') from exc
     if not ohms.is_finite() or ohms < 0:
         raise InputError(f'invalid resistor value {value!r}')
     if multiplier is None:
-        return ohms
+        return ohms, Decimal(1)
     match = re.fullmatch(SPICE_NUMBER, multiplier.casefold())
     if not match:
         raise InputError(f'expected a literal resistor multiplier, got {multiplier!r}')
     try:
-        count = Decimal(match[1]).scaleb(SCALE[match[2] or ''])
+        count = _scaled_number(match)
         if not count.is_finite() or count <= 0:
             raise InputError(f'resistor multiplier {multiplier!r} must be finite and positive')
-        return ohms / count
+        ohms / count  # Preserve the range check on the effective resistance.
+        return ohms, count
     except DecimalException as exc:
         raise InputError(f'resistor multiplier {multiplier!r} produces an out-of-range value') from exc
 
@@ -302,8 +279,8 @@ def parse_element(words):
             multipliers = [word[2:] for word in parameters if word.lower().startswith('m=')]
             if len(multipliers) > 1:
                 raise InputError(f'duplicate resistor multiplier on {name!r}')
-            ohms = resistance(values[0] if values else positional[2], multipliers[0] if multipliers else None)
-            return Element(name, tuple(positional[:2]), resistance=ohms)
+            ohms, count = resistance(values[0] if values else positional[2], multipliers[0] if multipliers else None)
+            return Element(name, tuple(positional[:2]), resistance=ohms, multiplier=count)
     raise InputError(f'invalid or unsupported element {name!r}')
 
 
@@ -344,10 +321,9 @@ def parse_netlist(raw, top):
             else:
                 element = parse_element([head, *words])
                 key = element.name.casefold()
-                if key in cell.instances:
+                if key in cell.elements:
                     raise InputError(f'duplicate instance {element.name!r}')
-                cell.instances.add(key)
-                cell.elements.append(element)
+                cell.elements[key] = element
         except ValueError as exc:
             raise InputError(f'line {number}: {exc}') from exc
     if cell is not outer:
@@ -369,20 +345,8 @@ class Net:
         return '/'.join((*self.scope, self.name))
 
 
-@dataclass(frozen=True)
-class Pin:
-    instance: str
-    cell: str
-    name: str
-    net: Net
-    domain: str | None
-
-
-@dataclass(frozen=True)
-class Terminal:
-    net: Net
-    pins: tuple[Pin, ...] = ()
-
+Pin = NamedTuple('Pin', [('instance', str), ('cell', str), ('name', str), ('net', Net), ('domain', str | None)])
+Terminal = namedtuple('Terminal', 'net pins', defaults=((),))
 
 @dataclass(frozen=True)
 class Mos:
@@ -396,14 +360,6 @@ class Mos:
 
 
 @dataclass(frozen=True)
-class Link:
-    instance: str
-    a: Net
-    b: Net
-    ohms: Decimal
-
-
-@dataclass(frozen=True)
 class Diode:
     instance: str
     model: str
@@ -411,12 +367,44 @@ class Diode:
     cathode: Net
 
 
+@dataclass(frozen=True)
+class Link:
+    instance: str
+    a: Net
+    b: Net
+    nominal: Decimal
+    multiplier: Decimal = Decimal(1)
+
+    @property
+    def exponent(self):
+        return self.nominal.adjusted() - self.multiplier.adjusted()
+
+    @property
+    def ohms(self):
+        if not self.nominal:
+            return 0
+        if not -40 <= self.exponent <= 9:
+            return 1_000_000_000  # Leave extreme links to the network solve.
+        return 1 / self.conductance()
+
+    def conductance(self):
+        exponent = self.exponent
+        if abs(exponent) > 40:
+            raise ValueError('extreme rail conductance requires a separate exponent')
+        return self.mantissa() * Fraction(10)**-exponent
+
+    def mantissa(self):
+        nominal, count = (Fraction(Decimal((0, digits, 1 - len(digits))))
+                          for _, digits, _ in (self.nominal.as_tuple(), self.multiplier.as_tuple()))
+        return count / nominal
+
+
 @dataclass
 class Boundary:
     instance: str
     ports: list[Terminal] = field(default_factory=list)
     mos: list[Mos] = field(default_factory=list)
-    links: list[tuple[Terminal, Terminal]] = field(default_factory=list)
+    links: list[tuple[Terminal, Terminal, Decimal]] = field(default_factory=list)
 
 
 @dataclass
@@ -426,17 +414,17 @@ class Circuit:
     nets: set[Net] = field(default_factory=set)
     mos: list[Mos] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
-    diodes: list[Diode] = field(default_factory=list)
+    diodes: list[tuple[Net, Net]] = field(default_factory=list)
     boundaries: list[Boundary] = field(default_factory=list)
     port_shorts: list[tuple[str, Net, Rail, Rail]] = field(default_factory=list)
+    diode_instances: list[Diode] = field(default_factory=list)
 
 
 def flatten(raw, top, manifest):
     selected, cells, globals_, deck_aliases = parse_netlist(raw, top)
     pins_by_cell = manifest.boundaries
     for name, bindings in pins_by_cell.items():
-        cell = cells.get(name)
-        if cell is not None:
+        if (cell := cells.get(name)) is not None:
             missing = bindings.keys() - {pin.casefold() for pin in cell.pins}
             if missing:
                 raise InputError(f'{cell.name} has no declared boundary pin(s) {", ".join(sorted(missing))}')
@@ -459,14 +447,14 @@ def flatten(raw, top, manifest):
             boundaries = (*boundaries, boundary)
             circuit.boundaries.append(boundary)
 
-        def link(location, a, b, ohms=Decimal(0)):
-            circuit.links.append(Link(location, a.net, b.net, ohms))
+        def link(location, a, b, ohms=Decimal(0), multiplier=Decimal(1)):
+            circuit.links.append(Link(location, a.net, b.net, ohms, multiplier))
             for context in boundaries:
-                context.links.append((a, b))
+                context.links.append((a, b, ohms))
 
         if actuals is None:
             actuals = tuple(Terminal(root.setdefault(pin.casefold(), Net((), pin))) for pin in cell.pins)
-            circuit.nets.update(actual.net for actual in actuals)
+            circuit.nets.update(term.net for term in actuals)
         for pin, actual in zip(cell.pins, actuals):
             canonical = pin.casefold()
             if canonical in rails_by_name:
@@ -482,15 +470,13 @@ def flatten(raw, top, manifest):
                 continue
             inherited = actual.pins
             if boundary is not None:
-                binding = Pin(instance, cell.name, pin, actual.net, bindings.get(canonical))
-                inherited = (*inherited, binding)
+                inherited = (*inherited, Pin(instance, cell.name, pin, actual.net, bindings.get(canonical)))
             port = ports[canonical] = Terminal(actual.net, inherited)
             if boundary is not None:
                 boundary.ports.append(port)
 
-        for net, names in rail_ports.items():
-            for first, second in combinations(sorted(names), 2):
-                circuit.port_shorts.append((instance, net, rails_by_name[first], rails_by_name[second]))
+        circuit.port_shorts.extend((instance, net, rails_by_name[first], rails_by_name[second])
+                                   for net, names in rail_ports.items() for first, second in combinations(sorted(names), 2))
 
         def resolve(name):
             canonical = name.casefold()
@@ -501,12 +487,11 @@ def flatten(raw, top, manifest):
             circuit.nets.add(net)
             return Terminal(net)
 
-        aliases = cell.aliases if active else deck_aliases + cell.aliases
-        for line, first, others in aliases:
+        for line, first, others in (cell.aliases if active else deck_aliases + cell.aliases):
             a = resolve(first)
             for other in others:
                 link(f'{instance}/line {line}', a, resolve(other))
-        for element in cell.elements:
+        for element in cell.elements.values():
             location = f'{instance}/{element.name}'
             terminals = tuple(resolve(net) for net in element.nodes)
             kind = element.name[0].lower()
@@ -523,11 +508,11 @@ def flatten(raw, top, manifest):
                 for context in boundaries:
                     context.mos.append(mos)
             elif kind == 'r':
-                a, b = terminals
-                link(location, a, b, element.resistance)
+                link(location, *terminals, element.resistance, element.multiplier)
             elif kind == 'd':
-                anode, cathode = terminals
-                circuit.diodes.append(Diode(location, element.model, anode.net, cathode.net))
+                anode, cathode = (term.net for term in terminals)
+                circuit.diodes.append((anode, cathode))
+                circuit.diode_instances.append(Diode(location, element.model, anode, cathode))
 
     walk(selected, (selected.name,), ())
     return circuit
@@ -557,8 +542,30 @@ def finding(rule, instance, model, terminal, net, domain, detail):
                 detail=detail)
 
 
+def diode_findings(circuit, connectivity, manifest):
+    fixed = connectivity.fixed
+    for diode in circuit.diode_instances:
+        a = connectivity.wires.find(diode.anode)
+        k = connectivity.wires.find(diode.cathode)
+        if a == k or a not in fixed or k not in fixed:
+            continue
+        anode_rails, cathode_rails = fixed[a], fixed[k]
+        anode_maximum = max((manifest.domains[domain].maximum
+                             for rail in anode_rails if rail.power for domain in rail.domains), default=0.0)
+        cathode_minimum = min(manifest.domains[domain].nominal if rail.power else 0.0
+                              for rail in cathode_rails for domain in rail.domains)
+        if cathode_minimum < anode_maximum:
+            anodes = ', '.join(sorted(rail.name for rail in anode_rails))
+            cathodes = ', '.join(sorted(rail.name for rail in cathode_rails))
+            domains = ','.join(sorted({domain for rail in anode_rails + cathode_rails for domain in rail.domains}))
+            detail = f'diode from {anodes} to {cathodes} can be forward biased'
+            yield finding('ERC_RAIL_SHORT', diode.instance, diode.model, 'A', diode.anode, domains, detail)
+
+
 def rail_shorts(circuit, wires):
     """Find rail pairs with a path below one ohm after collapsing parallel links."""
+    reported = {tuple(sorted((Net((), first.name), Net((), second.name))))
+                for _, _, first, second in circuit.port_shorts}
     for instance, net, first, second in circuit.port_shorts:
         domains = ','.join(sorted(first.domains | second.domains))
         detail = f'{first.name} and {second.name} rail pins are both wired to {net}'
@@ -608,7 +615,122 @@ def rail_shorts(circuit, wires):
             location = route[-1][0]
             instances = ', '.join(instance for group in reversed(route) for instance in group)
             detail = f'{start} and {end} are joined by {distances[end]:.28g} ohm via {instances}'
+            reported.add((start, end))
             yield finding('ERC_RAIL_SHORT', location, '', '', start, domains, detail)
+    yield from _effective_rail_shorts(circuit, wires, reported)
+
+
+class _Powers(dict):
+    """Sparse integer coefficients indexed by powers of ten."""
+
+    def __sub__(self, other):
+        return _Powers((power, coeff) for power in self.keys() | other.keys()
+                       if (coeff := self.get(power, 0) - other.get(power, 0)))
+
+    def __mul__(self, other):
+        terms = defaultdict(int)
+        for a, x in self.items():
+            for b, y in other.items():
+                terms[a + b] += x * y
+        return _Powers((power, coeff) for power, coeff in terms.items() if coeff)
+
+    def __floordiv__(self, other):
+        quotient, leading = _Powers(), max(other)
+        if len(other) == 1:
+            return _Powers((power - leading, coeff // other[leading]) for power, coeff in self.items())
+        while self:
+            power = max(self)
+            coeff, remainder = divmod(self[power], other[leading])
+            assert remainder == 0
+            term = _Powers({power - leading: coeff})
+            quotient.update(term)
+            self = self - term * other
+        return quotient
+
+    def sign(self):
+        carry = leftover = 0
+        previous = min(self, default=0)
+        for power, coeff in sorted(self.items()):
+            gap = power - previous
+            # A gap wider than the carry cannot reach the next coefficient.
+            carry, remainder = (divmod(carry, 10**gap) if gap < abs(carry).bit_length()
+                                else (-int(carry < 0), carry))
+            leftover |= bool(remainder)
+            carry, previous = carry + coeff, power
+        return (carry > 0) - (carry < 0) or leftover
+
+
+def _rounded_resistance(numerator, denominator):
+    if numerator.keys() == denominator.keys() == {0}:
+        return float(Fraction(numerator[0], denominator[0]))
+
+    def at_or_below_midpoint(bits):
+        lower, upper = (unpack('>d', n.to_bytes(8, 'big'))[0] for n in (bits, bits + 1))
+        midpoint = (Fraction(lower) + Fraction(upper)) / 2
+        side = (numerator * {0: midpoint.denominator} - denominator * {0: midpoint.numerator}).sign()
+        return side < 0 or (side == 0 and bits % 2 == 0)
+
+    bits = bisect_left(range(0x3ff0000000000000), True, key=at_or_below_midpoint)
+    return unpack('>d', bits.to_bytes(8, 'big'))[0]
+
+
+def _rail_resistance(links, start, end):
+    # Ground end, inject unit current at start, and clear the mantissa denominators.
+    weights = [(a, b, link.mantissa(), -link.exponent) if abs(link.exponent) > 40
+               else (a, b, link.conductance(), 0) for a, b, link in links]
+    scale = lcm(*(value.denominator for _, _, value, _ in weights))
+    nodes = sorted({node for a, b, _, _ in weights for node in (a, b)} - {start, end}) + [start]
+    indices, size = {node: i for i, node in enumerate(nodes)}, len(nodes)
+    zero, divisor = _Powers(), _Powers({0: 1})
+    matrix = [defaultdict(_Powers) for _ in nodes]
+    matrix[-1][size] = divisor
+    for a, b, value, power in weights:
+        coeff = scale // value.denominator * value.numerator
+        for u, v in ((a, b), (b, a)):
+            if u != end:
+                i = indices[u]
+                matrix[i][i] -= {power: -coeff}
+                if v != end:
+                    matrix[i][indices[v]] -= {power: coeff}
+    # Fraction-free Gauss–Jordan puts all voltages over the same determinant.
+    for i, pivot in enumerate(matrix):
+        diagonal = pivot.pop(i)
+        for j, row in enumerate(matrix):
+            if j != i:
+                factor = row.pop(i, zero)
+                columns = row.keys() | pivot.keys() if factor else row
+                matrix[j] = {k: value for k in columns if
+                             (value := (diagonal * row.get(k, zero) - factor * pivot.get(k, zero)) // divisor)}
+        divisor = diagonal
+    numerator = matrix[-1].get(size, zero) * {0: scale}
+    if (numerator - divisor).sign() >= 0:
+        return None, []
+    potentials = {end: zero, **{node: row.get(size, zero) for node, row in zip(nodes, matrix)}}
+    return _rounded_resistance(numerator, divisor), [
+        link.instance for a, b, link in links if (potentials[a] - potentials[b]).sign()]
+
+
+def _effective_rail_shorts(circuit, wires, reported):
+    components, branches, rails = Components(), defaultdict(list), defaultdict(list)
+    links = [(a, b, link) for link in circuit.links if link.nominal
+             if (a := wires.find(link.a)) != (b := wires.find(link.b))]
+    for a, b, _ in links:
+        components.join(a, b)
+    for a, b, link in links:
+        branches[components.find(a)].append((a, b, link))
+    for net in sorted(circuit.rails):
+        wire = wires.find(net)
+        rails[components.find(wire)].append((net, wire))
+    for component, terminals in rails.items():
+        for (start, a), (end, b) in combinations(terminals, 2):
+            if a == b or (start, end) in reported:
+                continue
+            ohms, active = _rail_resistance(branches[component], a, b)
+            if ohms is not None:
+                instances = sorted(active)
+                domains = ','.join(sorted(circuit.rails[start].domains | circuit.rails[end].domains))
+                detail = f'{start} and {end} have effective resistance {ohms:.28g} ohm via {", ".join(instances)}'
+                yield finding('ERC_RAIL_SHORT', instances[0], '', '', start, domains, detail)
 
 
 class Connectivity:
@@ -617,7 +739,7 @@ class Connectivity:
     def __init__(self, circuit):
         self.wires = Components()
         for link in circuit.links:
-            if not link.ohms:
+            if not link.nominal:
                 self.wires.join(link.a, link.b)
         self.fixed = defaultdict(list)
         self.external_power = defaultdict(set)
@@ -655,11 +777,10 @@ class Connectivity:
 
     def propagate_diodes(self, diodes):
         forward = defaultdict(set)
-        for diode in diodes:
-            if self.wires.find(diode.cathode) not in self.fixed:
-                forward[self.region(diode.anode)].add(self.region(diode.cathode))
-        # A diode carries the full upper bound. Preserve its origin for
-        # boundary-pin checks.
+        for anode, cathode in diodes:
+            if self.wires.find(cathode) not in self.fixed:
+                forward[self.region(anode)].add(self.region(cathode))
+        # A diode carries the full upper voltage bound and its origin.
         for power in (self.external_power, self.boundary_inputs):
             seeds = ((target, domain) for source, targets in forward.items()
                      for domain in power.get(source, ()) for target in targets)
@@ -668,14 +789,13 @@ class Connectivity:
                 self.driven.add(region)
 
     def seed_region(self, rail_net, signal):
-        if signal in self.fixed:
-            return
-        region = self.regions.find(signal)
-        for rail in self.fixed.get(rail_net, ()):
-            if rail.power:
-                self.external_power[region].update(rail.domains)
-            else:
-                self.ground[region].add(rail)
+        if signal not in self.fixed:
+            region = self.regions.find(signal)
+            for rail in self.fixed.get(rail_net, ()):
+                if rail.power:
+                    self.external_power[region].update(rail.domains)
+                else:
+                    self.ground[region].add(rail)
 
     def region(self, net):
         return self.regions.find(self.wires.find(net))
@@ -685,10 +805,7 @@ class Connectivity:
         region = self.regions.find(wire)
         if power:
             return self.external_power.get(region, set()) | self.boundary_inputs.get(region, set())
-        if wire in self.fixed:
-            rails = self.fixed[wire]
-        else:
-            rails = self.ground.get(region, ())
+        rails = self.fixed[wire] if wire in self.fixed else self.ground.get(region, ())
         return {domain for rail in rails if not rail.power and (include_shared or len(rail.domains) == 1)
                 for domain in rail.domains}
 
@@ -705,8 +822,7 @@ class Connectivity:
         return self.labels(net, power=True) or self.ground_drivers(net, self.driven)
 
     def external_drivers(self, net):
-        # Supplies can reach a region through resistors. Ground-domain drivers
-        # require a MOS channel.
+        # Ground-domain drivers require a MOS channel.
         return self.external_power.get(self.region(net)) or self.ground_drivers(net, self.channel_driven)
 
     def ground_drivers(self, net, driven):
@@ -741,14 +857,26 @@ def boundary_paths(boundary, connectivity, rail_names):
     def signal(term):
         return connectivity.wires.find(term.net) not in connectivity.fixed
 
-    def gate_path(term):
-        # A power-tied input keeps its formal identity even when it shares an
-        # actual wire with a supply port. Only the input can seed its gate path.
-        name = node(term)[1] or term.net.name
+    def _power_gate_path(term):
+        name = node(term)[1] or ('' if term.net.scope else term.net.name)
         return signal(term) or (name.casefold() not in rail_names and bool(connectivity.labels(term.net, power=True)))
 
+    ground_declared = {node(port) for port in boundary.ports
+                       if port.pins[-1].domain is not None and node(port)[1].casefold() not in rail_names
+                       and not signal(port) and connectivity.labels(port.net, power=False)}
+    ground_aliases = Components()
+    for a, b, ohms in boundary.links:
+        # A zero-ohm link preserves fixed-wire identity. Follow only scoped aliases.
+        if ground_declared and not ohms and all(key in ground_declared or (not key[1] and key[0].scope)
+                                                for key in (node(a), node(b))):
+            ground_aliases.join(node(a), node(b))
+    ground_roots = {ground_aliases.find(key) for key in ground_declared}
+
+    def gate_path(term):
+        return _power_gate_path(term) or ground_aliases.find(node(term)) in ground_roots
+
     channel_terms = [(mos.terminals[0], mos.terminals[2]) for mos in boundary.mos]
-    for a, b in boundary.links:
+    for a, b, _ in boundary.links:
         if gate_path(a) and gate_path(b):
             local.join(node(a), node(b))
     for a, b in channel_terms:
@@ -770,50 +898,47 @@ def boundary_paths(boundary, connectivity, rail_names):
             for channel in channels:
                 reverse[channel].add(key)
 
-    outputs = []
-    inputs = []
-    input_seeds = []
-    output_seeds = []
+    outputs, inputs, input_seeds, output_seeds = [], [], [], []
     for port in boundary.ports:
         if not gate_path(port):
             continue
         binding = port.pins[-1]
+        domain = None if node(port)[1].casefold() in rail_names else binding.domain
         key = local.find(node(port))
+        declared_signal = domain is not None and signal(port)
         if key in driven:
-            if signal(port) and binding.domain is not None:
+            if declared_signal:
                 outputs.append(binding)
-                output_seeds.append((key, binding.domain))
+                output_seeds.append((key, domain))
         else:
-            input_seeds.append((key, binding.domain))
-            if signal(port) and binding.domain is not None:
+            input_seeds.append((key, domain))
+            if declared_signal:
                 inputs.append(binding)
 
-    input_domains = trace_domains(forward, input_seeds)
-    output_domains = trace_domains(reverse, output_seeds)
-    crossings = {
-        (instance, source, target)
-        for instance, gate, channels in gates if None not in input_domains.get(gate, ())
-        for source in input_domains.get(gate, ())
-        for channel in channels for target in output_domains.get(channel, ())
-    }
+    input_domains, output_domains = trace_domains(forward, input_seeds), trace_domains(reverse, output_seeds)
+    crossings = {(instance, source, target) for instance, gate, channels in gates
+                 if None not in input_domains.get(gate, ()) for source in input_domains.get(gate, ())
+                 for channel in channels for target in output_domains.get(channel, ())}
     return outputs, inputs, crossings
 
 
 def mos_findings(mos, rating, connectivity, manifest):
     channels = connectivity.channel_domains(mos)
-    bulk = mos.terminals[3].net
+    gate, bulk = mos.terminals[1].net, mos.terminals[3].net
     pmos = rating.polarity == 'pmos'
     fixed = connectivity.fixed.get(connectivity.wires.find(bulk), ())
     ties = {domain for rail in fixed if rail.power == pmos for domain in rail.domains}
-    candidates = channels or ties
+    nmos_ground = {domain for net in mos.channel if not pmos and connectivity.wires.find(net) in connectivity.fixed
+                   for domain in connectivity.labels(net, power=False)}
+    candidates = nmos_ground or channels or ties
     if pmos and candidates:
         highest = max(manifest.domains[domain].maximum for domain in candidates)
         candidates = {domain for domain in candidates if manifest.domains[domain].maximum == highest}
     if not candidates & ties or any(rail.power != pmos for rail in fixed):
         want = ('highest-voltage channel power rail' if pmos
                 else 'channel ground or declared isolated p-well ground')
-        yield finding('ERC_BULK_WELL_BIAS', mos.instance, mos.model, 'B', bulk, ','.join(sorted(channels)),
-                      f'bulk must tie to its {want}')
+        yield finding('ERC_BULK_WELL_BIAS', mos.instance, mos.model, 'B', bulk,
+                      ','.join(sorted(nmos_ground or channels)), f'bulk must tie to its {want}')
     for name, terminal in zip('DGSB', mos.terminals):
         for domain in connectivity.labels(terminal.net, power=True):
             maximum = manifest.domains[domain].maximum
@@ -821,19 +946,31 @@ def mos_findings(mos, rating, connectivity, manifest):
                 yield finding('ERC_THIN_OXIDE_OVERVOLTAGE', mos.instance, mos.model, name, terminal.net, domain,
                               f'{maximum:g} V domain exceeds the {rating.maximum:g} V device limit')
 
-    gate = mos.terminals[1]
     # A shared ground is a valid bulk tie and carries no voltage-domain evidence.
     targets = connectivity.channel_domains(mos, include_shared=False)
-    if not channels and fixed:
+    if not targets and fixed:
         targets = connectivity.labels(bulk, power=pmos, include_shared=False)
-    for source in connectivity.drivers(gate.net):
+    crossing_reported = False
+    for source in connectivity.drivers(gate):
         for target in targets:
-            if source == target:
+            if source == target or (mos.instance, source, target) in connectivity.boundary_crossings:
                 continue
-            if (mos.instance, source, target) in connectivity.boundary_crossings:
-                continue
-            yield finding('ERC_UNSHIFTED_CROSSING', mos.instance, mos.model, 'G', gate.net, f'{source}->{target}',
+            crossing_reported = True
+            yield finding('ERC_UNSHIFTED_CROSSING', mos.instance, mos.model, 'G', gate, f'{source}->{target}',
                           f'{source} drives a {target} gate without a declared boundary pin')
+    if crossing_reported:
+        return
+
+    d, s = mos.channel
+    d_root, s_root = connectivity.wires.find(d), connectivity.wires.find(s)
+    if d_root == s_root:
+        return
+    d_power = {domain for rail in connectivity.fixed.get(d_root, ()) if rail.power for domain in rail.domains}
+    s_power = {domain for rail in connectivity.fixed.get(s_root, ()) if rail.power for domain in rail.domains}
+    if d_power and s_power:
+        source, target = ','.join(sorted(s_power)), ','.join(sorted(d_power))
+        yield finding('ERC_UNSHIFTED_CROSSING', mos.instance, mos.model, 'D', d, f'{source}->{target}',
+                      f'MOS channel connects power rails at {s} and {d}')
 
 
 def boundary_findings(circuit, connectivity):
@@ -858,27 +995,23 @@ def boundary_findings(circuit, connectivity):
 def report(top, devices=0, nets=0, violations=(), error=None):
     rows = sorted(violations, key=lambda row: tuple(row[key] for key in
                   ('rule', 'instance', 'model', 'terminal', 'net', 'domain', 'detail')))
-    result = dict(status='fail' if rows or error else 'pass', top=top, devices_checked=devices,
-                  nets_checked=nets, violations=rows)
-    if error is not None:
-        result['error'] = error
-    return result
+    status = 'fail' if rows or error else 'pass'
+    return dict(status=status, top=top, devices_checked=devices, nets_checked=nets,
+                violations=rows, **({'error': error} if error is not None else {}))
 
 
 def audit(netlist, top, raw_manifest):
     manifest = parse_manifest(raw_manifest)
     circuit = flatten(netlist, top, manifest)
-    unknown = [
-        finding('ERC_UNKNOWN_DEVICE', mos.instance, mos.model, '', '', '', 'MOS model has no declared voltage limit')
-        for mos in circuit.mos if mos.model.casefold() not in manifest.ratings
-    ]
+    unknown = [finding('ERC_UNKNOWN_DEVICE', mos.instance, mos.model, '', '', '', 'MOS model has no declared voltage limit')
+               for mos in circuit.mos if mos.model.casefold() not in manifest.ratings]
     if unknown:
         return 2, report(circuit.top, len(circuit.mos), len(circuit.nets), unknown)
     connectivity = Connectivity(circuit)
-    violations = list(rail_shorts(circuit, connectivity.wires))
-    for mos in circuit.mos:
-        violations.extend(mos_findings(mos, manifest.ratings[mos.model.casefold()], connectivity, manifest))
-    violations.extend(boundary_findings(circuit, connectivity))
+    violations = [*rail_shorts(circuit, connectivity.wires), *diode_findings(circuit, connectivity, manifest),
+                  *boundary_findings(circuit, connectivity)]
+    violations.extend(row for mos in circuit.mos
+                      for row in mos_findings(mos, manifest.ratings[mos.model.casefold()], connectivity, manifest))
     return int(bool(violations)), report(circuit.top, len(circuit.mos), len(circuit.nets), violations)
 
 
@@ -929,17 +1062,13 @@ def main(argv=None):
                 args.out.exists() and source.exists() and os.path.samefile(args.out, source)
             ):
                 raise InputError(f'--out aliases input file {source}')
-    except (OSError, RuntimeError, InputError) as exc:
-        print(f'power_erc: {exc}', file=sys.stderr)
-        return 2
-    try:
-        code, result = audit(args.netlist.read_text(encoding='utf-8'), args.top,
-                             args.domains.read_text(encoding='utf-8'))
-    except (ValueError, OSError, RecursionError) as exc:
-        code, result = 2, report(args.top, error=str(exc))
-    try:
+        try:
+            code, result = audit(args.netlist.read_text(encoding='utf-8'), args.top,
+                                 args.domains.read_text(encoding='utf-8'))
+        except (ValueError, OSError, RecursionError) as exc:
+            code, result = 2, report(args.top, error=str(exc))
         write_report(args.out, output, result)
-    except OSError as exc:
+    except (OSError, RuntimeError, InputError) as exc:
         print(f'power_erc: {exc}', file=sys.stderr)
         return 2
     return code

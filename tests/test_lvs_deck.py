@@ -42,8 +42,7 @@ def check_deck(text, doc, api=False):
         if row['type'] == 'dielectric':
             expected.update(((rows[i-1]['layer'], name), (name, rows[i+1]['layer'])))
     derived = {v['name']: v['expression'] for v in doc['layers.json']['derived']}
-    wells = set(derived['well'].split(' OR '))
-    implants = set(derived['implant'].split(' OR '))
+    wells, implants = set(derived['well'].split(' OR ')), set(derived['implant'].split(' OR '))
     tap_edges = set()
     for tap in ('ntap', 'ptap'):
         parts = derived[tap].split(' AND ')
@@ -84,8 +83,7 @@ def check_deck(text, doc, api=False):
         if 'label' in entry['purposes']:
             expected_texts[name+'_labels'] = (entry['gds_layer'], entry['purposes']['label'])
             label_edges.add((name, name+'_labels'))
-    if (len(texts) != len(expected_texts)
-            or {n:(int(a),int(b)) for n,a,b in texts} != expected_texts):
+    if (len(texts) != len(expected_texts) or {n:(int(a),int(b)) for n,a,b in texts} != expected_texts):
         raise AssertionError('Wrong text layer definitions')
     actual_labels = re.findall(r'^connect\((\w+), (\w+)\) # labels$', text, re.M)
     if len(actual_labels) != len(label_edges) or set(actual_labels) != label_edges:
@@ -108,22 +106,19 @@ def check_deck(text, doc, api=False):
     guard_edges = re.findall(r'^    guard.connect\(guard_(\w+), guard_(\w+)\) # guard stack$', text, re.M)
     guard_body = re.findall(r'^    guard.connect\(guard_(\w+), guard_(\w+)\) # guard body$', text, re.M)
     guard_intra = re.findall(r'^    guard.connect\(guard_(\w+)\) # guard intra$', text, re.M)
-    guard_layers = re.findall(r'^    guard_(\w+)_iterator = RBA::RecursiveShapeIterator.new\(guard_layout, guard_top, guard_layout.layer\((\d+), (\d+)\)\)$', text, re.M)
+    guard_layers = re.findall(r'^    guard_(\w+)_iterator = RBA::RecursiveShapeIterator.new\('
+                              r'guard_layout, guard_top, guard_layout.layer\((\d+), (\d+)\)\)$', text, re.M)
     expected_guard_layers = dict(actual)
     expected_guard_layers['text'] = expected_texts['pin_text']
     if ({n:(int(a),int(b)) for n,a,b in guard_layers} != expected_guard_layers
-            or len(guard_layers) != len(expected_guard_layers)
-            or len(guard_edges) != len(expected) or set(guard_edges) != expected
-            or len(guard_body) != len(tap_edges) or set(guard_body) != tap_edges
-            or len(guard_intra) != len(set(guard_intra))
-            or set(guard_intra) != {n for edge in expected | tap_edges for n in edge}):
+        or len(guard_layers) != len(expected_guard_layers) or len(guard_edges) != len(expected) or set(guard_edges)
+        != expected or len(guard_body) != len(tap_edges) or set(guard_body) != tap_edges or len(guard_intra)
+        != len(set(guard_intra)) or set(guard_intra) != {n for edge in expected | tap_edges for n in edge}):
         raise AssertionError('Guard physical graph differs from tech')
-    for statement in ('RBA::LayoutToNetlist.new(guard_top.name, guard_layout.dbu)',
-                      'guard.extract_netlist', 'singleton = RBA::Texts.new(generic_text)',
-                      'guard.shapes_of_net(physical_net, material)',
+    for statement in ('RBA::LayoutToNetlist.new(guard_top.name, guard_layout.dbu)', 'guard.extract_netlist',
+                      'singleton = RBA::Texts.new(generic_text)', 'guard.shapes_of_net(physical_net, material)',
                       'selected_texts = singleton.interacting(net_shapes)',
-                      'touched_nets += 1 if touches',
-                      'if touched_nets > 1'):
+                      'touched_nets += 1 if touches', 'if touched_nets > 1'):
         if statement not in text:
             raise AssertionError('Incomplete physical-net generic guard')
 
@@ -149,13 +144,11 @@ class LVSDeckTest(unittest.TestCase):
     def test_removed_via_detected(self):
         doc = copy.deepcopy(self.doc)
         del doc['stack.json']['rows'][5]['via_layer']
-        with self.assertRaisesRegex(ValueError, 'via_layer.*ild2'):
-            lvs.render(doc)
+        self.assertRaisesRegex(ValueError, 'via_layer.*ild2', lvs.render, doc)
         # A complete row removal must also be rejected rather than bridging it.
         doc = copy.deepcopy(self.doc)
         del doc['stack.json']['rows'][5]
-        with self.assertRaises(ValueError):
-            lvs.render(doc)
+        self.assertRaises(ValueError, lvs.render, doc)
 
     def test_changed_gds_detected(self):
         doc = copy.deepcopy(self.doc)
@@ -167,8 +160,7 @@ class LVSDeckTest(unittest.TestCase):
     def test_missing_ptap(self):
         doc = copy.deepcopy(self.doc)
         doc['layers.json']['derived'] = [v for v in doc['layers.json']['derived'] if v['name'] != 'ptap']
-        with self.assertRaisesRegex(ValueError, 'ptap'):
-            lvs.render(doc)
+        self.assertRaisesRegex(ValueError, 'ptap', lvs.render, doc)
 
     def test_fixture_controls(self):
         from checks.lvs.fixtures import cases
@@ -199,13 +191,11 @@ class LVSDeckTest(unittest.TestCase):
         self.assertEqual(reference_spec(fixtures['P1'])['expected_nets'], [['A','B']])
         for groups in ([['A'], ['A','B']], [['A']], [[], ['A','B']]):
             broken = {**fixtures['P1'], 'intended_groups': groups}
-            with self.assertRaisesRegex(ValueError, 'partition'):
-                reference_spec(broken)
-        self.assertIn('reference.from_s(serialized_reference)', self.deck)
-        self.assertIn('IO.popen([reference_python, reference_helper, $schematic]', self.deck)
-        self.assertIn('unless $?.success?', self.deck)
-        self.assertIn('circuit.connect_pin(circuit.create_pin(label), physical_net)', self.deck)
-        self.assertIn('schematic(reference)', self.deck)
+            self.assertRaisesRegex(ValueError, 'partition', reference_spec, broken)
+        for item in ('reference.from_s(serialized_reference)',
+                     'IO.popen([reference_python, reference_helper, $schematic]', 'unless $?.success?',
+                     'circuit.connect_pin(circuit.create_pin(label), physical_net)', 'schematic(reference)'):
+            self.assertIn(item, self.deck)
         self.assertNotIn('same_nets', self.deck)
         self.assertNotIn('schematic($schematic)', self.deck)
 
@@ -217,84 +207,80 @@ class LVSDeckTest(unittest.TestCase):
         pattern = r"""\brequire\s*(?:\(\s*)?['"]json['"]"""
         for text in scripts:self.assertNotRegex(text, pattern)
         for bad in ("require 'json'", 'require "json"'):
-            with self.assertRaises(AssertionError):self.assertNotRegex(bad, pattern)
+            self.assertRaises(AssertionError, self.assertNotRegex, bad, pattern)
 
     def test_reference_json_and_api_boundary(self):
         # Execute only our generated module definitions. Its native import is
         # guarded by main(), which is never called in the light suite.
-        with tempfile.TemporaryDirectory() as directory:
-            helper = lvs.generate(directory).with_name('zpdk45_reference.py')
-            api = runpy.run_path(str(helper))
-            expected = api['EXPECTED_TOOLS']
-            expected_python = expected['python']['version']
-            expected_version = expected['klayout_version']
-            identity = api['check_identity'](expected_python, expected_version)
-            self.assertEqual(identity['distribution_version'], expected_version)
-            self.assertEqual(identity['admitted_wheel'], expected['wheel'])
-            self.assertFalse(identity['archive_rehashed'])
-            with self.assertRaisesRegex(ValueError, 'Python'):
-                api['check_identity']('0.0.0', expected_version)
-            with self.assertRaisesRegex(ValueError, 'KLayout'):
-                api['check_identity'](expected_python, '0.0.0')
-            path = Path(directory) / 'input.json'
-            valid = dict(schema_version=1, circuit='P1', expected_nets=[['A','B']])
-            path.write_text(json.dumps(valid))
-            self.assertEqual(api['load_reference'](path), valid)
-            bad_specs = [None, [], {**valid, 'extra': 1}, {**valid, 'schema_version': True},
-                         {**valid, 'schema_version': 2}, {**valid, 'circuit': 'P1; system(1)'},
-                         {**valid, 'circuit': '#{anything}'}, {**valid, 'expected_nets': []},
-                         {**valid, 'expected_nets': [[]]}, {**valid, 'expected_nets': [['A'], ['A']]},
-                         {**valid, 'expected_nets': [['A,B']]}, {**valid, 'expected_nets': [[5]]},
-                         {**valid, 'expected_nets': ['AB']}, {**valid, 'expected_nets': [['A\nB']]}]
-            for bad in bad_specs:
-                path.write_text(json.dumps(bad))
-                with self.subTest(spec=bad), self.assertRaises(ValueError):
-                    api['load_reference'](path)
-            for bad_json in ('{', '{"schema_version":1,"schema_version":1,"circuit":"P1","expected_nets":[["A"]]}'):
-                path.write_text(bad_json)
-                with self.assertRaises(ValueError):
-                    api['load_reference'](path)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        api = runpy.run_path(str(lvs.generate(directory).with_name('zpdk45_reference.py')))
+        expected = api['EXPECTED_TOOLS']
+        expected_python, expected_version = expected['python']['version'], expected['klayout_version']
+        identity = api['check_identity'](expected_python, expected_version)
+        self.assertEqual(identity['distribution_version'], expected_version)
+        self.assertEqual(identity['admitted_wheel'], expected['wheel'])
+        self.assertFalse(identity['archive_rehashed'])
+        with self.assertRaisesRegex(ValueError, 'Python'):
+            api['check_identity']('0.0.0', expected_version)
+        with self.assertRaisesRegex(ValueError, 'KLayout'):
+            api['check_identity'](expected_python, '0.0.0')
+        path = Path(directory) / 'input.json'
+        valid = dict(schema_version=1, circuit='P1', expected_nets=[['A','B']])
+        path.write_text(json.dumps(valid))
+        self.assertEqual(api['load_reference'](path), valid)
+        bad_specs = [None, [], {**valid, 'extra': 1}, {**valid, 'schema_version': True},
+                     {**valid, 'schema_version': 2}, {**valid, 'circuit': 'P1; system(1)'},
+                     {**valid, 'circuit': '#{anything}'}, {**valid, 'expected_nets': []},
+                     {**valid, 'expected_nets': [[]]}, {**valid, 'expected_nets': [['A'], ['A']]},
+                     {**valid, 'expected_nets': [['A,B']]}, {**valid, 'expected_nets': [[5]]},
+                     {**valid, 'expected_nets': ['AB']}, {**valid, 'expected_nets': [['A\nB']]}]
+        for bad in bad_specs:
+            path.write_text(json.dumps(bad))
+            with self.subTest(spec=bad), self.assertRaises(ValueError):
+                api['load_reference'](path)
+        for bad_json in ('{', '{"schema_version":1,"schema_version":1,"circuit":"P1","expected_nets":[["A"]]}'):
+            path.write_text(bad_json)
+            with self.assertRaises(ValueError):
+                api['load_reference'](path)
 
-            class Circuit:
-                def __init__(self):
-                    self.nets, self.pins = [], {}
-                def create_net(self, name):
-                    net = SimpleNamespace(name=name)
-                    self.nets.append(net)
-                    return net
-                def create_pin(self, label):
-                    self.assert_unique(label)
-                    return label
-                def assert_unique(self, label):
-                    if label in self.pins:
-                        raise AssertionError('Duplicate API pin')
-                def connect_pin(self, pin, net):
-                    self.pins[pin] = net
-            class Netlist:
-                def __init__(self):
-                    self.circuits = []
-                def add(self, circuit):
-                    self.circuits.append(circuit)
-            fake_db = SimpleNamespace(Circuit=Circuit, Netlist=Netlist)
-            reference = api['build_reference'](valid, fake_db)
-            circuit = reference.circuits[0]
-            self.assertEqual(circuit.name, 'P1')
-            self.assertEqual(len(circuit.nets), 1)
-            self.assertIs(circuit.pins['A'], circuit.pins['B'])
-            from checks.lvs.fixtures import cases, reference_spec
-            for case in cases():
-                circuit = api['build_reference'](reference_spec(case), fake_db).circuits[0]
-                actual = sorted(sorted(label for label, net in circuit.pins.items() if net is group)
-                                for group in circuit.nets)
-                self.assertEqual(actual, sorted(sorted(group) for group in case['intended_groups']))
+        class Circuit:
+            def __init__(self):
+                self.nets, self.pins = [], {}
+            def create_net(self, name):
+                net = SimpleNamespace(name=name)
+                self.nets.append(net)
+                return net
+            def create_pin(self, label):
+                self.assert_unique(label)
+                return label
+            def assert_unique(self, label):
+                if label in self.pins:
+                    raise AssertionError('Duplicate API pin')
+            def connect_pin(self, pin, net):
+                self.pins[pin] = net
+        class Netlist:
+            def __init__(self):
+                self.circuits = []
+            def add(self, circuit):
+                self.circuits.append(circuit)
+        fake_db = SimpleNamespace(Circuit=Circuit, Netlist=Netlist)
+        circuit = api['build_reference'](valid, fake_db).circuits[0]
+        self.assertEqual(circuit.name, 'P1')
+        self.assertEqual(len(circuit.nets), 1)
+        self.assertIs(circuit.pins['A'], circuit.pins['B'])
+        from checks.lvs.fixtures import cases, reference_spec
+        for case in cases():
+            circuit = api['build_reference'](reference_spec(case), fake_db).circuits[0]
+            actual = sorted(sorted(label for label, net in circuit.pins.items() if net is group)
+                            for group in circuit.nets)
+            self.assertEqual(actual, sorted(sorted(group) for group in case['intended_groups']))
 
 
     def test_api_structure_and_controls(self):
         api = lvs.render_api(self.doc)
         check_deck(api, self.doc, api=True)
         for old, new in [('owner.connect(metal1, via1) # stack', ''),
-                         ('owner.connect(metal1) # intra', ''),
-                         ('owner.connect(metal1, metal1_labels) # labels', ''),
+                         ('owner.connect(metal1) # intra', ''), ('owner.connect(metal1, metal1_labels) # labels', ''),
                          ('owner.connect(ptap, pwell) # body', ''),
                          ('ptap = ptap_first & pimplant', 'ptap = ptap_first & nimplant')]:
             self.assertIn(old, api)
@@ -312,14 +298,11 @@ class LVSDeckTest(unittest.TestCase):
                 del changed['stack.json']['rows'][5]
             else:
                 changed['layers.json']['derived'] = [v for v in changed['layers.json']['derived'] if v['name']!='ptap']
-            with self.assertRaises(ValueError):
-                lvs.render_api(changed)
-        self.assertIn('owner.extract_netlist', api)
-        self.assertIn('matched = owner.compare(comparer)', api)
-        self.assertIn('required = reference_top.each_pin.map', api)
-        self.assertIn('actual.count(name) != 1', api)
-        self.assertIn('tops.size == 1', api)
-        self.assertIn('top.name == reference_top.name', api)
+            self.assertRaises(ValueError, lvs.render_api, changed)
+        for item in ('owner.extract_netlist', 'matched = owner.compare(comparer)',
+                     'required = reference_top.each_pin.map', 'actual.count(name) != 1', 'tops.size == 1',
+                     'top.name == reference_top.name'):
+            self.assertIn(item, api)
         self.assertIn('known KLayout 0.30.7 application cleanup SIGSEGV', self.deck)
         self.assertLess(api.index('owner._destroy if owner'), api.index('ZPDK45_LVS_COMPARE'))
         for prohibited in ('_unmanage', 'same_nets', 'same_circuits', 'join_nets',
@@ -351,8 +334,7 @@ class LVSDeckTest(unittest.TestCase):
             check_deck(product, self.doc, api=api)
             cut_guard = api and 'ind_spiral' in self.doc
             call = 'zpdk45_guard_generic_text($input, ind_cuts)' if cut_guard else 'zpdk45_guard_generic_text($input)'
-            for old, new in [(call, ''),
-                             ('touched_nets += 1 if touches', 'touched_nets += 1'),
+            for old, new in [(call, ''), ('touched_nets += 1 if touches', 'touched_nets += 1'),
                              ('if touched_nets > 1', 'if touched_nets > 2'),
                              ('guard.connect(guard_metal1, guard_via1) # guard stack', '')]:
                 with self.subTest(api=api, mutation=old), self.assertRaises(AssertionError):

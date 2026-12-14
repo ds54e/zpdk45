@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from checks.guide import pages
 from generators.digital.flow import scripts
 from generators.digital.flow.run import ROOT
 from generators.klayout import manifest
@@ -173,6 +175,29 @@ Path(job['output']).write_text({!r})
                       write.format('netlist'), write.format(''),
                       f'native extraction timed out after {LIMIT} seconds with --section-limit 1000000000',
                       2, 'Native extraction did not write a valid netlist')
+
+    def test_ota_forward_path_phase(self):
+        guide = (ROOT/'docs/guide/analog-flow.md').read_text(encoding='utf-8')
+        self.assertIn('non-inverting forward-path transfer phase proxy', guide)
+        self.assertEqual(pages.ac_claim(guide, 'Phase margin (degrees)'), (58.40, 58.47, 0.02))
+
+    def test_sdc_time_units_for_hold_repair(self):
+        (self.work/'libs.tech/openroad').mkdir(parents=True)
+        (self.work/'libs.tech/openroad/config.mk').write_text('export MIN_ROUTING_LAYER = metal1\n')
+        sdc = self.work/'timing.sdc'
+        setup = scripts.setup(self.work, ROOT/'liberty/zpdk45_std__tt_1p00V_27C__min.lib', sdc)
+        self.assertIn(f'\nread_sdc {scripts.quote(sdc)}\nset_cmd_units -time ns\n', setup)
+        if shutil.which('sta') is None:
+            self.skipTest('sta is not on PATH')
+        (self.work/'through.v').write_text('module through(input a, output z); assign z = a; endmodule\n')
+        (self.work/'timing.tcl').write_text(f'{setup.splitlines()[0]}\nread_verilog through.v\nlink_design through\n'
+                                           f'{scripts.read_sdc(sdc)}puts [sta::worst_slack -min]\n')
+        for units, scale in (('ns', 1), ('ps', 1000)):
+            sdc.write_text(f'set_cmd_units -time {units}\ncreate_clock -name clk -period {scale}\n'
+                           f'set_input_delay -clock clk -min {0.018636*scale} [get_ports a]\n'
+                           'set_output_delay -clock clk -min 0 [get_ports z]\n')
+            output = subprocess.check_output(['sta', '-exit', 'timing.tcl'], cwd=self.work, text=True, timeout=10)
+            self.assertAlmostEqual(float(output.splitlines()[-1]), 0.018636, places=8, msg=units)
 
     def test_flow(self):
         pdk = self.work/'pdk'

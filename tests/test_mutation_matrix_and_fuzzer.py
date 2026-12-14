@@ -192,7 +192,7 @@ class MutationCatalogTests(unittest.TestCase):
         self.assertEqual({row['mutant_id'] for row in listing['mutants']}, expected_ids)
         self.assertEqual(Counter(row['domain'] for row in listing['mutants']), COUNTS)
         self.assertEqual(_digest(listing['mutants']), listing['catalog_sha256'])
-        self.assertEqual(listing['catalog_sha256'], 'cc3e96a0911f1b9043afe0b96b4064e172d6510d8d6524ea9fac3b22e96a426b')
+        self.assertEqual(listing['catalog_sha256'], '6648bd5e6b4f361c7c0363f4b07c64c42c14ba480e91de1e1e0bd30e0a48f0b9')
 
     def test_all_patches_change_one_anchor_and_compile(self):
         sources = {path: (ROOT / path).read_text(encoding='utf-8')
@@ -858,7 +858,7 @@ class BoundaryCatalogProbes(unittest.TestCase):
         page, companion = b'restored page', b'companion'
         config = (ROOT / 'tech/kit.json').read_bytes()
         version = json.loads(config)['version']
-        other, = (tag for tag in set_version.release.selectable_versions(json.loads(config)) if tag != version)
+        others = [tag for tag in set_version.release.selectable_versions(json.loads(config)) if tag != version]
         with TemporaryDirectory() as directory:
             root = Path(directory)
             for fault, message in ((None, ''), ('page', 'Restored docs/status.md differs'),
@@ -874,7 +874,7 @@ class BoundaryCatalogProbes(unittest.TestCase):
 
                     def run(command, *, cwd, **_):
                         commands.append(command[2:])
-                        if len(commands) == 3:
+                        if command[-1] == version:
                             (cwd / 'docs/status.md').write_bytes(b'changed' if fault == 'page' else page)
                             (cwd / set_version.STATUS_INPUTS).write_bytes(
                                 b'changed' if fault == 'companion' else companion,
@@ -895,8 +895,8 @@ class BoundaryCatalogProbes(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, message):
                                 set_version.verify_status(page, companion, run=run)
-                    self.assertEqual(commands, [['generators.klayout.pdk'], ['generators.klayout.set_version', other],
-                                                ['generators.klayout.set_version', version]])
+                    self.assertEqual(commands, [['generators.klayout.pdk'],
+                                                *(['generators.klayout.set_version', tag] for tag in [*others, version])])
 
 
 class CompactModelCatalogProbes(unittest.TestCase):
@@ -1070,6 +1070,25 @@ class GeometryCatalogProbes(unittest.TestCase):
         manifest = power_erc.parse_manifest(json.dumps({'domains': {'core': CORE}}))
         circuit = power_erc.flatten(source, 'xtop', manifest)
         self.assertEqual([(link.a.name, link.b.name, link.ohms) for link in circuit.links], [('VDD', 'VSS', 0)])
+
+    def test_open_drain_crossing_uses_isolated_bulk_domain(self):
+        from tests.test_power_erc import CORE, CROSSING, IO, audit, subcircuit
+
+        manifest = {'domains': {'core': {**CORE, 'shared_ground': True},
+                                'io': {**IO, 'power': 'VDD_IO', 'ground': 'VSS', 'shared_ground': True,
+                                       'isolated_grounds': ['VSS_IO_WELL']}}}
+        header = 'xtop EN PAD_OD VDD VDD_IO VSS'
+        driver = ('Mpu SIG_1V0 EN VDD VDD pfet_core', 'Mpd SIG_1V0 EN VSS VSS nfet_core')
+        receiver = 'Mod PAD_OD SIG_1V0 VSS {} nfet_thkox'
+        source = subcircuit(header + ' VSS_IO_WELL', *driver, receiver.format('VSS_IO_WELL'))
+        code, report = audit(source, manifest)
+        self.assertEqual(code, 1, report)
+        self.assertEqual([(row['rule'], row['terminal'], row['net'], row['domain']) for row in report['violations']],
+                         [(CROSSING, 'G', 'SIG_1V0', 'core->io')])
+
+        del manifest['domains']['io']['isolated_grounds']
+        code, report = audit(subcircuit(header, *driver, receiver.format('VSS')), manifest)
+        self.assertEqual((code, report['violations']), (0, []))
 
     def test_well_spacing_distinguishes_potential(self):
         from generators.klayout.generate import check_expression

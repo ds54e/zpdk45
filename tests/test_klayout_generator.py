@@ -38,13 +38,9 @@ class GeneratorTest(unittest.TestCase):
 
     def test_release_filter_emits_reached_rules_and_lists_deferred_rules(self):
         source = next(rule for rule in self.doc['rules.json']['rules'] if rule['id'] == 'PRJ.PAD.1')
-        controls = (
-            ('PRJ.TEST.EARLIER', 'v1.1', True),
-            ('PRJ.TEST.CURRENT', 'v1.2', True),
-            ('PRJ.TEST.LATER', 'v1.10', False),
-            ('PRJ.TEST.UNKNOWN', 'future', False),
-            ('PRJ.TEST.NULL', None, False),
-        )
+        controls = (('PRJ.TEST.EARLIER', 'v1.1', True),
+                    ('PRJ.TEST.CURRENT', 'v1.2', True), ('PRJ.TEST.LATER', 'v1.10', False),
+                    ('PRJ.TEST.UNKNOWN', 'future', False), ('PRJ.TEST.NULL', None, False))
         for identifier, release, _ in controls:
             self.doc['rules.json']['rules'].append(dict(source, id=identifier, applies_from=release))
         with patch('generators.klayout.generate.KIT_RELEASE', (1, 2)):
@@ -63,13 +59,10 @@ class GeneratorTest(unittest.TestCase):
     def test_rule_severity_uses_latest_entry(self):
         fixture = dict(id='PRJ.TEST.SEVERITY', applies_from='v0.5', kind='width', layers=['pad'], value=40000, unit='nm')
         self.doc['rules.json']['rules'].append(fixture)
-        controls = (
-            ({}, 'error'),
-            ({'future': 'warning'}, 'error'),
-            ({'v0.8': 'error', 'v1.2': 'warning'}, 'warning'),
-            ({'v1.10': 'error', 'v0.8': 'error', 'v1.2': 'warning'}, 'error'),
-            ({'v1.2': 'error', 'v1.10': 'warning', 'v0.8': 'error'}, 'warning'),
-        )
+        controls = (({}, 'error'),
+                    ({'future': 'warning'}, 'error'), ({'v0.8': 'error', 'v1.2': 'warning'}, 'warning'),
+                    ({'v1.10': 'error', 'v0.8': 'error', 'v1.2': 'warning'}, 'error'),
+                    ({'v1.2': 'error', 'v1.10': 'warning', 'v0.8': 'error'}, 'warning'))
         for entries, severity in controls:
             with self.subTest(entries=entries):
                 fixture['severity'] = entries
@@ -240,9 +233,8 @@ class GeneratorTest(unittest.TestCase):
         from fixtures import all_cases, untapped_islands, validate_case
         cases = {(('negative' if bad else 'positive'), c['case_id']): c
                  for bad in (False, True) for c in all_cases(bad, self.doc)}
-        for polarity, suffix, count in [('positive', '', 0), ('positive', '.P2', 0),
-                                        ('positive', '.BARE', 0), ('positive', '.CHILD', 0),
-                                        ('negative', '', 1), ('negative', '.N2', 1),
+        for polarity, suffix, count in [('positive', '', 0), ('positive', '.P2', 0), ('positive', '.BARE', 0),
+                                        ('positive', '.CHILD', 0), ('negative', '', 1), ('negative', '.N2', 1),
                                         ('negative', '.MULTI', 2), ('negative', '.ISOLATED', 1)]:
             control = cases[polarity, 'PRJ.WELL.TAP.2'+suffix]
             self.assertEqual(len(untapped_islands(control['shapes'], self.doc)), count)
@@ -268,16 +260,38 @@ class GeneratorTest(unittest.TestCase):
 
     def test_built_kit_contains_unmodified_licence_texts(self):
         from generators.klayout.pdk import build
+        from tests.test_licence_headers import THIRD_PARTY
+        from tests.test_licence_inventory import NOTICE_SEPARATOR
 
+        licence_files = {path.relative_to(ROOT) for path in (ROOT/'LICENSES').rglob('*') if path.is_file()}
+        source = (ROOT/'NOTICE').read_bytes()
+        headings = re.compile(rf'^{NOTICE_SEPARATOR}\n.+\n{NOTICE_SEPARATOR}$', re.M)
+        ncsu = json.loads((ROOT/'sources/ncsu-freepdk45-page.json').read_bytes())['license_statement']
+        method = json.loads((ROOT/'models/fit/log/shipped/provenance.json').read_bytes())['method']
         with tempfile.TemporaryDirectory() as directory:
-            kit = build(Path(directory)/'pdk')
-            licence_files = {path.relative_to(ROOT) for path in (ROOT/'LICENSES').rglob('*')
-                             if path.is_file()}
-            self.assertEqual({path.relative_to(kit) for path in (kit/'LICENSES').rglob('*')
-                              if path.is_file()}, licence_files)
-            for path in (Path('LICENSE'), Path('NOTICE'), *sorted(licence_files)):
-                with self.subTest(path=path):
-                    self.assertEqual((kit/path).read_bytes(), (ROOT/path).read_bytes())
+            for selected in ((4, 0), (4, 5), (5, 0), (5, 5), (6, 0)):
+                with self.subTest(selected=selected):
+                    version = '.'.join(map(str, selected))
+                    kit = build(Path(directory)/version, selected=selected)
+                    self.assertEqual({path.relative_to(kit) for path in (kit/'LICENSES').rglob('*')
+                                      if path.is_file()}, licence_files)
+                    for path in (Path('LICENSE'), *sorted(licence_files)):
+                        self.assertEqual((kit/path).read_bytes(), (ROOT/path).read_bytes(), str(path))
+                    if selected < (5, 5):
+                        self.assertEqual((kit/'NOTICE').read_bytes(), source)
+                        continue
+                    notice = (kit/'NOTICE').read_bytes().decode('utf-8')
+                    self.assertEqual(headings.findall(notice), headings.findall(source.decode('utf-8')))
+                    words = ' '.join(notice.split())
+                    for holder in THIRD_PARTY['NOTICE'][1]:
+                        self.assertIn(holder, words)
+                    self.assertIn(f'"{ncsu}"', words)
+                    self.assertIn(method, words)
+                    self.assertTrue(notice.startswith(f'Installed ZPDK45 kit, version {version}\n'))
+                    self.assertIn('https://github.com/ds54e/zpdk45', notice)
+                    self.assertIn('In the ZPDK45 source repository (not installed in this kit)', notice)
+                    self.assertNotRegex(words, r'See (?:models/(?:fit|targets)/|sources/|the source record)')
+                    self.assertNotRegex(words, r'The source record (?:gives|lists|quotes)')
 
     def test_independent_heavy_fixture_catalog_is_complete(self):
         sys.path.insert(0, str(ROOT / 'checks/drc'))
@@ -374,10 +388,9 @@ class GeneratorTest(unittest.TestCase):
                 for x1, y1, x2, y2 in common:
                     self.assertGreaterEqual(min(x2-x1, y2-y1), minimum_width[metal])
 
-        candidates = [item for bad in (False, True) for item in all_cases(bad, self.doc)
-                      if by_id[item['rule']]['kind'] == 'space'
-                      and not by_id[item['rule']].get('relative_to')
-                      and by_id[item['rule']]['layers'][0] in cuts]
+        candidates = [item for bad in (False, True)
+                      for item in all_cases(bad, self.doc) if by_id[item['rule']]['kind'] == 'space'
+                      and not by_id[item['rule']].get('relative_to') and by_id[item['rule']]['layers'][0] in cuts]
         self.assertEqual(len(candidates), 20)  # contact plus all nine vias, both polarities
         for item in candidates:
             check(item)
@@ -440,8 +453,7 @@ class GeneratorTest(unittest.TestCase):
     def test_density_axis_domain_and_exact_merged_area(self):
         sys.path.insert(0,str(ROOT/'checks/drc'))
         from density_oracle import axis_windows, expected_density, union_area
-        starts = {0:[],60:[0],100:[0],150:[0,50],175:[0,50,75],
-                  275:[0,50,100,150,175],300:[0,50,100,150,200]}
+        starts = {0:[],60:[0],100:[0],150:[0,50],175:[0,50,75], 275:[0,50,100,150,175],300:[0,50,100,150,200]}
         for length,positions in starts.items():
             for origin in (0,10125,-4875):
                 actual = axis_windows(origin,origin+length,100,50)
@@ -517,17 +529,13 @@ class GeneratorTest(unittest.TestCase):
 
     def test_density_report_requires_a_perimeter_walk(self):
         from checks.drc.density_oracle import boundary_controls, compare_density, validate_boundary_hand_expectations
-
         control = next(c for c in boundary_controls(self.doc) if c['case_id'] == 'C5a')
         expected = validate_boundary_hand_expectations(control, self.doc)
         [(rule, bounds_nm)] = control['hand_expected_nm']
         x1, y1, x2, y2 = (value / 1000 for value in bounds_nm)
         corners = ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
-        perimeter_walks = {
-            walk[start:] + walk[:start]
-            for walk in (corners, corners[::-1])
-            for start in range(len(corners))
-        }
+        perimeter_walks = {walk[start:] + walk[:start]
+                           for walk in (corners, corners[::-1]) for start in range(len(corners))}
         # Start the permutations with KLayout's bow-tie readback order.
         bow_tie = (corners[0], corners[1], corners[3], corners[2])
         for order in permutations(bow_tie):
@@ -538,9 +546,8 @@ class GeneratorTest(unittest.TestCase):
                 if order in perimeter_walks:
                     self.assertEqual(compare_density(items, expected, self.doc, full_report=True), 1)
                 else:
-                    with self.assertRaisesRegex(
-                        AssertionError, r"'malformed': \['Merged/nonrectangular density marker'\]"
-                    ):
+                    with self.assertRaisesRegex(AssertionError,
+                                                r"'malformed': \['Merged/nonrectangular density marker'\]"):
                         compare_density(items, expected, self.doc, full_report=True)
 
 
@@ -557,10 +564,8 @@ class GeneratorTest(unittest.TestCase):
     def test_self_injection_regression_markers_match_hand_computed_facing_edges(self):
         sys.path.insert(0,str(ROOT/'checks/drc'))
         from verify import verify_regression_edges
-        cases = [
-            ('METAL2.7',47.5,'edge-pair: (50.5025,50;50.5025,51.8025)|(50.955,51.8025;50.955,50)'),
-            ('CONTACT.6',10,'edge-pair: (50.075,50.05;50.075,50.115)|(50.05,50.14;50.05,50.025)'),
-        ]
+        cases = [('METAL2.7',47.5,'edge-pair: (50.5025,50;50.5025,51.8025)|(50.955,51.8025;50.955,50)'),
+                 ('CONTACT.6',10,'edge-pair: (50.075,50.05;50.075,50.115)|(50.05,50.14;50.05,50.025)')]
         for rule,delta,value in cases:
             self.assertTrue(verify_regression_edges([{'rule':rule,'values':[value]}],rule,delta)['checked'])
             wrong = value.replace('50.075','50.08') if rule=='CONTACT.6' else value.replace('50.955','50.96')

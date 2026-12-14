@@ -35,7 +35,6 @@ ANCHOR_LIMITS = {'ion_a': (0.01, True), 'vth_v': (0.005, False), 'ioff_a': (0.20
 VSAT_ABORT = re.compile(r'^Fatal: Vsat at current temperature = (\S+) is not positive\.$', re.M)
 MODEL_ASSIGNMENT = re.compile(r'(?<![\w.])(' + '|'.join(MODEL_PARAMS) + r')[\s,=()]+([^\s,=()]*)')
 
-
 def audit_model_temperature_params(library_path, model_name, *, length_nm):
     """Audit explicit coefficients and predict linear BSIM4 Vsat only for supported cards."""
     if not qualification.finite_number(length_nm) or length_nm <= 0:
@@ -45,20 +44,15 @@ def audit_model_temperature_params(library_path, model_name, *, length_nm):
     lines = [re.split(r'\$|;|//', line, maxsplit=1)[0].strip().lower() for line in text.splitlines()
              if not line.lstrip().startswith('*')]
     tt_sections = [index for index, line in enumerate(lines) if line.split() == ['.lib', 'tt']]
-    if len(tt_sections) != 1:
-        raise ValueError(f'{library.name}: expected a single .lib tt section')
+    if len(tt_sections) != 1: raise ValueError(f'{library.name}: expected a single .lib tt section')
 
     cards = []
     for line in lines[tt_sections[0] + 1:]:
-        if not line:
-            continue
+        if not line: continue
         directive = line.split()[0]
-        if directive == '.endl' and line.split()[1:] in ([], ['tt']):
-            break
-        if directive in ('.lib', '.endl'):
-            raise ValueError(f'{library.name}: unclosed .lib tt section')
-        if line.startswith('+') and cards:
-            cards[-1] += ' ' + line[1:]
+        if directive == '.endl' and line.split()[1:] in ([], ['tt']): break
+        if directive in ('.lib', '.endl'): raise ValueError(f'{library.name}: unclosed .lib tt section')
+        if line.startswith('+') and cards: cards[-1] += ' ' + line[1:]
         else:
             cards.append(line)
     else:
@@ -69,14 +63,11 @@ def audit_model_temperature_params(library_path, model_name, *, length_nm):
     models, extra_bins = [], set()
     for card in cards:
         match = definition.match(card)
-        if not match:
-            continue
-        if match[1] in (name, f'{name}.1'):
-            models.append(card[match.end():])
+        if not match: continue
+        if match[1] in (name, f'{name}.1'): models.append(card[match.end():])
         else:
             extra_bins.add(match[1])
-    if len(models) != 1:
-        raise ValueError(f'{library.name}: expected a single .model {model_name} in .lib tt')
+    if len(models) != 1: raise ValueError(f'{library.name}: expected a single .model {model_name} in .lib tt')
 
     params = dict.fromkeys(MODEL_PARAMS)
     for key, literal in MODEL_ASSIGNMENT.findall(models[0]):
@@ -92,33 +83,26 @@ def audit_model_temperature_params(library_path, model_name, *, length_nm):
     # Effective length affects Vsat only through length-dependent velocity or temperature terms.
     if any(params[key] for key in ('lvsat', 'pvsat', 'lat', 'pat')):
         unsupported.update({key: params[key] for key in VSAT_LENGTH_OFFSETS if params[key]})
-    if params['binunit'] not in (None, 1):
-        unsupported['binunit'] = params['binunit']
+    if params['binunit'] not in (None, 1): unsupported['binunit'] = params['binunit']
     tnom = 27.0 if params['tnom'] is None else params['tnom']
     at = 33000.0 if params['at'] is None else params['at']
     vsat = None if unsupported or extra_bins else params['vsat']
-    if vsat is not None and params['lvsat']:
-        vsat += params['lvsat'] * (1000.0 / length_nm)
+    if vsat is not None and params['lvsat']: vsat += params['lvsat'] * (1000.0 / length_nm)
     zero = tnom + vsat * (tnom + 273.15) / at if vsat is not None and at > 0 else None
     if any(value is not None and not math.isfinite(value) for value in (vsat, zero)):
         raise ValueError(f'{model_name}: non-finite analytical Vsat')
-    return dict(params, length_nm=length_nm, tnom_eff_c=tnom, at_eff_m_s=at,
-                vsat_eff_m_s=vsat, t_vsat_zero_c=zero,
+    return dict(params, length_nm=length_nm, tnom_eff_c=tnom, at_eff_m_s=at, vsat_eff_m_s=vsat, t_vsat_zero_c=zero,
                 unsupported_vsat_params=unsupported, extra_bins=sorted(extra_bins),
                 explicit_temp_param_count=sum(params[key] is not None for key in TEMPERATURE_PARAMS))
 
-
 def dc_succeeded(row):
     return (isinstance(row, dict) and row.get('converged') is True
-            and type(row.get('returncode')) is int and row['returncode'] == 0
-            and row.get('error_summary') == ''
+            and type(row.get('returncode')) is int and row['returncode'] == 0 and row.get('error_summary') == ''
             and all(qualification.finite_number(row.get(key)) for key in DC_FIELDS))
-
 
 def sample_value(samples, temperature, field):
     row = samples.get(temperature)
     return row[field] if dc_succeeded(row) else None
-
 
 def interval_rate(samples, lo, hi, field, units):
     low = sample_value(samples, lo, field)
@@ -126,10 +110,8 @@ def interval_rate(samples, lo, hi, field, units):
     rate = (high - low) / (hi - lo) * units if low is not None and high is not None else None
     return dict(lo_c=lo, hi_c=hi, slope=rate if qualification.finite_number(rate) else None)
 
-
 def interval_rates(samples, temperatures, field, units=1):
     return [interval_rate(samples, lo, hi, field, units) for lo, hi in zip(temperatures, temperatures[1:])]
-
 
 def ion_screen_intervals(samples, temperatures):
     pairs = set(combinations(REQUIRED_TEMPERATURES, 2))
@@ -138,18 +120,15 @@ def ion_screen_intervals(samples, temperatures):
     for lo in temperatures:
         while hi < len(temperatures) and temperatures[hi] - lo < 2.0:
             hi += 1
-        if hi == len(temperatures):
-            break
+        if hi == len(temperatures): break
         pairs.add((lo, temperatures[hi]))
     return [interval_rate(samples, lo, hi, 'ion_a', 1) for lo, hi in sorted(pairs)]
-
 
 def sample_ratio(samples, temperature, field):
     base = sample_value(samples, 27, field)
     value = sample_value(samples, temperature, field)
     ratio = value / base if base and value is not None else None
     return ratio if qualification.finite_number(ratio) else None
-
 
 def anchor_drift(samples, baseline):
     """Return fractional current drift, absolute voltage drift and the anchor verdict."""
@@ -168,7 +147,6 @@ def anchor_drift(samples, baseline):
         within_limits &= base - tolerance <= value <= base + tolerance
     return drift, within_limits
 
-
 def evaluate_requalification_gate(device, param_audit, samples, *, supply_v, dc_baseline=None):
     """Screen candidate tt temperature behavior from numeric temperatures mapped to DC rows.
 
@@ -180,16 +158,13 @@ def evaluate_requalification_gate(device, param_audit, samples, *, supply_v, dc_
     finite = qualification.finite_number
     reasons = []
     kt1, ute = param_audit.get('kt1'), param_audit.get('ute')
-    if not (finite(kt1) and finite(ute)):
-        reasons.append('missing_temp_params')
-    elif kt1 == 0.0 or ute == 0.0:
-        reasons.append('degenerate_temp_params')
+    if not (finite(kt1) and finite(ute)): reasons.append('missing_temp_params')
+    elif kt1 == 0.0 or ute == 0.0: reasons.append('degenerate_temp_params')
     elif -0.11 - 1e-6 <= kt1 <= -0.11 + 1e-6 and -1.5 - 1e-6 <= ute <= -1.5 + 1e-6:
         reasons.append('unfitted_bsim4_defaults')
 
     unsupported = bool(param_audit.get('unsupported_vsat_params') or param_audit.get('extra_bins'))
-    if unsupported:
-        reasons.append('vsat_model_unsupported')
+    if unsupported: reasons.append('vsat_model_unsupported')
     vsat, zero = param_audit.get('vsat_eff_m_s'), param_audit.get('t_vsat_zero_c', math.nan)
     at = param_audit.get('at_eff_m_s')
     margin = (finite(at) and at <= 0) if zero is None else (finite(zero) and zero >= 150)
@@ -205,34 +180,28 @@ def evaluate_requalification_gate(device, param_audit, samples, *, supply_v, dc_
         if not dc_succeeded(row) or (temperature in required and
                                      not (supply_valid and qualification.meets_limits(row, supply_v))):
             failed.append(temperature)
-    if failed or len(temperatures) != len(samples):
-        reasons.append('convergence_failure')
+    if failed or len(temperatures) != len(samples): reasons.append('convergence_failure')
 
     vth = interval_rates(samples, REQUIRED_TEMPERATURES, 'vth_v')
     if any(row['slope'] is None or not -2.5e-3 <= row['slope'] <= -0.15e-3 for row in vth):
         reasons.append('vth_slope_out_of_bounds')
     leakage = [sample_value(samples, temp, 'ioff_a') for temp in (-40, 27, 125)]
     leakage_ordered = None if None in leakage else leakage[0] < leakage[1] < leakage[2]
-    if leakage_ordered is not True:
-        reasons.append('leakage_nonmonotonic')
+    if leakage_ordered is not True: reasons.append('leakage_nonmonotonic')
 
     ion = ion_screen_intervals(samples, sorted(temp for temp in temperatures if -40 <= temp <= 125))
-    if any(row['slope'] is None or row['slope'] >= 0 for row in ion):
-        reasons.append('ion_nonmonotonic')
+    if any(row['slope'] is None or row['slope'] >= 0 for row in ion): reasons.append('ion_nonmonotonic')
 
     drift = None
     if dc_baseline is not None:
         drift, within_limits = anchor_drift(samples, dc_baseline)
-        if not within_limits:
-            reasons.append('nominal_anchor_drift')
+        if not within_limits: reasons.append('nominal_anchor_drift')
     metrics = dict(supply_v=supply_v if finite(supply_v) else None, vsat_eff_m_s=vsat if finite(vsat) else None,
-                   t_vsat_zero_c=zero if finite(zero) else None,
-                   failed_temperatures_c=failed, vth_intervals_v_per_c=vth, ioff_ordered=leakage_ordered,
-                   ion_intervals_a_per_c=ion, nominal_anchor_drift=drift)
+        t_vsat_zero_c=zero if finite(zero) else None, failed_temperatures_c=failed, vth_intervals_v_per_c=vth,
+        ioff_ordered=leakage_ordered, ion_intervals_a_per_c=ion, nominal_anchor_drift=drift)
     return dict(device=device, status='fail' if reasons else 'pass', reasons=reasons, metrics=metrics,
                 gate_role=GATE_ROLE, provisional_thresholds_pending_spec=True,
                 nominal_anchor_checked=dc_baseline is not None)
-
 
 def collapse_summary(samples, audit, supply):
     rows = []
@@ -257,7 +226,6 @@ def collapse_summary(samples, audit, supply):
                 residual_c=abs(first - zero) if first is not None and zero is not None else None,
                 last_converged_ion_ratio_vs_27c=current_ratio, vth_collapse_artifact=artifact)
 
-
 def ion_reversal_summary(samples):
     rising = [row for row in interval_rates(samples, ION_TEMPERATURES, 'ion_a')
               if row['slope'] is not None and row['slope'] > 0]
@@ -273,13 +241,11 @@ def ion_reversal_summary(samples):
                 detected=bool(rising), increasing_intervals_a_per_c=rising, valley_c=valley, peak_c=peak,
                 excursion_pct=excursion, ion_25_below_27=inverted)
 
-
 def drift_comparison(all_samples):
     devices = {}
     endpoints = (REQUIRED_TEMPERATURES[0], REQUIRED_TEMPERATURES[-1])
     for device, samples in all_samples.items():
-        devices[device] = dict(
-            samples=[dict(samples[temp], temperature_c=temp) for temp in REQUIRED_TEMPERATURES],
+        devices[device] = dict(samples=[dict(samples[temp], temperature_c=temp) for temp in REQUIRED_TEMPERATURES],
             vth_intervals_mv_per_k=interval_rates(samples, REQUIRED_TEMPERATURES, 'vth_v', 1000),
             vth_overall_mv_per_k=interval_rates(samples, endpoints, 'vth_v', 1000)[0]['slope'],
             ion_125_to_27=sample_ratio(samples, 125, 'ion_a'), ioff_125_to_27=sample_ratio(samples, 125, 'ioff_a'))
@@ -292,7 +258,6 @@ def drift_comparison(all_samples):
     return dict(devices=devices, hvt_to_core_abs_slope_ratio=ratios,
                 nfet_thkox_high_t_vth_sign_reversal=slope is not None and slope > 0)
 
-
 def diagnostic_errors(report, all_samples):
     errors = []
     for device, audit in report['param_audits'].items():
@@ -300,8 +265,7 @@ def diagnostic_errors(report, all_samples):
         core = device.endswith('_core')
         if core and (explicit != CORE_TEMP_PARAMS or audit['lvsat'] is not None):
             errors.append(f'{device}: unexpected core temperature coefficients')
-        if not core and explicit:
-            errors.append(f'{device}: unexpected fitted temperature coefficients')
+        if not core and explicit: errors.append(f'{device}: unexpected fitted temperature coefficients')
         if device.endswith('_hvt') and (audit['tnom'] != 27 or audit['vsat'] is None):
             errors.append(f'{device}: missing nominal temperature or saturation velocity')
         gate = report['requalification_gates'][device]
@@ -311,13 +275,11 @@ def diagnostic_errors(report, all_samples):
             expected_abort = device == 'pfet_thkox' and temperature in COLLAPSE_TEMPERATURES and temperature >= 98.5
             if not dc_succeeded(row) and not expected_abort:
                 errors.append(f'{device} at {temperature} C: {row["error_summary"] or "incomplete DC measurements"}')
-
     collapse = report['pfet_thkox_collapse']
     if (collapse['last_converged_c'] != 98.4 or collapse['first_abort_c'] != 98.5
-            or collapse['residual_c'] is None or collapse['residual_c'] > 0.2
-            or not collapse['vth_collapse_artifact']
-            or any(row['vsat_ngspice_m_s'] is None or row['vsat_ngspice_m_s'] > 0
-                   for row in collapse['samples'] if row['temperature_c'] >= 98.5)):
+        or collapse['residual_c'] is None or collapse['residual_c'] > 0.2 or not collapse['vth_collapse_artifact']
+        or any(row['vsat_ngspice_m_s'] is None or row['vsat_ngspice_m_s'] > 0
+            for row in collapse['samples'] if row['temperature_c'] >= 98.5)):
         errors.append('pfet_thkox: expected the Vsat abort bracket and threshold extraction artifact')
     reversal = report['pfet_thkox_nonmonotonicity']
     if (not reversal['detected'] or reversal['valley_c'] != 24 or reversal['peak_c'] != 30
@@ -327,7 +289,6 @@ def diagnostic_errors(report, all_samples):
     if not comparison['nfet_thkox_high_t_vth_sign_reversal']:
         errors.append('nfet_thkox: expected a positive 100 to 125 C threshold slope')
     return errors
-
 
 def run_diagnostics(*, out):
     """Sweep shipped tt bindings and report the necessary diagnostic pre-screen without a baseline."""
@@ -345,8 +306,7 @@ def run_diagnostics(*, out):
             length = 180 if device.endswith('_thkox') else 50
             audits[device] = audit_model_temperature_params(library, declaration['spice_model'], length_nm=length)
             temperatures = set(REQUIRED_TEMPERATURES)
-            if device == 'pfet_thkox':
-                temperatures.update(COLLAPSE_TEMPERATURES, ION_TEMPERATURES)
+            if device == 'pfet_thkox': temperatures.update(COLLAPSE_TEMPERATURES, ION_TEMPERATURES)
             rows = {}
             for temperature in sorted(temperatures):
                 case = Path(scratch) / f'{device}_{temperature}c'
@@ -357,12 +317,11 @@ def run_diagnostics(*, out):
 
     pfet = all_samples['pfet_thkox']
     report = dict(tool_versions={'ngspice': version}, corner='tt', width_nm=1000,
-                  gate_role=GATE_ROLE, provisional_thresholds_pending_spec=True, nominal_anchor_checked=False,
-                  probe_count=sum(map(len, all_samples.values())), probe_libraries=libraries, param_audits=audits,
-                  pfet_thkox_collapse=collapse_summary(pfet, audits['pfet_thkox'],
-                                                      matrix['devices']['pfet_thkox']['nominal_v']),
-                  pfet_thkox_nonmonotonicity=ion_reversal_summary(pfet),
-                  hvt_core_drift_comparison=drift_comparison(all_samples), requalification_gates=gates)
+        gate_role=GATE_ROLE, provisional_thresholds_pending_spec=True, nominal_anchor_checked=False,
+        probe_count=sum(map(len, all_samples.values())), probe_libraries=libraries, param_audits=audits,
+        pfet_thkox_collapse=collapse_summary(pfet, audits['pfet_thkox'],
+            matrix['devices']['pfet_thkox']['nominal_v']), pfet_thkox_nonmonotonicity=ion_reversal_summary(pfet),
+        hvt_core_drift_comparison=drift_comparison(all_samples), requalification_gates=gates)
     report['errors'] = diagnostic_errors(report, all_samples)
     report['status'] = 'fail' if report['errors'] else 'pass'
     out = Path(out)
@@ -372,7 +331,6 @@ def run_diagnostics(*, out):
         write_json(staged, report)
         staged.replace(out / staged.name)
     return report
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -388,6 +346,4 @@ def main(argv=None):
     print(f"{report['status']}: {args.out / 'report.json'}")
     return int(report['status'] != 'pass')
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

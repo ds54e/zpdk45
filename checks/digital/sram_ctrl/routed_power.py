@@ -24,6 +24,7 @@ from checks.digital.routed_power.inputs import POWER_GROUPS, file, timing_only, 
 from checks.digital.routed_spef.check import READLINE_NOTICE, _annotation, _sections
 from checks.digital.routed_spef.reader import read_spef
 from checks.digital.sram_ctrl import functional, physical, routed_spef
+from checks.digital.sram_ctrl.physical import reject_if
 from generators.digital.flow.scripts import quote, tap_master
 from generators.digital.flow.validate import macro_plan
 from generators.digital.liberty.config import CORNERS, FINAL_CELLS
@@ -57,17 +58,14 @@ def check_shell(path):
 
     lib = parse(path.read_text('ascii'))
     cell, = lib.children('cell')
-    if cell.args != (physical.MASTER,):
-        raise ValueError('Unexpected master in SRAM timing shell')
-    if has_power(lib):
-        raise ValueError('Expected the bound SRAM timing shell without power tables')
+    reject_if(cell.args != (physical.MASTER,), 'Unexpected master in SRAM timing shell')
+    reject_if(has_power(lib), 'Expected the bound SRAM timing shell without power tables')
     voltage = float(lib.attrs['nom_voltage'])
     if lib.attrs['voltage_unit'] != '1V' or not isfinite(voltage) or voltage <= 0:
         raise ValueError('Expected a positive SRAM timing shell nominal voltage in volts')
     return dict(instance=MACRO, master=physical.MASTER, characterized=False,
                 status='uncharacterized timing shell', included_in_characterized_total=False,
-                power_w=dict.fromkeys(COMPONENTS, 0.0), nom_voltage_v=voltage,
-                liberty_sha256=routed.digest(path))
+                power_w=dict.fromkeys(COMPONENTS, 0.0), nom_voltage_v=voltage, liberty_sha256=routed.digest(path))
 
 
 def load_libraries(directory, parent, names, prefix, instances, *, qualification_sha256=None, record_sha256=None):
@@ -75,21 +73,17 @@ def load_libraries(directory, parent, names, prefix, instances, *, qualification
     if record_sha256 is not None:
         verify_power_record(source, record_sha256)
     receipt = json.loads(source.text)
-    if receipt.get('schema') != 1:
-        raise ValueError('Expected a schema 1 Liberty power receipt')
+    reject_if(receipt.get('schema') != 1, 'Expected a schema 1 Liberty power receipt')
     if prefix == 'zpdk45_std':
         if (tuple(receipt.get('cells', ())) != names or receipt.get('scope') != 'production'
                 or receipt.get('timing_record_sha256') != routed.digest(parent / 'record.json')):
             raise ValueError('Production power receipt differs from the selected timing release')
     else:
-        if receipt.get('master') != physical.DRIVER:
-            raise ValueError('Expected CLKBUF_X4 power receipt')
+        reject_if(receipt.get('master') != physical.DRIVER, 'Expected CLKBUF_X4 power receipt')
         if not qualification_sha256 or receipt.get('qualification_sha256') != qualification_sha256:
             raise ValueError('CLKBUF_X4 power receipt differs from the routed handoff qualification digest')
-    expected = {f'{prefix}__{tag}__{view}.lib' for _, _, tag in CORNERS.values()
-                for view in ('min', 'max')}
-    if receipt.get('files', {}).keys() != expected:
-        raise ValueError('Expected all six Liberty power views')
+    expected = {f'{prefix}__{tag}__{view}.lib' for _, _, tag in CORNERS.values() for view in ('min', 'max')}
+    reject_if(receipt.get('files', {}).keys() != expected, 'Expected all six Liberty power views')
     result = {}
     for corner, (voltage, temperature, tag) in CORNERS.items():
         payloads = []
@@ -165,8 +159,7 @@ def zero_spef(text):
     """Remove ground and mutual capacitors while preserving all resistive networks."""
     text, nets = re.subn(r'^(\*D_NET \S+) \S+$', r'\1 0', text, flags=re.M)
     text, caps = re.subn(r'^\*CAP\n.*?^\*RES$', '*CAP\n*RES', text, flags=re.M | re.S)
-    if nets == 0 or caps != nets:
-        raise ValueError('Cannot zero an incomplete SPEF')
+    reject_if(nets == 0 or caps != nets, 'Cannot zero an incomplete SPEF')
     return text
 
 
@@ -196,8 +189,7 @@ def simulate(out, route, kit, macro, expected_pins):
                               bench, (MACRO,), period, len(cycles), power_pins=True)
     trace = functional.read_vcd(vcd)
     macro_scope = (*functional.DUT, MACRO)
-    rows = functional.score_trace(trace, contract, functional.expected_history(contract, cycles),
-                                  period, macro_scope)
+    rows = functional.score_trace(trace, contract, functional.expected_history(contract, cycles), period, macro_scope)
     result = {}
     for mode, window in windows.items():
         path = out / f'{mode}.vcd'
@@ -249,8 +241,7 @@ def drop_vcd_pin(source, target, scope, pin):
             removed += 1
             continue
         header.append(line)
-    if removed != 1:
-        raise ValueError('Missing-activity control did not remove exactly one VCD pin')
+    reject_if(removed != 1, 'Missing-activity control did not remove exactly one VCD pin')
     aliases = sum(item.code == signal.code for item in trace.signals.values())
     events = trace.events if aliases > 1 else {
         tick: {code: value for code, value in changes.items() if code != signal.code}
@@ -259,19 +250,15 @@ def drop_vcd_pin(source, target, scope, pin):
 
 
 def check_activity(report, expected):
-    match = re.fullmatch(
-        r'Annotated (\d+) pin activities\.\n\s*vcd\s+(\d+)\n\s*unannotated\s+(\d+)'
-        r'\nAnnotated pins:\n(.*?)^Unannotated pins:\s*\n?(.*)', report, re.M | re.S)
-    if not match:
-        raise ValueError('Missing OpenSTA VCD annotation report')
+    match = re.fullmatch(r'Annotated (\d+) pin activities\.\n\s*vcd\s+(\d+)\n\s*unannotated\s+(\d+)'
+                         r'\nAnnotated pins:\n(.*?)^Unannotated pins:\s*\n?(.*)', report, re.M | re.S)
+    reject_if(not match, 'Missing OpenSTA VCD annotation report')
     declared, vcd, absent = map(int, match.groups()[:3])
-    pins = [row.strip().removeprefix('vcd ') for row in match[4].splitlines()
-            if row.strip().startswith('vcd ')]
+    pins = [row.strip().removeprefix('vcd ') for row in match[4].splitlines() if row.strip().startswith('vcd ')]
     missing = match[5].split()
-    if (declared != vcd or vcd != len(pins) or len(pins) != len(set(pins))
-            or len(match[4].splitlines()) != vcd or absent != len(missing) or absent != len(set(missing))
-            or set(pins) & set(missing)):
-        raise ValueError('OpenSTA VCD counts, origins or pin lists disagree')
+    reject_if(declared != vcd or vcd != len(pins) or len(pins) != len(set(pins))
+              or len(match[4].splitlines()) != vcd or absent != len(missing) or absent != len(set(missing))
+              or set(pins) & set(missing), 'OpenSTA VCD counts, origins or pin lists disagree')
     supplies = set(physical.SUPPLIES)
     if set(pins) - supplies != expected or set(missing) - supplies:
         raise ValueError(f'Incomplete OpenSTA VCD activity. Missing {sorted(expected - set(pins))}, '
@@ -280,8 +267,7 @@ def check_activity(report, expected):
 
 
 def read_power(report):
-    if report.count('Power (Watts)') != 1:
-        raise ValueError('Expected OpenSTA instance power in watts')
+    reject_if(report.count('Power (Watts)') != 1, 'Expected OpenSTA instance power in watts')
     rows = {}
     numeric = r'[+-]?\d\.\d+e[+-]\d+'
     for line in report.splitlines():
@@ -298,8 +284,7 @@ def read_power(report):
                 or not isclose(fsum(values[:3]), values[3], rel_tol=SUM_TOL)):
             raise ValueError(f'Invalid OpenSTA power components on {name}')
         rows[name] = dict(zip(COMPONENTS, values, strict=True))
-    if not rows:
-        raise ValueError('Missing OpenSTA instance power')
+    reject_if(not rows, 'Missing OpenSTA instance power')
     return rows
 
 
@@ -307,8 +292,7 @@ def sta_vcd(text):
     """Mark initial values so OpenSTA counts the first real transition."""
     header, start, body = text.partition('\n#0\n')
     initial, separator, events = body.partition('\n#')
-    if not (start and initial and separator):
-        raise ValueError('Expected a complete VCD with initial values at tick zero')
+    reject_if(not (start and initial and separator), 'Expected a complete VCD with initial values at tick zero')
     return f'{header}{start}$dumpvars\n{initial}\n$end{separator}{events}'
 
 
@@ -339,23 +323,19 @@ puts "@END"
 ''', encoding='ascii')
     result = command([sta, '-threads', '1', '-exit', script], out / 'opensta.log',
                      cwd=out, stdin=subprocess.DEVNULL, timeout=60)
-    diagnostics = re.compile(r'^\s*(Warning|Error|Failed)\b')
-    if (any(line.strip() and line != READLINE_NOTICE for line in result.stderr.splitlines())
-            or any(diagnostics.match(line) and line != READLINE_NOTICE for line in result.stdout.splitlines())):
+    if routed_spef.has_diagnostic(result):
         raise ValueError(f'OpenSTA diagnostic in {out.name}/opensta.log')
     reports = _sections(result.stdout, ['PARASITICS', 'ACTIVITY', 'INSTANCES', 'POWER', 'END'])
     if spef:
         missing, partial = _annotation(reports['PARASITICS'])
-        if set(missing) - set(physical.SUPPLIES) or partial:
-            raise ValueError('Incomplete OpenSTA SPEF annotation')
+        reject_if(set(missing) - set(physical.SUPPLIES) or partial, 'Incomplete OpenSTA SPEF annotation')
     pins = {pin for net in terminals.values() for pin in net}
     count = check_activity(reports['ACTIVITY'], pins)
     masters = dict(line.split('\t') for line in reports['INSTANCES'].splitlines())
     if (masters != instances or len(masters) != len(reports['INSTANCES'].splitlines())):
         raise ValueError('OpenSTA leaf instance inventory differs from the verified route')
     rows = read_power(reports['POWER'])
-    if rows.keys() != masters.keys():
-        raise ValueError('OpenSTA omitted an instance power row')
+    reject_if(rows.keys() != masters.keys(), 'OpenSTA omitted an instance power row')
     if rows[MACRO]['internal'] or rows[MACRO]['leakage']:
         raise ValueError('OpenSTA assigned internal or leakage power to the SRAM timing shell')
     return rows, count
@@ -365,8 +345,7 @@ def switching_delta(loaded, wire_free, decoded, transitions, seconds, voltage):
     """Compare each characterized driver's delta with SPEF C and VCD toggles."""
     expected = defaultdict(float)
     for net, wire in decoded.wires.items():
-        drivers = [pin for pin, attrs in wire.terminals.items()
-                   if attrs[0] == ('I' if len(attrs) == 1 else 'O')]
+        drivers = [pin for pin, attrs in wire.terminals.items() if attrs[0] == ('I' if len(attrs) == 1 else 'O')]
         if len(drivers) != 1:
             raise ValueError(f'Expected a single routed driver at {net}')
         driver, = drivers
@@ -408,11 +387,9 @@ def macro_output_loads(decoded, libs):
                 continue
             # The validated power views express pin capacitance in pF.
             sink_pf = fsum(float(cells[terminal[1]][pin.rsplit('/', 1)[1]]['capacitance'])
-                           for pin, terminal in wire.terminals.items()
-                           if len(terminal) == 2 and terminal[0] == 'I')
+                           for pin, terminal in wire.terminals.items() if len(terminal) == 2 and terminal[0] == 'I')
             loads[driver] = float(wire.total) + sink_pf * 1e-12
-    if not loads:
-        raise ValueError('Missing routed SRAM output loads')
+    reject_if(not loads, 'Missing routed SRAM output loads')
     return loads
 
 
@@ -426,8 +403,7 @@ def macro_output_switching(loads, transitions, seconds, voltage, shell_voltage, 
 
 
 def power_totals(rows):
-    logic = {key: fsum(row[key] for name, row in rows.items() if name not in (MACRO, DRIVER))
-             for key in COMPONENTS}
+    logic = {key: fsum(row[key] for name, row in rows.items() if name not in (MACRO, DRIVER)) for key in COMPONENTS}
     return dict(controller_logic_w=logic, clock_driver_w=rows[DRIVER],
                 characterized_w={key: logic[key] + rows[DRIVER][key] for key in COMPONENTS})
 
@@ -435,8 +411,7 @@ def power_totals(rows):
 def corner_sanity(corners):
     for mode in functional.MODES:
         for group in ('controller_logic_w', 'clock_driver_w'):
-            for component, order in (('internal', ('ss', 'tt', 'ff')),
-                                     ('switching', ('ss', 'tt', 'ff')),
+            for component, order in (('internal', ('ss', 'tt', 'ff')), ('switching', ('ss', 'tt', 'ff')),
                                      ('leakage', ('ff', 'tt', 'ss'))):
                 low, mid, high = (corners[corner]['modes'][mode][group][component] for corner in order)
                 if not 0 < low < mid < high:
@@ -445,13 +420,11 @@ def corner_sanity(corners):
 
 
 def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=None, driver_record_sha256=None):
-    if not out.is_relative_to(ROOT / 'build'):
-        raise ValueError('Output directory must be inside build/')
+    reject_if(not out.is_relative_to(ROOT / 'build'), 'Output directory must be inside build/')
     for source in (pdk, candidate_dir, driver_dir, spef_dir):
         if out.is_relative_to(source) or source.is_relative_to(out):
             raise ValueError('Output and input directories must be separate')
-    if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty')
+    reject_if(out.exists() and any(out.iterdir()), 'Output directory must be empty')
 
     digests = {}
     for directory, expected in ((candidate_dir, power_record_sha256), (driver_dir, driver_record_sha256)):
@@ -496,9 +469,8 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
             or list(instances.values()).count(physical.DRIVER) != 1
             or set(instances.values()) - {*FINAL_CELLS, physical.MASTER, physical.DRIVER}):
         raise ValueError('Unexpected standard-cell, clock driver or SRAM route inventory')
-    inputs = [receipt_path, netlist, functional.SDC, shell,
-              *(path for directory in (candidate_dir, driver_dir)
-                for path in sorted(directory.glob('*.lib')))]
+    inputs = [receipt_path, netlist, functional.SDC, shell, *(path for directory in (candidate_dir, driver_dir)
+                                                              for path in sorted(directory.glob('*.lib')))]
     digests.update({path: routed.digest(path) for path in inputs})
     std = load_libraries(candidate_dir, pdk / LIBERTY_PATH, FINAL_CELLS, 'zpdk45_std', instances.values(),
                          record_sha256=candidate_record_sha)
@@ -518,8 +490,7 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
 
     sta = Path(executable('sta'))
     version = routed_spef.sta_version(sta, out)
-    sta_identity = {'opensta': routed.digest(sta),
-                    'opensta_binary': routed.digest(sta.resolve().with_suffix('.bin')),
+    sta_identity = {'opensta': routed.digest(sta), 'opensta_binary': routed.digest(sta.resolve().with_suffix('.bin')),
                     'tool_lock': routed.digest(routed_spef.TOOL_LOCK)}
     if any(receipt['sha256'].get(name) != sha for name, sha in sta_identity.items()):
         raise ValueError('Pinned OpenSTA identity differs from the routed SPEF result')
@@ -538,8 +509,7 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
         for mode, (vcd, activity, transitions) in vcds.items():
             name = f'{corner}-{mode}'
             measured, count = characterize(sta, out / name, netlist, libs, vcd, path, terminals, instances)
-            no_wire, _ = characterize(sta, out / f'{name}-no-spef', netlist, libs, vcd, None,
-                                      terminals, instances)
+            no_wire, _ = characterize(sta, out / f'{name}-no-spef', netlist, libs, vcd, None, terminals, instances)
             seconds = activity['duration_ticks'] * 1e-12
             delta = switching_delta(measured, no_wire, decoded, transitions, seconds, voltage)
             clock_estimate = clock_switching(measured, delta, transitions, seconds, voltage)
@@ -556,8 +526,7 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
                                opensta_excluded_macro_switching_scaled_to_corner_w=macro_scaled,
                                switching_delta_w=fsum(row['opensta_w'] for row in delta.values()),
                                independent_delta_w=fsum(row['independent_w'] for row in delta.values()),
-                               independent_clock_driver_switching_w=clock_estimate,
-                               instance_switching_delta_w=delta)
+                               independent_clock_driver_switching_w=clock_estimate, instance_switching_delta_w=delta)
             if (corner, mode) == ('tt', 'write'):
                 baseline_rows = measured, no_wire
         corners[corner] = dict(voltage_v=voltage, temperature_c=temperature, spef_corner=label,
@@ -574,16 +543,14 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
     drop_vcd_pin(vcd, incomplete, (*functional.DUT, DRIVER), 'Y')
     missing = physical.require_rejection(
         lambda: characterize(sta, faults / 'missing-activity', netlist, libs, incomplete, typ_path,
-                             terminals, instances),
-        'Incomplete OpenSTA VCD activity. Missing [\'sram_clock/Y\']')
+                             terminals, instances), 'Incomplete OpenSTA VCD activity. Missing [\'sram_clock/Y\']')
 
     stale = faults / 'stale-spef'
     stale.mkdir()
     shutil.copyfile(typ_path.parent / 'extraction.json', stale / 'extraction.json')
     (stale / 'routed.spef').write_bytes(typ_path.read_bytes() + b'\n')
     refused = physical.require_rejection(
-        lambda: load_spef(stale, inventory, binding, 'typ', receipt['corners']['typ']),
-        'SPEF output digest')
+        lambda: load_spef(stale, inventory, binding, 'typ', receipt['corners']['typ']), 'SPEF output digest')
 
     zero = faults / 'zero-cap.spef'
     zero.write_text(zero_spef(typ_path.read_text('ascii')), encoding='ascii')
@@ -596,15 +563,13 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
     measured, no_wire = baseline_rows
     zero_total = power_totals(zero_rows)['characterized_w']['switching']
     change = power_totals(measured)['characterized_w']['switching'] - zero_total
-    if (change <= MIN_WIRE_DELTA_W
-            or any(not isclose(row['switching'], no_wire[name]['switching'], rel_tol=SUM_TOL)
-                   for name, row in zero_rows.items())):
+    if (change <= MIN_WIRE_DELTA_W or any(not isclose(row['switching'], no_wire[name]['switching'], rel_tol=SUM_TOL)
+                                          for name, row in zero_rows.items())):
         raise ValueError('Zero capacitance did not reproduce no-SPEF switching and change routed switching')
     powered_shell = faults / 'powered-shell.lib'
     powered_text, injected = re.subn(rf'(\bcell\s*\(\s*{physical.MASTER}\s*\)\s*\{{)',
                                     r'\1\n    leakage_power () { value : 5000; }', shell.read_text('ascii'))
-    if injected != 1:
-        raise ValueError('Expected one SRAM cell for the powered-shell control')
+    reject_if(injected != 1, 'Expected one SRAM cell for the powered-shell control')
     powered_shell.write_text(powered_text, encoding='ascii')
     shell_rejection = physical.require_rejection(lambda: check_shell(powered_shell),
                                                   'timing shell without power tables')
@@ -627,8 +592,7 @@ def run(pdk, candidate_dir, driver_dir, spef_dir, out, *, power_record_sha256=No
                     standard_power={p.name: s for p, s in digests.items() if p.parent == candidate_dir},
                     clock_driver_power={p.name: s for p, s in digests.items() if p.parent == driver_dir}),
         controls=dict(missing_vcd_activity=missing, stale_spef_digest=refused,
-                      zeroed_spef=dict(characterized_switching_w=zero_total, delta_w=change,
-                                       matches_no_spef=True),
+                      zeroed_spef=dict(characterized_switching_w=zero_total, delta_w=change, matches_no_spef=True),
                       timing_shell_power_claim=dict(check_shell=shell_rejection, characterize=opensta_rejection))))
     print(f'Routed SRAM controller power passed ({out.relative_to(ROOT)}/result.json)', flush=True)
 

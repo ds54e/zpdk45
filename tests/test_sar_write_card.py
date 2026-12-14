@@ -169,6 +169,24 @@ class SarWriteTests(unittest.TestCase):
                 data = observation(QUIET, predicted_32_code_step_v=5., measured_32_code_step_v=simulated)
                 self.assertEqual(receipt(None, data, QUIET, {}, {}, [])['verdict'], verdict)
 
+    def test_prediction_disagreement_preserves_failures(self):
+        fault = FAULTS[0]
+        changed = QUIET | {'111': .001}
+        for case, response, latch, controls, verdict, candidates in (
+            (fault, QUIET, True, [control('one_omitted_parasitic', 1, 0)], 'FAIL', []),
+            (None, QUIET, False, [], 'FAIL', []),
+            (fault, changed, True, [], 'FAIL', []),
+            (None, QUIET, True, [], 'INCONCLUSIVE', ['step_prediction_disagreement']),
+        ):
+            with self.subTest(case=case, latch=latch, controls=controls):
+                data = observation(response, measured_32_code_step_v=.001) | dict(latch=latch)
+                record = receipt(case, data, QUIET, {fault: changed}, {}, controls)
+                self.assertEqual((record['verdict'], record['indistinguishable_candidates']), (verdict, candidates))
+                if verdict == 'FAIL':
+                    self.assertIsNone(record['next_best_probe'])
+                if controls:
+                    self.assertFalse(row_verified(case, record))
+
     def test_charge_sharing_uses_fine_node_parasitics(self):
         gds, cdl = (self.work/name for name in ('array.gds', 'array.cdl'))
         build(gds, cdl)

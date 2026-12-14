@@ -159,10 +159,12 @@ def _load_corner(selector, *, kit_root, checkout_root, temperature_c=REFERENCE_T
         if 'components' not in config and 'selectable_versions' not in config:
             continue
         pair = config.get('selectable_versions')
-        if (not isinstance(pair, list) or len(pair) != 2
+        if (not isinstance(pair, list) or len(pair) < 2
                 or not all(isinstance(tag, str) and _VERSION.fullmatch(tag) for tag in pair)
-                or tuple(map(int, pair[0].split('.'))) >= tuple(map(int, pair[1].split('.')))
                 or checkout_version not in pair):
+            raise ValueError(error)
+        numbers = [tuple(map(int, tag.split('.'))) for tag in pair]
+        if any(low >= high for low, high in zip(numbers, numbers[1:])):
             raise ValueError(error)
     if temperature_c != REFERENCE_TEMPERATURE_C:
         raise ValueError(f'{FILENAME}: only {REFERENCE_TEMPERATURE_C} °C is supported')

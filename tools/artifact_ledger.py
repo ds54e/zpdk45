@@ -96,6 +96,7 @@ KIT_IMPORTS = (
     'models/fit/thkox/library.py', 'models/fit/thkox/nominal.py', 'models/fit/thkox/records.py',
     'models/fit/thkox/spice.py', 'models/mc/generate.py', 'models/mc/targets.py',
     'models/passive/*.py', 'tests/__init__.py', 'tests/test_sram_abstract.py',
+    'tools/strict_io.py',
     'tools/zpdk45_drc.py', 'tools/zpdk45_lvs.py',
 )
 
@@ -125,6 +126,7 @@ ARTIFACTS = (
          'generators/sram/core/*.py', 'generators/sram/timing/*.py',
          TIMING_RECEIPT, 'liberty/*.lib', 'liberty/v40/*.lib', 'liberty/v40/*.json', 'liberty/v50/*.lib',
          'liberty/v50/*.json', SRAM_RECEIPT, 'sram/liberty/*.lib',
+         'sram/liberty_v55/record.json', 'sram/liberty_v55/*.lib',
          'checks/examples/ldo/conditions/check.py', 'checks/examples/ldo/measure.py',
          'checks/examples/ldo/spec.json', 'checks/pex/io/**', 'checks/pex/layout_ports/**',
          'checks/pex/layout_rc/**', 'checks/pex/post_sim/**', 'tests/test_io_pex.py', 'tests/test_layout_ports.py',
@@ -181,7 +183,8 @@ ARTIFACTS = (
     ),
     ArtifactSpec(
         'sram_core_and_a2',
-        (SRAM_RECEIPT, 'build/8a-jobs*/freeze.json', 'build/sram-timing/zpdk45_sram_8x[24]/jobs/freeze.json',
+        (SRAM_RECEIPT, 'sram/liberty_v55/record.json', 'build/8a-jobs*/freeze.json',
+         'build/sram-timing/zpdk45_sram_8x[24]/jobs/freeze.json',
          'build/**/sram_8x[24]/pipeline-result.json'),
         (MODELS, STDCELLS, *KIT_IMPORTS, 'generators/sram/**', 'devices/**', 'tech/*.json',
          'tools/sram_a2_plan.py', 'tools/sram_a2_release.py', 'tools/shard_plan.py', TOOLS_LOCK),
@@ -330,7 +333,9 @@ def _verify_status_inputs(root, spec):
     # installed handoff or simulator archive.
     from checks.models.noise.verify_source import CACHED_ARCHIVE
     from checks.run_all import ALL_CHECKS
-    from checks.sram.timing.inputs import INSTALLED, SOURCE
+    from checks.sram.timing.inputs import INSTALLED
+    from generators.klayout.release import loads_strict, version
+    from generators.sram.liberty_release import release_source
     from hashlib import sha256
 
     path = 'checks/status_inputs.py'
@@ -367,18 +372,20 @@ def _verify_status_inputs(root, spec):
         return True
 
     namespace = dict(Path=Path, fnmatchcase=fnmatchcase, cache=cache, sha256=sha256, os=os,
-                     INSTALLED=INSTALLED, SOURCE=SOURCE, CACHED_ARCHIVE=CACHED_ARCHIVE,
+                     INSTALLED=INSTALLED, CACHED_ARCHIVE=CACHED_ARCHIVE, loads_strict=loads_strict,
+                     version=version, release_source=release_source,
                      record_input=record_input, noise_archive_matches=record_noise_pin)
     probe = ast.fix_missing_locations(ast.Module(body=body, type_ignores=[]))
     try:
         exec(compile(probe, path, 'exec'), namespace)
         names = ALL_CHECKS.keys() | namespace['SRAM_TIMING_CHECKS']
-        actual = namespace['input_digests'](root, sorted(names))
+        for tag in ('5.0', '5.5'):
+            marker = json.dumps({'version': tag}).encode()
+            actual = namespace['input_digests'](root, sorted(names), marker=marker)
+            if actual.keys() != names or not selected:
+                raise ValueError(f'{path}: did not collect inputs for every status row')
     except (AttributeError, KeyError, NameError, TypeError) as exc:
         raise ValueError(f'{path}: cannot audit live status selectors: {exc}') from exc
-    if actual.keys() != names or not selected:
-        raise ValueError(f'{path}: did not collect inputs for every status row')
-
     outputs = namespace['STATUS_OUTPUTS']
 
     def files(relative):

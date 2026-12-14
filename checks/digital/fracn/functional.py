@@ -6,8 +6,7 @@ from math import gcd
 from pathlib import Path
 
 from checks.digital.simulation import (
-    compare_mapped, equivalence, mapped_fault_mismatch, mapped_faults, rising_samples,
-)
+    compare_mapped, equivalence, mapped_fault_mismatch, mapped_faults, rising_samples)
 from generators.digital.flow.run import Runner
 from generators.klayout.manifest import executable
 
@@ -106,8 +105,7 @@ def stimulus():
     wave.frame(GATE, 59)
     wave.frame(GATE, 0)
     wave.frame(GATE)
-    for order, word in ((1, SCALE // 4), (2, SCALE // 2),
-                        (3, SCALE // 4), (3, SCALE // 2), (3, 7 * SCALE // 8)):
+    for order, word in ((1, SCALE // 4), (2, SCALE // 2), (3, SCALE // 4), (3, SCALE // 2), (3, 7 * SCALE // 8)):
         wave.mash_run(order, word)
         wave.frame(MODE)
         wave.frame(STATUS)
@@ -184,8 +182,7 @@ def samples(path, cycles):
     for expected, (index, *outputs) in zip(range(cycles), observations):
         cycle = int(index, 2)
         assert cycle == expected, f'Expected simulation cycle {expected}, got {cycle}'
-        trace[cycle] = tuple(int(bits, 2) if set(bits) <= {'0', '1'} else None
-                             for bits in outputs)
+        trace[cycle] = tuple(int(bits, 2) if set(bits) <= {'0', '1'} else None for bits in outputs)
     assert len(observations) == cycles, f'Expected {cycles} simulation cycles, got {len(observations)}'
     return trace
 
@@ -273,11 +270,9 @@ def compare(wave, trace):
         assert len(actual) >= 2 * len(period) and all(
             step == period[index % len(period)] for index, step in enumerate(actual)
         ), f'Wrong repeating modulus sequence for order {order}, fractional word {word}'
-        sequences.append(dict(evidence, transient_ticks=prefix,
-                              period_ticks=len(period), period_sum=sum(period)))
+        sequences.append(dict(evidence, transient_ticks=prefix, period_ticks=len(period), period_sum=sum(period)))
     return dict(cycles=len(wave.pins), serial_reads=len(reads), divider_ticks=len(ticks),
-                wide_modulus_ticks=sum(value == WIDE_MODULUS for value in ticks.values()),
-                mash_sequences=sequences)
+                wide_modulus_ticks=sum(value == WIDE_MODULUS for value in ticks.values()), mash_sequences=sequences)
 
 
 def verify(work, source, netlist, liberty, models, jobs):
@@ -312,9 +307,14 @@ memory_map bench
 opt -fast bench
 sim -q -clock clk -n {cycles} -vcd {name}.vcd bench
 ''')
-        runner.stage(name, [executable('yosys'), '-s', str(script)],
-                     [script, testbench, pins, verilog] + ([library] if library else []), [name+'.vcd'])
-        return samples(folder/(name+'.vcd'), cycles)
+        vcd = folder/(name+'.vcd')
+        try:
+            runner.stage(name, [executable('yosys'), '-s', str(script)],
+                         [script, testbench, pins, verilog] + ([library] if library else []), [vcd.name])
+            return samples(vcd, cycles)
+        finally:
+            # Raw waveforms are large. The stage receipt keeps their digest.
+            vcd.unlink(missing_ok=True)
 
     gate = f'read_liberty -ignore_miss_func "{liberty}"\nread_verilog "{netlist}"'
     trace = simulate('rtl', source, wave)
@@ -358,35 +358,31 @@ sim -q -clock clk -n {cycles} -vcd {name}.vcd bench
         raise AssertionError('Flipped serial read bit escaped the reference check')
     result['serial_read_bit_flip_detected'] = True
 
-    fault_source = folder/'ignore-low-fraction-bits.v'
     original = source.read_text()
-    operand = "{1'b0, fraction_word}"
-    assert original.count(operand) == 1, 'Cannot inject the fraction-bit fault'
-    fault_source.write_text(original.replace(operand, "{1'b0, fraction_word[18:3], 3'b0}"))
-    control = low_bits_stimulus(LOW_BIT_WORDS[:1])
-    control_trace = simulate('low-bits-control', fault_source, control)
-    try:
-        compare(control, control_trace)
-    except AssertionError as error:
-        assert str(error).startswith('Divider differs at cycle '), str(error)
-        result['low_fraction_bits_fault'] = str(error)
-    else:
-        raise AssertionError('Ignoring the low fraction bits escaped the reference check')
 
+    def source_fault(name, find, replacement, wave, run_name, key, uninjectable, escaped):
+        """Simulate one edited RTL source. The reference model must reject its divider."""
+        fault_source = folder/name
+        assert original.count(find) == 1, uninjectable
+        fault_source.write_text(original.replace(find, replacement))
+        control_trace = simulate(run_name, fault_source, wave)
+        try:
+            compare(wave, control_trace)
+        except AssertionError as error:
+            assert str(error).startswith('Divider differs at cycle '), str(error)
+            result[key] = str(error)
+        else:
+            raise AssertionError(escaped)
+
+    source_fault('ignore-low-fraction-bits.v', "{1'b0, fraction_word}", "{1'b0, fraction_word[18:3], 3'b0}",
+                 low_bits_stimulus(LOW_BIT_WORDS[:1]), 'low-bits-control', 'low_fraction_bits_fault',
+                 'Cannot inject the fraction-bit fault', 'Ignoring the low fraction bits escaped the reference check')
     # Leave the unmodulated load intact so only the enabled wide test can
     # expose this fault.
-    fault_source = folder/'truncate-modulated-divider.v'
-    load = 'divider_left <= adjusted;'
-    assert original.count(load) == 1, 'Cannot inject the modulated divider fault'
-    fault_source.write_text(original.replace(load, "divider_left <= {7'b0, adjusted[11:0]};"))
-    control_trace = simulate('wide-divider-control', fault_source, boundary)
-    try:
-        compare(boundary, control_trace)
-    except AssertionError as error:
-        assert str(error).startswith('Divider differs at cycle '), str(error)
-        result['wide_divider_truncation_fault'] = str(error)
-    else:
-        raise AssertionError('Truncating the modulated divider load escaped the reference check')
+    source_fault('truncate-modulated-divider.v', 'divider_left <= adjusted;', "divider_left <= {7'b0, adjusted[11:0]};",
+                 boundary, 'wide-divider-control', 'wide_divider_truncation_fault',
+                 'Cannot inject the modulated divider fault',
+                 'Truncating the modulated divider load escaped the reference check')
 
     script = folder/'equivalence.ys'
     script.write_text(equivalence('fracn', source, gate))

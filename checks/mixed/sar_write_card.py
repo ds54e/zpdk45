@@ -170,7 +170,7 @@ def receipt(case, measured, nominal, fixtures, model_hashes, controls):
         summary = 'The simulated SRAM write check failed the latch or negative-control check.'
         levers = levers or ['check latch polarity and negative controls']
     predicted, simulated = (metrics[key] for key in ('predicted_32_code_step_v', 'measured_32_code_step_v'))
-    if not replay.step_agrees(predicted, simulated):
+    if verdict == 'PASS' and not replay.step_agrees(predicted, simulated):
         verdict = 'INCONCLUSIVE'
         summary = 'The simulated and predicted 32-code excess carry steps disagree.'
         ambiguous = ['step_prediction_disagreement']
@@ -178,6 +178,8 @@ def receipt(case, measured, nominal, fixtures, model_hashes, controls):
                      measurement='Check floating-node capacitance and the sampled carry voltages.',
                      discriminates=['capacitance_model', 'ramp_sampling'])
         levers = levers or ['check charge prediction']
+    if verdict == 'FAIL':
+        ambiguous, probe = [], None
     if verdict != 'PASS' and not levers:
         levers = ['compare all eight mask differentials']
     output = dict(schema_version=1, case_id='sar-write' if case is None else 'sar-write-'+case,

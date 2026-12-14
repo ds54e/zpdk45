@@ -18,15 +18,12 @@ sys.path.insert(0, str(ROOT))
 from generators.pcells import mos
 from test_pcell_tapvia import GeometryOracle, nearby_pairs, connected_indices, covering_indices
 
-
 def intersection(a, b):
     box = (max(a.x1, b.x1), max(a.y1, b.y1), min(a.x2, b.x2), min(a.y2, b.y2))
     return replace(a, x1=box[0], y1=box[1], x2=box[2], y2=box[3]) if box[0] < box[2] and box[1] < box[3] else None
 
-
 def distance2(a, b):
     return max(a.x1 - b.x2, b.x1 - a.x2, 0) ** 2 + max(a.y1 - b.y2, b.y1 - a.y2, 0) ** 2
-
 
 def subtract(a, b):
     cut = intersection(a, b)
@@ -36,7 +33,6 @@ def subtract(a, b):
              (cut.x1, a.y1, cut.x2, cut.y1), (cut.x1, cut.y2, cut.x2, a.y2)]
     return [replace(a, x1=x1, y1=y1, x2=x2, y2=y2) for x1, y1, x2, y2 in boxes if x1 < x2 and y1 < y2]
 
-
 def components(rectangles):
     """Connected union, counting shared edges but excluding corner-only contact."""
     groups = {}
@@ -44,7 +40,6 @@ def components(rectangles):
     for index, rectangle in zip(connected_indices(rectangles), rectangles):
         groups.setdefault(index, []).append(rectangle)
     return list(groups.values())
-
 
 class MOSOracle(GeometryOracle):
     def group_shapes(self, geometry, require):
@@ -91,8 +86,7 @@ class MOSOracle(GeometryOracle):
         contract = json.loads((self.root / ('devices/' + device + '.json')).read_text())
         require(set(grouped) == set(contract['layers']), 'LAYERS')
         active, poly, cuts, metal = (grouped.get(n, []) for n in ('active', 'poly', 'contact', 'metal1'))
-        well_name = next(t['layer'] for t in contract['terminals'] if t['name'] == 'B')
-        well = grouped.get(well_name, [])
+        well = grouped.get(next(t['layer'] for t in contract['terminals'] if t['name'] == 'B'), [])
         implants = grouped.get('nimplant', []) + grouped.get('pimplant', [])
         require(len(components(active)) == 1, 'ACTIVE_CONNECTED')
         require(len(components(poly)) == 1, 'GATE_CONNECTED')
@@ -111,10 +105,9 @@ class MOSOracle(GeometryOracle):
             require(any(a.y1 <= gate.y1 and a.y2 >= gate.y2 and gate.x1 - a.x1 >= self.units(self.by_id['POLY.4']) and a.x2 - gate.x2 >= self.units(self.by_id['POLY.4']) for a in active), 'POLY.4')
         # Noncrossing poly/active pairs include the narrow-device lobes. Gate
         # endcaps share the active boundary intentionally and are checked above.
-        for p in poly:
-            for a in active:
-                if not intersection(p, a):
-                    require(distance2(p, a) >= self.units(self.by_id['POLY.5']) ** 2, 'POLY.5')
+        for p, a in itertools.product(poly, active):
+            if not intersection(p, a):
+                require(distance2(p, a) >= self.units(self.by_id['POLY.5']) ** 2, 'POLY.5')
         diffusions = list(active)
         for gate in gates:
             diffusions = [part for a in diffusions for part in subtract(a, gate)]
@@ -123,8 +116,7 @@ class MOSOracle(GeometryOracle):
         active_cuts, poly_cuts = [], []
         for cut in cuts:
             require((cut.x2 - cut.x1, cut.y2 - cut.y1) == (self.units(self.by_id['CONTACT.1']),) * 2, 'CONTACT.1')
-            on_active = any(self.covers(a, cut) for a in active)
-            on_poly = any(self.covers(p, cut) for p in poly)
+            on_active, on_poly = any(self.covers(a, cut) for a in active), any(self.covers(p, cut) for p in poly)
             require(on_active != on_poly, 'CONTACT.3')
             if on_active:
                 require(any(self.covers(a, cut, self.units(self.by_id['CONTACT.4'])) for a in active), 'CONTACT.4')
@@ -159,8 +151,7 @@ class MOSOracle(GeometryOracle):
             require(any(any(self.covers(m, c) for m in geometry.terminals.get(name, ())) for c in region_cuts), 'TERMINAL_SD')
         require(all(any(self.covers(m, c) for m in geometry.terminals.get('G', ())) for c in poly_cuts), 'TERMINAL_G')
         require(len(geometry.terminals.get('S', ())) + len(geometry.terminals.get('D', ())) == len(regions), 'TERMINAL_COUNT')
-        return sorted(set(errors))
-
+        return sorted(errors)
 
 class LayoutOracle(MOSOracle):
     """Check actual copy cores, array spacing and three routed electrical nets.
@@ -172,12 +163,11 @@ class LayoutOracle(MOSOracle):
     def violations(self, geometry, device, parameters, dummies=False):
         if parameters['M'] <= 2:
             return self._adjacent_violations(geometry,device,parameters,dummies)
-        # Prove exact repetition of every non-shared rectangle (including
-        # routing stems/vias) before reducing repeated rule/graph work. With
-        # disjoint copy bounding boxes, more distant copies can only be farther
-        # apart than adjacent ones. The three shared buses are solid rectangles
-        # of fixed minimum width; their full endpoints are retained by trimming
-        # exactly the proven repeat distance. This is not shape subsampling.
+        # Prove exact repetition of every non-shared rectangle (including routing stems/vias) before
+        # reducing repeated rule/graph work. With disjoint copy bounding boxes, more distant copies can
+        # only be farther apart than adjacent ones. The three shared buses are solid rectangles of fixed
+        # minimum width; their full endpoints are retained by trimming exactly the proven repeat
+        # distance. This is not shape subsampling.
         names=self.names
         body='pwell' if device=='nfet_core' else 'nwell'
         implant='nimplant' if device=='nfet_core' else 'pimplant'
@@ -246,8 +236,7 @@ class LayoutOracle(MOSOracle):
         origins=[min(r.x1 for r in group) for group in core_active]
         edges=[max(r.x2 for r in group) for group in core_active]
         if len(origins)>1:
-            pitches=[b-a for a,b in zip(origins,origins[1:])]
-            require(len(set(pitches))==1,'COPY_PITCH')
+            require(len({b - a for a, b in zip(origins, origins[1:])}) == 1, 'COPY_PITCH')
         for layer in (body,implant):
             parents=grouped.get(layer,[])
             margin=self.units(self.by_id['ACTIVE.3']) if layer==body else 0
@@ -271,8 +260,8 @@ class LayoutOracle(MOSOracle):
         via2=covering_indices(metal2,vias,self.units(self.by_id['METAL2.3']),True)
         require(all(via1.values()) and all(via2.values()),'VIA_ENCLOSURE')
         for i in range(len(vias)):
-            for a in via1[i]:
-                for b in via2[i]: join(a,b+len(metal1))
+            for a, b in itertools.product(via1[i], via2[i]):
+                join(a, b + len(metal1))
         terminals={}
         for key in ('S','D','G'):
             pads=geometry.terminals.get(key,())
@@ -344,16 +333,13 @@ class LayoutOracle(MOSOracle):
                 require(all(distance2(r,a)>=self.units(self.by_id['POLY.5'])**2 for a in core_active[j]),'POLY.5')
         return sorted(errors)
 
-
 def layout_points():
     corners=list(itertools.product((90,20000),(50,20000),(1,64),(2,100)))
     regular=[(w,l,nf,(25,50,75)[i%3]) for i,(w,l,nf) in enumerate(itertools.product(
         (5000,10000,15000),(5000,10000,15000),(16,32,48)))]
     rng=random.Random(206045)
     randoms=[(rng.randrange(36,8001)*2.5,rng.randrange(20,8001)*2.5,rng.randrange(1,65),rng.randrange(2,101)) for _ in range(50)]
-    counts=[(90,50,1+(m-2)%64,m) for m in range(2,101)]
-    return points(corners, regular, randoms, counts)
-
+    return points(corners, regular, randoms, [(90,50,1+(m-2)%64,m) for m in range(2,101)])
 
 class MOSLayoutTests(unittest.TestCase):
     def test_drawn_m_range_and_dummies(self):

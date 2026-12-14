@@ -24,6 +24,7 @@ from functools import lru_cache
 from hashlib import sha256
 from heapq import heappop, heappush
 from itertools import combinations, product
+import multiprocessing
 import os
 import random
 import struct
@@ -1470,7 +1471,7 @@ def compile_library(seq_pad_sites=0):
     if processes == 1:
         compiled = list(map(_compile_cell, items))
     else:
-        with ProcessPoolExecutor(max_workers=processes) as pool:
+        with ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context('spawn')) as pool:
             compiled = list(pool.map(_compile_cell, items))
     artifacts, rows = {}, {}
     for name, views, row in compiled:           # `map` keeps the order of NAMES

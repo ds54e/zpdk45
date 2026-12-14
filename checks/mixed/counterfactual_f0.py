@@ -102,18 +102,31 @@ def shapley(values):
 
 
 def validate_diagonals(rows):
+    """Check native F0 diagonals and the DC/capacitance-only SAR write diagonals."""
     if rows.keys() != set(MASKS):
         raise ValueError('Expected a measured diagonal for every mask')
-    for mask, (dc, capacitance) in rows.items():
+    dc_values, capacitances, *conductance_columns = zip(*rows.values(), strict=True)
+    for mask, (dc, capacitance, *_) in rows.items():
         if not assume.finite_number(dc) or not assume.finite_number(capacitance) or capacitance <= 0:
             raise ValueError(f'Invalid diagonal on mask {mask}')
-    dc_values, capacitances = zip(*rows.values())
     dc_delta = max(dc_values) - min(dc_values)
     cap_delta = (max(capacitances) - min(capacitances))/rows['111'][1]
-    if dc_delta > LIMITS['diagonal_dc_v'] or cap_delta > LIMITS['diagonal_relative_self_cap']:
+    relative_limit = LIMITS['diagonal_relative_self_cap']
+    if dc_delta > LIMITS['diagonal_dc_v'] or cap_delta > relative_limit:
         raise ValueError('Mask diagonal invariance failed')
-    return {'max_dc_delta_v': dc_delta, 'max_relative_self_cap_delta': cap_delta,
-            'masks': {mask: {'dc_v': dc, 'self_cap_f': cap} for mask, (dc, cap) in rows.items()}}
+    summary = {'max_dc_delta_v': dc_delta, 'max_relative_self_cap_delta': cap_delta,
+               'masks': {mask: {'dc_v': dc, 'self_cap_f': cap} for mask, (dc, cap, *_) in rows.items()}}
+    if conductance_columns:
+        conductances, = conductance_columns
+        if any(not assume.finite_number(g) or g <= 0 for g in conductances):
+            raise ValueError('Mask diagonal invariance failed')
+        conductance_delta = (max(conductances) - min(conductances))/rows['111'][2]
+        if conductance_delta > relative_limit:
+            raise ValueError('Mask diagonal invariance failed')
+        summary['max_relative_conductance_delta'] = conductance_delta
+        for mask, g in zip(rows, conductances, strict=True):
+            summary['masks'][mask]['self_conductance_s'] = g
+    return summary
 
 
 def validate_guard(guarded, unguarded):
@@ -320,7 +333,8 @@ def write_deck(work, corner, seed, bands, *, guard=True, broken_mask=False):
               'ac lin 1 1meg 1meg']
     for mask in MASKS:
         lines.append(f'let cap{mask} = imag(1/v(victim{mask}))/(2*pi*1e6)')
-    lines += ['wrdata ac.dat ' + ' '.join(f'cap{mask}' for mask in MASKS),
+        lines.append(f'let g{mask} = real(1/v(victim{mask}))')
+    lines += ['wrdata ac.dat ' + ' '.join(f'{kind}{mask}' for kind in ('cap', 'g') for mask in MASKS),
               f'tran {STEP_NS}n 18.2n 0 {STEP_NS}n']
     lines.extend(f'let sram{i} = v(q{i})-v(qb{i})' for i in range(SRAM_BANKS))
     lines.append('let track_vgs = v(gate)-v(vin)')
@@ -396,8 +410,9 @@ def run_die(corner, seed, aggressor_mode, *, profile=None, guard=True, broken_ma
                  result.stdout + result.stderr):
         raise ValueError(f'F0 simulation error in {work.relative_to(ROOT)}/ngspice.log')
     *dc, monitor_n, monitor_p = read_vector(work, 'dc', len(MASKS) + 2)
-    caps = read_vector(work, 'ac', len(MASKS))
-    diagonals = validate_diagonals(dict(zip(MASKS, zip(dc, caps, strict=True), strict=True)))
+    ac = read_vector(work, 'ac', 2 * len(MASKS))
+    caps, conductances = ac[:len(MASKS)], ac[len(MASKS):]
+    diagonals = validate_diagonals(dict(zip(MASKS, zip(dc, caps, conductances, strict=True), strict=True)))
 
     runs, endpoint_metrics, hold_errors = {}, {}, {}
     endpoint_end = len(MASKS) + len(points)

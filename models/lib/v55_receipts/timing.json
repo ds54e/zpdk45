@@ -1,0 +1,65 @@
+{
+  "case_id": "sta-audit:r24-si7-metal1-L50-tt-cc100:r24-lvfseq-svt-DLH_X1-tt:a598644b0aaa:b00270042602",
+  "consumer_gate": "v5.5 zprobe sta-audit calibration proof",
+  "domain": "digital",
+  "indistinguishable_candidates": [],
+  "levers": [],
+  "limit_ids": [
+    "limit.release-40-routed-timing",
+    "limit.parasitic-extraction",
+    "limit.liberty-characterization"
+  ],
+  "metrics": {
+    "lvf_rows": 36,
+    "si_rows": 6,
+    "waveform_bytes_retained": 0
+  },
+  "negative_controls": [
+    {
+      "control_id": "si_table",
+      "expected": "PASS",
+      "observed": "PASS",
+      "passed": true
+    },
+    {
+      "control_id": "lvf_table",
+      "expected": "PASS",
+      "observed": "PASS",
+      "passed": true
+    },
+    {
+      "control_id": "si:zero_cc_identical_delay",
+      "expected": "1.9e-05 meets <=1e-3 ps",
+      "observed": "1.9e-05 meets <=1e-3 ps",
+      "passed": true
+    },
+    {
+      "control_id": "si:si_miller_monotonicity",
+      "expected": "True meets anti>quiet>in_phase",
+      "observed": "True meets anti>quiet>in_phase",
+      "passed": true
+    },
+    {
+      "control_id": "lvf:zero_variation_sigma_zero",
+      "expected": "0.0 meets <=1e-6 ps",
+      "observed": "0.0 meets <=1e-6 ps",
+      "passed": true
+    },
+    {
+      "control_id": "lvf:pmos_spatial_sign_ss_correlated",
+      "expected": "True meets slower_at_+20mV",
+      "observed": "True meets slower_at_+20mV",
+      "passed": true
+    }
+  ],
+  "next_best_probe": null,
+  "schema_version": 1,
+  "sha256": "390740cd254890501a9a67de56e8c48de006cd78d528a077488de5002518aaa8",
+  "source_card_sha256": "175b911fb509ff943e3b958879b14a501112533574be62cc72ed7adb0af8fe59",
+  "source_case_id_0": "r24-si7-metal1-L50-tt-cc100",
+  "source_case_id_1": "r24-lvfseq-svt-DLH_X1-tt",
+  "source_sha256_0": "a598644b0aaae28f8b24dd622c18692cfa14f094e72c9c5787807ce7e6ebea9b",
+  "source_sha256_1": "b0027004260264d7df05b9dfed4a5ffe23599ff15a277ff168f9b332c74ddce3",
+  "summary": "si: 6 mode_stats entries consistent; lvf: 36 lvf_tables entries consistent",
+  "verdict": "PASS"
+}

@@ -10,12 +10,12 @@ import re
 
 from generators.digital.flow.scripts import quote
 from generators.digital.liberty.parse import numbers
+from .physical import reject_if
 
 
 NUMBER = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?'
 POINT = re.compile(r'^\s*([-+\d.eE ]+)\s+([\^v])\s+(\S+) \((\S+)\)\s*$')
-CLOCK = re.compile(rf'^\s*{NUMBER}\s+({NUMBER})\s+clock (\S+) \(rise edge\)\s*$',
-                   re.M)
+CLOCK = re.compile(rf'^\s*{NUMBER}\s+({NUMBER})\s+clock (\S+) \(rise edge\)\s*$', re.M)
 
 
 def scalar(text, pattern, label):
@@ -130,26 +130,21 @@ def read_path(text, *, detailed, mode='max', registers=False):
         raise ValueError(f'No rising-clock {mode} path in timing report')
     slack, start, end, input_port, output_port, block = min(possible, key=lambda item: item[0])
     groups = re.findall(r'^Path Group: (\S+)\s*$', block, re.M)
-    if len(groups) != 1:
-        raise ValueError('Expected one path group')
+    reject_if(len(groups) != 1, 'Expected one path group')
     expanded = block.split('data required time', 1)[0]
     clocks = list(CLOCK.finditer(expanded))
-    if len(clocks) != 2:
-        raise ValueError('Expected one rise on each expanded clock path')
+    reject_if(len(clocks) != 2, 'Expected one rise on each expanded clock path')
     source_edge, target_edge = clocks
     launch, capture = expanded[:target_edge.start()], expanded[target_edge.start():]
     # The subtraction at the end repeats the arrival with a sign.
-    arrivals = re.findall(r'^[ \t]*(?:(.*?)[ \t]+)?data arrival time[ \t]*\r?$',
-                          launch[source_edge.end():], re.M)
-    if (len(arrivals) != 1 or not re.fullmatch(NUMBER, arrivals[0])
-            or not math.isfinite(1000 * float(arrivals[0]))):
-        raise ValueError('Expected one finite data arrival time')
+    arrivals = re.findall(r'^[ \t]*(?:(.*?)[ \t]+)?data arrival time[ \t]*\r?$', launch[source_edge.end():], re.M)
+    reject_if(len(arrivals) != 1 or not re.fullmatch(NUMBER, arrivals[0])
+              or not math.isfinite(1000 * float(arrivals[0])), 'Expected one finite data arrival time')
     arrival_ns = Decimal(arrivals[0])
     required = scalar(capture, rf'^\s*({NUMBER})\s*$', 'required time')
     source_origin, source_clock = source_edge.groups()
     target_origin, target_clock = target_edge.groups()
-    if source_clock != target_clock:
-        raise ValueError('The slice needs a common source clock')
+    reject_if(source_clock != target_clock, 'The slice needs a common source clock')
 
     def points(section):
         result = []
@@ -161,8 +156,7 @@ def read_path(text, *, detailed, mode='max', registers=False):
             values, edge, pin, master = match.groups()
             values = values.split()
             columns = [1000 * float(value) for value in values]
-            if any(not math.isfinite(value) for value in columns):
-                raise ValueError('Nonfinite point in timing report')
+            reject_if(any(not math.isfinite(value) for value in columns), 'Nonfinite point in timing report')
             expected = (3, 5) if detailed else (2,)
             if len(columns) not in expected:
                 raise ValueError(f'Unexpected timing report columns at {pin}')
@@ -174,8 +168,7 @@ def read_path(text, *, detailed, mode='max', registers=False):
 
     source_points, last_data_time_ns = points(launch)
     capture_points, _ = points(capture)
-    boundary, = (i for i, point in enumerate(source_points)
-                 if point.pin == (start if input_port else f'{start}/CLK'))
+    boundary, = (i for i, point in enumerate(source_points) if point.pin == (start if input_port else f'{start}/CLK'))
     if input_port:
         boundary -= 1
     launch_points, data = source_points[:boundary+1], source_points[boundary+1:]
@@ -196,8 +189,7 @@ def read_path(text, *, detailed, mode='max', registers=False):
             if mode == 'max' or 'clock reconvergence pessimism' in capture else 0.)
     setup = -constraint if mode == 'max' else 0.
     path = TimingPath(groups[0], launch_points, data, capture_points, float(source_origin)*1000,
-                      float(target_origin)*1000, setup, crpr, slack, mode,
-                      constraint if mode == 'min' else None,
+                      float(target_origin)*1000, setup, crpr, slack, mode, constraint if mode == 'min' else None,
                       required - float(source_origin)*1000 if mode == 'min' else None)
     calculated = required - data[-1].time_ps
     if (mode == 'min' and (path.period_ps != 0 or abs(-calculated - slack) > reconcile_ps
@@ -214,14 +206,12 @@ def check_same_path(ordinary, detailed):
         raise ValueError('Detailed timing selected a different path group or mode')
     for key in ('launch_clock', 'data', 'capture_clock'):
         a, b = getattr(ordinary, key), getattr(detailed, key)
-        visible = (point for index, point in enumerate(b)
-                   if point.load_ff is not None or index == len(b)-1)
+        visible = (point for index, point in enumerate(b) if point.load_ff is not None or index == len(b)-1)
         if [(p.pin, p.master, p.rising) for p in a] != [(p.pin, p.master, p.rising) for p in visible]:
             raise ValueError(f'Detailed timing selected a different {key} path')
     for key in ('arrival_ps', 'setup_ps', 'hold_ps', 'slack_ps'):
         a, b = getattr(ordinary, key), getattr(detailed, key)
-        if (a is None) != (b is None) or (
-                a is not None and b is not None and abs(a-b) > .002):
+        if (a is None) != (b is None) or (a is not None and b is not None and abs(a-b) > .002):
             raise ValueError(f'Detailed timing changed reported {key}')
 
 
@@ -269,15 +259,13 @@ def arc_tables(liberty, arc, setup=False, *, hold=False):
     def grid(group):
         template = liberty.templates.get(group.args[0])
         defaults = template.attrs if template else {}
-        axes = tuple(tuple(1000*x for x in numbers(({**defaults, **group.attrs})[f'index_{i}']))
-                     for i in (1, 2))
+        axes = tuple(tuple(1000*x for x in numbers(({**defaults, **group.attrs})[f'index_{i}'])) for i in (1, 2))
         if any(len(axis) < 2 or any(a >= b for a, b in zip(axis, axis[1:])) for axis in axes):
             raise ValueError('Invalid Liberty lookup axis')
         return axes
 
     def data(group, axes):
-        if grid(group) != axes:
-            raise ValueError('Delay and slew lookup axes differ')
+        reject_if(grid(group) != axes, 'Delay and slew lookup axes differ')
         values = tuple(tuple(1000*x for x in numbers(row)) for row in group.attrs['values'])
         if len(values) != len(axes[0]) or any(len(row) != len(axes[1]) for row in values):
             raise ValueError('Invalid Liberty table dimensions')
@@ -326,11 +314,8 @@ def read_lookup(text, liberty, arc, value_ps, *, setup=False, hold=False):
             x, y = ('constrained_pin_transition', 'related_pin_transition') if check else (
                 'input_net_transition', 'total_output_net_capacitance')
             # Two tables (delay and output slew) report the same coordinates.
-            coordinates = [
-                {1000 * float(v) for v in re.findall(rf'^[-|]+\s*{key} = ({NUMBER})\s*$',
-                                                     section, re.M)}
-                for key in (x, y)
-            ]
+            coordinates = [{1000 * float(v) for v in re.findall(rf'^[-|]+\s*{key} = ({NUMBER})\s*$', section, re.M)}
+                           for key in (x, y)]
             if any(len(values) != 1 for values in coordinates):
                 raise ValueError(f'Inconsistent lookup coordinates on {arc.key}')
             a, b = (values.pop() for values in coordinates)
@@ -349,8 +334,7 @@ def read_lookup(text, liberty, arc, value_ps, *, setup=False, hold=False):
 def sensitized_lookup(liberty, arc, lookup, side):
     """Re-evaluate the physically possible condition at the exact STA axes."""
     def state(condition):
-        return {term.lstrip('!'): int(not term.startswith('!'))
-                for term in condition.split(' & ') if term}
+        return {term.lstrip('!'): int(not term.startswith('!')) for term in condition.split(' & ') if term}
 
     active = [table for table in arc_tables(liberty, arc)
               if all(side.get(pin) == value for pin, value in state(table.condition).items())]
@@ -358,8 +342,7 @@ def sensitized_lookup(liberty, arc, lookup, side):
         raise ValueError(f'Expected one Liberty condition for the slice vector on {arc.key}')
     table, = active
     a, b = lookup.input_ps, lookup.second
-    return replace(lookup, condition=table.condition, grid=table.grid,
-                   value_ps=table.interpolate(a, b),
+    return replace(lookup, condition=table.condition, grid=table.grid, value_ps=table.interpolate(a, b),
                    table_slew_ps=table.interpolate(a, b, transition=True))
 
 
@@ -381,8 +364,7 @@ def canonical_port_loads(sdc, ports):
             for port in sorted({name for _, name in result})}
 
 
-def report_command(group, path=None, *, mode='max', registers=False, through=None, to=None,
-                   path_count=None):
+def report_command(group, path=None, *, mode='max', registers=False, through=None, to=None, path_count=None):
     args = [f'report_checks -path_delay {mode} -path_group', quote(group),
             '-format full_clock_expanded -fields {capacitance slew fanout input_pin net}',
             '-digits 9 -no_line_splits']
@@ -414,5 +396,4 @@ def report_command(group, path=None, *, mode='max', registers=False, through=Non
 
 def setup_candidates(text):
     blocks = re.split(r'(?=^Startpoint: )', text, flags=re.M)[1:]
-    return sorted((read_path(block, detailed=True) for block in blocks),
-                  key=lambda path: path.slack_ps)
+    return sorted((read_path(block, detailed=True) for block in blocks), key=lambda path: path.slack_ps)

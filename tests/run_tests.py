@@ -16,7 +16,7 @@ require_python()
 import argparse
 import ast
 from collections import deque
-from concurrent.futures import CancelledError, ProcessPoolExecutor
+from concurrent.futures import CancelledError, Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from functools import cache
@@ -55,6 +55,7 @@ UNGROUPED_CLASSES = frozenset()
 
 # Start the longest measured groups first. Naming the only method of a class schedules that class.
 LONG_RUNNING_GROUPS = (
+    'test_routed_closure_euler_liberty.RoutedClosureLibertyTests.test_live_sram_ctrl_default_and_explicit_liberty',
     'test_v22_openrcx_diagmodel.DiagSweepShardTests', 'test_v22_openrcx_diagmodel.LiveTests',
     'test_release_selection.ReleaseCommandCacheTests', 'test_release_selection.ReleaseCommandTests',
     'test_release_selection.ReleaseCommandDigestTests', 'test_release_selection.ReleaseSramCacheCommandTests',
@@ -63,8 +64,8 @@ LONG_RUNNING_GROUPS = (
     'test_release_selection.ReleaseRoundTripCommandTests.'
     'test_complete_saved_passes_survive_a_fresh_build_and_release_round_trip',
     'test_lctime_functions.LctimeFunctionsTest', 'test_v40_passives_and_pdn_synth.Contracts',
-    'test_v40_m1_lib_builder.LibraryBuilder', 'test_v40_m1_physics_closure.PhysicsClosure',
-    'test_env.VersionTests', 'test_release_names.ReleaseNameTests', 'test_v40_m2_rtl_pnr_proof.ProofTests',
+    'test_v40_m1_physics_closure.PhysicsClosure',
+    'test_env.VersionTests', 'test_release_names.ReleaseNameTests',
     'test_env.CacheTests', 'test_v40_reseal_liberty_and_sta_gates.ReSealTests',
 )
 # Keep the legacy method-only names available to callers.
@@ -139,7 +140,7 @@ def discover_class_fixtures(tests):
             if has_custom_class_fixture(type(test))} - UNGROUPED_CLASSES
 
 
-def plan(mode, *, class_fixtures=None):
+def plan(mode, *, class_fixtures=None, failed_tests=None):
     previous = os.environ.get('ZPDK45_TEST_MODE')
     os.environ['ZPDK45_TEST_MODE'] = mode
     try:
@@ -153,12 +154,18 @@ def plan(mode, *, class_fixtures=None):
             if class_fixtures is not None:
                 class_fixtures.update(discover_class_fixtures(tests))
             ids = [test.id() for test in tests]
+        failures = {identity: test for identity, test in zip(ids, tests)
+                    if identity.startswith('unittest.loader._FailedTest.')}
+        if failed_tests is not None:
+            failed_tests.update(failures)
         # Only another kit version, the public export or a failed import (which fails its own job) excuses an entry.
-        excused = {i.rpartition('.')[2] for i in ids if i.startswith('unittest.loader.')}
+        excused = {identity.rpartition('.')[2] for identity in failures}
         excused |= set() if EXTRA_TESTS.is_dir() else {'test_lctime_functions', 'test_release_names'}
         named = {name for name in LONG_RUNNING_GROUPS if ROOT == Path(__file__).resolve().parents[1]
                  and (module := name.partition('.')[0]) not in excused and includes(f'tests/{module}.py', selected)}
-        missing = (FULL_ONLY | SHARDED | (named - {i.rpartition('.')[0] for i in ids})) - set(ids)
+        expected_ids = {name for name in FULL_ONLY | SHARDED
+                        if (module := name.partition('.')[0]) not in excused and includes(f'tests/{module}.py', selected)}
+        missing = (expected_ids | (named - {i.rpartition('.')[0] for i in ids})) - set(ids)
         if missing:
             raise ValueError('Test partition refers to missing tests: '+str(sorted(missing)))
         return [(identity, index, 4 if identity in SHARDED else 1)
@@ -206,13 +213,16 @@ def set_test_environment(mode, index, count):
     os.environ.update(ZPDK45_TEST_MODE=mode, ZPDK45_TEST_SHARD=str(index), ZPDK45_TEST_SHARDS=str(count))
 
 
-def execute(job, mode):
+def execute(job, mode, *, failed_test=None):
     identity, index, count = job
-    set_test_environment(mode, index, count)
     output = io.StringIO()
     start = time.monotonic()
-    with test_imports(mode, {identity.rsplit('.', 2)[0]}):
-        tests = unittest.defaultTestLoader.loadTestsFromName(identity)
+    if failed_test is None:
+        set_test_environment(mode, index, count)
+        with test_imports(mode, {identity.rsplit('.', 2)[0]}):
+            tests = unittest.defaultTestLoader.loadTestsFromName(identity)
+    else:
+        tests = unittest.TestSuite([failed_test])
     result = unittest.TextTestRunner(stream=output).run(tests)
     end = time.monotonic()  # A failed class or module setup runs no method, so there is no completion to record.
     return dict(test=identity, shard=index, status='pass' if result.wasSuccessful() else 'fail',
@@ -405,7 +415,7 @@ def timing_summary(rows, stats, start):
 
 
 def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=None, group_timeout=None,
-                 class_fixtures=None, partial_out=None, poll_interval=1.0, stats=None):
+                 class_fixtures=None, failed_tests=None, partial_out=None, poll_interval=1.0, stats=None):
     if poll_interval <= 0:
         raise ValueError('Test runner poll interval must be positive')
     if ceiling is None:
@@ -415,6 +425,7 @@ def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=No
     per_group_limit = default_group_timeout(mode, processes) if group_timeout is None else group_timeout
     completed = Event()
     queue = deque(group_jobs(jobs, class_fixtures=class_fixtures))
+    failed_tests = failed_tests or {}
     total_jobs = sum(map(len, queue))
     in_flight = {}
     rows = []
@@ -507,6 +518,14 @@ def collect_jobs(mode, jobs, processes, timeout, *, ceiling=None, slot_budget=No
             peak_processes = max(peak_processes, allowed)
             while queue and len(in_flight) < allowed:
                 group = queue[0]
+                if (failed_test := failed_tests.get(group[0][0])) is not None:
+                    # Discovery's synthetic tests hold the original traceback and cannot be loaded by ID.
+                    future = Future()
+                    started_at = time.monotonic()
+                    future.set_result([execute(group[0], mode, failed_test=failed_test)])
+                    in_flight[future] = (queue.popleft(), started_at)
+                    drain_completed()
+                    continue
                 if elastic:
                     pool._max_workers = len(in_flight) + 1
                 started_at = time.monotonic()
@@ -586,8 +605,8 @@ def run():
     os.environ['TMPDIR'] = str(scratch)
     tempfile.tempdir = str(scratch)
     os.environ['ZPDK45_TEST_MODE'] = args.mode
-    class_fixtures = set()
-    jobs = plan(args.mode, class_fixtures=class_fixtures)
+    class_fixtures, failed_tests = set(), {}
+    jobs = plan(args.mode, class_fixtures=class_fixtures, failed_tests=failed_tests)
     out.parent.mkdir(parents=True, exist_ok=True)
     partial_path.unlink(missing_ok=True)
     stats = {'finished': {}, 'repeated': set()} if timing else {}
@@ -601,7 +620,7 @@ def run():
         try:
             rows, error = collect_jobs(args.mode, jobs, processes, progress_timeout(args.mode, processes),
                                        ceiling=ceiling, slot_budget=current_budget, class_fixtures=class_fixtures,
-                                       partial_out=partial_path, stats=stats)
+                                       failed_tests=failed_tests, partial_out=partial_path, stats=stats)
         finally:
             if previous is None:
                 os.environ.pop(SWEEP_STORE_ENV, None)

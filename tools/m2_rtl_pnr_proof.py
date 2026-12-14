@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Run the pinned place-and-route proof on the three frozen digital RTLs."""
+"""Run the pinned place-and-route proof on the three frozen digital RTLs.
+
+Routed-closure STA uses one selected PVT Liberty for setup and hold,
+with no cross-corner pairing or OCV. The default is the sealed Euler v2 library.
+"""
 
 from pathlib import Path
 import sys
@@ -32,12 +36,11 @@ if __name__ == '__main__':
     # Pin the in-process solver before NumPy loads the kit's OpenBLAS.
     os.environ.update(OMP_THREAD_LIMIT='1', OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
 
-from generators.digital import library
 from generators.digital.liberty.config import CORNERS
 from generators.digital.rcx import geometry, routed, spef, wire
 from generators.pex import corners, extract
 from tools import field_rc
-from generators.digital.flow import choices, physical, scripts
+from generators.digital.flow import choices, kit_select, physical, scripts
 from generators.digital.flow.validate import scalar_bits
 from generators.digital.platform import routing
 from generators.digital.stdcells import euler_publish, euler_v2 as euler, gds, lef, generate as stdcells
@@ -53,7 +56,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BENCHMARKS = {
     'fracn': ('fracn', 'fracn.v', 'fracn.sdc'),
     'ramp_ctrl': ('ramp_ctrl', 'ramp_ctrl.v', 'ramp_ctrl.sdc'),
-    'sram_ctrl': ('sram_ctrl_logic', 'controller.v', 'sram_ctrl.sdc'),
+    'sram_ctrl': ('sram_ctrl_logic', 'controller.v', 'sram_ctrl_logic.sdc'),
 }
 RECEIPT = 'm2-rtl-pnr-receipt.json'
 LIBERTY = ROOT / 'liberty/zpdk45_std__tt_1p00V_27C__max.lib'
@@ -62,6 +65,24 @@ FILLERS = stdcells.FILLERS
 PHYSICAL_ONLY = (TAP, *FILLERS)
 TARGET_UTILIZATION = 70
 INPUT_ERRORS = (OSError, ValueError, RuntimeError, KeyError, TypeError, ArithmeticError, ParseError, drc.CLIError)
+SRAM_BOUNDARY_COVERAGE = '''
+set complete [check_setup -verbose -no_input_delay -no_output_delay -unconstrained_endpoints]
+set incomplete "Incomplete standalone SRAM controller timing constraints"
+foreach {direction names} {
+    -from {macro_read_data[0] macro_read_data[1]}
+    -to {macro_request macro_write_enable macro_address[0] macro_address[1] macro_write_data[0] macro_write_data[1]}
+} {
+    foreach name $names {
+        set port [get_ports -quiet $name]
+        foreach bound {min max} {
+            if {[llength $port] != 1 || ![llength [find_timing_paths -path_delay $bound $direction $port]]} {
+                error "$incomplete: missing $bound path for $name"
+            }
+        }
+    }
+}
+if {!$complete} {error $incomplete}
+'''
 
 
 def run_tool(argv, work, name, *, kit=None, verdict=False, detailed_routing=False):
@@ -69,12 +90,18 @@ def run_tool(argv, work, name, *, kit=None, verdict=False, detailed_routing=Fals
     if kit:
         env.update(PDK_ROOT=str(kit.parent), PDK=kit.name)
     env = single_thread_env(env, extra={'QT_QPA_PLATFORM': 'offscreen', 'PYTHONDONTWRITEBYTECODE': '1'})
+    if name == 'yosys':
+        # The pinned Yosys/ABC exchange stalls with TERM unset or set to dumb.
+        env['TERM'] = 'xterm'
+        if not env.get('TMPDIR'):
+            env['TMPDIR'] = str(work.resolve())
     if detailed_routing:
         # TritonRoute probes a team of two at startup even with OpenROAD -threads 1.
         env['OMP_THREAD_LIMIT'] = '2'
     log = work / (name + '.log')
     with log.open('wb') as stream, subprocess.Popen(
-            argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT, env=env, start_new_session=True,
+            argv, cwd=work, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
+            env=env, start_new_session=True,
     ) as process:
         try:
             status = process.wait()
@@ -340,17 +367,20 @@ def routed_inventory(path):
     """Keep the geometry and connectivity inventory even when a route has opens."""
     cells, pins, ports, counts = {}, {}, [], {}
     for line in path.read_text().splitlines():
-        match line.split('\t'):
-            case ['CELL', name, master] if name not in cells:
-                cells[name], pins[name] = master, {}
-            case ['PIN', name, pin, net] if name in pins and pin not in pins[name]:
-                pins[name][pin] = net
-            case ['PORT', name, layer, x0, y0, x1, y1]:
-                ports.append((name, layer, tuple(map(int, (x0, y0, x1, y1)))))
-            case [kind, value] if kind in ('UNITS', 'NETS', 'UNWIRED') and kind not in counts:
-                counts[kind] = int(value)
-            case _:
-                raise ValueError('Invalid routed inventory entry')
+        kind, *fields = line.split('\t')
+        if kind == 'CELL' and len(fields) == 2 and fields[0] not in cells:
+            name, master = fields
+            cells[name], pins[name] = master, {}
+        elif kind == 'PIN' and len(fields) == 3 and fields[0] in pins and fields[1] not in pins[fields[0]]:
+            name, pin, net = fields
+            pins[name][pin] = net
+        elif kind == 'PORT' and len(fields) == 6:
+            name, layer, *coords = fields
+            ports.append((name, layer, tuple(map(int, coords))))
+        elif kind in ('UNITS', 'NETS', 'UNWIRED') and len(fields) == 1 and kind not in counts:
+            counts[kind] = int(fields[0])
+        else:
+            raise ValueError('Invalid routed inventory entry')
     if (not cells or not ports or counts.keys() != {'UNITS', 'NETS', 'UNWIRED'}
             or min(counts['UNITS'], counts['NETS']) <= 0 or not 0 <= counts['UNWIRED'] <= counts['NETS']):
         raise ValueError('Incomplete routed inventory')
@@ -379,21 +409,24 @@ def signal_terminals(path):
     terminals = None
     rectangles = None
     for line in path.read_text().splitlines():
-        match line.split('\t'):
-            case ['NET', name, wired] if name and name not in nets and wired in ('0', '1'):
-                terminals, rectangles = {}, None
-                nets[name] = (wired == '1', terminals)
-            case ['TERM', 'I', instance, pin] if terminals is not None and (instance, pin) not in terminals:
-                rectangles = terminals[instance, pin] = []
-            case ['TERM', 'B', port] if terminals is not None and (port,) not in terminals:
-                rectangles = terminals[port,] = []
-            case [layer, x0, y0, x1, y1] if rectangles is not None and layer not in ('NET', 'TERM'):
-                box = tuple(map(int, (x0, y0, x1, y1)))
-                if box[0] >= box[2] or box[1] >= box[3]:
-                    raise ValueError('Invalid signal terminal rectangle')
-                rectangles.append((layer, box))
-            case _:
+        kind, *fields = line.split('\t')
+        if kind == 'NET' and len(fields) == 2 and fields[0] and fields[0] not in nets and fields[1] in ('0', '1'):
+            name, wired = fields
+            terminals, rectangles = {}, None
+            nets[name] = (wired == '1', terminals)
+        elif (kind == 'TERM' and terminals is not None and fields
+              and (fields[0], len(fields)) in (('I', 3), ('B', 2))):
+            terminal = tuple(fields[1:])
+            if terminal in terminals:
                 raise ValueError('Invalid signal terminal report')
+            rectangles = terminals[terminal] = []
+        elif kind not in ('NET', 'TERM') and len(fields) == 4 and rectangles is not None:
+            box = tuple(map(int, fields))
+            if box[0] >= box[2] or box[1] >= box[3]:
+                raise ValueError('Invalid signal terminal rectangle')
+            rectangles.append((kind, box))
+        else:
+            raise ValueError('Invalid signal terminal report')
     if not nets or any(not terms or not all(terms.values()) for _, terms in nets.values()):
         raise ValueError('Incomplete signal terminal report')
     return nets
@@ -709,6 +742,36 @@ def captured(path):
         return read_file(parent, path.name, limit=1024**3)
 
 
+def select_closure_liberty(pvt, explicit_liberty=None):
+    """Capture the requested Liberty and validate its seal or nominal conditions."""
+    voltage, temperature, tag = CORNERS[pvt]
+    if explicit_liberty is not None:
+        lib_bytes = captured(explicit_liberty)
+        text = lib_bytes.decode('utf-8')
+        if not kit_select.liberty_cells(text):
+            raise ValueError('Explicit Liberty library has no cells')
+        if kit_select.liberty_conditions(text) != (voltage, temperature):
+            raise ValueError(f'Explicit Liberty nominal voltage or temperature differs from the {pvt} corner')
+        return lib_bytes
+
+    directory = ROOT / 'liberty/v40'
+    manifest = _json(captured(directory / 'assembly_manifest.json'), 'Liberty assembly manifest')
+    if not isinstance(manifest, dict) or manifest.get('cell_netlist_parasitics') != 'euler_v2_diffusion_geometry_cdl':
+        raise ValueError('Liberty assembly manifest must declare Euler v2 cell parasitics')
+    ownership = manifest.get('parasitic_ownership')
+    if not isinstance(ownership, dict) or ownership.get('double_counting') is not False:
+        raise ValueError('Liberty assembly manifest must exclude double counting')
+    filename = f'zpdk45_v40_{tag}.lib'
+    files = manifest.get('files')
+    digest = files.get(filename) if isinstance(files, dict) else None
+    if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+        raise ValueError(f'Missing or malformed SHA-256 for {filename} in Liberty assembly manifest')
+    lib_bytes = captured(directory / filename)
+    if sha256(lib_bytes).hexdigest() != digest:
+        raise ValueError(f'Liberty SHA-256 mismatch for {filename}')
+    return lib_bytes
+
+
 def prepare_closure_route(work, rtl, pads, routed_dir):
     """Snapshot a saved route or run the same synthesis and detailed routing as the proof."""
     top, source, constraints = BENCHMARKS[rtl]
@@ -826,20 +889,24 @@ def extract_closure_spef(work, route, corner, route_sha):
     design = field_rc.Design(segments, inventory, wire.network_elements(inventory, native), route.units,
                              route_sha, {n: row['anchors'] for n, row in native.items()},
                              field_rc.exposed_boundaries(segments))
-    network, extraction = field_rc.compute(design, corner)
+    network, extraction = field_rc.compute(design, corner, stripes=4)
     data = spef.serialize(network, inventory, release=True).encode('ascii')
     write_private_file(work / 'routed.spef', data)
     return data, extraction
 
 
 def closure_timing(work, route, sdc):
+    """Use selected.lib for both setup (-path_delay max) and hold (-path_delay min)."""
     top = route.top
+    # The other benchmarks intentionally false-path asynchronous inputs.
+    coverage_check = SRAM_BOUNDARY_COVERAGE if top == BENCHMARKS['sram_ctrl'][0] else ''
     commands = f"""
 read_liberty selected.lib
 read_verilog routed.v
 if {{![link_design {top}]}} {{error "Cannot link routed Verilog"}}
 set_cmd_units -time ns -capacitance pF
 read_sdc {scripts.quote(sdc)}
+{coverage_check}
 read_spef routed.spef
 set_propagated_clock [all_clocks]
 foreach bound {{max min}} {{
@@ -919,8 +986,7 @@ def closure(args):
     if captured(ROOT / 'build/pdk' / corners.INSTALLED) != declaration:
         raise ValueError('Installed extraction declaration differs from the selected wire corners')
     pvt = args.pvt_corner
-    liberty = args.liberty or ROOT / 'build/pdk' / library.LIBERTY_PATH / f'zpdk45_std__{CORNERS[pvt][2]}__max.lib'
-    lib_bytes = captured(liberty)
+    lib_bytes = select_closure_liberty(pvt, args.liberty)
     pads = args.seq_pad_sites or 0
     with closure_workspace() as work:
         write_private_file(work / 'selected.lib', lib_bytes)
@@ -934,6 +1000,7 @@ def closure(args):
                   and metrics['max_transition_ps'] <= 120 and metrics['max_cap_ff'] <= 128)
         result = dict(schema='zpdk45-v40-routed-closure-v1', rtl=args.rtl, seq_pad_sites=pads,
                       wire_corner=corner.selector, pvt_corner=pvt, liberty_sha256=sha256(lib_bytes).hexdigest(),
+                      timing_view_policy='single_corner_selected_liberty_for_setup_and_hold',
                       spef_sha256=sha256(data).hexdigest(), routed_odb_sha256=route_sha,
                       router_violations=router_violations,
                       extraction_corners_sha256=sha256(declaration).hexdigest(),
@@ -967,7 +1034,9 @@ def main(argv=None):
             command.add_argument('--rtl', choices=BENCHMARKS)
             command.add_argument('--wire-corner', choices=('low', 'typ', 'high'))
             command.add_argument('--pvt-corner', choices=CORNERS)
-            command.add_argument('--liberty', type=Path)
+            command.add_argument('--liberty', type=Path,
+                                 help='Liberty for setup (max) and hold (min) at the selected PVT corner '
+                                      '(default: sealed Euler v2 Liberty, no cross-corner pairing or OCV)')
             command.add_argument('--routed-dir', type=Path)
     args = parser.parse_args(argv)
     if args.command == 'run-rtl':

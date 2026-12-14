@@ -149,8 +149,7 @@ def _rail_currents(budget):
     return currents
 
 
-def _rail(width_nm, length_nm, tech, min_columns):
-    widths = {layer: max(width_nm, metal.minimum_nm) for layer, metal in tech.metals.items()}
+def _rail(widths, length_nm, tech, min_columns):
     arrays = {}
     for cut, lower, upper in zip(VIAS, METALS, METALS[1:]):
         via = tech.vias[cut]
@@ -371,42 +370,95 @@ def synthesize(spec, *, root=ROOT):
     currents = _rail_currents(budget)
     limits = [budget['domains'][p]['ir_max_mv'] for p in PORTS]
     width_step = 2*tech.grid_nm
-    maximum = math.floor((pitch-max(m.clearance_nm for m in tech.metals.values())) / width_step)
-    if maximum*width_step < max(m.minimum_nm for m in tech.metals.values()):
+    maxima = {layer: math.floor((pitch - metal.clearance_nm) / width_step)
+              for layer, metal in tech.metals.items()}
+    if any(maxima[layer]*width_step < metal.minimum_nm for layer, metal in tech.metals.items()):
         raise ValueError('Available metal area cannot accommodate M4–M10 and their clearances')
 
+    def sized_rail(count, min_columns):
+        widths = {layer: max(metal.minimum_nm, min(count, maxima[layer])*width_step)
+                  for layer, metal in tech.metals.items()}
+        return _rail(widths, length, tech, min_columns)
+
+    def valid_arrays(rail):
+        return all(min(a.values()) >= 1 and a['rows']*a['columns'] >= 2
+                   for ends in rail['via_arrays'].values() for a in ends.values())
+
     def fit(tracks, min_columns):
-        rails = {name: _rail(count*width_step, length, tech, min_columns)
-                 for name, count in zip(RAILS, tracks)}
-        for rail in rails.values():
-            for ends in rail['via_arrays'].values():
-                for array in ends.values():
-                    if min(array.values()) < 1 or array['rows']*array['columns'] < 2:
-                        return None
+        rails = {name: sized_rail(count, min_columns) for name, count in zip(RAILS, tracks)}
+        if not all(map(valid_arrays, rails.values())):
+            return None
         for corner in tech.corners.values():
             resistors = [_resistors(rails[name], length, tech, corner) for name in RAILS]
             matrix, _, (em_fraction, _) = _solve_kcl(rails, resistors, currents, tech)
-            if (any(_dot(row, currents) > limit for row, limit in zip(matrix, limits))
+            drops = (_dot(row, currents) for row in matrix)
+            if (any(not math.isfinite(drop) or drop > limit for drop, limit in zip(drops, limits))
                     or not math.isfinite(em_fraction) or em_fraction > 1):
                 return None
         return rails
 
-    tracks = [maximum]*len(RAILS)
-    columns = 2
-    if fit(tracks, columns) is None:
-        # Grow the end arrays along the trunks when compact arrays cannot
-        # meet the budget. Retain a verified upper bound during the search.
-        lo = columns+1
+    return_current = math.fsum(currents)
+    # Each ladder step adds at most five rounding errors to its resistance.
+    # The current split has relative sensitivity at most one to that path
+    # resistance, so the bound for cascaded splits grows quadratically.
+    em_roundoff = 4*len(METALS)**2 * math.ulp(1.0)
+
+    def may_fit(count, columns, *, ir_only=False):
+        # Column search uses identical rails. VSS carries the largest current.
+        rail = sized_rail(count, columns)
+        if not valid_arrays(rail):
+            return False
+        metal_caps = [tech.metal_em*m.thickness_um*rail['widths_nm'][layer]/1000
+                      for layer, m in tech.metals.items()]
+        via_caps = [min(tech.via_em*(via.size_nm/1000)**2 * a['rows']*a['columns']
+                        for a in rail['via_arrays'][cut].values())
+                    for cut, via in tech.vias.items()]
+        for corner in tech.corners.values():
+            metal, arrays = _resistors(rail, length, tech, corner)
+            # Track peak EM demand per mA as each new layer divides the current.
+            resistance, peak = metal[0], 1/metal_caps[0]
+            for rung, (pad, load), upper_cap, via_cap in zip(metal[1:], arrays, metal_caps[1:], via_caps):
+                path = pad + resistance + load
+                lower = rung/(rung+path)
+                peak = max(path/(rung+path)/upper_cap, lower*max(peak, 1/via_cap))
+                resistance = lower*path
+            if (any(resistance*(i+return_current) > v*(1+2*REL_LIMIT) for i, v in zip(currents, limits))
+                    or (not ir_only and peak*return_current > 1+em_roundoff)):
+                return False
+        return True
+
+    def find_columns(tracks):
+        if fit(tracks, 2) is not None:
+            return 2
+        lo = 3
         hi = max(via.max_count(length/2) for via in tech.vias.values())
-        if hi < lo or fit(tracks, hi) is None:
-            raise ValueError('Available metal area cannot satisfy the high-corner IR/EM budgets')
+        if hi < lo:
+            return None
+        if fit(tracks, hi) is None:
+            # Maximum columns give the lowest IR drop. EM can peak at either
+            # end, so screen the interior in order before using the nodal solve.
+            if not may_fit(tracks[0], hi, ir_only=True):
+                return None
+            return next((n for n in range(lo, hi)
+                         if may_fit(tracks[0], n) and fit(tracks, n) is not None), None)
+        # Retain a verified upper bound on the existing fast search path.
         while lo < hi:
             mid = (lo+hi)//2
             if fit(tracks, mid) is None:
                 lo = mid+1
             else:
                 hi = mid
-        columns = lo
+        return lo
+
+    # Keep successful uniform-width solutions. Widen each layer up to its
+    # own clearance limit if the uniform layout cannot meet the budget.
+    for maximum in sorted({min(maxima.values()), max(maxima.values())}):
+        tracks = [maximum]*len(RAILS)
+        columns = find_columns(tracks)
+        if columns is not None:
+            break
+    else:
+        raise ValueError('Available metal area cannot satisfy the high-corner IR/EM budgets')
     # Shrink each supply and then the return, retaining a verified upper
     # bound. Branch EM loading can change discontinuously at via-count steps.
     for i in range(len(tracks)):

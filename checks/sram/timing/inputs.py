@@ -5,9 +5,11 @@ from dataclasses import asdict
 from hashlib import sha256
 import json
 
-from generators.sram.liberty_release import _handoff_hash, _read_bytes, _unique_fields, read_release_pairs
+from generators.klayout import release
+from generators.sram.liberty_release import (
+    SOURCE as SOURCE, _handoff_hash, _read_bytes, _unique_fields, read_release_pairs, release_source,
+)
 
-SOURCE = 'sram/liberty'
 INSTALLED = 'libs.ref/zpdk45_sram/liberty'
 _RECORD = 'record.json'
 
@@ -21,12 +23,20 @@ def receipt_identities(record):
     return tuple(record[name] for name in names)
 
 
+def _shipped_source(kit):
+    tech = kit / 'tech'
+    if not (tech / 'kit.json').is_file():
+        raise ValueError('tech/kit.json: missing installed kit version')
+    return release_source(release.kit_version(tech))
+
+
 def installed_record(root, kit):
     """Require the installed and shipped records to name the same exact release."""
-    source = _read_bytes(root / SOURCE / _RECORD)
+    directory = _shipped_source(kit)
+    source = _read_bytes(root / directory / _RECORD)
     installed = _read_bytes(kit / INSTALLED / _RECORD)
     if installed != source:
-        raise ValueError(f'{INSTALLED}/{_RECORD}: differs from shipped {SOURCE}/{_RECORD}')
+        raise ValueError(f'{INSTALLED}/{_RECORD}: differs from shipped {directory}/{_RECORD}')
     record = json.loads(installed, object_pairs_hook=_unique_fields)
     receipt_identities(record)
     return record
@@ -61,12 +71,13 @@ def resolve_release(root, kit, contract):
     from generators.sram.timing.sweep import canonical, digest, inventory
 
     record = installed_record(root, kit)
+    directory = _shipped_source(kit)
     pairs = read_release_pairs(kit / INSTALLED, contract)
     for pair in pairs.values():
         for path in pair:
-            source = root / SOURCE / path.name
+            source = root / directory / path.name
             if _read_bytes(source) != _read_bytes(path):
-                raise ValueError(f'{INSTALLED}/{path.name}: differs from shipped {SOURCE}/{path.name}')
+                raise ValueError(f'{INSTALLED}/{path.name}: differs from shipped {directory}/{path.name}')
     shards = inventory(contract)
     expected = {name: digest(canonical([asdict(case) for case in cases]))
                 for name, cases in shards.items()}

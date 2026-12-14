@@ -44,7 +44,8 @@ from tools.release_closure import open_directory, output_lock, safe_path
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 1
 MAX_REPORT_BYTES = 2 * 1024 * 1024
-CHECK_TIMEOUT = 300
+# The verifier uses one process, including for selectors that build the compact cell library.
+CHECK_TIMEOUT = 600
 DOMAIN_COUNTS = MappingProxyType({
     'strict_io': 70,
     'release_hygiene': 50,
@@ -196,9 +197,9 @@ def _catalog():
 
     yield from _cases('release_hygiene', 1, 'generators/klayout/release.py',
                       'test_release_selection.SelectionTests', (
-        'if (not isinstance(pair, list) or len(pair) «!= → ==» 2',
-        'or version(pair[0]) «>= → >» version(pair[1])):',
-        'if tag «not in → in» pair:',
+        'if (not isinstance(tags, list) or len(tags) «< → >=» 2',
+        'or any(version(low) «>= → >» version(high) for low, high in zip(tags, tags[1:]))):',
+        'if tag «not in → in» tags:',
         'if "components" «in → not in» config or "selectable_versions" in config:',
         'return value is not None and value «<= → <» selected',
         'if ".." «in → not in» location.parts:',
@@ -246,7 +247,7 @@ def _catalog():
     ))
     yield from _cases('release_hygiene', 39, 'generators/klayout/set_version.py',
                       'test_mutation_matrix_and_fuzzer.BoundaryCatalogProbes.test_status_verifier_checks_restored_publication', (
-        'other, = (tag for tag in release.selectable_versions(config) if tag «!= → ==» version)',
+        'others = [tag for tag in release.selectable_versions(config) if tag «!= → ==» version]',
         'if restored «!= → ==» table:',
         'if evidence.read_bytes() «!= → ==» companion:',
         'if bindings «!= → ==» bind_inputs(restored, input_digests(checkout, CHECKS)):',

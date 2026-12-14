@@ -12,8 +12,7 @@ RELATIVE_TOLERANCE = .10
 
 def difference(sta, spice):
     delta = spice - sta
-    return dict(sta_ps=sta, spice_ps=spice, delta_ps=delta,
-                delta_pct=100*delta/abs(sta) if sta else None)
+    return dict(sta_ps=sta, spice_ps=spice, delta_ps=delta, delta_pct=100*delta/abs(sta) if sta else None)
 
 
 def arrival_interval(early, late, spice):
@@ -27,8 +26,7 @@ def arrival_interval(early, late, spice):
 
 
 def blocked_control(trace, blocked_output, capture, start, stop):
-    observed = {pin: sum(len(trace.crossings(pin, .5, rising, start, stop))
-                         for rising in (True, False))
+    observed = {pin: sum(len(trace.crossings(pin, .5, rising, start, stop)) for rising in (True, False))
                 for pin in (blocked_output, capture)}
     return dict(edges_50_percent=observed, blocked=not any(observed.values()))
 
@@ -52,19 +50,15 @@ def metric(name, sta, spice, lookup=None, *, lookup_kind='cell'):
 def summarize(path, edges, setup, lookups, branch, phase):
     launch, data, capture, captured_q, clock_level = edges
     delay_rows = []
-    for label, points, measured in (
-        ('Launch clock', path.launch_clock if branch else (), launch),
-        ('Data', (path.launch_clock[-1], *path.data), {**launch, **data}),
-        ('Capture clock', path.capture_clock if branch else (), capture),
-    ):
+    for label, points, measured in (('Launch clock', path.launch_clock if branch else (), launch),
+                                    ('Data', (path.launch_clock[-1], *path.data), {**launch, **data}),
+                                    ('Capture clock', path.capture_clock if branch else (), capture)):
         for a, b in zip(points, points[1:]):
             lookup = lookups.get((a.pin, b.pin))
             description = f'{label} `{a.pin} → {b.pin}`'
             arrival = measured[b.pin][0]
-            delay_rows.append(metric(description + ' delay', b.delay_ps,
-                                     arrival - measured[a.pin][0], lookup))
-            delay_rows.append(metric(description + ' output slew', b.slew_ps,
-                                     measured[b.pin][1], lookup))
+            delay_rows.append(metric(description + ' delay', b.delay_ps, arrival - measured[a.pin][0], lookup))
+            delay_rows.append(metric(description + ' output slew', b.slew_ps, measured[b.pin][1], lookup))
     clk1, clk2, d = path.launch_clock[-1], path.capture_clock[-1], path.data[-1]
     clk1_latency, clk2_latency = launch[clk1.pin][0]-LAUNCH, capture[clk2.pin][0]-LAUNCH-path.period_ps
     sta_clk1_latency = clk1.time_ps - path.origin_ps
@@ -85,18 +79,14 @@ def summarize(path, edges, setup, lookups, branch, phase):
         metric('Setup slack before CRPR', path.period_ps-sta_budget, path.period_ps-spice_budget),
     ]
     return dict(rows=delay_rows, setup=setup, capture_data_phase=phase,
-                capture_clock_volts_at_data_50_percent=clock_level,
-                setup_budget_mixes_phases=phase == 'high',
-                capture_q_delay_ps=captured_q[0]-capture[clk2.pin][0],
-                capture_q_slew_ps=captured_q[1])
+                capture_clock_volts_at_data_50_percent=clock_level, setup_budget_mixes_phases=phase == 'high',
+                capture_q_delay_ps=captured_q[0]-capture[clk2.pin][0], capture_q_slew_ps=captured_q[1])
 
 
 def partition(path, distributed, lumped, lookup_delay, lookup_setup, branch, selections):
     def sums(values):
         data = sum(values[arc.key] for arc in path.data_arcs)
-        launch, capture = (
-            (sum(values[arc.key] for arc in arcs) for arcs in path.clock_arcs)
-            if branch else (0., 0.))
+        launch, capture = ((sum(values[arc.key] for arc in arcs) for arcs in path.clock_arcs) if branch else (0., 0.))
         return data + launch, data + launch - capture
 
     arrival, budget = sums(lookup_delay)
@@ -124,10 +114,8 @@ def signed(number):
 
 
 def markdown_table(rows, *, mixed_phases=False):
-    lines = [
-        '| Quantity | STA ps | SPICE ps | Δ ps | Δ % | Lookup slew ps | Load fF or clock slew ps | Table |',
-        '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |',
-    ]
+    lines = ['| Quantity | STA ps | SPICE ps | Δ ps | Δ % | Lookup slew ps | Load fF or clock slew ps | Table |',
+             '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |']
     for row in rows:
         lookup = row.get('lookup')
         x = f"{lookup['input_ps']:.3f}" if lookup else '—'
@@ -166,8 +154,7 @@ def render(result):
     else:
         lines += ['', 'The controller is a combinational slice. Sequential reachability was not established.',
                   f"The routed cone is {proof['combinational_cone']}."]
-    mismatches = [row for row in result['isolated']
-                  if abs(row.get('condition_delta_ps', 0.)) > .002]
+    mismatches = [row for row in result['isolated'] if abs(row.get('condition_delta_ps', 0.)) > .002]
     if mismatches:
         lines += ['', '| Arc | STA condition | Slice condition | Slice table minus STA ps |',
                   '| --- | --- | --- | ---: |']
@@ -218,15 +205,13 @@ def render(result):
                   f"Low minus high in-path delay {signed(last_arc['low_minus_high_ps'])} ps."]
     control = result['controls']
     load, blocked = control['load'], control['blocked']
-    lines += ['', '## Controls', '',
-              f"Added {load['added_ff']:g} fF at `{load['driver']}` on `{load['net']}` "
+    lines += ['', '## Controls', '', f"Added {load['added_ff']:g} fF at `{load['driver']}` on `{load['net']}` "
               f"with the capture clock low at D arrival. Both arrival shifts must be positive "
               f"and agree within {load['tolerance_pct']:g}% of the STA shift (project value). "
               f"Load control {'passed' if load['passed'] else 'failed'}.",
               '', markdown_table([dict(metric='D arrival shift', **load['shift'])]),
               '', f"Forced `{blocked['pin']}` to {blocked['value']}. The blocked run had these 50% edge counts. "
-              + ', '.join(f"`{pin}` {count}" for pin, count in blocked['edges_50_percent'].items())
-              + '.', '']
+              + ', '.join(f"`{pin}` {count}" for pin, count in blocked['edges_50_percent'].items()) + '.', '']
     if swapped := control.get('exchanged_libraries'):
         verdict = 'rejected' if swapped['detected'] else 'accepted'
         lines.append(f'The comparison {verdict} the exchanged Liberty libraries.')

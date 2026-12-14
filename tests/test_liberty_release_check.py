@@ -2,13 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Independent final-grid check controls without native tools."""
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from copy import deepcopy
 from io import StringIO
 import json
 import math
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -18,12 +19,17 @@ from unittest.mock import patch
 from checks import common
 from checks.common import CheckFailure
 from checks.liberty import check, history, oracle, sta, validation
-from generators.digital.liberty import config, writer
+from generators.digital.liberty import config, record, writer
+from generators.digital.liberty.characterize import release
 from generators.digital.liberty.characterize.config import GRIDS
 from generators.digital.liberty.parse import parse
 from generators.digital.stdcells.generate import build, cdl
 from tests.test_liberty import fixture
 
+@contextmanager
+def temporary_path():
+    with TemporaryDirectory() as directory:
+        yield Path(directory)
 
 class PairedOpenSTA(unittest.TestCase):
     def test_subset_without_named_opensta_probes_checks_both_edges(self):
@@ -34,8 +40,7 @@ class PairedOpenSTA(unittest.TestCase):
         self.assertEqual(fall, (*rise[:4], 'cell_fall', *rise[5:]))
         self.assertIn(rise, values)
         self.assertIn(fall, values)
-        with self.assertRaisesRegex(ValueError, 'No eligible OpenSTA sample arcs'):
-            sta.selections({})
+        self.assertRaisesRegex(ValueError, 'No eligible OpenSTA sample arcs', sta.selections, {})
 
     def test_conditional_paths_use_distinct_analysis_views_and_control_the_pair(self):
         names = ('MUX2_X1', 'TIEHI', 'TIELO')
@@ -75,26 +80,22 @@ class PairedOpenSTA(unittest.TestCase):
                 if not match[1].startswith('PATH '):
                     continue
                 _, mode, edge, input_edge = match[1].split()
-                eligible = [a for a in arcs[mode]
-                            if all(('!' if bit == '0' else '')+port in a['when'].split(' & ')
-                                   for port, bit in constants.items())
-                            and (input_edge == 'any' or a['timing_sense'] == 'non_unate'
-                                 or (input_edge == edge) == (a['timing_sense'] == 'positive_unate'))]
+                eligible = [a for a in arcs[mode] if all(('!' if bit == '0' else '')+port in a['when'].split(' & ')
+                        for port, bit in constants.items())
+                    and (input_edge == 'any' or a['timing_sense'] == 'non_unate'
+                        or (input_edge == edge) == (a['timing_sense'] == 'positive_unate'))]
                 if not eligible:
                     lines.append('No paths found.')
                     continue
-                delay = (min if mode == 'min' else max)(
-                    values[mode][name, source, 'Y', 'combinational', 'cell_'+edge, 40, 4, a['when']]
-                    for a in eligible)
+                delay = (min if mode == 'min' else max)(values[mode][name, source, 'Y',
+                        'combinational', 'cell_'+edge, 40, 4, a['when']] for a in eligible)
                 lines.extend((f'Startpoint: {source} (input port)', 'Endpoint: Y (output port)',
-                              f'Path Type: {mode}',
-                              f'0 0 {markers[input_edge]} {source} (in)',
+                              f'Path Type: {mode}', f'0 0 {markers[input_edge]} {source} (in)',
                               f'{delay:.9f} {delay:.9f} {markers[edge]} dut/Y ({name})'))
             return '\n'.join(lines)+'\n'
 
         for arcs in (senses, list(reversed(senses))):
-            with self.subTest(order=[a['when'] for a in arcs]), TemporaryDirectory() as directory:
-                folder = Path(directory)
+            with self.subTest(order=[a['when'] for a in arcs]), temporary_path() as folder:
                 (folder/'library.lib').write_text(late)
                 roles = Counter()
                 groups = []
@@ -118,8 +119,7 @@ class PairedOpenSTA(unittest.TestCase):
                         self.assertGreaterEqual(timeout, 30*len(sections))
                         resets = re.findall(r'^unset_case_analysis \[get_ports \{(.*)\}\]$', script, re.M)
                         self.assertEqual([set(ports.split()) for ports in resets],
-                                         [set(arc['side']) for index, arc in enumerate(arcs)
-                                          if labels[index] in groups[-1]])
+                            [set(arc['side']) for index, arc in enumerate(arcs) if labels[index] in groups[-1]])
                         separate = ''.join(f'BEGIN_PROBE {probe}\n'+render(folder, setup+body, reads)
                                            +f'END_PROBE {probe}\n' for probe, body in sections)
                         self.assertEqual(stdout, separate)
@@ -131,11 +131,9 @@ class PairedOpenSTA(unittest.TestCase):
                                                             execute, config.SHIPPED_GRID, False, early_text=early)
                 self.assertEqual((folder/'early.lib').read_text(), early)
                 self.assertEqual(groups, [[labels[0], labels[1], labels[4], labels[5]], [labels[2]], [labels[3]]])
-                expected = [(mode, [a['when'] for a in active], *query)
-                            for mode, active in [('case', [arcs[0]]), ('case', [arcs[1]]),
-                                                 ('tie', [arcs[0]]), ('tie', [arcs[1]]),
-                                                 ('free', arcs), ('free_edges', arcs)]
-                            for query in sta.path_queries(mode != 'free')]
+                expected = [(mode, [a['when'] for a in active], *query) for mode,
+                    active in [('case', [arcs[0]]), ('case', [arcs[1]]), ('tie', [arcs[0]]), ('tie', [arcs[1]]),
+                        ('free', arcs), ('free_edges', arcs)] for query in sta.path_queries(mode != 'free')]
                 self.assertEqual([(r['stimulus'], r['conditions'], r['mode'], r['edge'], r['input_edge'])
                                   for r in rows], expected)
                 self.assertTrue(all(r['passed'] for r in rows))
@@ -156,28 +154,21 @@ class PairedOpenSTA(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'OpenSTA conditional probe labels'):
                 sta.probe_reports(output, labels)
         for output in (queries+first+second, first+queries+second, first+second+queries):
-            with self.assertRaisesRegex(AssertionError, 'outside conditional probes'):
-                sta.probe_reports(output, labels)
-        pin = sta.sense_control_pin(sta.conditional_pins(config.contracts(('XOR2_X1',))))
-        name, source, arcs = pin
-
+            self.assertRaisesRegex(AssertionError, 'outside conditional probes', sta.probe_reports, output, labels)
+        name, source, arcs = sta.sense_control_pin(sta.conditional_pins(config.contracts(('XOR2_X1',))))
         def reports(body):
             return sta.path_reports(body, name, source, arcs, {}, (40, 4), directional=False)
-
         self.assertTrue(all(r['expected_path'] and not r['passed'] for r in reports(queries)))
         for body in ('', queries+queries, queries+'PATH extra\n'):
-            with self.assertRaisesRegex(AssertionError, 'Missing OpenSTA conditional path reports'):
-                reports(body)
+            self.assertRaisesRegex(AssertionError, 'Missing OpenSTA conditional path reports', reports, body)
         wrong_edge = queries.replace('No paths found.\n', 'Startpoint: A (input port)\n'
-                                     'Endpoint: Y (output port)\n0 0 ^ A (in)\n'
-                                     '0.01 0.01 v dut/Y (XOR2_X1)\n', 1)
+                                     'Endpoint: Y (output port)\n0 0 ^ A (in)\n' '0.01 0.01 v dut/Y (XOR2_X1)\n', 1)
         with self.assertRaisesRegex(AssertionError, 'Unexpected OpenSTA conditional path edges or delay'):
             reports(wrong_edge)
         directional = ''.join(f'PATH {mode} {edge} {input_edge}\nNo paths found.\n'
                               for mode, edge, input_edge in sta.path_queries(True))
         wrong_direction = directional.replace('No paths found.\n', 'Startpoint: A (input port)\n'
-                                               'Endpoint: Y (output port)\n0 0 v A (in)\n'
-                                               '0.01 0.01 ^ dut/Y (XOR2_X1)\n', 1)
+            'Endpoint: Y (output port)\n0 0 v A (in)\n' '0.01 0.01 ^ dut/Y (XOR2_X1)\n', 1)
         with self.assertRaisesRegex(AssertionError, 'Unexpected OpenSTA conditional path edges or delay'):
             sta.path_reports(wrong_direction, name, source, arcs, {}, (40, 4), directional=True)
 
@@ -192,7 +183,6 @@ class PairedOpenSTA(unittest.TestCase):
             start, end = ('v' if direction == 'fall' else '^' for direction in (input_edge, edge))
             return (f'Startpoint: {source} (input port)\nEndpoint: Y (output port)\nPath Type: {mode}\n'
                     f'0 0 {start} {source} (in)\n0.010000000 0.010000000 {end} dut/Y ({name})\n')
-
         no_path = 'No paths found.\n'
         probes = []
         for index, (active, directional) in enumerate(((arcs[:1], True), (arcs[1:], True),
@@ -204,31 +194,23 @@ class PairedOpenSTA(unittest.TestCase):
                 queries.append(f'PATH {mode} {edge} {input_edge}\n'
                                + (report(mode, edge, input_edge) if found else no_path))
             probes.append(f'BEGIN_PROBE {label}\n'+''.join(queries)+f'END_PROBE {label}\n')
-
         # The free probe and first case use identical delays and rise directions.
-        free_max = report('max', 'rise', 'any')
-        free_min = report('min', 'rise', 'any')
+        free_max, free_min = report('max', 'rise', 'any'), report('min', 'rise', 'any')
         original = ''.join(probes)
-        replacements = (
-            ('wrong view', probes[0].replace(free_min, free_max, 1), 'conditional path type'),
+        replacements = (('wrong view', probes[0].replace(free_min, free_max, 1), 'conditional path type'),
             ('missing view', probes[0].replace('Path Type: min\n', '', 1), 'conditional path type'),
             ('duplicate view', probes[0].replace('Path Type: min\n', 'Path Type: min\n'*2, 1),
-             'conditional path type'),
-            ('before first query', probes[0].replace('PATH min rise rise\n', free_min+'PATH min rise rise\n', 1),
-             'before the first conditional path report'),
+                'conditional path type'), ('before first query', probes[0].replace('PATH min rise rise\n',
+                    free_min+'PATH min rise rise\n', 1), 'before the first conditional path report'),
             ('no-path response before report', probes[0].replace(free_min, no_path+free_min, 1),
-             'OpenSTA no-path response must stand alone'),
-            ('no-path response after report', probes[0].replace(free_min, free_min+no_path, 1),
-             'OpenSTA no-path response must stand alone'),
-        )
-        with (TemporaryDirectory() as directory,
-              patch.object(sta, 'conditional_pins', return_value=[(name, source, arcs)]),
-              patch.object(sta, 'sense_control_pin', return_value=None)):
+                'OpenSTA no-path response must stand alone'), ('no-path response after report',
+                probes[0].replace(free_min, free_min+no_path, 1), 'OpenSTA no-path response must stand alone'))
+        with (TemporaryDirectory() as directory, patch.object(sta, 'conditional_pins',
+                return_value=[(name, source, arcs)]), patch.object(sta, 'sense_control_pin', return_value=None)):
             def evaluate(stdout):
                 result = subprocess.CompletedProcess([], 0, stdout, '')
                 return sta.conditional_paths(Path(directory), '', specs, values, lambda *args, **kwargs: result,
                                              config.SHIPPED_GRID, False)
-
             rows, _ = evaluate(original)
             self.assertEqual(len(rows), 28)
             self.assertTrue(all(row['passed'] for row in rows))
@@ -256,13 +238,11 @@ class PairedOpenSTA(unittest.TestCase):
                     if status == 'could not run':
                         raise subprocess.TimeoutExpired(command, timeout)
                     return subprocess.CompletedProcess(command, -11, '', '')
-
                 with (patch.object(common, 'BUILD', Path(directory)/'checks'),
-                      patch('sys.argv', ['check', '--out', str(out)]), redirect_stdout(StringIO()),
-                      patch.object(sta, 'program', return_value=Path('sta')),
-                      patch.object(sta, 'inventory', return_value=5),
-                      patch.object(sta.subprocess, 'check_output', return_value='3.1.0\n'),
-                      patch.object(sta.subprocess, 'run', side_effect=run)):
+                    patch('sys.argv', ['check', '--out', str(out)]), redirect_stdout(StringIO()),
+                    patch.object(sta, 'program', return_value=Path('sta')),
+                    patch.object(sta, 'inventory', return_value=5), patch.object(sta.subprocess, 'check_output',
+                        return_value='3.1.0\n'), patch.object(sta.subprocess, 'run', side_effect=run)):
                     self.assertEqual(common.main('liberty', lambda folder: sta.evaluate(folder, {'tt': text},
                                                                                        names=names)), code)
                 row = json.loads(out.read_text())
@@ -280,7 +260,6 @@ class PairedOpenSTA(unittest.TestCase):
                     sta.conditional_paths(Path(directory), '', specs, {}, lambda *args, **kwargs: result,
                                           config.SHIPPED_GRID, False)
 
-
 class ReleaseStructure(unittest.TestCase):
     def test_structure_controls_require_their_own_error(self):
         names = ('DLH_X1', 'DFFR_X2', 'SDFF_X1')
@@ -294,20 +273,16 @@ class ReleaseStructure(unittest.TestCase):
                 return validation.sequential_timing_groups(parsed)
             except ValueError:
                 raise ValueError('Changed Liberty bytes') from None
-
-        with (TemporaryDirectory() as directory, patch.object(sta, 'program'),
-              patch.object(sta, 'evaluate', return_value=dict(rows=[], path_rows=[], controls=[
-                  dict(corner='tt', control=control, detected=True)
-                  for control in (sta.VALUE_CONTROL, sta.SYNTAX_CONTROL)])),
-              patch.object(check.subprocess, 'check_output', return_value=b'ngspice-44.2'),
-              patch.object(check, 'sequential_timing_groups', side_effect=structure)):
-            out = Path(directory)
+        with (temporary_path() as out, patch.object(sta, 'program'),
+            patch.object(sta, 'evaluate', return_value=dict(rows=[], path_rows=[], controls=[dict(corner='tt',
+                    control=control, detected=True) for control in (sta.VALUE_CONTROL, sta.SYNTAX_CONTROL)])),
+            patch.object(check.subprocess, 'check_output', return_value=b'ngspice-44.2'),
+            patch.object(check, 'sequential_timing_groups', side_effect=structure)):
             values = writer.read_values(text)
             with self.assertRaises(CheckFailure) as rejected:
-                check.validate_tables(out, {'tt': text}, {'tt': data}, full=False,
-                                      hashes={'tt': check.record.digest(text.encode())},
-                                      view='min', library_suffix='__min', final=True,
-                                      measure_sample=lambda *args: values[args[3]])
+                check.validate_tables(
+                    out, {'tt': text}, {'tt': data}, full=False, hashes={'tt': check.record.digest(text.encode())},
+                    view='min', library_suffix='__min', final=True, measure_sample=lambda *args: values[args[3]])
             rows = json.loads((out/'controls.json').read_text())['rows']
         self.assertEqual({r['control'] for r in rows if not r['detected']}, required)
         for control in required:
@@ -315,8 +290,7 @@ class ReleaseStructure(unittest.TestCase):
 
     def test_scan_and_double_drive_groups_and_terminal_order(self):
         grid = GRIDS['final']
-        data = fixture(names=('AOI21_X1', 'SDFF_X1', 'DFFR_X2'),
-                       slews=grid.slews_ps, loads=grid.loads_ff)
+        data = fixture(names=('AOI21_X1', 'SDFF_X1', 'DFFR_X2'), slews=grid.slews_ps, loads=grid.loads_ff)
         for suffix in ('', '__min', '__max'):
             text = writer.emit(data, library_suffix=suffix)
             parsed = parse(text)
@@ -348,24 +322,61 @@ class ReleaseStructure(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, 'sequential timing groups: SDFF_X1'):
                             validation.sequential_timing_groups(bad)
 
-
 class HistoryBounds(unittest.TestCase):
+    def test_release_comparison_bounds_history_offsets(self):
+        for category in ('delay', 'transition'):
+            for view, expected, passed in (('min', .09, True), ('max', .11, True), ('min', .05, True),
+                ('max', .20, True), ('min', .049, False), ('max', .201, False), ('min', .01, False),
+                ('max', 1., False), ('min', .11, False), ('max', .09, False)):
+                with self.subTest(category=category, view=view, expected=expected):
+                    self.assertEqual(check.compare_release_value(category, expected, .10, view)['passed'], passed)
+        for view in ('min', 'max'):
+            self.assertTrue(check.compare_release_value('delay', -.001, -.00101, view)['passed'])
+            self.assertTrue(check.compare_release_value('delay', .0005, .000505, view)['passed'])
+            self.assertFalse(check.compare_release_value('delay', -.001, -.01, view)['passed'])
+            for collapsed in (0., -.1):
+                self.assertFalse(check.compare_release_value('transition', collapsed, .1, view)['passed'])
+                self.assertFalse(check.compare_release_value('transition', .1, collapsed, view)['passed'])
+
+    def test_shipped_release_rejects_resealed_timing_collapse(self):
+        shipped = config.ROOT/'liberty'
+        receipt = release.published_final(shipped)
+        self.assertEqual(release.verify_final(shipped, receipt), receipt)
+        with patch.object(release, 'COMPATIBLE_RELEASE_SOURCE_SHA256', '0'*64):
+            with self.assertRaisesRegex(ValueError, '^Final release inputs or selection changed$'):
+                release.verify_final(shipped, receipt)
+        with temporary_path() as folder:
+            for name in receipt['files']:
+                shutil.copyfile(shipped/name, folder/name)
+            path = folder/release.filename('ff', 'min')
+            original = path.read_text()
+            # The sealed tokens identify DFF_X1 CLK-to-Q delay, its rise transition and a signed delay.
+            for value, replacement in ((.01623645, .001623645), (.01623645, 0.0), (.01623645, -.001),
+                                       (.006012713, 0.0), (-.005610554, -.02)):
+                with self.subTest(value=value, replacement=replacement):
+                    token = f'"{value},'
+                    self.assertEqual(original.count(token), 1)
+                    changed = original.replace(token, f'"{replacement:{writer.PRECISION}},', 1).encode()
+                    path.write_bytes(changed)
+                    receipt['files'][path.name]['sha256'] = record.digest(changed)
+                    (folder/'record.json').write_text(json.dumps(receipt))
+                    context = r' \(min\)' if value == .006012713 else ':'
+                    with self.assertRaisesRegex(ValueError, 'Invalid final minimum and maximum values at ff'+context):
+                        release.verify_final(folder, release.published_final(folder))
+
     def test_capture_validates_the_requested_stop_and_preserves_dc_deck(self):
         with TemporaryDirectory() as directory:
             bench = oracle.Oracle(directory, 'unused', 1., 27, 'unused', 'tt')
-
             def run(*args, **kwargs):
                 (Path(directory)/'probe.dat').write_text(f'0 0 0 0 0\n{endpoint:.17g} 1 1 0 0\n')
                 return SimpleNamespace(returncode=0)
-
             stop = 6e-9
             with patch.object(oracle.subprocess, 'run', side_effect=run):
                 endpoint = math.nextafter(stop, -math.inf)
                 args = ('INV_X1', ('A',), 'Y', {'A': '0'}, 4, 'A', 'probe')
                 bench.capture(*args, stop=stop)
                 endpoint = 5.5e-9
-                with self.assertRaises(ValueError):
-                    bench.capture(*args, stop=stop)
+                self.assertRaises(ValueError, lambda: bench.capture(*args, stop=stop))
                 endpoint = 5e-9
                 bench.capture(*args)
                 self.assertIn('tran 0.05p 5n 0 0.05p\n', (Path(directory)/'probe.cir').read_text())
@@ -379,8 +390,7 @@ class HistoryBounds(unittest.TestCase):
         self.assertEqual(starts[(0, 0)], [((0, 1), (0, 0)), ((1, 0), (0, 0)),
                                            ((0, 0), (0, 1), (0, 0)), ((1, 0), (0, 1), (0, 0))])
         grid = GRIDS['final']
-        data = fixture(names=names, slews=grid.slews_ps, loads=grid.loads_ff)
-        text = writer.emit(data)
+        text = writer.emit(fixture(names=names, slews=grid.slews_ps, loads=grid.loads_ff))
         values = writer.read_values(text)
         selected = history.sample_plan(parse(text), values, nets, 'ss')
         self.assertEqual(Counter(key[0] for key, *_ in selected),
@@ -393,8 +403,7 @@ class HistoryBounds(unittest.TestCase):
         self.assertEqual(history.sample_plan(parse(text), values, nets, 'ss'), selected)
         self.assertNotEqual(history.sample_plan(parse(text), values, nets, 'ff'), selected)
         broken = nets['XOR2_X1'].replace('Y B NX', 'Y VDD VSS', 1)
-        with self.assertRaises(ValueError):
-            history.reachable_starts(broken)
+        self.assertRaises(ValueError, history.reachable_starts, broken)
 
     def test_history_ramp_and_launch_retry(self):
         oracle = history.HistoryOracle('.', 'unused', 1., 27, 'unused', 'tt')
@@ -408,15 +417,12 @@ class HistoryBounds(unittest.TestCase):
             launch = stop-(1500+20)*1e-12
             prior = label != 'dc'
             self.assertEqual(signals['B'], oracle.pwl([(0, 0), (500, 0), (500+10/.6, 1)]) if prior else '1.0')
-            self.assertEqual(signals['A'], oracle.pwl([(0, 0), (round(launch*1e12), 0),
-                                                      (round(launch*1e12)+20, 1)]))
+            self.assertEqual(signals['A'], oracle.pwl([(0, 0), (round(launch*1e12), 0), (round(launch*1e12)+20, 1)]))
             observations.append(label)
             voltage = .001 if label.endswith('-500') else .00025 if prior else 0.
-            return [(t, a, y, 0., 0.) for t, a, y in
-                    [(0., 0., 1.), (launch-110e-12, 0., 1.), (launch-50e-12, 0., 1.),
-                     (launch, 0., 1.-voltage), (launch+20e-12, 1., 1.), (launch+40e-12, 1., 0.),
-                     (stop, 1., 0.)]]
-
+            return [(t, a, y, 0., 0.) for t,
+                    a, y in[(0., 0., 1.), (launch-110e-12, 0., 1.), (launch-50e-12, 0., 1.), (launch, 0., 1.-voltage),
+                            (launch+20e-12, 1., 1.), (launch+40e-12, 1., 0.), (stop, 1., 0.)]]
         with patch.object(oracle, 'capture', side_effect=capture):
             readings = oracle.readings(key, pins, before, (witness,))
         self.assertEqual(observations, ['dc', 'start-1-500', 'start-1-750'])
@@ -450,11 +456,10 @@ class HistoryBounds(unittest.TestCase):
         before, start = (0, 1, 1, 1), ((1, 1, 1, 1), (0, 1, 1, 1))
         readings = [dict(delay_ns=values[key], transition_ns=values[transition], start=(before,), dwell_ps=1000),
                     dict(delay_ns=values[key]-.00001, transition_ns=values[transition], start=start, dwell_ps=500)]
-        with (TemporaryDirectory() as directory, patch.object(check, 'validate_tables', return_value=dict(
+        with (temporary_path() as out, patch.object(check, 'validate_tables', return_value=dict(
                 counts={}, tool_versions={}, limits=[])), patch.object(check, 'check_liberty_truth'),
               patch.object(history, 'sample_plan', return_value=[(key, ('A', 'B', 'C', 'D'), before, (start,))]),
               patch.object(check, 'measure_history_point', return_value=readings)):
-            out = Path(directory)
             paths = {view: {'tt': out/f'{view}.lib'} for view in ('min', 'max')}
             for view in paths:
                 paths[view]['tt'].write_text(writer.emit(data, library_suffix=f'__{view}'))
@@ -468,7 +473,6 @@ class HistoryBounds(unittest.TestCase):
         before, start = (0, 0), ((0, 1), (0, 0))
         early = {key: .100, transition: .120}
         late = {key: .140, transition: .150}
-
         for error, dwells in ((.0004995, [1000, 500, 750]), (.0005005, [1000, 750, 500]),
                               (.0004985, [1000, 500]), (.0005015, [1000, 750])):
             def observe(_key, _pins, vectors, dwell, label, dc=None):
@@ -476,7 +480,6 @@ class HistoryBounds(unittest.TestCase):
                 delay, slew = {1000: (.140, .150), 500: (.100, .130), 750: (.110, .120)}[dwell]
                 reading = dict(delay_ns=delay, transition_ns=slew, start=vectors, dwell_ps=dwell)
                 return (None if offset > .000501 else reading), offset
-
             with self.subTest(error=error), patch.object(bench, 'observe', side_effect=observe):
                 readings = bench.readings(key, ('A', 'B'), before, (start,))
                 self.assertEqual([r['dwell_ps'] for r in readings], dwells)

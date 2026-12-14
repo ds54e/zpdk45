@@ -1,0 +1,109 @@
+*SPEF "IEEE 1481-1998"
+// Synthetic parasitics of the fictional design alien_top: coupled lanes.
+*DESIGN "alien_top"
+*DATE "2000-01-01"
+*VENDOR "Fictional"
+*PROGRAM "handwritten"
+*VERSION "1"
+*DESIGN_FLOW "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER |
+*BUS_DELIMITER [ ]
+*T_UNIT 1 NS
+*C_UNIT 1 PF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+*POWER_NETS VPWR VPB
+*GROUND_NETS VGND VNB
+
+*D_NET clk_alien 0.0080
+*CONN
+*P clk_alien I
+*I u_aln_ff|CK I
+*CAP
+1 clk_alien 0.0040
+2 u_aln_ff|CK 0.0040
+*RES
+1 clk_alien u_aln_ff|CK 220.0
+*END
+
+*D_NET din_alien 0.0080
+*CONN
+*P din_alien I
+*I u_aln_ff|D I
+*CAP
+1 din_alien 0.0040
+2 u_aln_ff|D 0.0040
+*RES
+1 din_alien u_aln_ff|D 180.0
+*END
+
+*D_NET agg_alien 0.0080
+*CONN
+*P agg_alien I
+*I u_aln_1/g_inv|A I
+*CAP
+1 agg_alien 0.0040
+2 u_aln_1/g_inv|A 0.0040
+*RES
+1 agg_alien u_aln_1/g_inv|A 180.0
+*END
+
+*D_NET q_alien 0.0080
+*CONN
+*I u_aln_ff|Q O
+*I u_aln_0/g_inv|A I
+*CAP
+1 u_aln_ff|Q 0.0040
+2 u_aln_0/g_inv|A 0.0040
+*RES
+1 u_aln_ff|Q u_aln_0/g_inv|A 640.0
+*END
+
+*D_NET u_aln_0/y 0.0320
+*CONN
+*I u_aln_0/g_inv|Y O
+*I u_aln_0/g_buf|A I
+*CAP
+1 u_aln_0/g_inv|Y 0.0040
+2 u_aln_0/g_buf|A 0.0040
+3 u_aln_0/g_inv|Y u_aln_1/g_inv|Y 0.0120
+4 u_aln_0/g_buf|A u_aln_1/g_buf|A 0.0120
+*RES
+1 u_aln_0/g_inv|Y u_aln_0/g_buf|A 910.0
+*END
+
+*D_NET u_aln_1/y 0.0320
+*CONN
+*I u_aln_1/g_inv|Y O
+*I u_aln_1/g_buf|A I
+*CAP
+1 u_aln_1/g_inv|Y 0.0040
+2 u_aln_1/g_buf|A 0.0040
+3 u_aln_1/g_inv|Y u_aln_0/g_inv|Y 0.0120
+4 u_aln_1/g_buf|A u_aln_0/g_buf|A 0.0120
+*RES
+1 u_aln_1/g_inv|Y u_aln_1/g_buf|A 910.0
+*END
+
+*D_NET dout_alien 0.0080
+*CONN
+*I u_aln_0/g_buf|X O
+*P dout_alien O
+*CAP
+1 u_aln_0/g_buf|X 0.0040
+2 dout_alien 0.0040
+*RES
+1 u_aln_0/g_buf|X dout_alien 450.0
+*END
+
+*D_NET agg_out_alien 0.0080
+*CONN
+*I u_aln_1/g_buf|X O
+*P agg_out_alien O
+*CAP
+1 u_aln_1/g_buf|X 0.0040
+2 agg_out_alien 0.0040
+*RES
+1 u_aln_1/g_buf|X agg_out_alien 450.0
+*END

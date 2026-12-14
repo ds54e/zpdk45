@@ -33,7 +33,7 @@ from uuid import UUID
 import numpy as np
 
 from models.mc import local_variation
-from tech.schemas_v40 import _validate_variation
+from tech.schemas_v40 import _validate_variation, load_schema
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +56,10 @@ PD_MODULES = {
     'xtraevt.cm': b'real_to_v',
 }
 LIBRARY_NAME = '_zco_library_{}.inc'
+_CARD_SPACE = ' \t\v\f'
+_OPTION_SPACE = str.maketrans(dict.fromkeys(_CARD_SPACE, ' '))
+# Ngspice keeps non-ASCII and non-whitespace control bytes in option words.
+_OPTION_BYTES = r'\x00-\x08\x0e-\x1f\x7f-\U0010ffff'
 
 
 def read_json(path):
@@ -95,13 +99,137 @@ def probes(values):
     return values
 
 
+def _lstrip_card(line):
+    # Ngspice 44.2's leading scan compares signed UTF-8 bytes to ASCII space.
+    for index, char in enumerate(line):
+        code = ord(char)
+        if code <= 0x20 or code >= 0x80:
+            continue
+        return line[index:]
+    return ''
+
+
+def _rstrip_card(line):
+    return line.rstrip(_CARD_SPACE)
+
+
+def _has_temp_option(line):
+    rest = re.sub(r'\\(.)', r'\1', re.sub(r'^\.opt[a-z0-9_]*', '', line)).translate(_OPTION_SPACE)
+    tokens = list(re.finditer(r"\{[^}]*\}|'[^']*'|[+-]?\d[\d.e+-]*|"
+                              rf"\.?[a-z_{_OPTION_BYTES}][a-z0-9_.{_OPTION_BYTES}-]*|[^ ]",
+                              rest.replace('"', ' ')))
+    names = {'temp', 'tnom'}
+    i = 0
+    while i < len(tokens):
+        token = tokens[i][0]
+        following = tokens[i + 1][0] if i + 1 < len(tokens) else ''
+        if token == '=' and following == '(':
+            depth = 1
+            for end in range(i + 2, len(tokens)):
+                value = tokens[end][0]
+                if value == '=':
+                    break
+                if value == '(':
+                    depth += 1
+                elif value == ')':
+                    depth -= 1
+                    if depth == 0:
+                        i = end
+                        break
+        # A double quote can start a value without grouping the rest of the option list.
+        elif (token == '=' and following not in {'', ',', '=', '(', ')', '&', '<', '>'}
+                and (i + 2 == len(tokens) or tokens[i + 2][0] != '='
+                     or '"' in rest[tokens[i].end():tokens[i + 1].start()])):
+            i += 1
+        # A braced or single-quoted expression can expand to an entire option assignment.
+        elif token.rstrip('\\') in names or token.startswith(('{', "'")):
+            return True
+        i += 1
+    return False
+
+
+def _has_unsafe_quoted_parameter(line):
+    # Ngspice can expand a string parameter into additional option assignments.
+    parts = line.split('"')
+    return len(parts) % 2 == 0 or any(
+        not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?[a-z]*', value, re.ASCII)
+        or 'temp' in value or 'tnom' in value for value in parts[1::2]
+    )
+
+
+def _strip_inline_comments(line):
+    """Scan a card using ngspice 44.2's quote and comment boundaries."""
+    if line.startswith(';'):
+        return ''
+    i = 0
+    while i < len(line):
+        char = line[i]
+        if char in "\"'":
+            i += 1
+            while i < len(line) and (line[i] != char or line[i - 1] == '\\'):
+                i += 1
+            # Advancing past the closing quote skips its semicolon look-ahead.
+        else:
+            following = line[i + 1:i + 2]
+            if char == '/' and following == '/':
+                return line[:i]
+            # Ngspice recognizes space, tab, and comma before an inline dollar comment.
+            if following == ';' or (following == '$' and char in ' \t,'):
+                return line[:i + 1]
+        i += 1
+    return line
+
+
 def circuit_body(text, *, monte_carlo=False, check_subcircuits=True):
     """Check statement boundaries before adding runner-owned control commands."""
     if not isinstance(text, str) or any(c in text for c in ('\x00', '\r', '\x1a')):
         raise ValueError('Invalid SPICE body')
     subcircuits = set()
     reserved_models = re.compile(r'(?:zpdk45_)?(?:nfet_core|pfet_core)(?:\..+)?$')
-    for line in text.lower().splitlines():
+    lines = [] if monte_carlo else text.lower().splitlines()
+    if monte_carlo:
+        double_backslash = single_backslash = False
+        for raw in text.split('\n'):
+            # A card containing only vertical tab or form feed consumes a pending pair.
+            left = raw.lstrip(' \t')
+            if not left:
+                continue
+            raw = _rstrip_card(left)
+            # Only the simulator's ASCII whitespace can follow a backslash marker.
+            raw_double_backslash = raw.endswith('\\\\')
+            raw_single_backslash = raw.endswith('\\') and not raw_double_backslash
+            continued, previous_single = double_backslash, single_backslash
+            # Ngspice handles raw pairs before stripping inline comments. Without
+            # an incoming pair, these comment and title cards cannot start one.
+            double_backslash = raw_double_backslash and (
+                continued or not raw.lower().startswith(('.title', '*', '$')))
+            if raw_double_backslash:
+                raw = raw[:-2]
+            card = _lstrip_card(raw).lower()
+            title = card.startswith('.title')
+            # Ngspice processes includes before folding; validate those separately.
+            implicit_plus = continued and not card.startswith('.inc')
+            # After spaces and tabs, an implicit plus preserves leading $ and non-ASCII bytes.
+            line = _strip_inline_comments(raw.lower() if implicit_plus else card).rstrip(_CARD_SPACE)
+            ignored = title or card.startswith(('*', '#', '$'))
+            # Retain conservative single-backslash validation for a visible suffix.
+            single_backslash = raw_single_backslash and not ignored and line.endswith('\\')
+            if single_backslash:
+                line = line[:-1].rstrip(_CARD_SPACE)
+            if implicit_plus:
+                if lines and lines[-1] and line:
+                    lines[-1] += ' ' + (line.replace('.title', '*title', 1) if title else line)
+            elif line.startswith('+') or (previous_single and line and not ignored
+                                          and not line.startswith(('.', 'codemodel'))):
+                if lines and lines[-1]:
+                    lines[-1] += ' ' + line.removeprefix('+')
+            elif line and not ignored:
+                # Ngspice warns and comments out standalone cards with a leading form feed.
+                lines.append(('\f' if raw.startswith('\f') else '') + line)
+            elif raw.startswith(';'):
+                # A standalone semicolon card absorbs subsequent continuations.
+                lines.append('')
+    for line in lines:
         words = line.split()
         if not words or words[0].startswith('*'):
             continue
@@ -111,6 +239,10 @@ def circuit_body(text, *, monte_carlo=False, check_subcircuits=True):
         external = command.startswith(('.inc', '.lib'))
         if external and command not in {'.inc', '.include', '.lib'}:
             raise ValueError(f'Unsupported SPICE library directive {command}')
+        if monte_carlo and (re.match(r'''\.temp(?:[ \t\v\f;,=({"'+-]|$)''', line)
+                            or (command.startswith('.par') and _has_unsafe_quoted_parameter(line))
+                            or (line.startswith('.opt') and _has_temp_option(line))):
+            raise ValueError('Monte Carlo deck fixes temperature at 27 C. Remove .temp or temp/tnom options.')
         if monte_carlo and (external or command in {'.csparam', '.save'}
                             or command.startswith('.if') or command in {'.elseif', '.else', '.endif'}
                             or '_zmc_' in line
@@ -168,6 +300,7 @@ def _sensitivity(corner):
 
 
 def _variation(parameters, corner):
+    explicit = parameters is not None
     try:
         if parameters is None or (isinstance(parameters, dict) and 'schema_version' in parameters):
             if parameters is None:
@@ -177,6 +310,9 @@ def _variation(parameters, corner):
                 parameters = read_json(path)
             if type(parameters.get('schema_version')) is not int or parameters['schema_version'] != 1:
                 raise ValueError('Unsupported MC variation schema version')
+            if explicit and parameters.get('global') != load_schema('variation', ROOT / 'tech')['global']:
+                raise ValueError('Global corner shifts are fixed by the shipped static corner library cards '
+                                 'and cannot be overridden via custom parameters["global"]')
             _validate_variation(parameters)
             spatial = parameters['spatial']
             length = number(spatial['correlation_length_um'], positive=True) * 1e-6
@@ -456,7 +592,13 @@ def spice_output(spice, text, read, *, modules=(), libraries=()):
             # teardown in ngspice 44.2.
             (work / filename).write_text('\n'.join(('ZPDK45 XSPICE driver', '.control',
                                                    *commands, 'source payload.cir', controls)))
-        executable = str(Path(spice).absolute()) if os.sep in str(spice) else str(spice)
+        executable = str(spice)
+        if os.sep in executable:
+            executable = str(Path(executable).absolute())
+        elif prefix := os.environ.get('TOOLS_PREFIX'):
+            pinned = Path(prefix) / 'bin' / executable
+            if pinned.is_file():
+                executable = str(pinned.absolute())
         try:
             result = subprocess.run([executable, '-n', '-Dno_spinit', '-b', filename], cwd=work,
                                     stdin=subprocess.DEVNULL, capture_output=True, text=True,

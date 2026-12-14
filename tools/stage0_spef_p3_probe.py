@@ -302,8 +302,12 @@ def coverage(decoded):
     return {name: sorted(net.terminals) for name, net in decoded.wires.items()}
 
 
-def compare_spef(candidate, exact):
+def compare_spef(candidate, exact, *, temp_c=corners.REFERENCE_TEMPERATURE_C, tc1=0.0):
+    """Compare a temperature-scaled candidate with a reference SPEF at 27 °C."""
+    factor = temperature_factor(temp_c, tc1)
     actual, expected = spef_metrics(candidate), spef_metrics(exact)
+    for row in expected.values():
+        row['resistance_edge_sum_ohm'] *= factor
     pins, exact_pins = coverage(candidate), coverage(exact)
     fields = ('ground_F', 'incident_mutual_F', 'resistance_edge_sum_ohm')
     errors = {name: {key: relative_pct(actual[name][key], expected[name][key]) for key in fields}
@@ -427,11 +431,16 @@ def compare_route(args, out, pdk, flow, macro):
             return False
     else:
         candidate_dir = args.candidate.resolve()
-    routed.run(pdk, flow, args.rc_corner, exact_dir, macro_manifest=macro)
+        receipt = verify(candidate_dir)
+        temp_c, tc1 = receipt['temp_c'], receipt['tc1_per_c']
+        if (temp_c, tc1) != (args.temp_c, args.tc1):
+            raise ValueError(f'Candidate temperature provenance mismatch. Receipt has {temp_c} °C and TC1 {tc1}, '
+                             f'requested {args.temp_c} °C and TC1 {args.tc1}.')
     candidate_path = candidate_dir / 'routed.spef'
     candidate = read_spef(candidate_path.read_text(encoding='ascii'))
+    routed.run(pdk, flow, args.rc_corner, exact_dir, macro_manifest=macro)
     exact = read_spef((exact_dir / 'routed.spef').read_text(encoding='ascii'))
-    report = compare_spef(candidate, exact)
+    report = compare_spef(candidate, exact, temp_c=args.temp_c, tc1=args.tc1)
     report['opensta'] = sta_load(pdk, flow, candidate_path, exact.design, out, macro)
     report['accepted'] = report['accepted'] and report['opensta']['accepted']
     write_json(out / 'comparison.json', report)

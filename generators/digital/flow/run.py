@@ -17,10 +17,54 @@ from . import kit_select, scripts
 from .validate import macro_plan, macro_synthesis
 
 ROOT = Path(__file__).resolve().parents[3]
+VERILOG_SUFFIXES = ('.v', '.sv', '.vh', '.svh')
+VERILOG_TOKEN = re.compile(
+    r'`include(?>(?:\s|//[^\n]*|/\*.*?\*/)+)(?:"(?P<quoted>[^"]+)"|<(?P<angle>[^>]+)>)'
+    r'|(?P<trivia>\s+|//[^\n]*|/\*.*?(?:\*/|\Z))'
+    r'|`"(?:`\\`"|\\.|[^"\\])*`"|"(?:\\.|[^"\\])*(?:"|\\?\Z)|\\\S*|[^`"\\/\s]+|.', re.S | re.A)
 
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def verilog_includes(sources, *, cwd=None):
+    """Find literal include dependencies in first-encounter order."""
+    roots = {p: p.resolve() for p in sources if p.suffix.lower() in VERILOG_SUFFIXES}
+    headers = {}
+    active, visited = set(), set()
+
+    def visit(path):
+        current, parent = path.resolve(), path.parent.resolve()
+        if current in active:
+            raise ValueError(f'Cyclic Verilog include: {current}')
+        if (current, parent) in visited:
+            return
+        active.add(current)
+        source = current.read_bytes().decode('utf-8', 'surrogateescape')
+        line_start = True
+        for token in VERILOG_TOKEN.finditer(source):
+            if token['trivia']:
+                line_start |= '\n' in token['trivia']
+                continue
+            if line_start and (name := token['quoted'] or token['angle']):
+                target = path.parent / name
+                if not target.is_file():
+                    raise ValueError(f'Missing Verilog include: {target} (included by {path})')
+                resolved = target.resolve()
+                if cwd is not None and (shadow := cwd / name).is_file() and (
+                        shadow.resolve(), shadow.parent.resolve()) != (resolved, target.parent.resolve()):
+                    raise ValueError(f'Verilog include {target} is shadowed by {shadow}')
+                headers[resolved] = None
+                visit(target)
+            line_start = False
+        active.remove(current)
+        visited.add((current, parent))
+
+    for root in roots:
+        visit(root)
+    root_paths = set(roots.values())
+    return [p for p in headers if p not in root_paths]
 
 
 def kit_modules():
@@ -35,9 +79,11 @@ class StageFailure(RuntimeError):
 
 
 class Runner:
-    def __init__(self, out, inputs, jobs, *, timeout=None):
+    def __init__(self, out, inputs, jobs, *, timeout=None, headers=()):
         self.out = Path(out).resolve()
         self.inputs = inputs
+        # Rediscover preflight headers through their include spellings.
+        self.preflight_headers = set(headers)
         self.jobs = jobs
         self.timeout = timeout
         self.receipt = dict(schema_version=1, stages=[])
@@ -58,6 +104,10 @@ class Runner:
 
     def stage(self, name, command, inputs=(), outputs=()):
         paths = list(dict.fromkeys([*self.inputs, *inputs]))
+        sources = (p for p in map(Path, paths) if p.suffix.lower() in VERILOG_SUFFIXES
+                   and p not in self.preflight_headers and p.is_file())
+        headers = verilog_includes(sources, cwd=self.out)
+        paths = list(dict.fromkeys([*paths, *headers]))
         row = dict(name=name, command=list(map(str,command)),
                    inputs={str(p):sha(p) for p in paths}, exit_status=None)
         binary = Path(command[0])
@@ -144,10 +194,16 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
     sources = [Path(p).resolve() for p in verilog]
     if not sources:
         raise ValueError('At least one Verilog source is required')
-    if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty')
     if any(out == p or out in p.parents for p in [pdk,sdc,*sources]):
         raise ValueError('Inputs must be outside the output directory')
+    if any(not p.is_file() for p in sources):
+        raise ValueError('Missing flow input')
+    macro = macro_plan(macro_manifest, pdk) if macro_manifest else None
+    headers = verilog_includes([*sources, *(macro['blackbox'] if macro else ())], cwd=out)
+    if any(out == p or out in p.parents for p in headers):
+        raise ValueError('Inputs must be outside the output directory')
+    if out.exists() and any(out.iterdir()):
+        raise ValueError('Output directory must be empty')
     platform = pdk/'libs.tech/openroad'
     if not (platform/'config.mk').is_file():
         raise ValueError('Missing installed kit for --pdk; run make pdk or select an installed kit.')
@@ -158,7 +214,6 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
         libraries = kit_select.euler_libraries(profile)   # inventory of the Euler v2 cells
     else:
         libraries = read(profile['views']['liberty'] if profile else pdk/LIBERTY_PATH)
-    macro = macro_plan(macro_manifest, pdk) if macro_manifest else None
     if macro and hold_dont_touch:
         raise ValueError('Hold repair constraints require characterized macro timing')
     liberty = libraries.path('tt')
@@ -166,7 +221,7 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
     fast_liberty = libraries.path('ff', 'min')
     installed = [p for folder in (platform,pdk/'libs.tech/lef',pdk/'libs.ref/zpdk45_std',pdk/'tech')
                  for p in sorted(folder.rglob('*')) if p.is_file()]
-    inputs = [*sources,sdc,*installed,ROOT/'tools/zpdk45_flow.py',
+    inputs = [*sources,*headers,sdc,*installed,ROOT/'tools/zpdk45_flow.py',
               ROOT/'env/tools.lock.json',*sorted(Path(__file__).parent.glob('*.py')),
               *kit_modules()]
     if macro:
@@ -177,7 +232,7 @@ def run(top, verilog, sdc, out, pdk, jobs, *, repair_hold=True, hold_dont_touch=
         if not p.is_file():
             raise ValueError('Missing flow input')
     out.mkdir(parents=True,exist_ok=True)
-    runner = Runner(out,inputs,jobs,timeout=timeout)
+    runner = Runner(out,inputs,jobs,timeout=timeout,headers=headers)
     identity = Path(__file__).with_name('identity.py')
     runner.stage('tool-identity',[executable('python'),'-B',str(identity)],
                  [ROOT/'env/tools.lock.json',*sorted((ROOT/'env').glob('*.py')),

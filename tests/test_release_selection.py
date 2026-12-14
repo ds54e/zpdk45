@@ -25,51 +25,37 @@ import unittest
 from unittest.mock import ANY, call, patch
 
 from checks.kit.inventory.check import scan_contents
-from checks.sram.timing.inputs import INSTALLED, SOURCE
-from checks.status_inputs import (
-    GIT_ATTRIBUTES, SRAM_TIMING_CHECKS, STATUS_INPUTS, input_digests, install_receipt, installed_digest,
-    record_install, selected_install,
-)
+from checks.sram.timing.inputs import INSTALLED
+from checks.status_inputs import (GIT_ATTRIBUTES, SRAM_TIMING_CHECKS, STATUS_INPUTS, input_digests, install_receipt,
+                                  installed_digest, record_install, selected_install)
 from docs.guide import generate_reference
 from generators.digital.flow import kit_select
 from generators.digital.library import check_euler_areas
-from generators.klayout import lvs, pdk, release
+from generators.klayout import lvs, pdk, release, set_version
+from generators.sram.liberty_release import release_source
 from generators.klayout.set_version import copy_checkout
 from generators.symbols import generate as symbols
 from models.fit import limits
 from tests.hvt_fit_fixture import (
-    FixtureHang, assert_detached_tree_reaped, command_tree, fixture_processes, fixture_timing,
-)
-from tests.release_support import (
-    DEVELOPMENT, FUTURE, NEWER, NEWER_NUMBER, NONCANONICAL_NEWER, OBSOLETE, OLDER, OLDER_NUMBER,
-    REFUSED_VERSIONS, SELECTABLE, SELECT_MESSAGE, THIN_NUMBER, THIN_RELEASE,
-)
-from tests.test_kit_release import InstalledKitFixture, ReleasePagesFixture, SharedKitFixture, make_command
+    FixtureHang, assert_detached_tree_reaped, command_tree, fixture_processes, fixture_timing)
+from tests.release_support import (DEVELOPMENT, FUTURE, NEWER, NEWER_NUMBER, NONCANONICAL_NEWER, OBSOLETE, OLDER,
+    OLDER_NUMBER, REFUSED_VERSIONS, SELECTABLE, SELECT_MESSAGE, THIN_NUMBER, THIN_RELEASE)
+from tests.test_kit_release import (InstalledKitFixture, ReleasePagesFixture, SharedKitFixture,
+                                    assert_installed_receipt_commands, make_command)
 
 
 LOADED_RANGE = 'devices/thkox/loaded_range.json'
-LAYOUT_FIXTURE = {
-    'schema_version': 1,
-    'kind': 'layout_option',
-    'release': '1.2',
-    'bases': ['nfet_thkox', 'pfet_thkox'],
-    'default': 'tied',
-    'options': ['separate'],
-    'unit': {
-        'wells': 1, 'transistor_islands': 1, 'contacted_taps': 1,
-        'B': 'tap metal1', 'parallel_connections': 'metal',
-    },
-    'source': {'tied': 'strapped to B', 'separate': 'tap wholly on S side'},
-}
+LAYOUT_FIXTURE = {'schema_version': 1, 'kind': 'layout_option',
+    'release': '1.2', 'bases': ['nfet_thkox', 'pfet_thkox'], 'default': 'tied', 'options': ['separate'], 'unit': {
+        'wells': 1, 'transistor_islands': 1, 'contacted_taps': 1, 'B': 'tap metal1', 'parallel_connections': 'metal',
+    }, 'source': {'tied': 'strapped to B', 'separate': 'tap wholly on S side'}}
 
 # With two processes, readiness including kit creation took up to 11.979 s.
 # The parent exits, markers and lock commands each took under 0.3 s.
 # Interrupted rebuild and rollback took up to 23.890 s. Retain the
 # existing allowances for shared-machine load and fault cleanup.
-RELEASE_SECONDS = {
-    'ready': 90, 'parents': 90, 'written': 30, 'finish': 60, 'publisher exit': 30,
-    'busy': 15, 'cleanup': 10, 'lock release': 10, 'overlap': 30, 'rollback': 180,
-}
+RELEASE_SECONDS = {'ready': 90, 'parents': 90, 'written': 30, 'finish': 60, 'publisher exit': 30,
+    'busy': 15, 'cleanup': 10, 'lock release': 10, 'overlap': 30, 'rollback': 180}
 
 
 def wait_release_marker(path, timeout, *, exited=None):
@@ -119,8 +105,7 @@ class CheckoutTests(unittest.TestCase):
         for target in ('../outside', '../outside-dir', '../source/.gitignore'):
             with self.subTest(target=target):
                 (source/'link').symlink_to(target)
-                with self.assertRaisesRegex(ValueError, 'Link leaves checkout: link'):
-                    copy_checkout(source, scratch/'copy')
+                self.assertRaisesRegex(ValueError, 'Link leaves checkout: link', copy_checkout, source, scratch/'copy')
                 (source/'link').unlink()
 
     def test_copy_without_metadata_matches_the_index(self):
@@ -187,14 +172,9 @@ class CheckoutTests(unittest.TestCase):
 
 
 class StrictJSONTests(unittest.TestCase):
-    INVALID_VALUES = (
-        ('{"nested": {"key": 0, "key": 1}}', 'duplicate key'),
-        ('NaN', 'unsupported JSON constant'),
-        ('Infinity', 'unsupported JSON constant'),
-        ('-Infinity', 'unsupported JSON constant'),
-        ('1e999', 'non-finite JSON number'),
-        ('-1e999', 'non-finite JSON number'),
-    )
+    INVALID_VALUES = (('{"nested": {"key": 0, "key": 1}}', 'duplicate key'), ('NaN', 'unsupported JSON constant'),
+        ('Infinity', 'unsupported JSON constant'), ('-Infinity', 'unsupported JSON constant'),
+        ('1e999', 'non-finite JSON number'), ('-1e999', 'non-finite JSON number'))
 
     def test_read_requires_finite_numbers_and_unique_keys(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory()))/'kit.json'
@@ -203,8 +183,7 @@ class StrictJSONTests(unittest.TestCase):
         for value, error in self.INVALID_VALUES:
             with self.subTest(value=value):
                 path.write_text('{"value": ' + value + '}')
-                with self.assertRaisesRegex(ValueError, rf'kit\.json: invalid JSON: {error}'):
-                    release.read(path)
+                self.assertRaisesRegex(ValueError, rf'kit\.json: invalid JSON: {error}', release.read, path)
 
     def test_excessive_nesting_is_invalid_json(self):
         depth = 10_000
@@ -213,8 +192,6 @@ class StrictJSONTests(unittest.TestCase):
 
     def test_publication_reads_results_strictly(self):
         from checks import run_all as runner
-        from generators.klayout import set_version
-
         for value, error in self.INVALID_VALUES:
             with self.subTest(value=value):
                 raw = ('{"probe": ' + value + '}').encode()
@@ -224,9 +201,8 @@ class StrictJSONTests(unittest.TestCase):
 
     def test_projection_reads_each_source_and_overlay_strictly(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        directory, overlay = root/'tech', root/'overlay'
-        shutil.copytree(release.ROOT/'tech', directory)
-        shutil.copytree(directory, overlay)
+        directory = shutil.copytree(release.ROOT/'tech', root/'tech')
+        overlay = shutil.copytree(directory, root/'overlay')
         overlay_files = ('layers.json', 'rules.json', 'stack.json')
         for location, files in ((directory, release.TECH_FILES), (overlay, overlay_files)):
             kwargs = {'overlay': overlay} if location == overlay else {}
@@ -237,8 +213,8 @@ class StrictJSONTests(unittest.TestCase):
                 for value, error in self.INVALID_VALUES:
                     with self.subTest(location=location.name, name=name, value=value):
                         path.write_text(original.removesuffix('}') + ', "probe": ' + value + '}')
-                        with self.assertRaisesRegex(ValueError, rf'{location.name}/{re.escape(name)}: invalid JSON: {error}'):
-                            release.Projection(directory, **kwargs)
+                        message = rf'{location.name}/{re.escape(name)}: invalid JSON: {error}'
+                        self.assertRaisesRegex(ValueError, message, release.Projection, directory, **kwargs)
                 path.write_text(original)
 
 
@@ -267,32 +243,38 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
     def projection(self):
         return release.Projection(self.root/'tech')
 
+    def select_version(self, version):
+        self.change('tech/kit.json', lambda doc: doc.update(version=version))
+
+    def install_projected_inputs(self, projection=None):
+        kit = self.root/'kit'
+        pdk.install_inputs(kit, self.projection() if projection is None else projection)
+        return kit
+
     def test_absolute_paths_are_inside_the_projected_root(self):
         projection = self.projection()
         for path in (self.root, release.ROOT/'tech/kit.json'):
-            with self.assertRaisesRegex(ValueError, 'inside the kit root'):
-                projection.includes(path)
+            self.assertRaisesRegex(ValueError, 'inside the kit root', projection.includes, path)
         self.assertTrue(projection.includes(self.root/'tech/kit.json'))
 
     def test_source_marker_requires_a_selectable_version(self):
-        tech = self.root/'tech'
-        installed = self.root/'installed'
+        tech, installed = self.root/'tech', self.root/'installed'
         installed.mkdir()
         for tag in REFUSED_VERSIONS:
             with self.subTest(tag=tag):
-                self.change('tech/kit.json', lambda config: config.update(version=tag))
+                self.select_version(tag)
                 (installed/'kit.json').write_text(json.dumps({'version': tag}))
                 self.assertEqual(release.kit_version(installed), release.version(tag))
-                with self.assertRaisesRegex(ValueError, re.escape(SELECT_MESSAGE)):
-                    release.kit_version(tech)
+                self.assertRaisesRegex(ValueError, re.escape(SELECT_MESSAGE), release.kit_version, tech)
 
     def test_release_cut_advances_the_pair_independently_of_the_active_marker(self):
         config = release.read(self.root/'tech/kit.json')
+        config['version'] = OLDER
         config['selectable_versions'] = [NEWER, FUTURE]
         self.assertEqual(release.selectable_versions(config, requested=FUTURE), [NEWER, FUTURE])
         with self.assertRaisesRegex(ValueError, re.escape(f'Select {NEWER} or {FUTURE}')):
             release.selectable_versions(config)
-        for pair in (None, [NEWER], [OLDER, NEWER, FUTURE], [NEWER, NEWER], [FUTURE, NEWER],
+        for pair in (None, [NEWER], [OLDER, FUTURE, NEWER], [NEWER, NEWER], [FUTURE, NEWER],
                      [NONCANONICAL_NEWER, FUTURE], [f'v{NEWER}', FUTURE], [float(NEWER), FUTURE]):
             with self.subTest(pair=pair), self.assertRaisesRegex(ValueError, 'selectable_versions'):
                 release.selectable_versions(dict(config, selectable_versions=pair), requested=FUTURE)
@@ -316,8 +298,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
                     if tag is not None:
                         row['release'] = tag
                     self.change(name, lambda doc: doc[kind].append(row))
-                    with self.assertRaisesRegex(ValueError, 'unowned.*release'):
-                        self.projection()
+                    self.assertRaisesRegex(ValueError, 'unowned.*release', self.projection)
                     _, faults = scan_contents(self.root, OLDER_NUMBER)
                     self.assertTrue(any('unowned' in fault and 'release' in fault for fault in faults), faults)
                     (self.root/name).write_bytes(original)
@@ -337,9 +318,8 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
 
     def test_loaded_range_inherits_oxide_ownership_and_is_never_a_device(self):
         self.select_thin_kit()
-        kit = self.root/'kit'
         names = {'nfet_thkox', 'pfet_thkox'}
-        pdk.install_inputs(kit, self.projection())
+        kit = self.install_projected_inputs()
         self.assertFalse((kit/LOADED_RANGE).exists())
         self.assertTrue(names.isdisjoint(symbols.all_contracts(self.root)))
         (kit/LOADED_RANGE).parent.mkdir()
@@ -347,7 +327,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
         _, faults = scan_contents(kit, THIN_NUMBER)
         self.assertIn(f'{LOADED_RANGE}: range declaration belongs to a later release', faults)
 
-        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        self.select_version(NEWER)
         pdk.install_inputs(kit, self.projection())
         self.assertEqual((kit/LOADED_RANGE).read_bytes(), (self.root/LOADED_RANGE).read_bytes())
         contracts = symbols.all_contracts(self.root)
@@ -358,18 +338,18 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
 
     def test_ac_range_requires_registration_and_is_not_a_device(self):
         path = self.root/release.AC_RANGE
-        self.change('tech/kit.json', lambda doc: doc.update(
-            version='1.2', selectable_versions=['1.2', '1.3']))
+        self.change('tech/kit.json', lambda doc: doc.update(version='1.2', selectable_versions=['1.2', '1.3']))
         fixture = {'schema_version': 1, 'release': '1.3'}
         path.write_text(json.dumps(fixture))
         older = self.projection()
         self.assertFalse(older.includes(release.AC_RANGE, fixture))
-        for name in ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py'):
+        ac_inputs = ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py')
+        for name in ac_inputs:
             self.assertFalse(older.includes(name))
-        self.change('tech/kit.json', lambda doc: doc.update(version='1.3'))
+        self.select_version('1.3')
         newer = self.projection()
         self.assertTrue(newer.includes(release.AC_RANGE, fixture))
-        for name in ('checks/models/thkox/ac_grid.py', 'tests/test_thkox_ac_grid.py'):
+        for name in ac_inputs:
             self.assertTrue(newer.includes(name))
         self.assertIsNone(release.device_name(path, fixture))
         self.assertNotIn('ac_range', release.device_contracts(self.root))
@@ -379,21 +359,17 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
                             ({'schema_version': True}, 'supported schema')):
             with self.subTest(edit=edit):
                 path.write_text(json.dumps(fixture | edit))
-                with self.assertRaisesRegex(ValueError, error):
-                    self.projection()
+                self.assertRaisesRegex(ValueError, error, self.projection)
         path.write_text(json.dumps(fixture))
         self.change('tech/kit.json', lambda doc: next(
             group for group in doc['components'] if group.get('name') == 'thkox_ac13').pop('range_data'))
-        with self.assertRaisesRegex(ValueError, 'missing range data registration'):
-            self.projection()
+        self.assertRaisesRegex(ValueError, 'missing range data registration', self.projection)
 
     def test_loaded_range_does_not_appear_in_non_mos_devices(self):
-        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        self.select_version(NEWER)
         # Omitting a later contract makes the installer write the explicit list.
-        (self.root/'devices/future_device.json').write_text(
-            json.dumps(dict(name='future_device', release=FUTURE)))
-        kit = self.root/'kit'
-        pdk.install_inputs(kit, self.projection())
+        (self.root/'devices/future_device.json').write_text(json.dumps(dict(name='future_device', release=FUTURE)))
+        kit = self.install_projected_inputs()
 
         self.assertTrue((kit/LOADED_RANGE).is_file())
         marker = kit/'tech/kit.json'
@@ -413,10 +389,9 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
         self.assertEqual(faults, ['tech/kit.json: non-MOS device list differs from installed declarations'])
 
     def test_invalid_declarations_are_refused_by_path(self):
-        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        self.select_version(NEWER)
         range_document = release.read(self.root/LOADED_RANGE)
-        for path, invalid, reason in (
-                ('devices/unmarked.json', range_document, 'missing or unrecognized release'),
+        for path, invalid, reason in (('devices/unmarked.json', range_document, 'missing or unrecognized release'),
                 (LOADED_RANGE, dict(range_document, release='unknown'), 'unrecognized release'),
                 (LOADED_RANGE, dict(mode=range_document['mode'], devices=[]), 'not a range declaration'),
                 (LOADED_RANGE, dict(range_document, name='loaded_range'),
@@ -429,8 +404,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
                 try:
                     with self.assertRaisesRegex(ValueError, f'{path}.*{reason}'):
                         pdk.install_inputs(self.root/'kit', self.projection())
-                    with self.assertRaisesRegex(ValueError, f'{path}.*{reason}'):
-                        symbols.all_contracts(self.root)
+                    self.assertRaisesRegex(ValueError, f'{path}.*{reason}', symbols.all_contracts, self.root)
                     _, faults = scan_contents(self.root, NEWER_NUMBER)
                     self.assertTrue(any(fault.startswith(path + ':') and reason in fault
                                         for fault in faults), faults)
@@ -441,14 +415,12 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
                         file.write_bytes(original)
 
     def test_truncated_range_declaration_is_refused_by_path(self):
-        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        self.select_version(NEWER)
         (self.root/LOADED_RANGE).write_text('{"mode":')
-        for reader, read in (
-                ('installer', lambda: pdk.install_inputs(self.root/'kit', self.projection())),
+        for reader, read in (('installer', lambda: pdk.install_inputs(self.root/'kit', self.projection())),
                 ('symbols', lambda: symbols.all_contracts(self.root))):
-            with self.subTest(reader=reader), self.assertRaisesRegex(
-                    ValueError, f'{LOADED_RANGE}: invalid JSON.*Expecting value'):
-                read()
+            with self.subTest(reader=reader):
+                self.assertRaisesRegex(ValueError, f'{LOADED_RANGE}: invalid JSON.*Expecting value', read)
 
     def link_rendering_inputs(self):
         for name in ('checks', 'models', 'generators', 'examples', 'liberty', 'sources', 'env', 'NOTICE'):
@@ -478,12 +450,10 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
 
     def test_thkox_pages_follow_both_selections(self):
         self.link_rendering_inputs()
-        option = self.root/release.LAYOUT_OPTION
-        loaded_range = self.root/LOADED_RANGE
+        option, loaded_range = self.root/release.LAYOUT_OPTION, self.root/LOADED_RANGE
         loaded_bytes = loaded_range.read_bytes()
         devices = {'nfet_thkox': 'pwell', 'pfet_thkox': 'nwell'}
-        legacy = None
-        deferred = None
+        legacy, deferred = None, None
         older_oxide = OLDER_NUMBER >= (1, 2)
         historical_pair = (THIN_RELEASE, NEWER)
         for pair, kit, oxide, layout_release, loaded_release, layout, loaded in (
@@ -532,15 +502,15 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
                         self.assertIn(f'<a name="{device}"></a>', device_page)
                         continue
                     section = device_page.split(f'## {device}\n', 1)[1].split('\n## ', 1)[0]
-                    self.assertIn(f'| `B` | body contacted by a dedicated local tap tied to S | {well} |', section)
-                    self.assertIn('| `W` | nm | 1000 to 1250 | 2.5 |', section)
-                    self.assertIn('| `L` | nm | 180 or 1800 | 2.5 |', section)
+                    for row in (f'| `B` | body contacted by a dedicated local tap tied to S | {well} |',
+                                '| `W` | nm | 1000 to 1250 | 2.5 |', '| `L` | nm | 180 or 1800 | 2.5 |'):
+                        self.assertIn(row, section)
                     for count in ('NF', 'M'):
                         self.assertIn(f'| `{count}` | count | 1 | 1 |', section)
                     body_arg = ", body='tied'" if layout else ''
                     self.assertIn(f'{device!r}, dict(W=1000, L=180, NF=1, M=1{body_arg})', section)
-                    self.assertEqual("body='separate'" in section, layout)
-                    self.assertEqual("body='tied'" in section, layout)
+                    for mode in ('separate', 'tied'):
+                        self.assertEqual(f"body='{mode}'" in section, layout)
                 if oxide and loaded and not layout:
                     if deferred is None:
                         deferred = pages
@@ -567,7 +537,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
         self.link_rendering_inputs()
         old = self.thkox_pages()
         self.assertIn('and which cannot be used with it.', old[0])
-        self.change('tech/kit.json', lambda doc: doc.update(version=NEWER))
+        self.select_version(NEWER)
         before = self.thkox_pages()
         self.change(LOADED_RANGE, lambda doc: doc['devices']['nfet_thkox']['VSB_V'].__setitem__(1, .60))
         self.change(LOADED_RANGE, lambda doc: doc['devices']['nfet_thkox']['VGB_V'].__setitem__(1, 1.7999999))
@@ -575,15 +545,14 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
         for page, hidden, original, changed in zip(('limits', 'devices', 'models'), old, before, after, strict=True):
             with self.subTest(page=page):
                 self.assertNotIn('loaded settled DC', hidden)
-                self.assertIn('`V_SB` [0, +0.65] V', original)
-                self.assertIn('`V_SB` [0, +0.6] V', changed)
-                self.assertNotIn('`V_SB` [0, +0.65] V', changed)
-                self.assertIn('`V_GB` [0, +1.8] V', original)
-                self.assertIn('`V_GB` [0, +1.7999999] V', changed)
-                self.assertNotIn('`V_GB` [0, +1.8] V', changed)
-                self.assertIn('`V_SB` [−0.75, 0] V', changed)
-                self.assertIn('Only the low-drain threshold sweep reaches the declared endpoints.', changed)
-                self.assertIn('Body-effect values are unfitted BSIM4 defaults.', changed)
+                for bias, before_v, after_v in (('SB', '0.65', '0.6'), ('GB', '1.8', '1.7999999')):
+                    previous = f'`V_{bias}` [0, +{before_v}] V'
+                    self.assertIn(previous, original)
+                    self.assertIn(f'`V_{bias}` [0, +{after_v}] V', changed)
+                    self.assertNotIn(previous, changed)
+                for phrase in ('`V_SB` [−0.75, 0] V', 'Body-effect values are unfitted BSIM4 defaults.',
+                               'Only the low-drain threshold sweep reaches the declared endpoints.'):
+                    self.assertIn(phrase, changed)
 
     def test_lvs_registers_only_projected_contracts(self):
         names = ('res_poly', 'cap_mom', 'var_nmos', 'dio_np')
@@ -601,17 +570,13 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
             self.assertNotIn(name, helper)
         self.assertNotIn('mos_spec.fetch("res_poly")', deck)
         self.assertNotIn('mos_spec.fetch("cap_mom")', deck)
-        kit = self.root/'kit'
-        pdk.install_inputs(kit, self.projection())
+        kit = self.install_projected_inputs()
         (kit/'libs.tech').mkdir()
-        reread = lvs.load_tech(kit/'tech')
-        self.assertEqual(lvs.device_specification(reread), lvs.device_specification(doc))
+        self.assertEqual(lvs.device_specification(lvs.load_tech(kit/'tech')), lvs.device_specification(doc))
         (kit/'devices/dio_pn.json').unlink()
-        with self.assertRaisesRegex(FileNotFoundError, 'dio_pn.json'):
-            lvs.load_tech(kit/'tech')
+        self.assertRaisesRegex(FileNotFoundError, 'dio_pn.json', lvs.load_tech, kit/'tech')
         self.change('devices/res_poly.json', lambda doc: doc.update(release='unknown'))
-        with self.assertRaisesRegex(ValueError, 'res_poly.*unknown'):
-            lvs.load_tech(self.root/'tech')
+        self.assertRaisesRegex(ValueError, 'res_poly.*unknown', lvs.load_tech, self.root/'tech')
 
     def test_install_refuses_unowned_pcell_module(self):
         modules = 'generators/pcells'
@@ -620,14 +585,13 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
             (self.root/name).symlink_to(release.ROOT/name)
         (self.root/modules/'probe_cell.py').write_text('"""Unowned PCell."""\n')
         kit = self.root/'kit'
-        with patch.object(pdk, 'ROOT', self.root):
-            with self.assertRaisesRegex(ValueError, r'generators/pcells/probe_cell\.py.*release'):
-                pdk.install_inputs(kit, self.projection())
+        with (patch.object(pdk, 'ROOT', self.root),
+              self.assertRaisesRegex(ValueError, r'generators/pcells/probe_cell\.py.*release')):
+            pdk.install_inputs(kit, self.projection())
         self.assertFalse((kit/modules/'probe_cell.py').exists())
 
     def test_inventory_requires_installed_policy_release(self):
-        kit = self.root/'kit'
-        pdk.install_inputs(kit, self.projection())
+        kit = self.install_projected_inputs()
         policy = 'tech/hvt.json'
         for tag in (None, 'unknown', '1.0'):
             with self.subTest(tag=tag):
@@ -642,10 +606,8 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
 
     def test_lvs_refuses_retained_list_that_disagrees_with_installed_devices(self):
         # Excluding a later contract requires installation to keep the explicit list.
-        (self.root/'devices/future_device.json').write_text(
-            json.dumps(dict(name='future_device', release=FUTURE)))
-        kit = self.root/'kit'
-        pdk.install_inputs(kit, self.projection())
+        (self.root/'devices/future_device.json').write_text(json.dumps(dict(name='future_device', release=FUTURE)))
+        kit = self.install_projected_inputs()
         (kit/'libs.tech').mkdir()
         marker = kit/'tech/kit.json'
         original = marker.read_bytes()
@@ -654,8 +616,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
                 doc = json.loads(original)
                 getattr(doc['non_mos_devices'], action)(name)
                 marker.write_text(json.dumps(doc))
-                with self.assertRaisesRegex(ValueError, name):
-                    lvs.load_tech(kit/'tech')
+                self.assertRaisesRegex(ValueError, name, lvs.load_tech, kit/'tech')
 
     def test_local_winding_marker_selects_all_its_views_and_changes_the_limits(self):
         self.select_thin_kit()
@@ -668,8 +629,7 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
         self.assertTrue(projection.includes('devices/ind_spiral.json'))
         self.assertIn('ind_spiral', symbols.all_contracts(self.root))
         self.assertIn('ind_spiral', lvs.device_specification(lvs.load_tech(self.root/'tech'))['devices'])
-        kit = self.root/'kit'
-        pdk.install_inputs(kit, projection)
+        kit = self.install_projected_inputs(projection)
         self.assertTrue((kit/'devices/ind_spiral.json').is_file())
         self.assertIn("elif device == 'ind_spiral'", (kit/'generators/pcells/zpdk45_pcells.py').read_text())
         page = limits.render(self.root)
@@ -680,9 +640,8 @@ class SelectionTests(SharedKitFixture, unittest.TestCase):
 
     def test_compressed_gds_names_the_excluded_layer(self):
         self.select_thin_kit()
-        kit = self.root/'kit'
         projection = self.projection()
-        pdk.install_inputs(kit, projection)
+        kit = self.install_projected_inputs(projection)
         number, = [n for n, name in projection.excluded_gds.items() if name == 'inductor']
         layout = kit/'winding.gds.gz'
         data = struct.pack('>HBBH', 6, 13, 2, number)
@@ -695,13 +654,23 @@ class _ReleaseCommandBase(InstalledKitFixture, ReleasePagesFixture):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.build_install_fixtures(dict.fromkeys(SELECTABLE, SELECTABLE))
+        # The switch test builds the intermediate release in its own checkout.
+        cls.build_install_fixtures(dict.fromkeys((OLDER, NEWER, DEVELOPMENT), SELECTABLE))
+
+    @staticmethod
+    def insert_before_main(path, code):
+        source = path.read_text()
+        entry = source.rindex('\nif __name__')
+        path.write_text(source[:entry] + code + source[entry:])
+
+    def checkout_with_stub_build(self):
+        root = self.checkout(writable=('checks/run_all.py', 'checks/drc', 'generators/klayout/pdk.py'))
+        self.substitute_kit_build(root)
+        return root
 
     def substitute_kit_build(self, root):
         """Supply generated bytes to the real CLI so it still records the install."""
         generator = root/'generators/klayout/pdk.py'
-        program = generator.read_text()
-        entry = program.rindex("\nif __name__ == '__main__':")
         version = release.read(root/'tech/kit.json')['version']
         fixture, modes, _ = self.installs[version]
         executable_modes = {str(path): mode for path, mode in modes.items()}
@@ -712,11 +681,10 @@ def build(out):
     modes = {{Path(name): mode for name, mode in {executable_modes!r}.items()}}
     return InstalledKitFixture.copy_install(Path({str(fixture)!r}), modes, out)
 """
-        generator.write_text(program[:entry] + code + program[entry:])
+        self.insert_before_main(generator, code)
 
     def run_checkout_python(self, checkout, *args):
-        result = subprocess.run([sys.executable, '-B', *args], cwd=checkout,
-                                capture_output=True, text=True)
+        result = subprocess.run([sys.executable, '-B', *args], cwd=checkout, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def install_local_results(self, checkout, code):
@@ -758,8 +726,14 @@ with (patch.object(runner, 'run_checks', return_value=rows),
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout
 
-    def select_release(self, root, version):
-        return self.make_release(root, 'kit-version', f'VERSION={version}')
+    def assert_command_refused(self, result, diagnostic):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(diagnostic, result.stderr)
+
+    def select_release(self, root, version, *following):
+        for tag in (version, *following):
+            output = self.make_release(root, 'kit-version', f'VERSION={tag}')
+        return output
 
     def selection_state(self, root):
         paths = [root/'tech/kit.json', root/'docs/limits.md', root/'docs/status.md', root/STATUS_INPUTS,
@@ -826,12 +800,10 @@ class ReleaseCommandTests(_ReleaseCommandBase, unittest.TestCase):
 
     def test_publication_requires_complete_matching_runner_results(self):
         from checks import run_all as runner
-        from generators.klayout import set_version
-
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(set_version, 'ROOT', root))
-        (root/'tech').mkdir()
         marker = root/'tech/kit.json'
+        marker.parent.mkdir()
         config = release.read(release.ROOT/'tech/kit.json')
         marker.write_text(json.dumps(config))
         results = root/'build/checks/results.json'
@@ -839,9 +811,13 @@ class ReleaseCommandTests(_ReleaseCommandBase, unittest.TestCase):
         status = root/'docs/status.md'
         status.parent.mkdir()
         status.write_bytes(b'previous report')
-        staged = results.with_name('status.md')
-        companion = root/STATUS_INPUTS
+        staged, companion = results.with_name('status.md'), root/STATUS_INPUTS
         companion.write_bytes(b'previous publication')
+
+        def assert_previous_publication():
+            self.assertEqual(status.read_bytes(), b'previous report')
+            self.assertEqual(companion.read_bytes(), b'previous publication')
+
         rows = [dict(name=name, status='pass', counts={}, wall_seconds=1) for name in runner.CHECKS]
         inputs = dict.fromkeys(runner.CHECKS, 'a' * 64)
         self.enterContext(patch.object(set_version, 'input_digests', return_value=inputs))
@@ -853,49 +829,43 @@ class ReleaseCommandTests(_ReleaseCommandBase, unittest.TestCase):
                       status_sha256=sha256(table).hexdigest())
         failed = [dict(row, status='fail') if row['name'] == 'drc' else row for row in rows]
         drc = next(row for row in failed if row['name'] == 'drc')
-        probes = (
-            dict(results=[drc], exit_code=1), dict(results=failed, exit_code=1),
+
+        def with_drc_duration(duration):
+            return [dict(row, wall_seconds=duration) if row['name'] == 'drc' else row for row in rows]
+
+        probes = (dict(results=[drc], exit_code=1), dict(results=failed, exit_code=1),
             dict(results=rows[:-1] + rows[:1]), dict(input_digests={'drc': inputs['drc']}),
             dict(input_digests=dict(inputs, drc='bad digest')), dict(exit_code=1),
             dict(input_digests=dict(inputs, drc='0' * 64)), dict(status_sha256='0' * 64),
             dict(schema_version=3), dict(wall_seconds=seconds + 0.001), dict(wall_seconds=float('inf')),
-            dict(results=[dict(row, wall_seconds=1.001) if row['name'] == 'drc' else row for row in rows]),
-            dict(results=[dict(row, wall_seconds=-1) if row['name'] == 'drc' else row for row in rows]),
-        )
+            dict(results=with_drc_duration(1.001)), dict(results=with_drc_duration(-1)))
         for changes in probes:
             with self.subTest(fields=list(changes)):
                 results.write_text(json.dumps(dict(record, **changes)))
-                with self.assertRaises(ValueError):
-                    set_version.publish_status()
-                self.assertEqual(status.read_bytes(), b'previous report')
-                self.assertEqual(companion.read_bytes(), b'previous publication')
+                self.assertRaises(ValueError, set_version.publish_status)
+                assert_previous_publication()
 
         for flag in (True, 0, 'false', None):
             with self.subTest(inputs_changed_during_run=flag):
                 results.write_text(json.dumps(dict(record, inputs_changed_during_run=flag)))
-                with self.assertRaisesRegex(ValueError, 'inputs or tools changed during the run'):
-                    set_version.publish_status()
-                with self.assertRaisesRegex(ValueError, 'inputs or tools changed during the run'):
-                    set_version.result_inputs(table, runner, require_current=True)
-                self.assertEqual(status.read_bytes(), b'previous report')
-                self.assertEqual(companion.read_bytes(), b'previous publication')
+                diagnostic = 'inputs or tools changed during the run'
+                self.assertRaisesRegex(ValueError, diagnostic, set_version.publish_status)
+                self.assertRaisesRegex(ValueError, diagnostic, set_version.result_inputs,
+                                       table, runner, require_current=True)
+                assert_previous_publication()
         results.write_text(json.dumps(dict(record, inputs_changed_during_run=False)))
         self.assertEqual(set_version.result_inputs(table, runner, require_current=True),
                          set_version.bind_inputs(table, inputs))
 
-        without_exit = dict(record)
-        del without_exit['exit_code']
-        results.write_text(json.dumps(without_exit))
-        with self.assertRaises(ValueError):
-            set_version.publish_status()
+        results.write_text(json.dumps({key: value for key, value in record.items() if key != 'exit_code'}))
+        self.assertRaises(ValueError, set_version.publish_status)
         self.assertEqual(companion.read_bytes(), b'previous publication')
 
         failed_table = runner.render(failed, seconds, 2).encode()
         staged.write_bytes(failed_table)
         record.update(results=failed, status_sha256=sha256(failed_table).hexdigest(), exit_code=0)
         results.write_text(json.dumps(record))
-        with self.assertRaises(ValueError):
-            set_version.publish_status()
+        self.assertRaises(ValueError, set_version.publish_status)
         record['exit_code'] = 1
         results.write_text(json.dumps(record))
         archive = root/'build/release-status'/f'{DEVELOPMENT}.md'
@@ -912,8 +882,7 @@ class ReleaseCommandTests(_ReleaseCommandBase, unittest.TestCase):
         for tag in (OBSOLETE, FUTURE, f'0{NEWER}'):
             with self.subTest(publication=tag):
                 marker.write_text(json.dumps(dict(config, version=tag)))
-                with self.assertRaisesRegex(ValueError, re.escape(SELECT_MESSAGE)):
-                    set_version.publish_status()
+                self.assertRaisesRegex(ValueError, re.escape(SELECT_MESSAGE), set_version.publish_status)
                 self.assertEqual(snapshot(), before)
                 self.assertFalse(any(archive.parent.glob(f'{tag}.*')))
         marker.write_text(json.dumps(config))
@@ -944,9 +913,8 @@ class ReleaseCommandTests(_ReleaseCommandBase, unittest.TestCase):
             status.parent.chmod(directory_mode)
         self.assertEqual(snapshot(), before)
 
-        with (patch.object(Path, 'replace', interrupt_publication),
-              self.assertRaisesRegex(OSError, 'publication interrupted')):
-            set_version.publish_status()
+        with patch.object(Path, 'replace', interrupt_publication):
+            self.assertRaisesRegex(OSError, 'publication interrupted', set_version.publish_status)
         self.assertEqual(snapshot(), before)
 
         # Deliver a real signal after the page rename in a separate publisher.
@@ -988,8 +956,7 @@ with (patch.object(Path, 'replace', interrupt),
                 with self.subTest(signal=sig.name, outcome=outcome):
                     copy = Path(self.enterContext(tempfile.TemporaryDirectory()))
                     shutil.copytree(root, copy, dirs_exist_ok=True)
-                    child = release_fixture_command(
-                        [sys.executable, '-c', interrupt, str(copy), sig.name, outcome],
+                    child = release_fixture_command([sys.executable, '-c', interrupt, str(copy), sig.name, outcome],
                         f'release atomic {outcome} {sig.name}', RELEASE_SECONDS['rollback'], cwd=release.ROOT)
                     self.assertEqual(child.returncode, -sig, child.stderr)
                     if sig == signal.SIGTERM:
@@ -1034,8 +1001,8 @@ with (patch.object(Path, 'replace', interrupt),
                               status_sha256=sha256(original).hexdigest())
                 results.write_text(json.dumps(legacy))
                 staged.write_bytes(original)
-                with self.assertRaisesRegex(ValueError, 'Status publication requires cold check results'):
-                    set_version.publish_status(runner_exit=1)
+                self.assertRaisesRegex(ValueError, 'Status publication requires cold check results',
+                                       set_version.publish_status, runner_exit=1)
                 expected_inputs = set_version.bind_inputs(original, inputs)
                 self.assertEqual(set_version.result_inputs(original, runner), expected_inputs)
                 if budget == 1800:
@@ -1048,13 +1015,11 @@ with (patch.object(Path, 'replace', interrupt),
                 with self.assertRaisesRegex(ValueError, 'Expected the current check results format'):
                     set_version.publish_status(runner_exit=1, require_staged=True)
                 staged.unlink()
-                with self.assertRaises(FileNotFoundError):
-                    set_version.publish_status(runner_exit=1, require_staged=True)
+                self.assertRaises(FileNotFoundError, set_version.publish_status, runner_exit=1, require_staged=True)
                 for damage in (dict(over_budget=not legacy['over_budget']), dict(wall_seconds=2001),
                                dict(exit_code=0), dict(status_sha256='0' * 64)):
                     results.write_text(json.dumps(dict(legacy, **damage)))
-                    with self.assertRaises(ValueError):
-                        set_version.result_inputs(original, runner)
+                    self.assertRaises(ValueError, set_version.result_inputs, original, runner)
                 self.assertEqual(snapshot(), published)
 
     def test_companions_require_canonical_complete_contents(self):
@@ -1072,10 +1037,8 @@ with (patch.object(Path, 'replace', interrupt),
             for malformed in (canonical.split(b'\n', 1)[1], canonical + b'# extra comment\n',
                               canonical.replace(b'[input_digests]', b'extra = 1\n[input_digests]'),
                               canonical + b'"extra" = "' + b'c' * 64 + b'"\n',
-                              canonical.replace(b'"drc"', b'"other"'),
-                              canonical.replace(b'b' * 64, b'?' * 64, 1),
-                              canonical.replace(b'\n', b'\r\n'),
-                              canonical[:canonical.rfind(b'\n"', 0, -1) + 1]):
+                              canonical.replace(b'"drc"', b'"other"'), canonical.replace(b'b' * 64, b'?' * 64, 1),
+                              canonical.replace(b'\n', b'\r\n'), canonical[:canonical.rfind(b'\n"', 0, -1) + 1]):
                 with self.subTest(path=path.name, size=len(malformed)):
                     path.write_bytes(malformed)
                     self.assertIsNone(matching_inputs(read_companion(path), table, CHECKS))
@@ -1086,8 +1049,7 @@ with (patch.object(Path, 'replace', interrupt),
         self.seed_install(root)
         passes = {'drc': 1, 'models/grid': 2}
         measured = self.measure(root, passes, publish=True)
-        self.select_release(root, OLDER)
-        self.select_release(root, NEWER)
+        self.select_release(root, OLDER, NEWER)
         status = root/'docs/status.md'
         self.assertEqual(status.read_bytes(), measured)
         archive = root/'build/release-status'/f'{NEWER}.toml'
@@ -1100,8 +1062,7 @@ with (patch.object(Path, 'replace', interrupt),
         second = tomllib.loads(published.read_text())['input_digests']
         self.assertNotEqual(first['drc'], second['drc'])
         self.assertEqual(first['models/grid'], second['models/grid'])
-        self.select_release(root, OLDER)
-        self.select_release(root, NEWER)
+        self.select_release(root, OLDER, NEWER)
         self.assertEqual(status.read_bytes(), measured)
         self.assertEqual(archive.read_bytes(), published.read_bytes())
 
@@ -1139,15 +1100,13 @@ class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
         names = ('models/noise',)
         cache = root/'alternate-cache'
         cache.mkdir()
-        archive = cache/CACHED_ARCHIVE
-        data = b'pinned source member'
+        archive, data = cache/CACHED_ARCHIVE, b'pinned source member'
         member = tarfile.TarInfo('source.c')
         member.size = len(data)
         with tarfile.open(archive, 'w:gz') as bundle:
             bundle.addfile(member, BytesIO(data))
         pin = dict(sha256=sha256(archive.read_bytes()).hexdigest(),
-                   noise_equation_reference=dict(members=[
-                       dict(path=member.name, sha256=sha256(data).hexdigest())]))
+                   noise_equation_reference=dict(members=[dict(path=member.name, sha256=sha256(data).hexdigest())]))
         record.write_text(json.dumps(pin))
         with patch.dict(os.environ, {'TOOLS_CACHE': str(root/'absent-cache')}):
             absent = input_digests(root, names)
@@ -1256,8 +1215,7 @@ class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
         lef = kit/'zpdk45.tech.lef'
         lef.write_text('LEF control')
         record_install(root, kit, DEVELOPMENT)
-        marker = json.dumps({'version': DEVELOPMENT}).encode()
-        receipt = install_receipt(root, DEVELOPMENT)
+        marker, receipt = json.dumps({'version': DEVELOPMENT}).encode(), install_receipt(root, DEVELOPMENT)
         self.assertEqual(selected_install(root, marker), receipt.read_text())
         read = Path.read_bytes
         for unreadable in (lef, receipt):
@@ -1276,11 +1234,9 @@ class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
         self.seed_install(source, writable=('libs.tech/lef/zpdk45.tech.lef',))
         # A complete published table in a checkout without local check results.
         from checks.run_all import CHECKS
-        published = self.measure(source, {name: 1 for name in CHECKS if name not in SRAM_TIMING_CHECKS},
-                                 publish=True)
+        published = self.measure(source, {name: 1 for name in CHECKS if name not in SRAM_TIMING_CHECKS}, publish=True)
         (source/'build/checks/results.json').unlink()
-        status = source/'docs/status.md'
-        records = source/'build/release-status'
+        status, records = source/'docs/status.md', source/'build/release-status'
         lef = source/'build/pdk/libs.tech/lef/zpdk45.tech.lef'
         receipt = records/f'{NEWER}.kit-sha256'
         for fault in ('intact', 'removed LEF', 'changed LEF', 'missing receipt', 'unreadable LEF'):
@@ -1289,8 +1245,7 @@ class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
                     (records/f'{NEWER}{suffix}').unlink(missing_ok=True)
                 status.write_bytes(published)
                 path = receipt if fault == 'missing receipt' else lef
-                original = path.read_bytes()
-                mode = path.stat().st_mode
+                original, mode = path.read_bytes(), path.stat().st_mode
                 intact = fault == 'intact'
                 if fault in ('removed LEF', 'missing receipt'):
                     path.unlink()
@@ -1325,15 +1280,12 @@ class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
         self.assertNotEqual(original, measured)
         status.write_bytes(original)
         before = self.selection_state(root)
-        result = subprocess.run(['make', 'kit-version', 'VERSION=--publish-status', f'PYTHON={sys.executable}'],
-                                cwd=root, capture_output=True, text=True)
+        result = make_command(root, 'kit-version', 'VERSION=--publish-status')
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(SELECT_MESSAGE, result.stderr)
         self.assertEqual(self.selection_state(root), before)
 
     def test_non_string_requests_are_refused_before_creating_the_lock(self):
-        from generators.klayout import set_version
-
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         shutil.copytree(release.ROOT/'tech', root/'tech')
         marker = root/'tech/kit.json'
@@ -1342,8 +1294,7 @@ class ReleaseCommandDigestTests(_ReleaseCommandBase, unittest.TestCase):
                 set_version, 'release_update', wraps=set_version.release_update) as update:
             for tag in (None, 1):
                 with self.subTest(tag=tag):
-                    with self.assertRaisesRegex(ValueError, 'Expected a kit version string'):
-                        set_version._set_version(tag)
+                    self.assertRaisesRegex(ValueError, 'Expected a kit version string', set_version._set_version, tag)
                     update.assert_not_called()
                     self.assertFalse((root/'build').exists())
                     self.assertEqual(marker.read_bytes(), original)
@@ -1353,24 +1304,16 @@ class ReleaseCommandCacheTests(_ReleaseCommandBase, unittest.TestCase):
     def test_complete_command_checks_its_publication_and_preserves_runner_failure(self):
         from checks.models.noise.verify_source import CACHED_ARCHIVE
         from checks.run_all import CHECKS
-        from generators.klayout import set_version
-
-        root = self.checkout(writable=('checks/run_all.py', 'checks/drc', 'generators/klayout/pdk.py'))
+        root = self.checkout_with_stub_build()
         generator = root/'generators/klayout/pdk.py'
-        self.substitute_kit_build(root)
         cache = Path(os.environ.get('TOOLS_CACHE', release.ROOT/'build/cache')).resolve()
         self.assertTrue((cache/CACHED_ARCHIVE).is_file())
         self.enterContext(patch.dict(os.environ, {
-            'TOOLS_CACHE': str(cache),
-            'ZPDK45_RELEASE_TIMINGS': str(release.ROOT/'build/fixture-timings.log'),
-        }))
+            'TOOLS_CACHE': str(cache), 'ZPDK45_RELEASE_TIMINGS': str(release.ROOT/'build/fixture-timings.log')}))
 
         # Stand in for the slow measurements in this checkout only. Keep the
         # real runner, its exit, the publisher and the final switch in make check.
-        runner = root/'checks/run_all.py'
-        program = runner.read_text()
-        entry = program.rindex('\nif __name__')
-        measurements = """
+        self.insert_before_main(root/'checks/run_all.py', """
 from tests.test_release_selection import RELEASE_SECONDS, release_fixture_command
 from unittest.mock import patch
 
@@ -1410,8 +1353,7 @@ if __name__ == '__main__' and os.environ['PUBLICATION_TEST_CASE'] == 'failed row
     unchanged = [path.read_bytes() for path in paths] == before
     (BUILD/'overlap.json').write_text(json.dumps([overlap.returncode, overlap.stderr, unchanged]))
     sys.exit(exit_code_for_run)
-"""
-        runner.write_text(program[:entry] + measurements + program[entry:])
+""")
         (root/'checks/drc/check.py').write_text("""
 from pathlib import Path
 import subprocess, sys
@@ -1452,24 +1394,20 @@ subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
         previous_results = results.read_bytes()
         empty_cache = root/'build/empty-cache'
         missing = check('missing row', empty_cache)
-        self.assertNotEqual(missing.returncode, 0)
-        self.assertIn(f'Missing pinned archive {CACHED_ARCHIVE}', missing.stderr)
+        self.assert_command_refused(missing, f'Missing pinned archive {CACHED_ARCHIVE}')
         self.assertEqual(results.read_bytes(), previous_results)
         self.assertEqual((status.read_bytes(), companion.read_bytes()), pair)
 
         for control, message in (('missing row', 'Expected one result and one input digest'),
                                  ('unwritable results', 'Is a directory')):
             with self.subTest(control=control):
-                refused = check(control)
-                self.assertNotEqual(refused.returncode, 0)
-                self.assertIn(message, refused.stderr)
+                self.assert_command_refused(check(control), message)
                 self.assertNotEqual(results.with_name('status.md').read_bytes(), pair[0])
                 self.assertEqual((status.read_bytes(), companion.read_bytes()), pair)
                 if control == 'missing row':
                     self.assertIn('drc hung', results.with_name('drc.log').read_text())
                     assert_detached_tree_reaped(self, results.with_name('drc.tree'))
-                    hung = [row for row in json.loads(results.read_text())['results']
-                            if row['name'] == 'drc']
+                    hung = [row for row in json.loads(results.read_text())['results'] if row['name'] == 'drc']
                     self.assertEqual([row['status'] for row in hung], ['could not run'])
         self.assertTrue(results.is_dir())
         results.rmdir()
@@ -1486,8 +1424,7 @@ subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
                 try:
                     changed = subprocess.run([sys.executable, '-m', 'generators.klayout.set_version',
                                               '--verify-status'], cwd=root, capture_output=True, text=True)
-                    self.assertNotEqual(changed.returncode, 0)
-                    self.assertIn('Restored docs/status.md differs', changed.stderr)
+                    self.assert_command_refused(changed, 'Restored docs/status.md differs')
                 finally:
                     path.write_bytes(original)
 
@@ -1510,9 +1447,7 @@ subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
                 set_version.verify_status(*pair)
 
         # Changing inputs during measurement invalidates the run even when every row passes.
-        stale = check('change input')
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn('inputs or tools changed during the run', stale.stderr)
+        self.assert_command_refused(check('change input'), 'inputs or tools changed during the run')
         mutated = json.loads(results.read_bytes())
         self.assertTrue(all(row['status'] == 'pass' for row in mutated['results']))
         self.assertEqual(mutated['exit_code'], 1)
@@ -1526,10 +1461,8 @@ subprocess.run(detached_sleeping_tree(out.with_suffix('.tree')), check=True)
         command = [sys.executable, '-m', 'generators.klayout.set_version', '--check-and-publish']
 
         def interrupt(control, sig):
-            return release_fixture_command(
-                command, f'release {control} {sig.name}', RELEASE_SECONDS['rollback'],
-                cwd=root, start_new_session=True,
-                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            return release_fixture_command(command, f'release {control} {sig.name}', RELEASE_SECONDS['rollback'],
+                cwd=root, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
                 env={**os.environ, 'PUBLICATION_TEST_CASE': control,
                      'PUBLICATION_TEST_ROOT': str(root), 'PUBLICATION_TEST_SIGNAL': sig.name})
 
@@ -1574,8 +1507,8 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
         view = liberty/'zpdk45_sram__tt_1p00V_27C__min.lib'
         view.write_bytes(b'early Liberty view')
         hashes = {name + '_sha256': sha256(name.encode()).hexdigest() for name in ('freeze', 'collection')}
-        installed_record = liberty/'record.json'
-        shipped_record = root/SOURCE/'record.json'
+        shipped = release_source(release.version(DEVELOPMENT))
+        installed_record, shipped_record = liberty/'record.json', root/shipped/'record.json'
         shipped_record.parent.mkdir(parents=True)
         shutil.copyfile(view, shipped_record.parent/view.name)
         record = dict(hashes, files=[dict(filename=view.name)])
@@ -1636,20 +1569,16 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
 
         source = self.checkout()
 
-        def select(version):
-            subprocess.run(['make', 'kit-version', f'VERSION={version}', f'PYTHON={sys.executable}'],
-                           cwd=source, capture_output=True, text=True, check=True)
-
-        status = source/'docs/status.md'
-        kit = source/'build/pdk'
-        shutil.copytree(source/SOURCE, kit/INSTALLED)
-        (kit/'tech').mkdir()
+        status, kit = source/'docs/status.md', source/'build/pdk'
+        (kit/'tech').mkdir(parents=True)
         archive = source/'build/release-status'
         titles = [ALL_CHECKS[name] for name in sorted(SRAM_TIMING_CHECKS)]
 
         for version in SELECTABLE:
             with self.subTest(version=version):
-                select(version)
+                self.select_release(source, version)
+                shutil.copytree(source/release_source(release.version(version)), kit/INSTALLED,
+                                dirs_exist_ok=True, copy_function=shutil.copyfile)
                 shutil.copyfile(source/'tech/kit.json', kit/'tech/kit.json')
                 record_install(source, kit, version)
                 seeded = status.read_text()
@@ -1659,7 +1588,7 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
                     seeded = seeded.replace(pending, f'| {title} | pass | 1.0 |', 1)
 
                 status.write_text(seeded)
-                select(version)
+                self.select_release(source, version)
                 for title in titles:
                     self.assertIn(f'| {title} | not run |', status.read_text())
                 saved = archive/f'{version}.md'
@@ -1669,7 +1598,7 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
                 self.assertFalse((source/'build/checks/results.json').exists())
 
                 status.write_text(seeded)
-                select(version)
+                self.select_release(source, version)
                 rows = {line.split(' | ')[0][2:]: line.split(' | ')[1]
                         for line in status.read_text().splitlines() if line.startswith('| ')}
                 self.assertEqual([rows[title] for title in titles], ['not run', 'not run'])
@@ -1678,17 +1607,19 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
         from checks.run_all import CHECKS, render
         from generators.klayout.set_version import select_rows
 
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        kit = root/'build/pdk'
-        for directory in (root/SOURCE, kit/INSTALLED):
-            shutil.copytree(release.ROOT/SOURCE, directory)
-        shipped_view = root/SOURCE/'zpdk45_sram__tt_1p00V_27C__min.lib'
-        original = shipped_view.read_bytes()
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
         table = render([dict(name=name, status='pass', wall_seconds=1, counts={})
                         if name in SRAM_TIMING_CHECKS else dict(name=name, status='not run', counts={})
                         for name in CHECKS], None, None).encode()
         for version in SELECTABLE:
             with self.subTest(version=version):
+                root = scratch/version
+                kit = root/'build/pdk'
+                shipped = release_source(release.version(version))
+                for directory in (root/shipped, kit/INSTALLED):
+                    shutil.copytree(release.ROOT/shipped, directory)
+                shipped_view = root/shipped/'zpdk45_sram__tt_1p00V_27C__min.lib'
+                original = shipped_view.read_bytes()
                 marker = json.dumps({'version': version}).encode()
                 record_install(root, kit, version)
                 saved = input_digests(root, SRAM_TIMING_CHECKS, marker=marker)
@@ -1712,8 +1643,7 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
                         try:
                             self.assertIsNone(selected_install(root, marker))
                             self.assertEqual(input_digests(root, SRAM_TIMING_CHECKS, marker=marker), {})
-                            with self.assertRaises(ValueError):
-                                record_install(root, kit, version)
+                            self.assertRaises(ValueError, record_install, root, kit, version)
                         finally:
                             if extra.is_dir():
                                 extra.rmdir()
@@ -1740,11 +1670,8 @@ class ReleaseSramCacheCommandTests(_ReleaseCommandBase, unittest.TestCase):
     def test_saved_rows_follow_their_check_inputs(self):
         source = self.checkout(writable=('checks/drc/fixtures.py',))
 
-        def select(version):
-            return self.select_release(source, version)
-
         status = source/'docs/status.md'
-        select(OLDER)
+        self.select_release(source, OLDER)
         self.seed_install(source)
         # Use the normal result publisher with deterministic outcomes.
         publish = """
@@ -1763,28 +1690,32 @@ with patch.object(runner, 'run_checks', return_value=rows):
     raise SystemExit(runner.run([]))
 """
         def publish_results():
-            result = subprocess.run([sys.executable, '-B', '-c', publish], cwd=source,
-                                    capture_output=True, text=True)
+            result = subprocess.run([sys.executable, '-B', '-c', publish], cwd=source, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.install_local_results(source, result.returncode)
 
+        def assert_restored_grid_only():
+            self.assertNotIn('WELL.1 control', status.read_text())
+            self.assertIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
+
+        def assert_invalid_kit_row():
+            self.assertIn('devices for the kit version | not run | — |', status.read_text())
+            self.assertIn('WELL.1 control', status.read_text())
+
         publish_results()
         measured = status.read_bytes()
-        select(NEWER)
-        select(OLDER)
+        self.select_release(source, NEWER, OLDER)
         self.assertEqual(status.read_bytes(), measured)
-        select(NEWER)
+        self.select_release(source, NEWER)
         self.seed_install(source)
-        select(OLDER)
-        self.assertIn('devices for the kit version | not run | — |', status.read_text())
-        self.assertIn('WELL.1 control', status.read_text())
+        self.select_release(source, OLDER)
+        assert_invalid_kit_row()
         self.seed_install(source)
         publish_results()
         installed = source/'build/pdk/devices/nfet_core.json'
         installed.unlink()
-        select(OLDER)
-        self.assertIn('devices for the kit version | not run | — |', status.read_text())
-        self.assertIn('WELL.1 control', status.read_text())
+        self.select_release(source, OLDER)
+        assert_invalid_kit_row()
         self.assertIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
         self.seed_install(source)
         # A change after measurement and before departure must not be signed
@@ -1792,30 +1723,26 @@ with patch.object(runner, 'run_checks', return_value=rows):
         publish_results()
         fixture = source/'checks/drc/fixtures.py'
         fixture.write_text(fixture.read_text() + '\n# Changed DRC fixture input.\n')
-        select(NEWER)
-        select(OLDER)
-        self.assertNotIn('WELL.1 control', status.read_text())
-        self.assertIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
+        self.select_release(source, NEWER, OLDER)
+        assert_restored_grid_only()
         publish_results()
         rules = source/'tech/rules.json'
         doc = json.loads(rules.read_bytes())
         well = next(row for row in doc['rules'] if row['id'] == 'WELL.1')
         well['applies_from'] = f'v{NEWER}'
         rules.write_text(json.dumps(doc))
-        select(OLDER)
+        self.select_release(source, OLDER)
         self.assertNotIn('WELL.1 control', status.read_text())
         self.assertIn('marker locations and metal density | not run | — |', status.read_text())
         self.assertIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
         self.assertNotIn('Total wall time', status.read_text())
-        select(NEWER)
-        select(OLDER)
-        self.assertNotIn('WELL.1 control', status.read_text())
-        self.assertIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
-        select(NEWER)
+        self.select_release(source, NEWER, OLDER)
+        assert_restored_grid_only()
+        self.select_release(source, NEWER)
         metadata = source/'build/release-status'/f'{OLDER}.toml'
         metadata.write_text(''.join(line for line in metadata.read_text().splitlines(keepends=True)
                                     if not line.startswith('"models/grid"')))
-        select(OLDER)
+        self.select_release(source, OLDER)
         self.assertNotIn(' | pass | 3.0 | measurements: 1200 |', status.read_text())
 
     def test_pages_and_installed_caches_across_version_changes(self):
@@ -1828,12 +1755,6 @@ with patch.object(runner, 'run_checks', return_value=rows):
             self.enterContext(patch.dict(os.environ, {'TOOLS_CACHE': str(source/'build/empty-cache')}))
             self.assertFalse((source/'build').exists())
 
-            def make(*args, checkout=source):
-                result = subprocess.run(['make', *args, f'PYTHON={sys.executable}'], cwd=checkout,
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                return result.stdout
-
             def check_cached_round_trip(older, destination, expected_status):
                 cached = copy_checkout(source, Path(folder)/destination)
                 self.assertFalse((cached/'build').exists())
@@ -1841,12 +1762,12 @@ with patch.object(runner, 'run_checks', return_value=rows):
                 with patch.dict(os.environ, {'TOOLS_CACHE': str(supplied_cache)}):
                     self.seed_install(cached)
                     for version in (older, NEWER):
-                        make('kit-version', f'VERSION={version}', checkout=cached)
+                        self.select_release(cached, version)
                         self.assertEqual(release.read(marker)['version'], version)
                     self.assertEqual((cached/'docs/status.md').read_bytes(), expected_status)
 
             status = source/'docs/status.md'
-            make('kit-version', f'VERSION={NEWER}')
+            self.select_release(source, NEWER)
             shutil.rmtree(source/'build')
             # Start with the previous publication and a changed measured source.
             fixture = source/'checks/drc/fixtures.py'
@@ -1866,18 +1787,17 @@ with patch.object(runner, 'run_checks', return_value=rows):
             source_marker = source/'tech/kit.json'
             source_marker.write_text(json.dumps(dict(
                 release.read(source_marker), selectable_versions=[THIN_RELEASE, NEWER])))
-            make('kit-version', f'VERSION={NEWER}')
+            self.select_release(source, NEWER)
             self.measure(source, publish=True)
             originals = {p: p.read_bytes() for p in pages}
             check_cached_round_trip(THIN_RELEASE, 'cached-thin', originals[status])
             kit = source/'build/pdk'
             pristine = shutil.copytree(kit, source/'build/pristine')
-            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.select_release(source, THIN_RELEASE)
             from generators.sram.install import verify_views
             marker = kit/'tech/kit.json'
             marker.write_text(json.dumps({'version': THIN_RELEASE}))
-            with self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version'):
-                verify_views(kit)
+            self.assertRaisesRegex(ValueError, r'generators/pcells/hvt_rules\.py.*kit version', verify_views, kit)
 
             modules = kit/'generators/pcells'
             caches = {}
@@ -1892,12 +1812,12 @@ with patch.object(runner, 'run_checks', return_value=rows):
             for replacement in ('', row + row):
                 with self.subTest(status_row='duplicate' if replacement else 'missing'):
                     status.write_text(complete.replace(row, replacement, 1))
-                    make('kit-version', f'VERSION={THIN_RELEASE}')
+                    self.select_release(source, THIN_RELEASE)
                     self.assertEqual(status.read_text().splitlines(), complete.splitlines())
             self.assertNotIn('LC tank', (source/'docs/status.md').read_text())
             self.assertNotIn('## ind_spiral', (source/'docs/guide/reference/devices.md').read_text())
             self.assertIn('cannot be used with it.', (source/'docs/limits.md').read_text())
-            make('pdk')
+            self.make_release(source, 'pdk')
             measured = self.measure(source, {'drc': 0.1}, publish=False).decode()
             for name, paths in caches.items():
                 for path in paths:
@@ -1911,19 +1831,17 @@ with patch.object(runner, 'run_checks', return_value=rows):
             text = (source/'docs/guide'/guide.OWN_LAYOUT).read_text()
             draw = dict(guide.blocks(text, guide.OWN_LAYOUT))['own-layout-draw']
             preamble = draw.split("<<'PYTHON'\n", 1)[1].split('zpdk45_pcells.register(db, kit)', 1)[0]
-            probe = ("import sys, types\n"
-                     "sys.modules['klayout'] = types.SimpleNamespace(db=None)\n" + preamble
+            probe = ("import sys, types\n" "sys.modules['klayout'] = types.SimpleNamespace(db=None)\n" + preamble
                      + "assert Path(zpdk45_pcells.__file__).resolve().is_relative_to(kit.resolve())\n"
                      + "assert 'nfet_hvt' in zpdk45_pcells.contracts(kit)\n")
-            result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=source,
-                                    text=True, capture_output=True)
+            result = subprocess.run([sys.executable, '-B', '-c', probe], cwd=source, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             shutil.rmtree(kit)
             pristine.rename(kit)
-            make('kit-version', f'VERSION={NEWER}')
+            self.select_release(source, NEWER)
             for page in pages:
                 self.assertEqual(page.read_bytes(), originals[page], page.name)
-            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.select_release(source, THIN_RELEASE)
             self.assertEqual(status.read_text(), measured)
             archived, = [p for p in (source/'build/release-status').glob('*.md')
                          if p.read_bytes() == originals[status]]
@@ -1931,22 +1849,20 @@ with patch.object(runner, 'run_checks', return_value=rows):
             stale.write_bytes(originals[status] + b'\nStale measurement.\n')
             # A stale archive has the same input key and row titles as the local report.
             archived.write_bytes(stale.read_bytes())
-            output = make('kit-version', f'VERSION={NEWER}')
+            output = self.select_release(source, NEWER)
             self.assertIn('not run', output)
             self.assertNotIn(b' | pass | ', status.read_bytes())
-            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.select_release(source, THIN_RELEASE)
             self.assertEqual(status.read_text(), measured)
             missing = next(line for line in measured.splitlines(keepends=True) if ' | not run | ' in line)
             status.write_text(measured.replace(missing, '', 1) + '\n- Total wall time: 1.0 seconds.\n')
-            make('kit-version', f'VERSION={NEWER}')
-            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.select_release(source, NEWER, THIN_RELEASE)
             self.assertEqual(status.read_text(), complete)
             shutil.rmtree(source/'build')
-            output = make('kit-version', f'VERSION={NEWER}')
+            output = self.select_release(source, NEWER)
             self.assertIn('not run', output)
             self.assertIn('make check', output)
-            render_pending = (
-                'from checks.run_all import CHECKS, render\n'
+            render_pending = ('from checks.run_all import CHECKS, render\n'
                 'rows = [dict(name=name, status="not run", counts={}) for name in CHECKS]\n'
                 'print(render(rows, None, None), end="")')
             pending = subprocess.check_output([sys.executable, '-B', '-c', render_pending], cwd=source)
@@ -1958,17 +1874,18 @@ with patch.object(runner, 'run_checks', return_value=rows):
             # The target release's complete local table can already be present on a fresh checkout.
             self.seed_install(source)
             local = self.measure(source, {'drc': 1.2}, publish=True).decode()
-            make('kit-version', f'VERSION={THIN_RELEASE}')
+            self.select_release(source, THIN_RELEASE)
             shutil.rmtree(source/'build')
             status.write_text(local)
-            make('kit-version', f'VERSION={NEWER}')
+            self.select_release(source, NEWER)
             self.assertEqual(status.read_text(), local)
 
 
 class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
-    def test_switch_failure_restores_originals_and_removes_new_archive_files(self):
-        from generators.klayout import set_version
+    def run_switch_script(self, root, script, *args):
+        return subprocess.run([sys.executable, '-B', '-c', script, *args], cwd=root, capture_output=True, text=True)
 
+    def test_switch_failure_restores_originals_and_removes_new_archive_files(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(set_version, 'ROOT', root))
         marker = root/'tech/kit.json'
@@ -1992,28 +1909,26 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             self.assertEqual(json.loads(marker.read_bytes())['version'], OLDER)
             raise OSError('switch interrupted')
 
-        with (patch.object(set_version, 'generated_pages', interrupt_switch),
-              self.assertRaisesRegex(OSError, 'switch interrupted')):
-            set_version._set_version(OLDER)
+        with patch.object(set_version, 'generated_pages', interrupt_switch):
+            self.assertRaisesRegex(OSError, 'switch interrupted', set_version._set_version, OLDER)
         for path in files:
             self.assertEqual((path.read_bytes(), path.stat().st_mode), before[path])
         self.assertFalse(companion.exists())
 
     def test_selectable_kits_build_round_trip_and_refuse_other_versions(self):
         root = self.checkout()
-        marker = root/'tech/kit.json'
-        archive = root/'build/release-status'
+        marker, archive = root/'tech/kit.json', root/'build/release-status'
         kit = root/'build/pdk'
         config = json.loads(marker.read_bytes())
         pair = config['selectable_versions']
-        self.assertEqual(pair, ['4.5', '5.0'])
+        self.assertEqual(pair, ['4.5', '5.0', '5.5'])
         refused_versions = (*REFUSED_VERSIONS, '4.0', '3.0', '2.0', '2.2', '2.1', '1.7', '1.2')
         self.assertIsInstance(pair, list)
-        self.assertEqual(len(pair), 2)
+        self.assertEqual(len(pair), 3)
         for tag in pair:
             self.assertRegex(tag, r'\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\Z')
-        older, newer = (tuple(map(int, tag.split('.'))) for tag in pair)
-        self.assertLess(older, newer)
+        older, published, newer = map(release.version, pair)
+        self.assertTrue(older < published < newer)
         self.assertEqual(config['version'], DEVELOPMENT)
         self.assertIn(DEVELOPMENT, pair)
         self.assertTrue(release.reached('1.2', NEWER_NUMBER), 'The newer kit must reach the 1.2 devices')
@@ -2022,10 +1937,8 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             before = self.selection_state(root)
             for tag in refused_versions:
                 with self.subTest(refused=tag, populated=archive.exists()):
-                    result = subprocess.run(['make', 'kit-version', f'VERSION={tag}', f'PYTHON={sys.executable}'],
-                                            cwd=root, capture_output=True, text=True)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn(SELECT_MESSAGE, result.stderr)
+                    result = make_command(root, 'kit-version', f'VERSION={tag}')
+                    self.assert_command_refused(result, SELECT_MESSAGE)
                     self.assertEqual(self.selection_state(root), before)
 
         def select_and_build(tag, *, seed=False):
@@ -2040,10 +1953,10 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
                          'generators/mixed/v45_sar10b.py', 'generators/sram/v45_sram_kib.py'):
                 self.assertTrue((kit/name).is_file(), name)
             self.assertEqual(kit_select.installed_profile(kit)['profile'],
-                             kit_select.EULER_V2 if tag == NEWER else kit_select.LEGACY)
+                             kit_select.LEGACY if tag == OLDER else kit_select.EULER_V2)
             advertised = {value for page in (root/'README.md', *root.glob('docs/**/*.md'))
                           for value in re.findall(r'kit-version\s+VERSION=([^\s`]+)', page.read_text())}
-            self.assertEqual(advertised, set(pair) if tag == DEVELOPMENT else {'<version>'})
+            self.assertEqual(advertised, {OLDER: {'<version>'}, '5.0': {OLDER, '5.0'}, NEWER: set(pair)}[tag])
             selected_config = json.loads(marker.read_bytes())
             self.assertEqual(selected_config['selectable_versions'], pair)
             self.assertEqual(selected_config['version'], tag)
@@ -2063,7 +1976,11 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
         measured = self.measure(root, {'models/grid': 2}, publish=True)
         self.assertIn(b' | pass | 2.0 |', measured)
         original_kit = installed_digest(kit)
+        original_receipt = install_receipt(root, NEWER).read_bytes()
+        select_and_build('5.0')
         self.assertEqual(sum(path.is_file() for path in kit.rglob('*')), 763)
+        self.assertEqual(installed_digest(kit), 'bcba925f824c351981d0d896b733d5045dbce717d12fd124b9783b653c9164a1')
+        assert_installed_receipt_commands(self, kit)
         lef = kit/'libs.ref/zpdk45_std/lef/zpdk45_std.lef'
         intact = lef.read_bytes()
         lef.write_bytes(re.sub(rb'(?s)(MACRO INV_X1\n.*?  SIZE )\S+', rb'\g<1>0.57', intact, count=1))
@@ -2071,7 +1988,6 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             check_euler_areas(kit)
         lef.write_bytes(intact)
         check_euler_areas(kit)
-        original_receipt = install_receipt(root, NEWER).read_bytes()
         obsolete = [archive/f'{OBSOLETE}{suffix}' for suffix in ('.md', '.toml', '.kit-sha256')]
         obsolete.append(archive/f'{NONCANONICAL_NEWER}.md')
         unrelated = [archive/name for name in ('notes.md', 'local.toml', 'latest.kit-sha256', f'{OBSOLETE}.md.bak')]
@@ -2090,8 +2006,8 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             self.assertFalse(path.exists(), path)
         for path in unrelated:
             self.assertEqual(path.read_text(), path.name)
-        self.assertEqual((archive/f'{NEWER}.md').read_bytes(), measured)
-        self.assertEqual((archive/f'{NEWER}.toml').read_bytes(), (root/STATUS_INPUTS).read_bytes())
+        for suffix, data in (('.md', measured), ('.toml', (root/STATUS_INPUTS).read_bytes())):
+            self.assertEqual((archive/f'{NEWER}{suffix}').read_bytes(), data)
         self.assertEqual(install_receipt(root, NEWER).read_bytes(), original_receipt)
         for tag in SELECTABLE:
             for suffix in ('.md', '.toml', '.kit-sha256'):
@@ -2110,14 +2026,51 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
             converter, memory = (release.read(moved/f'models/lib/v45_receipts/{name}_summary.json')
                                  for name in ('sar10b', 'sram_kib'))
             (work/'sar.json').write_text(json.dumps(converter['reports'][1]))  # ss reads the corner library
-            substrate = ("import sys; sys.path.insert(0, '.'); from checks.mixed.v45_dnwell_sub import main; "
+            substrate = ("import sys\nsys.path.insert(0, '.')\nfrom checks.mixed.v45_dnwell_sub import main\n"
                          "main(['verify', '--help'])")
             for command in (['generators/mixed/v45_sar10b.py', 'verify', '--input', str(work/'sar.json')],
-                            ['generators/sram/v45_sram_kib.py', 'compile', '--size', '64x16', '--out', str(work/'sram')],
+                            ['generators/sram/v45_sram_kib.py', 'compile', '--size', '64x16',
+                             '--out', str(work/'sram')],
                             ['-c', substrate]):
-                result = subprocess.run([sys.executable, '-I', '-B', *command], cwd=moved, capture_output=True, text=True)
+                result = subprocess.run([sys.executable, '-I', '-B', *command], cwd=moved,
+                                        capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(release.read(work/'sram/receipt.json'), memory['compile'])
+
+    @staticmethod
+    def interrupt_archive_cleanup(*, deliver_signal=False):
+        if deliver_signal:
+            setup = """
+sig = signal.Signals[sys.argv[1]]
+signal.signal(sig, signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL)
+obsolete_tag, target = sys.argv[2:]
+obsolete = archive/f'{obsolete_tag}.md'
+"""
+            condition = 'path == obsolete'
+            interruption = "print('sending', sig.name, flush=True)\n        os.kill(os.getpid(), sig)"
+        else:
+            setup = 'obsolete, target = sys.argv[1:]\n'
+            condition = 'path.parent == archive and path.stem == obsolete'
+            interruption = "raise KeyboardInterrupt('interrupted obsolete archive cleanup')"
+        return f"""
+import os, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+from generators.klayout import set_version
+
+archive = set_version.ROOT/'build/release-status'
+{setup}
+unlink = Path.unlink
+def interrupt(path, *args, **kwargs):
+    unlink(path, *args, **kwargs)
+    if {condition}:
+        assert not path.exists()
+        assert set_version.release.read(set_version.ROOT/'tech/kit.json')['version'] == target
+        {interruption}
+
+with patch.object(Path, 'unlink', interrupt):
+    set_version._set_version(target)
+"""
 
     def test_interrupted_cleanup_rolls_back_then_migrates_obsolete_selection(self):
         root = self.checkout()
@@ -2129,28 +2082,9 @@ class ReleaseSwitchSignalCommandTests(_ReleaseCommandBase, unittest.TestCase):
         for path in obsolete:
             path.write_text(path.name)
         before = self.selection_state(root)
-        script = """
-from pathlib import Path
-import sys
-from unittest.mock import patch
-from generators.klayout import set_version
-
-obsolete, target = sys.argv[1:]
-unlink = Path.unlink
-def interrupt(path, *args, **kwargs):
-    unlink(path, *args, **kwargs)
-    if path.parent == set_version.ROOT/'build/release-status' and path.stem == obsolete:
-        assert not path.exists()
-        assert set_version.release.read(set_version.ROOT/'tech/kit.json')['version'] == target
-        raise KeyboardInterrupt('interrupted obsolete archive cleanup')
-
-with patch.object(Path, 'unlink', interrupt):
-    set_version._set_version(target)
-"""
-        result = subprocess.run([sys.executable, '-B', '-c', script, FUTURE, OLDER], cwd=root,
-                                capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('KeyboardInterrupt: interrupted obsolete archive cleanup', result.stderr)
+        script = self.interrupt_archive_cleanup()
+        result = self.run_switch_script(root, script, FUTURE, OLDER)
+        self.assert_command_refused(result, 'KeyboardInterrupt: interrupted obsolete archive cleanup')
         self.assertEqual(self.selection_state(root), before)
         self.select_release(root, OLDER)
         self.assertEqual(release.read(marker)['version'], OLDER)
@@ -2158,28 +2092,7 @@ with patch.object(Path, 'unlink', interrupt):
             self.assertFalse(path.exists(), path)
 
     def test_stop_signals_during_cleanup_restore_the_selection(self):
-        script = """
-import os, signal, sys
-from pathlib import Path
-from unittest.mock import patch
-from generators.klayout import set_version
-
-sig = signal.Signals[sys.argv[1]]
-signal.signal(sig, signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL)
-obsolete_tag, target = sys.argv[2:]
-obsolete = set_version.ROOT/'build/release-status'/f'{obsolete_tag}.md'
-unlink = Path.unlink
-def interrupt(path, *args, **kwargs):
-    unlink(path, *args, **kwargs)
-    if path == obsolete:
-        assert not path.exists()
-        assert set_version.release.read(set_version.ROOT/'tech/kit.json')['version'] == target
-        print('sending', sig.name, flush=True)
-        os.kill(os.getpid(), sig)
-
-with patch.object(Path, 'unlink', interrupt):
-    set_version._set_version(target)
-"""
+        script = self.interrupt_archive_cleanup(deliver_signal=True)
         for sig in (signal.SIGINT, signal.SIGTERM):
             with self.subTest(signal=sig.name):
                 root = self.checkout()
@@ -2189,8 +2102,7 @@ with patch.object(Path, 'unlink', interrupt):
                     (archive/f'{OBSOLETE}{suffix}').write_text(f'obsolete {suffix}')
                 entries = set(archive.iterdir())
                 before = self.selection_state(root)
-                child = subprocess.run([sys.executable, '-B', '-c', script, sig.name, OBSOLETE, OLDER], cwd=root,
-                                       capture_output=True, text=True)
+                child = self.run_switch_script(root, script, sig.name, OBSOLETE, OLDER)
                 self.assertIn(f'sending {sig.name}', child.stdout)
                 self.assertNotEqual(child.returncode, 0)
                 self.assertEqual(set(archive.iterdir()), entries)
@@ -2255,8 +2167,7 @@ with patch.object(tempfile.TemporaryDirectory, 'cleanup', interrupt), patch.obje
                           (signal.SIGINT, 'full'), (signal.SIGTERM, 'closed')):
             with self.subTest(signal=sig.name, stderr_pipe=pipe):
                 root = checkout()
-                child = subprocess.run([sys.executable, '-B', '-c', script, sig.name, pipe, OBSOLETE, OLDER], cwd=root,
-                                       capture_output=True, text=True)
+                child = self.run_switch_script(root, script, sig.name, pipe, OBSOLETE, OLDER)
                 self.assertIn(f'sending {sig.name}', child.stdout)
                 self.assertEqual(child.returncode, 0, child.stderr)
                 if pipe == 'writable':
@@ -2318,15 +2229,13 @@ with open(sys.argv[1], 'ab') as replacement:
         os.kill(os.getpid(), signal.SIGTERM)
     assert os.path.samestat(os.fstat(2), os.fstat(replacement.fileno()))
 """
-        with tempfile.TemporaryDirectory() as folder:
-            replacement = Path(folder)/'replacement'
-            original = b'previous contents\n'
-            replacement.write_bytes(original)
-            child = subprocess.run([sys.executable, '-B', '-c', script, replacement],
-                                   capture_output=True, timeout=10)
-            self.assertEqual(child.returncode, 0, child.stderr)
-            self.assertEqual((child.stderr, replacement.read_bytes()),
-                             (b'SIGTERM received after the switch completed\n', original))
+        replacement = Path(self.enterContext(tempfile.TemporaryDirectory()))/'replacement'
+        original = b'previous contents\n'
+        replacement.write_bytes(original)
+        child = subprocess.run([sys.executable, '-B', '-c', script, replacement], capture_output=True, timeout=10)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual((child.stderr, replacement.read_bytes()),
+                         (b'SIGTERM received after the switch completed\n', original))
 
     def test_interrupted_complete_run_keeps_lock_until_detached_worker_exits(self):
         self.check_detached_worker(signal.SIGINT)
@@ -2335,8 +2244,6 @@ with open(sys.argv[1], 'ab') as replacement:
         self.check_detached_worker(signal.SIGTERM)
 
     def test_guard_refuses_to_start_command_when_it_cannot_adopt_processes(self):
-        from generators.klayout import set_version
-
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with ((root/'lock').open('a') as lock, patch.object(set_version.ctypes, 'CDLL') as library):
             library.return_value.prctl.return_value = -1
@@ -2345,8 +2252,7 @@ with open(sys.argv[1], 'ab') as replacement:
         self.assertFalse((root/'started').exists())
 
     def check_detached_worker(self, sig):
-        root = self.checkout(writable=('checks/run_all.py', 'checks/drc', 'generators/klayout/pdk.py'))
-        self.substitute_kit_build(root)
+        root = self.checkout_with_stub_build()
         cache = Path(os.environ.get('TOOLS_CACHE', release.ROOT/'build/cache')).resolve()
         env = {**os.environ, 'TOOLS_CACHE': str(cache),
                'ZPDK45_RELEASE_TIMINGS': str(release.ROOT/'build/fixture-timings.log')}
@@ -2356,14 +2262,11 @@ with open(sys.argv[1], 'ab') as replacement:
         build.mkdir(parents=True)
 
         # Let the real runner launch DRC, which starts a detached subprocess.
-        runner = root/'checks/run_all.py'
-        program = runner.read_text()
-        entry = program.rindex('\nif __name__')
-        runner.write_text(program[:entry] + """
+        self.insert_before_main(root/'checks/run_all.py', """
 def run_checks(budget):
     return [run_one(name) if name == 'drc' else dict(name=name, status='pass', counts={}, wall_seconds=1)
             for name in CHECKS]
-""" + program[entry:])
+""")
         (root/'checks/drc/check.py').write_text("""
 import json, os, select, signal, subprocess, sys, time
 from pathlib import Path
@@ -2409,8 +2312,7 @@ wait_release_marker(out.with_suffix('.finish'), RELEASE_SECONDS['finish'])
             # A suite launched by a background shell can inherit SIGINT ignored.
             previous = signal.signal(signal.SIGINT, signal.SIG_DFL)
             try:
-                first = subprocess.Popen(command, cwd=root, env=env, start_new_session=True,
-                                         stdout=log, stderr=log)
+                first = subprocess.Popen(command, cwd=root, env=env, start_new_session=True, stdout=log, stderr=log)
                 children.append(first)
             finally:
                 signal.signal(signal.SIGINT, previous)
@@ -2444,10 +2346,8 @@ wait_release_marker(out.with_suffix('.finish'), RELEASE_SECONDS['finish'])
                 self.assertEqual(json.loads((build/'drc.json').read_bytes())['counts'], {'orphan': 1})
                 # A missing cache gives a distinct error if this run gets past
                 # the checkout lock held for the detached writer.
-                busy = release_fixture_command(retry, 'release held checkout lock',
-                                               RELEASE_SECONDS['busy'], cwd=root)
-                self.assertNotEqual(busy.returncode, 0)
-                self.assertIn('A complete check is already running in this checkout', busy.stderr)
+                busy = release_fixture_command(retry, 'release held checkout lock', RELEASE_SECONDS['busy'], cwd=root)
+                self.assert_command_refused(busy, 'A complete check is already running in this checkout')
                 self.assertEqual([path.read_bytes() for path in pair], before)
                 self.assertFalse((build/'results.json').exists())
             finally:
@@ -2462,8 +2362,7 @@ wait_release_marker(out.with_suffix('.finish'), RELEASE_SECONDS['finish'])
                 deadline = time.monotonic() + RELEASE_SECONDS['lock release']
                 while True:
                     released = release_fixture_command(retry, 'release checkout lock retry',
-                                                       RELEASE_SECONDS['lock release'],
-                                                       deadline=deadline, cwd=root)
+                                                       RELEASE_SECONDS['lock release'], deadline=deadline, cwd=root)
                     if 'already running' not in released.stderr:
                         break
                     time.sleep(min(0.02, max(0, deadline - time.monotonic())))
@@ -2471,26 +2370,25 @@ wait_release_marker(out.with_suffix('.finish'), RELEASE_SECONDS['finish'])
             self.assertEqual([path.read_bytes() for path in pair], before)
 
     def test_each_release_marker_wait_names_a_hang_and_early_exit(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name in ('ready', 'written', 'finish'):
-                path = root/f'drc.{name}'
-                with self.subTest(marker=name):
-                    with self.assertRaisesRegex(FixtureHang, rf'release marker drc\.{name} hung'):
-                        with fixture_processes(name) as children:
-                            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
-                            children.append(child)
-                            with patch.dict(RELEASE_SECONDS, {name: 0.05}):
-                                wait_release_marker(path, RELEASE_SECONDS[name],
-                                                    exited=lambda: child.poll() is not None)
-                    self.assertEqual(child.returncode, -signal.SIGKILL)
-                    with self.assertRaisesRegex(RuntimeError, rf'drc\.{name}: process exited'):
-                        wait_release_marker(path, 1, exited=lambda: child.poll() is not None)
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ('ready', 'written', 'finish'):
+            path = root/f'drc.{name}'
+            with self.subTest(marker=name):
+                with self.assertRaisesRegex(FixtureHang, rf'release marker drc\.{name} hung'):
+                    with fixture_processes(name) as children:
+                        child = subprocess.Popen([sys.executable, '-c', 'import time\ntime.sleep(60)'])
+                        children.append(child)
+                        with patch.dict(RELEASE_SECONDS, {name: 0.05}):
+                            wait_release_marker(path, RELEASE_SECONDS[name],
+                                                exited=lambda: child.poll() is not None)
+                self.assertEqual(child.returncode, -signal.SIGKILL)
+                with self.assertRaisesRegex(RuntimeError, rf'drc\.{name}: process exited'):
+                    wait_release_marker(path, 1, exited=lambda: child.poll() is not None)
 
     def test_publication_retry_passes_only_the_remaining_allowance(self):
         for seconds in (0.2, 0):
             with self.subTest(seconds=seconds), self.assertRaisesRegex(FixtureHang, 'lock retry hung') as caught:
-                release_fixture_command([sys.executable, '-c', 'import time; time.sleep(60)'],
+                release_fixture_command([sys.executable, '-c', 'import time\ntime.sleep(60)'],
                                         'lock retry', RELEASE_SECONDS['lock release'],
                                         deadline=time.monotonic() + seconds)
             if seconds:
@@ -2507,7 +2405,8 @@ class ReleaseRoundTripCommandTests(_ReleaseCommandBase, unittest.TestCase):
 
         root = self.scratch()
         self.enterContext(patch.dict(os.environ, {'TOOLS_CACHE': str(root/'empty-cache')}))
-        source = self.checkout(root, writable=('.gitignore', 'checks', SOURCE))
+        shipped = release_source(release.version(DEVELOPMENT))
+        source = self.checkout(root, writable=('.gitignore', 'checks', shipped))
         with (source/'.gitignore').open('a') as ignore:
             ignore.write('\nlocal-notes/\n')
 
@@ -2532,9 +2431,8 @@ class ReleaseRoundTripCommandTests(_ReleaseCommandBase, unittest.TestCase):
         self.assertEqual(input_digests(fresh, CHECKS), saved)
         version = release.read(fresh/'tech/kit.json')['version']
         self.assertEqual(version, DEVELOPMENT)
-        other, = (tag for tag in SELECTABLE if tag != version)
-        self.select_release(fresh, other)
-        self.select_release(fresh, version)
+        other = OLDER
+        self.select_release(fresh, *(tag for tag in SELECTABLE if tag != version), version)
         self.assertEqual(input_digests(fresh, CHECKS), saved)
         self.assertEqual(status.read_bytes(), measured)
         self.assertEqual(published.read_bytes(), original_publication)
@@ -2570,8 +2468,7 @@ class ReleaseRoundTripCommandTests(_ReleaseCommandBase, unittest.TestCase):
         status.write_bytes(edited)
         published.write_bytes(original_publication.replace(
             sha256(measured).hexdigest().encode(), sha256(edited).hexdigest().encode()))
-        self.select_release(fresh, other)
-        self.select_release(fresh, version)
+        self.select_release(fresh, other, version)
         assert_pending(SRAM_TIMING_CHECKS)
         self.assertNotIn(b' | pass | ', status.read_bytes())
 
@@ -2603,8 +2500,7 @@ class ReleaseRoundTripCommandTests(_ReleaseCommandBase, unittest.TestCase):
         code = fresh/'checks/status_inputs.py'
         original_code = code.read_bytes()
         code.write_bytes(original_code.replace(b'STATUS_OUTPUTS =', b'probe = True\nSTATUS_OUTPUTS =', 1))
-        self.select_release(fresh, other)
-        self.select_release(fresh, version)
+        self.select_release(fresh, other, version)
         assert_pending(SRAM_TIMING_CHECKS)
         code.write_bytes(original_code)
 
@@ -2615,10 +2511,11 @@ class ReleaseRoundTripCommandTests(_ReleaseCommandBase, unittest.TestCase):
 import sys
 from pathlib import Path
 from unittest.mock import patch
-from checks.sram.timing.inputs import SOURCE
+from generators.klayout.release import version
 from generators.klayout.set_version import ROOT, _set_version
+from generators.sram.liberty_release import release_source
 
-view = ROOT / SOURCE / 'zpdk45_sram__tt_1p00V_27C__min.lib'
+view = ROOT / release_source(version(sys.argv[1])) / 'zpdk45_sram__tt_1p00V_27C__min.lib'
 read = Path.read_bytes
 original = read(view)
 reads = []
@@ -2637,18 +2534,13 @@ assert len(reads) == 1, reads
         assert_pending(SRAM_TIMING_CHECKS | {'full-tests'})
         reset_archive()
 
-        controls = {
-            'drc': 'checks/drc/fixtures.py',
-            'models/grid': 'checks/models/grid/expected.json',
-            'models': 'checks/models/tt_targets.expected.json',
-            'models/noise': 'docs/mos-noise.md',
-            'models/thkox': 'checks/models/thkox/criteria.py',
+        controls = {'drc': 'checks/drc/fixtures.py',
+            'models/grid': 'checks/models/grid/expected.json', 'models': 'checks/models/tt_targets.expected.json',
+            'models/noise': 'docs/mos-noise.md', 'models/thkox': 'checks/models/thkox/criteria.py',
             'sram/assembled': 'checks/sram/assembled/reference.cdl',
             'techlef': 'build/pdk/libs.tech/lef/zpdk45.tech.lef',
-            'full-tests': 'README.md',
-            'sram/timing': f'{SOURCE}/record.json',
-            'sram/timing/samples': f'{SOURCE}/zpdk45_sram__tt_1p00V_27C__min.lib',
-        }
+            'full-tests': 'README.md', 'sram/timing': f'{shipped}/record.json',
+            'sram/timing/samples': f'{shipped}/zpdk45_sram__tt_1p00V_27C__min.lib'}
         for name, relative in controls.items():
             if name not in CHECKS:
                 continue

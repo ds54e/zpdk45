@@ -166,7 +166,8 @@ class UnitTests(unittest.TestCase):
                 diag._require_decay(bad)
 
     def test_spef_coupling_and_unit_conversion(self):
-        data = diag._read_live_spef(SPEF, {'a': {'b'}, 'b': {'a'}})
+        neighbors = {'a': {'b'}, 'b': {'a'}}
+        data = diag._read_live_spef(SPEF, neighbors)
         self.assertAlmostEqual(data['a'][0], 10)
         self.assertAlmostEqual(data['b'][0], 12)
         self.assertAlmostEqual(data['a'][1].total * 1e15, 3)
@@ -175,14 +176,14 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(data['a'][1].mutual, data['b'][1].mutual)
         for changed in (SPEF.replace('b_z a_z 0.002', 'b_z a_z 0.003').replace('*2 0.005', '*2 0.006'),
                         SPEF.replace('a_z b_z', 'a_z other_z'), SPEF.replace('*1 0.003', '*1 0.300')):
-            self.assertRaises(ValueError, diag._read_live_spef, changed, {'a': {'b'}, 'b': {'a'}})
+            self.assertRaises(ValueError, diag._read_live_spef, changed, neighbors)
 
     def test_reduced_ground_passes_total_gate(self):
-        def quantities(ground, mutual):
-            return diag._quantities((1, base.Capacitance(ground * 1e-15, mutual * 1e-15)))
-        refs = dict(fvm=quantities(5, 5), native=quantities(15, 5))
+        def sample(ground, mutual):
+            return 1, base.Capacitance(ground * 1e-15, mutual * 1e-15)
+        refs = dict(fvm=diag._quantities(sample(5, 5)), native=diag._quantities(sample(15, 5)))
         def measured(ground, mutual):
-            return diag._comparison((1, base.Capacitance(ground * 1e-15, mutual * 1e-15)), refs)
+            return diag._comparison(sample(ground, mutual), refs)
         for ground, expected, outcome in ((7, 1, 'negative_binary_additive_cgnd'), (5, 0, 'qualified')):
             with self.subTest(ground=ground):
                 net = dict(off=measured(7, 0), on=measured(ground, 5), **refs)
@@ -230,35 +231,32 @@ class UnitTests(unittest.TestCase):
         controls = diag._file_controls(payload, evidence)
         self.assertEqual(controls['stale_manifest_digest'], {'status': 2, 'passed': True})
         self.assertTrue(controls['hardening_probes']['passed'])
-        with TemporaryDirectory() as name:
-            out = Path(name) / 'receipt'
-            with diag.stage_output(out) as stage:
-                diag._publish(stage, {**payload, diag.RECEIPT: evidence})
-            self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
-            self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in out.iterdir()}, {0o600})
-            with redirect_stdout(StringIO()):
-                self.assertEqual(diag.main(['verify', '--receipt', str(out)]), 1)
-            (out / diag.RULES).write_bytes(self.on + b'\n')
-            with redirect_stderr(StringIO()) as error:
-                self.assertEqual(diag.main(['verify', '--receipt', str(out)]), 2)
-            self.assertIn('stale_manifest_digest', error.getvalue())
+        out = Path(self.enterContext(TemporaryDirectory())) / 'receipt'
+        with diag.stage_output(out) as stage:
+            diag._publish(stage, {**payload, diag.RECEIPT: evidence})
+        self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o700)
+        self.assertEqual({stat.S_IMODE(path.stat().st_mode) for path in out.iterdir()}, {0o600})
+        with redirect_stdout(StringIO()):
+            self.assertEqual(diag.main(['verify', '--receipt', str(out)]), 1)
+        (out / diag.RULES).write_bytes(self.on + b'\n')
+        with redirect_stderr(StringIO()) as error:
+            self.assertEqual(diag.main(['verify', '--receipt', str(out)]), 2)
+        self.assertIn('stale_manifest_digest', error.getvalue())
 
     def test_publication_refuses_symlink_ancestor_and_nonprivate_group(self):
-        with TemporaryDirectory() as name:
-            work = Path(name)
-            parent = work / 'parent'
-            parent.mkdir(mode=0o700)
-            alias = work / 'alias'
-            alias.symlink_to(parent, target_is_directory=True)
-            with self.assertRaisesRegex(ValueError, 'Symlink'):
-                with diag.stage_output(alias / '..' / 'output'):
-                    self.fail('publication reached a symlink ancestor')
-            parent.chmod(0o770)
-            with patch.object(_receipt_io, 'private_group', return_value=False):
-                with self.assertRaisesRegex(ValueError, 'group is not a private user group'):
-                    with diag.stage_output(parent / 'output'):
-                        self.fail('publication reached a group-writable parent')
-            self.assertEqual(list(parent.iterdir()), [])
+        work = Path(self.enterContext(TemporaryDirectory()))
+        parent = work / 'parent'
+        parent.mkdir(mode=0o700)
+        alias = work / 'alias'
+        alias.symlink_to(parent, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'Symlink'), diag.stage_output(alias / '..' / 'output'):
+            self.fail('publication reached a symlink ancestor')
+        parent.chmod(0o770)
+        with patch.object(_receipt_io, 'private_group', return_value=False):
+            with self.assertRaisesRegex(ValueError, 'group is not a private user group'):
+                with diag.stage_output(parent / 'output'):
+                    self.fail('publication reached a group-writable parent')
+        self.assertEqual(list(parent.iterdir()), [])
 
     def test_cli_seal_deterministic_across_hash_seeds(self):
         fixture = '''\
@@ -306,9 +304,11 @@ class ReceiptVerdictTests(unittest.TestCase):
             receipt = diag.capture(self.out, run_controls=run_controls)
         return {key: receipt[key] for key in (*self.report, 'controls') if key in receipt}
 
-    def assert_resealed_refusal(self, record, message):
+    def assert_resealed_refusal(self, record, message, *, cli=False):
         (self.out / diag.RECEIPT).write_bytes(diag._seal_receipt(self.payload, record))
         self.assertRaisesRegex(ValueError, message, diag.verify_receipt, self.out)
+        if cli:
+            self.assert_verify_cli_refusal(message)
 
     def assert_verify_cli_refusal(self, message):
         with redirect_stderr(StringIO()) as error:
@@ -342,8 +342,8 @@ class ReceiptVerdictTests(unittest.TestCase):
         net['native'].update(c_gnd_F=0.0, c_c_F=0.0, c_total_F=0.0)
         for run_controls in (False, True):
             with self.subTest(run_controls=run_controls):
-                with self.assertRaisesRegex(ValueError, 'native resistance or capacitance'):
-                    self.capture_fixture(run_controls=run_controls)
+                self.assertRaisesRegex(ValueError, 'native resistance or capacitance',
+                                       self.capture_fixture, run_controls=run_controls)
                 self.assertEqual(list(self.out.parent.iterdir()), [])
 
     def test_receipt_rejects_resealed_zero_ground_non_native_samples(self):
@@ -359,8 +359,7 @@ class ReceiptVerdictTests(unittest.TestCase):
                 sample = rows[coupon]['nets']['n1'][model]
                 message = f'sample {label}/{coupon}/n1/{model} resistance or capacitance'
                 with patch.dict(sample, c_gnd_F=0.0, c_c_F=sample['c_total_F']):
-                    self.assert_resealed_refusal(record, message)
-                    self.assert_verify_cli_refusal(message)
+                    self.assert_resealed_refusal(record, message, cli=True)
 
     def test_receipt_rejects_resealed_diagnostic_coupon_samples(self):
         record = self.capture_fixture()
@@ -369,10 +368,8 @@ class ReceiptVerdictTests(unittest.TestCase):
         total = sample['c_total_F']
         for field, value in (('c_total_F', '1e-15'), ('r_ohm', True), ('c_gnd_F', -total),
                              ('c_c_F', -total), ('c_total_F', 0), ('c_total_F', 2 * total)):
-            with self.subTest(field=field, value=value):
-                with patch.dict(sample, {field: value}):
-                    self.assert_resealed_refusal(record, 'sample typ diagnostic_coupons/')
-                    self.assert_verify_cli_refusal('sample typ diagnostic_coupons/')
+            with self.subTest(field=field, value=value), patch.dict(sample, {field: value}):
+                self.assert_resealed_refusal(record, 'sample typ diagnostic_coupons/', cli=True)
         # A nonfinite number has no canonical encoding, so seal its raw JSON body.
         sample['c_total_F'] = 'nonfinite sample'
         self.assert_nonfinite_refusal(record)
@@ -384,8 +381,7 @@ class ReceiptVerdictTests(unittest.TestCase):
             with self.subTest(corner=corner):
                 message = f'{corner} on_rules_sha256 disagrees with bundled rules'
                 with patch.dict(record['corners'][corner], on_rules_sha256='0' * 64):
-                    self.assert_resealed_refusal(record, message)
-                    self.assert_verify_cli_refusal(message)
+                    self.assert_resealed_refusal(record, message, cli=True)
 
     def test_receipt_rejects_resealed_raw_gate_changes(self):
         report = self.capture_fixture()
@@ -395,8 +391,7 @@ class ReceiptVerdictTests(unittest.TestCase):
         # Change the capacitance and both signed errors together, leaving the gate verdict stale.
         measured = base.Capacitance(net['off']['c_gnd_F'], net['on']['c_c_F'])
         net['on'] = diag._comparison((net['on']['r_ohm'], measured), {model: net[model] for model in ('fvm', 'native')})
-        self.assert_resealed_refusal(report, 'total_cap_gate_status disagrees')
-        self.assert_verify_cli_refusal('total_cap_gate_status disagrees')
+        self.assert_resealed_refusal(report, 'total_cap_gate_status disagrees', cli=True)
         corner = report['corners']['typ']
         corner.update(diag._interlayer_gates(corner['measurements'], corner['responsive_pairs']))
         self.assert_resealed_refusal(report, 'receipt status disagrees')
@@ -429,8 +424,7 @@ class ReceiptVerdictTests(unittest.TestCase):
                     current = current[key]
                 current[path[-1]] = value
                 self.assert_resealed_refusal(altered, message)
-        stale = record['controls']['stale_manifest_digest']
-        stale.update(status=0, passed=False)
+        record['controls']['stale_manifest_digest'].update(status=0, passed=False)
         record.update(status=1, qualification_outcome='failed_diagnostic_checks')
         (self.out / diag.RECEIPT).write_bytes(diag._seal_receipt(self.payload, record))
         self.assertEqual(diag.verify_receipt(self.out)['status'], 1)
@@ -571,10 +565,9 @@ class LiveTests(unittest.TestCase):
             self.assertEqual(diag.main(['verify', '--receipt', str(out)]), 1)
         self.assertEqual(capture.getvalue(), verify.getvalue())
         for record in (json.loads(capture.getvalue()), receipt):
-            self.assertEqual(record['status'], 1)
-            self.assertEqual(record['total_cap_gate_status'], 1)
-            self.assertEqual(record['mutual_cap_gate_status'], 0)
-            self.assertEqual(record['qualification_outcome'], 'negative_binary_additive_cgnd')
+            for field, expected in (('status', 1), ('total_cap_gate_status', 1), ('mutual_cap_gate_status', 0),
+                                    ('qualification_outcome', 'negative_binary_additive_cgnd')):
+                self.assertEqual(record[field], expected)
         controls = receipt['controls']
         self.assertEqual({name: control['status'] for name, control in controls.items()},
                          dict(corrupted_diagunder_live=1, diagmodel_off_regression_control=1,
@@ -587,11 +580,9 @@ class LiveTests(unittest.TestCase):
         self._check_table_physics(out)
 
     def _check_corner(self, corner, result):
-        self.assertEqual(result['parser_warnings'], 0)
-        self.assertEqual(result['baseline_failures'], [])
-        self.assertEqual(result['mutual_cap_gate_status'], 0)
-        self.assertEqual(result['mutual_cap_failures'], [])
-        self.assertEqual(result['total_cap_gate_status'], 1)
+        for field, expected in (('parser_warnings', 0), ('baseline_failures', []), ('mutual_cap_gate_status', 0),
+                                ('mutual_cap_failures', []), ('total_cap_gate_status', 1)):
+            self.assertEqual(result[field], expected)
         self.assertTrue(result['total_cap_failures'])
         self.assertEqual(result['total_cap_failures'], result['additive_ground_nets'])
         rows = result['measurements']

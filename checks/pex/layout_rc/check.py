@@ -471,8 +471,10 @@ def run(work):
 
     from klayout import db
     from checks.pex.layout_ports import fixtures
+    from generators.pex.generate import layout_ports_bytes
 
     kit = KIT
+    assert (kit/'generators/pex/layout_ports.py').read_bytes() == layout_ports_bytes(), 'stale installed layout-port reader'
     inputs = Inputs(kit)
     guide_work = work/'guide'
     guide = fixtures.guide(guide_work, kit)

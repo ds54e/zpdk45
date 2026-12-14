@@ -7,9 +7,16 @@ SPDX-License-Identifier: Apache-2.0
 
 Start with the [README](README.md) for the tree layout and the
 [tool environment instructions](env/README.md) for the pinned tools.
-Include tests with every change. Run `make check-fast` for tests that need
-no EDA tools. Run `make check` in the pinned tool environment for checks
-that use those tools. It regenerates the [results table](docs/status.md).
+Include tests with every change. Run `make check-fast` for the fast suite
+in `tests/` with the pinned Python 3.12 interpreter at `TOOLS_PREFIX/bin/python`
+and its `klayout` wheel, NumPy and SciPy. Put `TOOLS_PREFIX/bin` first on `PATH`
+so the installed command tests find `python3` version 3.12 or later. The suite
+needs ngspice 44.2 at `TOOLS_PREFIX/bin/ngspice`, the pinned KLayout application
+at `TOOLS_PREFIX/bin/klayout` for batch DRC and LVS, and `tclsh` on `PATH` from
+the system `tcl` package. Put the pinned `ngspice-44.2.tar.gz` source archive in
+`TOOLS_CACHE` (default `build/cache`). Run `make check` for the full checks in
+`checks/`, including the external EDA tools, or use `make check-in-container`.
+The full checks regenerate the [results table](docs/status.md).
 Fix or report failures, and never skip or weaken a test.
 Write “not run” for each check you did not run.
 Copy the two SPDX header lines from a neighbouring file of the same kind, or

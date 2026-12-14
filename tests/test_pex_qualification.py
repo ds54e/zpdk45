@@ -1,11 +1,14 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
 """Qualification staleness and corruption controls; no long sweep in tests."""
+from itertools import product
 from contextlib import redirect_stdout
 import gzip
 import hashlib
 import io
+from functools import reduce
 import json
+from operator import getitem
 from pathlib import Path
 import shutil
 import tempfile
@@ -21,11 +24,9 @@ from generators.pex.coefficients import Coefficients, identities, inventory
 from generators.pex.rules import ROOT
 from generators.pex.spice_writer import layer_mapping
 
-
 def write_record(path, document):
     digest = hashlib.sha256(canonical(document)).hexdigest()
     path.write_bytes(gzip.compress(canonical(dict(document, content_sha256=digest))))
-
 
 class WireTechnologyIdentityTests(unittest.TestCase):
     def setUp(self):
@@ -54,8 +55,7 @@ class WireTechnologyIdentityTests(unittest.TestCase):
     def add_marker(self, document):
         # Use a GDS layer number no layer of the table uses, so the marker never collides.
         free = max(layer['gds_layer'] for layer in document['layers']) + 1
-        document['layers'].append(dict(self.layer(document, 'momcap'),
-                                       name='wire-test-marker', gds_layer=free))
+        document['layers'].append(dict(self.layer(document, 'momcap'), name='wire-test-marker', gds_layer=free))
 
     def change_density_metadata(self, document):
         row = self.rule(document, 'PRJ.DENSITY.1')
@@ -81,18 +81,14 @@ class WireTechnologyIdentityTests(unittest.TestCase):
         write_record(record, dict(input_sha256=self.baseline, schema_version=1, passed=True))
         self.assertTrue(load_record(record, self.root)['passed'])
         self.edit(file, change)
-        with self.assertRaisesRegex(ValueError, message):
-            identities(self.root)
+        self.assertRaisesRegex(ValueError, message, identities, self.root)
         with self.assertRaisesRegex(ValueError, 'Wire qualification record unavailable or stale') as raised:
             load_record(record, self.root)
         self.assertRegex(str(raised.exception.__cause__), message)
 
     def test_duplicate_rule_id_refuses_wire_record(self):
-        self.assert_stale_after_ambiguous_input(
-            'tech/rules.json',
-            lambda d: d['rules'].insert(0, dict(id='CONTACT.2', kind='inside', layers=['pad'],
-                                               unit='nm', value=150)),
-            'Duplicate rule ID')
+        self.assert_stale_after_ambiguous_input('tech/rules.json', lambda d: d['rules'].insert(0,
+                dict(id='CONTACT.2', kind='inside', layers=['pad'], unit='nm', value=150)), 'Duplicate rule ID')
         for baseline, changed in zip(self.fixture_layouts(ROOT), self.fixture_layouts(self.root)):
             self.assertNotEqual(baseline, changed)
 
@@ -100,11 +96,9 @@ class WireTechnologyIdentityTests(unittest.TestCase):
         def shadow_metal_drawing(document):
             metal = self.layer(document, 'metal2')
             metal['purposes']['fill'] = metal['purposes']['drawing']
-
         self.assert_stale_after_ambiguous_input(
             'tech/layers.json', shadow_metal_drawing, 'Duplicate GDS layer/datatype pair')
-        drawing = next(pair for pair, layer in layer_mapping(ROOT).items()
-                       if layer == ('metal2', 'drawing'))
+        drawing = next(pair for pair, layer in layer_mapping(ROOT).items() if layer == ('metal2', 'drawing'))
         self.assertEqual(layer_mapping(self.root)[drawing], ('metal2', 'fill'))
 
     def test_unrelated_marker_leaves_wire_identity_equal(self):
@@ -127,61 +121,46 @@ class WireTechnologyIdentityTests(unittest.TestCase):
         def swap_active_and_marker_names(document):
             active, marker = (self.layer(document, name) for name in ('active', 'vtg'))
             active['name'], marker['name'] = marker['name'], active['name']
-
         stack, layers, rules = 'tech/stack.json', 'tech/layers.json', 'tech/rules.json'
-        controls = (
-            (stack, 'thickness', lambda d: d['rows'][0]['thickness_nm'].update(value=86)),
+        def edit_rule(document, rule, changes):
+            row = self.rule(document, rule)
+            if 'conditions' in changes:
+                row['conditions'].update(changes['conditions'])
+            else:
+                row.update(changes)
+
+        rule_edits = (('stack width', 'METAL7.1', dict(value=410)), ('stack width layer', 'METAL7.1',
+                dict(layers=['metal7', 'pad'])), ('stack space', 'METAL7.2', dict(value=410)), ('grid', 'GRID.1',
+                dict(value=5_000)), ('wide-space threshold', 'METAL1.5', dict(conditions=dict(width_gt_nm=200))),
+            ('analog cut size', 'VIA1.1', dict(value=80)), ('analog cut spacing', 'VIA1.2', dict(value=80)),
+            ('active enclosure layer', 'CONTACT.4', dict(layers=['active', 'pad'])), ('well enclosure layer',
+                'ACTIVE.3', dict(layers=['well', 'pad'])), ('well width layer', 'WELL.4', dict(layers=['nwell',
+                'pwell', 'pad'])), ('analog landing identity', 'METAL1.4', dict(id='METAL1.TEST')),
+            ('analog landing kind', 'METAL1.4', dict(kind='enclosure')), ('analog landing layers',
+                'METAL1.4', dict(layers=['metal1', 'metal2'])), ('analog landing relative layer', 'METAL1.4',
+                dict(relative_to=['via1', 'via2'])), ('absent relative layer', 'METAL1.1', dict(relative_to=[])))
+        controls = ((stack, 'thickness', lambda d: d['rows'][0]['thickness_nm'].update(value=86)),
             (stack, 'bottom', lambda d: d['rows'][2]['bottom_nm'].update(value=175)),
             (stack, 'top', lambda d: d['rows'][2]['top_nm'].update(value=305)),
             (stack, 'permittivity', lambda d: d['rows'][1]['eps_r'].update(value=3.25)),
-            (stack, 'field oxide depth',
-             lambda d: d['field_oxide_reference']['depth_nm'].update(value=305)),
-            (stack, 'field oxide permittivity',
-             lambda d: d['field_oxide_reference']['eps_r'].update(value=1.95)),
+            (stack, 'field oxide depth', lambda d: d['field_oxide_reference']['depth_nm'].update(value=305)),
+            (stack, 'field oxide permittivity', lambda d: d['field_oxide_reference']['eps_r'].update(value=1.95)),
             (layers, 'physical layer name', swap_active_and_marker_names),
             (layers, 'stack gds number', lambda d: self.layer(d, 'metal8').update(gds_layer=58)),
             (layers, 'drawing datatype', lambda d: self.layer(d, 'metal8')['purposes'].update(drawing=9)),
             (layers, 'analog pin datatype', lambda d: self.layer(d, 'metal2')['purposes'].update(pin=8)),
             (layers, 'analog label datatype', lambda d: self.layer(d, 'metal2')['purposes'].update(label=8)),
-            (layers, 'database unit', lambda d: d['database_unit_nm'].update(value=1)),
-            (rules, 'stack width', lambda d: self.rule(d, 'METAL7.1').update(value=410)),
-            (rules, 'stack width layer',
-             lambda d: self.rule(d, 'METAL7.1').update(layers=['metal7', 'pad'])),
-            (rules, 'stack space', lambda d: self.rule(d, 'METAL7.2').update(value=410)),
-            (rules, 'grid', lambda d: self.rule(d, 'GRID.1').update(value=5_000)),
-            (rules, 'wide-space threshold',
-             lambda d: self.rule(d, 'METAL1.5')['conditions'].update(width_gt_nm=200)),
-            (rules, 'analog cut size', lambda d: self.rule(d, 'VIA1.1').update(value=80)),
-            (rules, 'analog cut spacing', lambda d: self.rule(d, 'VIA1.2').update(value=80)),
-            (rules, 'active enclosure layer',
-             lambda d: self.rule(d, 'CONTACT.4').update(layers=['active', 'pad'])),
-            (rules, 'well enclosure layer',
-             lambda d: self.rule(d, 'ACTIVE.3').update(layers=['well', 'pad'])),
-            (rules, 'well width layer',
-             lambda d: self.rule(d, 'WELL.4').update(layers=['nwell', 'pwell', 'pad'])),
-            (rules, 'analog landing identity',
-             lambda d: self.rule(d, 'METAL1.4').update(id='METAL1.TEST')),
-            (rules, 'analog landing kind',
-             lambda d: self.rule(d, 'METAL1.4').update(kind='enclosure')),
-            (rules, 'analog landing layers',
-             lambda d: self.rule(d, 'METAL1.4').update(layers=['metal1', 'metal2'])),
-            (rules, 'analog landing relative layer',
-             lambda d: self.rule(d, 'METAL1.4').update(relative_to=['via1', 'via2'])),
-            (rules, 'absent relative layer',
-             lambda d: self.rule(d, 'METAL1.1').update(relative_to=[])),
-        )
+            (layers, 'database unit', lambda d: d['database_unit_nm'].update(value=1)), *((rules, field, lambda d,
+                rule=rule, changes=changes: edit_rule(d, rule, changes)) for field, rule, changes in rule_edits))
         for name, field, change in controls:
             with self.subTest(field=field):
                 self.assert_edit_changes_identity(name, change)
 
     def test_stack_identity_pins_extraction_table_and_oxide_fields(self):
         def leaves(value, path):
-            if isinstance(value, dict) and value:
-                for key, child in value.items():
+            if isinstance(value, (dict, list)) and value:
+                for key, child in value.items() if isinstance(value, dict) else enumerate(value):
                     yield from leaves(child, (*path, key))
-            elif isinstance(value, list) and value:
-                for index, child in enumerate(value):
-                    yield from leaves(child, (*path, index))
             else:
                 yield path, value
 
@@ -203,19 +182,12 @@ class WireTechnologyIdentityTests(unittest.TestCase):
         for key in ('eps_r', 'depth_nm'):
             path = ('field_oxide_reference', key)
             paths.append((*path, 'value'))
-            paths.extend((*path, 'provenance', attribute)
-                         for attribute in ('class', 'justification', 'decision'))
-
+            paths.extend((*path, 'provenance', attribute) for attribute in ('class', 'justification', 'decision'))
         stack_path = self.root/name
         for path in paths:
-            value = stack
-            for part in path:
-                value = value[part]
-            for leaf, original in leaves(value, path):
+            for leaf, original in leaves(reduce(getitem, path, stack), path):
                 with self.subTest(field=leaf):
-                    parent = stack
-                    for part in leaf[:-1]:
-                        parent = parent[part]
+                    parent = reduce(getitem, leaf[:-1], stack)
                     key = leaf[-1]
                     parent[key] = 'test perturbation'
                     try:
@@ -231,26 +203,21 @@ class WireTechnologyIdentityTests(unittest.TestCase):
                 def reorder(document):
                     row = next(row for row in document['derived'] if row['name'] == derived)
                     row['expression'] = ' '.join(reversed(row['expression'].split()))
-
                 self.assert_edit_changes_identity(name, reorder)
 
     def test_analog_fixture_rule_reads_change_wire_identity(self):
         rule_ids = set()
         lookup = Inputs.rule
-
         def track_rule(inputs, rule_id):
             rule_ids.add(rule_id)
             return lookup(inputs, rule_id)
-
         with patch.object(Inputs, 'rule', track_rule):
             baseline = self.fixture_layouts(self.root)
         name = 'tech/rules.json'
-        for rule_id in sorted(rule_ids):
-            for key in ('unit', 'value'):
-                with self.subTest(rule=rule_id, field=key):
-                    self.assert_edit_changes_identity(
-                        name, lambda d: self.rule(d, rule_id).update({key: 'test perturbation'}))
-
+        for rule_id, key in product(sorted(rule_ids), ('unit', 'value')):
+            with self.subTest(rule=rule_id, field=key):
+                self.assert_edit_changes_identity(
+                    name, lambda d: self.rule(d, rule_id).update({key: 'test perturbation'}))
         # An enclosure used by the tap PCell, independent of the field sweep.
         self.edit(name, lambda d: self.rule(d, 'CONTACT.4').update(value=55))
         self.assert_only_identity_changes(name)
@@ -263,7 +230,6 @@ class WireTechnologyIdentityTests(unittest.TestCase):
             item, _, _ = provider.environment('metal1')
             width, gap = item['minimum_width'], item['minimum_spacing']
             return canonical(provider.wire('metal1', width, [(width, gap)]))
-
         self.edit('tech/layers.json', self.add_marker)
         self.edit('tech/rules.json', self.change_density_metadata)
         self.edit('tech/stack.json', lambda d: d.update(description='test perturbation'))
@@ -296,7 +262,6 @@ class WireTechnologyIdentityTests(unittest.TestCase):
 
         def coupon_result(coupon, tolerance):
             return dict(id=coupon['id'], expected=coupon['expected'], ratios={}, **{'pass': True})
-
         record = self.root/'wire.json.gz'
         tail = dict(environment='metal1/substrate/open', widths_nm=[65, 65], spacing_nm=100)
         summary = dict(tail=tail, flanked_total_failures=0)
@@ -304,21 +269,16 @@ class WireTechnologyIdentityTests(unittest.TestCase):
         solved = dict(mutual=[[0, 1], [1, 0]], total=[2])
         exact = [dict(id=name, actual_F_per_m=1, expected_F_per_m=1, **{'pass': True})
                  for name in ('coax_256', 'coax_512')]
-        with (patch.object(qualification, 'RECORD', record),
-              patch.object(qualification, 'inventory', return_value=({}, {})),
-              patch.object(qualification, 'uniform_arrays', return_value=[]),
-              patch.object(qualification, 'wide_and_substrate', return_value=wide),
-              patch.object(qualification, 'summary', return_value=summary),
-              patch.object(qualification, 'solved', return_value=solved),
-              patch.object(qualification, 'analog_observations', return_value={}),
-              patch.object(field, 'verify_coupon', side_effect=coupon_result),
-              patch.object(field, 'exact_checks', return_value=exact),
-              patch.object(field, 'wire_section'),
-              patch.object(field, 'metrics', return_value={'total_F_per_m': 1}),
-              redirect_stdout(io.StringIO())):
+        with (patch.object(qualification, 'RECORD', record), patch.object(qualification, 'inventory',
+                return_value=({}, {})), patch.object(qualification, 'uniform_arrays', return_value=[]),
+            patch.object(qualification, 'wide_and_substrate', return_value=wide),
+            patch.object(qualification, 'summary', return_value=summary), patch.object(qualification, 'solved',
+                return_value=solved), patch.object(qualification, 'analog_observations', return_value={}),
+            patch.object(field, 'verify_coupon', side_effect=coupon_result),
+            patch.object(field, 'exact_checks', return_value=exact), patch.object(field, 'wire_section'),
+            patch.object(field, 'metrics', return_value={'total_F_per_m': 1}), redirect_stdout(io.StringIO())):
             qualification.generate(self.root/'work', jobs=1)
             raw_verification = field.verify()
-
         generated = load_record(record)
         nested = generated['solver_verification']['input_sha256']
         raw = raw_verification['input_sha256']
@@ -329,7 +289,6 @@ class WireTechnologyIdentityTests(unittest.TestCase):
                 self.assertNotEqual(nested[name], raw[name])
         coupon = 'generators/pex/cap_coupons.json'
         self.assertEqual(nested[coupon], hashlib.sha256((ROOT/coupon).read_bytes()).hexdigest())
-
 
 class QualificationTests(unittest.TestCase):
     def test_committed_record_matches_every_input_and_full_inventory(self):
@@ -351,20 +310,19 @@ class QualificationTests(unittest.TestCase):
         for name in identities():
             changed={**identities(),name:'changed'}
             with self.subTest(input=name),patch('checks.pex.qualification.identities',return_value=changed):
-                with self.assertRaisesRegex(ValueError,'regenerate with'):
-                    load_record()
+                self.assertRaisesRegex(ValueError, 'regenerate with', load_record)
 
     def test_corrupt_and_failed_records_refuse(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'record.json.gz'
             for contents in (b'bad gzip',gzip.compress(b'{}')):
                 path.write_bytes(contents)
-                with self.assertRaises(ValueError):load_record(path)
+                self.assertRaises(ValueError, load_record, path)
             document=load_record()
             document['passed']=False
             document['content_sha256']=hashlib.sha256(canonical(document)).hexdigest()
             path.write_bytes(gzip.compress(canonical(document)))
-            with self.assertRaises(ValueError):load_record(path)
+            self.assertRaises(ValueError, load_record, path)
             document['passed']=True  # A mutation without updating its digest.
             path.write_bytes(gzip.compress(canonical(document)))
-            with self.assertRaises(ValueError):load_record(path)
+            self.assertRaises(ValueError, load_record, path)

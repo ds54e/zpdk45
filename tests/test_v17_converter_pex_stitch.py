@@ -24,9 +24,7 @@ from generators.top.routing import Routing
 class StitchTests(unittest.TestCase):
     def setUp(self):
         (ROOT/'build').mkdir(exist_ok=True)
-        scratch = TemporaryDirectory(dir=ROOT/'build', prefix='pex-unit-')
-        self.addCleanup(scratch.cleanup)
-        self.work = Path(scratch.name)
+        self.work = Path(self.enterContext(TemporaryDirectory(dir=ROOT/'build', prefix='pex-unit-')))
 
     def test_check_is_not_an_unregistered_entry_point(self):
         self.assertNotIn('checks/mixed/dual_domain_pex_check.py', run_all.unregistered())
@@ -52,23 +50,18 @@ class StitchTests(unittest.TestCase):
                                     ['Rground_probe', 'px_0_1', '0', '1meg']]), name, cdl)
 
     def test_simulator_failure_exit_codes(self):
-        cases = ((-9, 'killed', 2), (1, 'internal error', 2), (1, 'singular matrix', 1))
-        for returncode, diagnostic, status in cases:
+        def qualify(work, pdk, report):
+            pex.ngspice_op('ngspice', work, '', work)
+        for returncode, diagnostic, status in ((-9, 'killed', 2), (1, 'internal error', 2), (1, 'singular matrix', 1)):
             result = subprocess.CompletedProcess(['ngspice'], returncode, '', diagnostic)
-
-            def qualify(work, pdk, report):
-                pex.ngspice_op('ngspice', work, '', work)
-
-            with (self.subTest(returncode=returncode, diagnostic=diagnostic),
-                  patch.object(check, 'ROOT', self.work), patch.object(check, 'qualify', qualify),
-                  patch.object(pex, 'command', return_value=result)):
+            with (self.subTest(returncode=returncode, diagnostic=diagnostic), patch.object(check, 'ROOT', self.work),
+                  patch.object(check, 'qualify', qualify), patch.object(pex, 'command', return_value=result)):
                 self.assertEqual(check.main(['--out', str(self.work/'report.json')]), status)
 
     def test_missing_op_vector_after_successful_stepping_is_an_interface_error(self):
-        result = subprocess.CompletedProcess(['ngspice'], 0, 'No. of Data Rows : 1\n',
-                                             'Note: Starting dynamic gmin stepping\n'
-                                             'Note: Dynamic gmin stepping completed\n'
-                                             'Error: no such vector v(xtop.unknown)\n')
+        result = subprocess.CompletedProcess(
+            ['ngspice'], 0, 'No. of Data Rows : 1\n', 'Note: Starting dynamic gmin stepping\n'
+            'Note: Dynamic gmin stepping completed\n' 'Error: no such vector v(xtop.unknown)\n')
         with patch.object(pex, 'command', return_value=result):
             with self.assertRaisesRegex(ValueError, 'could not resolve an operating-point probe'):
                 pex.ngspice_op('ngspice', self.work, '', self.work)
@@ -88,12 +81,17 @@ class StitchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'typ/controller: native partition provenance mismatch'):
             pex.assemble_corner(self.work, 'typ', sources, {'controller': receipt}, {})
 
-    def test_manifest_keys_are_exact_and_unique(self):
-        deck = self.work/'die.spice'
+    def manifest_fixture(self, *, copy_ports=False, copy_probes=False):
+        deck, path = self.work/'die.spice', self.work/'manifest.json'
         deck.write_text('fixture')
-        path = self.work/'manifest.json'
-        manifest = dict(top=pex.die.TOP, ports=dict(pex.PORTS), probes=pex.PROBES, temperature_C=25,
-                        die_pex_sha256=pex.digest(deck), spice_sha256=pex.digest(deck), rc_corner='typ')
+        digest = pex.digest(deck)
+        ports = dict(pex.PORTS) if copy_ports else pex.PORTS
+        probes = dict(pex.PROBES) if copy_probes else pex.PROBES
+        return deck, path, dict(top=pex.die.TOP, ports=ports, probes=probes, temperature_C=25,
+                                die_pex_sha256=digest, spice_sha256=digest, rc_corner='typ')
+
+    def test_manifest_keys_are_exact_and_unique(self):
+        deck, path, manifest = self.manifest_fixture(copy_ports=True)
         circuit = (pex.die.TOP, pex.die.PORT_ORDER, [['Xprobes', *pex.PROBES, 'probes']])
         with patch.object(pex, 'reconcile_top', return_value={pex.die.TOP.lower(): circuit}):
             write_json(path, manifest)
@@ -102,23 +100,16 @@ class StitchTests(unittest.TestCase):
             self.assertNotEqual(duplicate, json.dumps(manifest))
             for text in (duplicate, '{"top": "duplicate", ' + json.dumps(manifest)[1:]):
                 path.write_text(text)
-                with self.assertRaisesRegex(ValueError, 'Duplicate JSON'):
-                    check.manifest_contract(deck, path, 'typ')
+                self.assertRaisesRegex(ValueError, 'Duplicate JSON', check.manifest_contract, deck, path, 'typ')
             manifest['ports']['pad_clock'] = manifest['ports'].pop('pad_clk')
             write_json(path, manifest)
-            with self.assertRaisesRegex(ValueError, 'manifest interface'):
-                check.manifest_contract(deck, path, 'typ')
+            self.assertRaisesRegex(ValueError, 'manifest interface', check.manifest_contract, deck, path, 'typ')
 
     def test_manifest_probes_must_name_electrical_terminals(self):
-        deck, path = self.work/'die.spice', self.work/'manifest.json'
-        deck.write_text('fixture')
-        manifest = dict(top=pex.die.TOP, ports=pex.PORTS, probes=dict(pex.PROBES), temperature_C=25,
-                        die_pex_sha256=pex.digest(deck), spice_sha256=pex.digest(deck), rc_corner='typ')
-        cards = [['Xcontroller', *pex.PROBES, 'ramp_ctrl'],
-                 ['Xextra', 'cmp', 'other_master', 'params:', 'size=1'],
-                 ['M1', 'a', 'b', 'c', 'd', 'mos_model', 'l=1'],
-                 ['D1', 'a', 'b', 'diode_model'], ['Rwire', 'a', 'b', 'resistor_model', '1k'],
-                 ['C1', 'a', 'b', 'capacitor_model', '1p']]
+        deck, path, manifest = self.manifest_fixture(copy_probes=True)
+        cards = [['Xcontroller', *pex.PROBES, 'ramp_ctrl'], ['Xextra', 'cmp', 'other_master', 'params:', 'size=1'],
+                 ['M1', 'a', 'b', 'c', 'd', 'mos_model', 'l=1'], ['D1', 'a', 'b', 'diode_model'],
+                 ['Rwire', 'a', 'b', 'resistor_model', '1k'], ['C1', 'a', 'b', 'capacitor_model', '1p']]
         circuit = (pex.die.TOP, pex.die.PORT_ORDER, cards)
         with patch.object(pex, 'reconcile_top', return_value={pex.die.TOP.lower(): circuit}):
             for value in ('ramp_ctrl', 'other_master', 'mos_model', 'diode_model', 'resistor_model',
@@ -126,24 +117,15 @@ class StitchTests(unittest.TestCase):
                 with self.subTest(value=value):
                     manifest['probes']['cmp'] = value
                     write_json(path, manifest)
-                    with self.assertRaisesRegex(ValueError, 'manifest interface'):
-                        check.manifest_contract(deck, path, 'typ')
+                    self.assertRaisesRegex(ValueError, 'manifest interface', check.manifest_contract, deck, path, 'typ')
 
     def test_canonical_spice_ignores_native_ids_edge_order_and_roundoff(self):
-        first = [
-            ['Xd', 'px_1_110', 'a', 'device'],
-            ['Rinput', 'a', 'px_1_100', '1.0000000000000002'],
-            ['Rdevice', 'px_1_110', 'px_1_100', '2'],
-            ['Rstub', 'px_1_100', 'px_1_111', '3'],
-            ['C0', 'b', 'a', '1fF'],
-        ]
-        second = [
-            ['Xd', 'px_1_111', 'a', 'device'],
-            ['C9', 'a', 'b', '1e-15'],
-            ['Rstub_rev', 'px_1_99', 'px_1_110', '3'],
-            ['Rinput_rev', 'px_1_99', 'a', '1'],
-            ['Rdevice_rev', 'px_1_99', 'px_1_111', '2'],
-        ]
+        first = [['Xd', 'px_1_110', 'a', 'device'],
+                 ['Rinput', 'a', 'px_1_100', '1.0000000000000002'], ['Rdevice', 'px_1_110', 'px_1_100', '2'],
+                 ['Rstub', 'px_1_100', 'px_1_111', '3'], ['C0', 'b', 'a', '1fF']]
+        second = [['Xd', 'px_1_111', 'a', 'device'],
+                  ['C9', 'a', 'b', '1e-15'], ['Rstub_rev', 'px_1_99', 'px_1_110', '3'],
+                  ['Rinput_rev', 'px_1_99', 'a', '1'], ['Rdevice_rev', 'px_1_99', 'px_1_111', '2']]
         files = [self.work/f'{i}/die_pex.spice' for i in range(2)]
         for rows, path in zip((first, second), files, strict=True):
             path.parent.mkdir()
@@ -173,8 +155,7 @@ class StitchTests(unittest.TestCase):
                 routing.path(net['name'], path['points'], path['segments'], ends)
             return routing.geometry
 
-        with self.assertRaisesRegex(ValueError, 'Two nets'):
-            verify(nets)
+        self.assertRaisesRegex(ValueError, 'Two nets', verify, nets)
         geometry = verify(pex.comparator_routes({'nets': nets})['nets'])
         self.assertTrue(all(sum(layer == 'metal1' for layer, _ in shapes) == 1 for shapes in geometry.values()))
 
@@ -184,16 +165,22 @@ class NativeStitchTests(unittest.TestCase):
     def setUpClass(cls):
         build = ROOT/'build'
         build.mkdir(exist_ok=True)
-        scratch = TemporaryDirectory(dir=build, prefix='pex-stitch-tests-')
-        cls.addClassCleanup(scratch.cleanup)
-        cls.work = Path(scratch.name)
+        cls.work = Path(cls.enterClassContext(TemporaryDirectory(dir=build, prefix='pex-stitch-tests-')))
         cls.pdk = pex.die.DEFAULT_PDK
         cls.store = build/'v17-pex/sections'
         cls.clean = pex.coupon(cls.work/'clean', cls.pdk, cls.store)
 
+    def run_klayout(self, work, name, body):
+        script, log = (work/f'{name}.{extension}' for extension in ('py', 'log'))
+        script.write_text('from pathlib import Path\n' 'import pya, sys\n'
+            f'sys.path.insert(0, {str(ROOT)!r})\n' 'from examples.mixed.converter import dual_domain_pex as pex\n'
+            + body)
+        result = pex.command([executable('klayout'), '-b', '-r', script], log)
+        self.assertEqual(result.returncode, 0, log.read_text())
+
     def test_removed_top_level_via(self):
-        with self.assertRaisesRegex(pex.PhysicalError, 'Open'):
-            pex.coupon(self.work/'broken', self.pdk, self.store, broken=True)
+        self.assertRaisesRegex(pex.PhysicalError, 'Open', pex.coupon,
+                               self.work/'broken', self.pdk, self.store, broken=True)
 
     def test_dropped_parallel_coupling_cap(self):
         outcome = check.cap_controls(self.clean)
@@ -210,29 +197,19 @@ class NativeStitchTests(unittest.TestCase):
     def test_top_and_controller_crossing_stitches_one_reciprocal_capacitor(self):
         work = self.work/'crossing'
         work.mkdir()
-        script = work/'crossing.py'
-        script.write_text(
-            'from pathlib import Path\n'
-            'import pya, sys\n'
-            f'sys.path.insert(0, {str(ROOT)!r})\n'
-            'from examples.mixed.converter import dual_domain_pex as pex\n'
+        self.run_klayout(work, 'crossing',
             f'kit, work, store = map(Path, {(str(self.pdk), str(work), str(self.store))!r})\n'
             'corner = pex.layout_rc.selected_corner(kit, "typ")\n'
-            'tech = pex.routed_io.technology(corner)\n'
-            'width = int(140 / tech["dbu_nm"])\n'
+            'tech = pex.routed_io.technology(corner)\n' 'width = int(140 / tech["dbu_nm"])\n'
             'top = {"ibias": {"metal6": pya.Region(pya.Box(0, 0, 10*width, width))}}\n'
             'internal = "N636f756e745b305d"\n'
             'controller = {internal: {"metal3": pya.Region(pya.Box(0, -4*width, width, 6*width))}}\n'
-            'move = pya.Trans(4*width, 0)\n'
-            'parent, leaf, taps = pex.die_route_fields(\n'
+            'move = pya.Trans(4*width, 0)\n' 'parent, leaf, taps = pex.die_route_fields(\n'
             '    work, (top, {}), controller, ["VSS"], ["VSSC"], move, tech, store, corner)\n'
             'ambient = dict(top, **{pex.CONTROLLER_TAP + internal: {\n'
             '    "metal3": controller[internal]["metal3"].transformed(move)}})\n'
             'flat = pex.field_caps(ambient, tech, store, corner, "0", work/"flat")\n'
             'pex.write_json(work/"crossing.json", dict(parent=parent, leaf=leaf, taps=taps, flat=flat))\n')
-        log = work/'crossing.log'
-        result = pex.command([executable('klayout'), '-b', '-r', script], log)
-        self.assertEqual(result.returncode, 0, log.read_text())
         data = pex.strict_json(work/'crossing.json')
         internal = 'N636f756e745b305d'
         pair = {pex.CONTROLLER_TAP + internal, 'ibias'}
@@ -268,25 +245,14 @@ class NativeStitchTests(unittest.TestCase):
         die_dir, _, sources, stock = pex.prepare(work, self.pdk, None, gds, source)
         self.assertFalse(stock)
         destination = work/'compact.spice'
-        script = work/'compact.py'
         master, reference = sources['COMPARATOR']
-        script.write_text(
-            'from pathlib import Path\n'
-            'import pya, sys\n'
-            f'sys.path.insert(0, {str(ROOT)!r})\n'
-            'from examples.mixed.converter import dual_domain_pex as pex\n'
-            'pex.extract.application_version(pya.Application.instance().version())\n'
+        self.run_klayout(work, 'compact', 'pex.extract.application_version(pya.Application.instance().version())\n'
             f'kit, die, store = map(Path, {(str(self.pdk), str(die_dir), str(self.store))!r})\n'
-            'corner = pex.layout_rc.selected_corner(kit, "typ")\n'
-            'layout = pya.Layout()\n'
-            f'layout.read(str(die/{pex.die.GDS!r}))\n'
-            'receipt = pex.strict_json(die/"placement.json")\n'
+            'corner = pex.layout_rc.selected_corner(kit, "typ")\n' 'layout = pya.Layout()\n'
+            f'layout.read(str(die/{pex.die.GDS!r}))\n' 'receipt = pex.strict_json(die/"placement.json")\n'
             'pex.validate_comparator_routes(layout, receipt, pex.Inputs(kit), pex.routed_io.technology(corner))\n'
             f'gds, cdl, out = map(Path, {(str(master), str(reference), str(destination))!r})\n'
             'out.write_text(pex.comparator_native(gds, cdl, corner, kit, store, None))\n')
-        log = work/'compact.log'
-        result = pex.command([executable('klayout'), '-b', '-r', script], log)
-        self.assertEqual(result.returncode, 0, log.read_text())
         actual = pex.definitions(destination.read_text())['comparator']
         pex.reconcile_leaf(actual, pex.definitions(source.read_text())['comparator'])
         resistors, caps = pex.elements(actual[2])
@@ -329,8 +295,7 @@ class NativeStitchTests(unittest.TestCase):
         with patch.object(pex, 'ACTIVE', (name,)), patch.object(pex, 'command', side_effect=substitute):
             pex.io_spice(work, self.pdk, sources, 'min', self.store)
             with (patch.object(pex, 'extract_die', side_effect=extract_die),
-                  patch.object(pex, 'canonical_block', wraps=pex.canonical_block) as canonical,
-                  redirect_stderr(log)):
+                  patch.object(pex, 'canonical_block', wraps=pex.canonical_block) as canonical, redirect_stderr(log)):
                 self.assertEqual(pex.main(['--out', str(output), '--rc-corner', 'typ']), 2)
                 canonical.assert_not_called()
         self.assertIn('IO_DOWN: stale native RC provenance', log.getvalue())
@@ -342,8 +307,7 @@ class NativeStitchTests(unittest.TestCase):
         for path, layout in zip(paths, (self.clean, alternate), strict=True):
             caps = layout['flat']['caps']
             resistance = layout['flat']['series_R_ohm']
-            path.write_text(pex.block('PEX_COUPON', ['a', 'b'],
-                                      [['Rseries', 'a', 'end', str(resistance)], *caps]))
+            path.write_text(pex.block('PEX_COUPON', ['a', 'b'], [['Rseries', 'a', 'end', str(resistance)], *caps]))
         gds = self.work/'clean/flat.gds'
         manifest = dict(gds_sha256=pex.digest(gds), spice_sha256=pex.digest(paths[0]))
         self.assertEqual(pex.verify_route(paths[0], manifest, manifest, gds=gds), paths[0].read_text())

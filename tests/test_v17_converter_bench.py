@@ -45,7 +45,6 @@ def conversion_waveform(*, timed_out=True, power_on=False, early_done=None, late
                         ('start', [(start-half, 1), (start+half, 0)])):
         for prefix, delay, supply in (('pad', 0, 1.8), ('io', 25, 1.8), ('core', 50, 1.)):
             pins[f'{prefix}_{pin}'] = [(0, 0.), *((t+delay, bit*supply) for t, bit in events)]
-
     done_events = [(0, int(power_on))]
     if power_on:
         done_events.append((clear, 0))
@@ -89,50 +88,45 @@ class BenchTests(unittest.TestCase):
         model = thkox_library_source(bench.ROOT).read_bytes()
         nominal = bench.Conditions()
         bench.validate_envelope(nominal, model)
-        for conditions, content, message in (
-            (replace(nominal, temp=85), model, 'temperature'),
-            (replace(nominal, v_core=1.01), model, 'supply envelope'),
-            (replace(nominal, v_core=1.00005), model, 'supply envelope'),
-            (replace(nominal, v_io=0), model, 'supply envelope'),
-            (replace(nominal, v_io=1.80005), model, 'supply envelope'),
-            (replace(nominal, v_io=float('nan')), model, 'supply envelope'),
-            (nominal, model + b' ', 'SHA-256'),
-        ):
+        for conditions, content, message in ((replace(nominal, temp=85), model, 'temperature'),
+                                             (replace(nominal, v_core=1.01), model, 'supply envelope'),
+                                             (replace(nominal, v_core=1.00005), model, 'supply envelope'),
+                                             (replace(nominal, v_io=0), model, 'supply envelope'),
+                                             (replace(nominal, v_io=1.80005), model, 'supply envelope'),
+                                             (replace(nominal, v_io=float('nan')), model, 'supply envelope'),
+                                             (nominal, model + b' ', 'SHA-256')):
             with self.subTest(conditions=conditions, message=message), self.assertRaisesRegex(ValueError, message):
                 bench.validate_envelope(conditions, content)
 
     def test_cli_refuses_invalid_inputs_before_creating_work_or_probing_tools(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            build = root/'build'
-            models = build/'pdk'/bench.MODEL_DIR
-            models.mkdir(parents=True)
-            (models/bench.THICK_LIB).write_bytes(thkox_library_source(bench.ROOT).read_bytes())
-            receipt = build/'piece.json'
-            deck, manifest = root/'converter.spice', root/'manifest.json'
-            deck.write_text('.include other.lib\n')
-            external = ['--pex-spice', str(deck), '--pex-manifest', str(manifest)]
-            record = dict(top='dut', rc_corner='typ', die_pex_sha256=sha256(deck.read_bytes()).hexdigest(),
-                          ports=dict(zip(bench.PORTS, bench.PORTS)),
-                          probes=dict(zip(bench.INTERNAL_PROBES, bench.INTERNAL_PROBES)))
-            for args, fields, message in (
-                (['--standalone-pex', '--temp', '85'], {}, 'temperature'),
-                (['--standalone-pex', '--vin-slice', '5/5'], {}, 'VIN slice'),
-                (external, {}, 'digest'),
-                (external, record, 'Unsupported stitched SPICE card'),
-            ):
-                with (self.subTest(message=message), patch.object(bench, 'ROOT', root),
-                      patch.object(bench, 'pinned_ngspice') as ngspice,
-                      patch.object(bench, 'mapped_controller') as yosys):
-                    manifest.write_text(json.dumps(fields))
-                    self.assertEqual(check.main([*args, '--piece-out', str(receipt)]), 2)
-                    result = json.loads(receipt.read_text())
-                    self.assertIn(message, result['error'])
-                    self.assertEqual(result['conditions']['comparison_tolerance_V'],
-                                     bench.TERMINAL_COMPARISON_TOLERANCE_V)
-                    self.assertEqual(list(build.glob('dual-domain-*')), [])
-                    ngspice.assert_not_called()
-                    yosys.assert_not_called()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        build = root/'build'
+        models = build/'pdk'/bench.MODEL_DIR
+        models.mkdir(parents=True)
+        (models/bench.THICK_LIB).write_bytes(thkox_library_source(bench.ROOT).read_bytes())
+        receipt = build/'piece.json'
+        deck, manifest = root/'converter.spice', root/'manifest.json'
+        deck.write_text('.include other.lib\n')
+        external = ['--pex-spice', str(deck), '--pex-manifest', str(manifest)]
+        record = dict(top='dut', rc_corner='typ', die_pex_sha256=sha256(deck.read_bytes()).hexdigest(),
+                      ports=dict(zip(bench.PORTS, bench.PORTS)),
+                      probes=dict(zip(bench.INTERNAL_PROBES, bench.INTERNAL_PROBES)))
+        for args, fields, message in ((['--standalone-pex', '--temp', '85'], {}, 'temperature'),
+                                      (['--standalone-pex', '--vin-slice', '5/5'], {}, 'VIN slice'),
+                                      (external, {}, 'digest'),
+                                      (external, record, 'Unsupported stitched SPICE card')):
+            with (self.subTest(message=message), patch.object(bench, 'ROOT', root),
+                  patch.object(bench, 'pinned_ngspice') as ngspice,
+                  patch.object(bench, 'mapped_controller') as yosys):
+                manifest.write_text(json.dumps(fields))
+                self.assertEqual(check.main([*args, '--piece-out', str(receipt)]), 2)
+                result = json.loads(receipt.read_text())
+                self.assertIn(message, result['error'])
+                self.assertEqual(result['conditions']['comparison_tolerance_V'],
+                                 bench.TERMINAL_COMPARISON_TOLERANCE_V)
+                self.assertEqual(list(build.glob('dual-domain-*')), [])
+                ngspice.assert_not_called()
+                yosys.assert_not_called()
 
     def test_terminal_audit_tracks_internal_and_body_pairs(self):
         cells = bench.definitions('''
@@ -163,15 +157,13 @@ Rwell well vdd 1
             ('thick', 'nfet_thkox_x', 1.8, (1.800014, 1.80009, 1.80010, 1.80011, 1.813, 2.150)),
             ('thick', 'nfet_thkox_x', 1.62, (1.620014, 1.62009, 1.62010, 1.62011, 1.633, 1.970)),
             # Binary float addition puts the edge one float below 1.13010.
-            ('thick', 'nfet_thkox_x', 1.13, (1.130014, 1.13009, 1.13010, 1.13011, 1.143, 1.480)),
-        ):
+            ('thick', 'nfet_thkox_x', 1.13, (1.130014, 1.13009, 1.13010, 1.13011, 1.143, 1.480))):
             conditions = bench.Conditions() if oxide == 'thin' else bench.Conditions(v_io=limit)
             devices = (('xdut.x0', model, ('ground', 'gate', 'ground', 'ground')),)
             feedthrough, below, edge, above, millivolts, large = voltages
-            for voltage, fails in (
-                (limit, False), (feedthrough, False), (below, False), (edge, False),
-                (nextafter(edge, float('inf')), True), (above, True), (millivolts, True), (large, True),
-            ):
+            for voltage, fails in ((limit, False), (feedthrough, False),
+                                   (below, False), (edge, False), (nextafter(edge, float('inf')), True),
+                                   (above, True), (millivolts, True), (large, True)):
                 with self.subTest(oxide=oxide, limit=limit, voltage=voltage):
                     trace = Trace([(0, 0., 0.), (10, 0., voltage)], ['ground', 'gate'])
                     maxima, overdrives = bench.audit_terminals(trace, devices, conditions)
@@ -195,48 +187,36 @@ Rwell well vdd 1
         thick = 'nfet_thkox_x'
         trace = Trace([(0, 0., 1.113, 1.8, 1.800014, 1.800110), (10, 0., 1.113, 1.8, 1.800014, 1.800110)],
                       ['ground', 'core', 'rail', 'feedthrough', 'over_rail'])
-        devices = tuple((name, model, ('ground', gate, 'ground', 'ground')) for name, model, gate in (
-            ('xdut.xctrl.x0', thin, 'core'),
-            ('xdut.xout0.x0', thick, 'over_rail'),
-            ('xdut.xout0.x1', thick, 'over_rail'),
-            ('xdut.xout1.x0', thick, 'rail'),
-            ('xdut.xout2.x0', thick, 'feedthrough'),
-        ))
-        with (TemporaryDirectory() as directory,
-              patch.object(bench, 'simulate', return_value=trace),
+        devices = tuple((name, model, ('ground', gate, 'ground', 'ground')) for name,
+                        model, gate in (('xdut.xctrl.x0', thin, 'core'),
+                                        ('xdut.xout0.x0', thick, 'over_rail'), ('xdut.xout0.x1', thick, 'over_rail'),
+                                        ('xdut.xout1.x0', thick, 'rail'), ('xdut.xout2.x0', thick, 'feedthrough')))
+        with (TemporaryDirectory() as directory, patch.object(bench, 'simulate', return_value=trace),
               patch.object(check, 'decode', return_value=((), ())),
               patch.object(check, 'verify_replay', return_value={})):
             row = check.run_point(Path(directory)/'point', None, None, None, (None, devices),
                                   bench.Conditions(), .625, None, None)
         self.assertEqual(row['status'], 1)
         self.assertEqual(row['terminal_maxima']['thick']['voltage_V'], 1.800110)
-        self.assertEqual([(f['device'], f['cell'], f['oxide'], f['limit_V']) for f in row['failures']], [
-            ('xdut.xctrl.x0', 'xdut.xctrl', 'thin', 1.1),
-            ('xdut.xout0.x0', 'xdut.xout0', 'thick', 1.8),
-            ('xdut.xout0.x1', 'xdut.xout0', 'thick', 1.8),
-        ])
+        self.assertEqual([(f['device'], f['cell'], f['oxide'], f['limit_V']) for f in row['failures']],
+                         [('xdut.xctrl.x0', 'xdut.xctrl', 'thin', 1.1), ('xdut.xout0.x0', 'xdut.xout0', 'thick', 1.8),
+                          ('xdut.xout0.x1', 'xdut.xout0', 'thick', 1.8)])
         for failure in row['failures']:
             self.assertEqual(failure['comparison_tolerance_V'], bench.TERMINAL_COMPARISON_TOLERANCE_V)
             self.assertIn('comparison tolerance 0.1 mV', failure['diagnostic'])
 
     def test_bypass_catches_only_start_boundary_or_receiver_overdrive(self):
         network = bench.Network('', 'dut', {'core_start': 'xdut.io_start'}, {})
-        devices = (
-            ('xdut.start_fet', 'nfet_core_x', ('d', 'xdut.io_start', 's', 'b')),
-            ('xdut.other_fet', 'nfet_core_x', ('d', 'xdut.cmp', 's', 'b')),
-            ('xdut.pad_fet', 'nfet_thkox_x', ('d', 'xdut.io_start', 's', 'b')),
-        )
-        for criterion, device, voltage, expected in (
-            ('overdrive', 'xdut.start_fet', 1.113, False),
-            ('overdrive', 'xdut.start_fet', 1.5, False),
-            ('overdrive', 'xdut.other_fet', 1.8, False),
-            ('overdrive', 'xdut.pad_fet', 1.84, False),
-            ('overdrive', 'xdut.start_fet', 1.6, True),
+        devices = (('xdut.start_fet', 'nfet_core_x', ('d', 'xdut.io_start', 's', 'b')),
+                   ('xdut.other_fet', 'nfet_core_x', ('d', 'xdut.cmp', 's', 'b')),
+                   ('xdut.pad_fet', 'nfet_thkox_x', ('d', 'xdut.io_start', 's', 'b')))
+        for criterion, device, voltage, expected in (('overdrive', 'xdut.start_fet', 1.113, False),
+            ('overdrive', 'xdut.start_fet', 1.5, False), ('overdrive', 'xdut.other_fet', 1.8, False),
+            ('overdrive', 'xdut.pad_fet', 1.84, False), ('overdrive', 'xdut.start_fet', 1.6, True),
             ('level-shifter', 'io_start to core_start changed edge order', 0., True),
             ('logic-level', 'core_start: unsettled', 0., True),
             ('logic-level', 'core_rst_n was unsettled', 0., False),
-            ('level-shifter', 'core_startup lost an edge', 0., False),
-        ):
+            ('level-shifter', 'core_startup lost an edge', 0., False)):
             with self.subTest(criterion=criterion, device=device, voltage=voltage):
                 row = dict(status=1, failures=[dict(criterion=criterion, device=device,
                                                     voltage_V=voltage, diagnostic=device)])
@@ -254,52 +234,46 @@ Rwell well vdd 1
                 bench.load_trace(path, {'pin': 'node'}, ['v(node)'])
 
     def test_simulation_emits_approved_solver_options(self):
-        with (TemporaryDirectory() as directory, patch.object(bench, 'native'),
-              patch.object(bench, 'load_trace')):
+        with (TemporaryDirectory() as directory, patch.object(bench, 'native'), patch.object(bench, 'load_trace')):
             work = Path(directory)
             (work/'ngspice.log').touch()
             network = bench.Network('', 'dut', {'node': 'node'}, {})
             bench.simulate('ngspice', work, (), network, ('Xdut node dut', ()), bench.Conditions(), .55)
             deck = (work/'converter.cir').read_text()
-
         self.assertEqual([line for line in deck.splitlines() if line.startswith('.options')], [APPROVED_OPTIONS])
         self.assertNotRegex(deck, r'\b(?:cshunt|rshunt|gmin)\b')
         self.assertEqual(bench.STEP_PS, 10)
         self.assertIn(f'tran 10p {bench.END_PS:g}p 0 10p', deck.splitlines())
 
     def test_external_binding_and_digest(self):
-        with TemporaryDirectory() as directory:
-            deck = Path(directory)/'converter.spice'
-            manifest = Path(directory)/'manifest.json'
-            deck.write_text('.subckt dut ' + ' '.join(bench.PORTS[:5]) +
-                            '\n   +' + ' '.join(bench.PORTS[5:]) +
-                            '\nXcore vddc vddc vssc\n+ vssc nfet_core_x\n'
-                            'Xio vddio vddio vssio vssio nfet_thkox_x\n.ends dut\n')
-            digest = sha256(deck.read_bytes()).hexdigest()
-            record = dict(top='dut', rc_corner='typ',
-                          ports=dict(zip(bench.PORTS, bench.PORTS)),
-                          probes=dict(zip(bench.INTERNAL_PROBES, bench.INTERNAL_PROBES)))
-            for fields in (dict(die_pex_sha256=digest), dict(spice_sha256=digest, temperature_C=25),
-                           dict(die_pex_sha256=digest, spice_sha256=digest)):
-                with self.subTest(fields=fields):
-                    manifest.write_text(json.dumps(record | fields))
-                    network, ports = bench.external(deck, manifest, bench.Conditions())
-                    line, devices = bench.prepare(network, ports)
-                    self.assertTrue(line.endswith(' dut'))
-                    self.assertEqual(len(devices), 2)
-                    self.assertEqual(network.provenance['spice_sha256'], digest)
-            for fields in ({}, dict(spice_sha256=digest, die_pex_sha256=None),
-                           dict(die_pex_sha256=digest, spice_sha256='wrong'),
-                           dict(die_pex_sha256=digest, rc_corner='max'),
-                           dict(die_pex_sha256=digest, temperature_C=85),
-                           dict(die_pex_sha256=digest, temperature_C=None)):
-                with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, 'digest or operating'):
-                    manifest.write_text(json.dumps(record | fields))
-                    bench.external(deck, manifest, bench.Conditions())
-            manifest.write_text(json.dumps(record | dict(die_pex_sha256=digest)))
-            deck.write_text(deck.read_text() + '* changed bytes\n')
-            with self.assertRaisesRegex(ValueError, 'digest'):
+        directory = self.enterContext(TemporaryDirectory())
+        deck = Path(directory)/'converter.spice'
+        manifest = Path(directory)/'manifest.json'
+        deck.write_text('.subckt dut ' + ' '.join(bench.PORTS[:5]) + '\n   +'
+                        + ' '.join(bench.PORTS[5:]) + '\nXcore vddc vddc vssc\n+ vssc nfet_core_x\n'
+                        'Xio vddio vddio vssio vssio nfet_thkox_x\n.ends dut\n')
+        digest = sha256(deck.read_bytes()).hexdigest()
+        record = dict(top='dut', rc_corner='typ', ports=dict(zip(bench.PORTS, bench.PORTS)),
+                      probes=dict(zip(bench.INTERNAL_PROBES, bench.INTERNAL_PROBES)))
+        for fields in (dict(die_pex_sha256=digest), dict(spice_sha256=digest, temperature_C=25),
+                       dict(die_pex_sha256=digest, spice_sha256=digest)):
+            with self.subTest(fields=fields):
+                manifest.write_text(json.dumps(record | fields))
+                network, ports = bench.external(deck, manifest, bench.Conditions())
+                line, devices = bench.prepare(network, ports)
+                self.assertTrue(line.endswith(' dut'))
+                self.assertEqual(len(devices), 2)
+                self.assertEqual(network.provenance['spice_sha256'], digest)
+        for fields in ({}, dict(spice_sha256=digest, die_pex_sha256=None),
+            dict(die_pex_sha256=digest, spice_sha256='wrong'), dict(die_pex_sha256=digest, rc_corner='max'),
+            dict(die_pex_sha256=digest, temperature_C=85), dict(die_pex_sha256=digest, temperature_C=None)):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, 'digest or operating'):
+                manifest.write_text(json.dumps(record | fields))
                 bench.external(deck, manifest, bench.Conditions())
+        manifest.write_text(json.dumps(record | dict(die_pex_sha256=digest)))
+        deck.write_text(deck.read_text() + '* changed bytes\n')
+        with self.assertRaisesRegex(ValueError, 'digest'):
+            bench.external(deck, manifest, bench.Conditions())
 
     def test_stitched_deck_cannot_override_model_directives(self):
         with self.assertRaisesRegex(ValueError, 'Unsupported stitched SPICE card'):
@@ -325,8 +299,7 @@ Rwell well vdd 1
                 check.check_pulse_levels(trace, 'core_clk', 1., edges, 'clock')
 
     def test_sampled_comparator_must_settle_outside_capture_aperture(self):
-        trace = Trace([(0, .8, .2, .2), (100, .8, .2, .6), (200, .8, .2, .8)],
-                      ['core_rst_n', 'core_start', 'cmp'])
+        trace = Trace([(0, .8, .2, .2), (100, .8, .2, .6), (200, .8, .2, .8)], ['core_rst_n', 'core_start', 'cmp'])
         vectors, flagged = check.cmp_candidates(trace, [0, 100, 200], 1., 100)
         self.assertEqual(flagged, [1])
         self.assertEqual(vectors, [((1, 0, 0), (1, 0, bit), (1, 0, 1)) for bit in (0, 1)])
@@ -335,8 +308,7 @@ Rwell well vdd 1
 
     def test_sampled_reset_and_start_must_settle_even_inside_capture_aperture(self):
         for pin, reset, start in (('core_rst_n', .7, 0.), ('core_start', 1., .3)):
-            trace = Trace([(0, reset, start, .6), (100, reset, start, .6)],
-                          ['core_rst_n', 'core_start', 'cmp'])
+            trace = Trace([(0, reset, start, .6), (100, reset, start, .6)], ['core_rst_n', 'core_start', 'cmp'])
             with self.subTest(pin=pin), self.assertRaisesRegex(check.ConversionFailure, pin):
                 check.cmp_candidates(trace, [100], 1., 100)
 
@@ -346,21 +318,21 @@ Rwell well vdd 1
         self.assertEqual(check.logic(trace, 'low', 100, supply), 0)
         self.assertEqual(check.logic(trace, 'high', 100, supply), 1)
 
+    def decode_timeout(self, result, **waveform):
+        return check.decode(conversion_waveform(**waveform), converter.TIMEOUT_REGION_V, bench.Conditions(), result)
+
     def test_pad_code_at_done_settling_and_pad_reset(self):
-        vin, conditions = converter.TIMEOUT_REGION_V, bench.Conditions()
         result = {}
-        check.decode(conversion_waveform(), vin, conditions, result)
+        self.decode_timeout(result)
         self.assertEqual(result['code'], 15)
         self.assertGreater(result['pad_done_settled_ps'], result['pad_done_ps'])
-        with self.assertRaisesRegex(check.ConversionFailure, 'when pad_done settles'):
-            check.decode(conversion_waveform(late_data=True), vin, conditions, {})
-        with self.assertRaisesRegex(check.ConversionFailure, 'pad_data0 did not reset'):
-            check.decode(conversion_waveform(reset_glitch=True), vin, conditions, {})
+        for changes, diagnostic in ((dict(late_data=True), 'when pad_done settles'),
+                                    (dict(reset_glitch=True), 'pad_data0 did not reset')):
+            self.assertRaisesRegex(check.ConversionFailure, diagnostic, self.decode_timeout, {}, **changes)
 
     def test_done_pad_still_high_at_idle_fails_reset(self):
         with self.assertRaisesRegex(check.ConversionFailure, 'pad_done did not reset') as error:
-            check.decode(conversion_waveform(power_on=True, stuck_done=True),
-                         converter.TIMEOUT_REGION_V, bench.Conditions(), {})
+            self.decode_timeout({}, power_on=True, stuck_done=True)
         self.assertEqual(error.exception.criterion, 'reset')
 
     def test_power_on_done_clears_before_replay(self):
@@ -387,17 +359,14 @@ Rwell well vdd 1
         for edge in (2, 5):
             with (self.subTest(edge=edge),
                   self.assertRaisesRegex(check.ConversionFailure, 'Core done asserted before start') as error):
-                check.decode(conversion_waveform(power_on=True, early_done=edge),
-                             converter.TIMEOUT_REGION_V, bench.Conditions(), {})
+                self.decode_timeout({}, power_on=True, early_done=edge)
             self.assertEqual(error.exception.criterion, 'conversion')
 
     def test_done_boundaries_must_propagate_a_settled_conversion_edge(self):
         for level, diagnostic in ((0., 'core_done to io_done lost or added an edge'),
                                   (1.26, 'io_done did not reach a valid high')):
-            with (self.subTest(level=level),
-                  self.assertRaisesRegex(check.ConversionFailure, diagnostic) as error):
-                check.decode(conversion_waveform(power_on=True, done_fault=level),
-                             converter.TIMEOUT_REGION_V, bench.Conditions(), {})
+            with (self.subTest(level=level), self.assertRaisesRegex(check.ConversionFailure, diagnostic) as error):
+                self.decode_timeout({}, power_on=True, done_fault=level)
             self.assertEqual(error.exception.criterion, 'level-shifter')
 
     def test_pad_half_rail_at_first_defined_sample_fails_even_if_it_recovers(self):
@@ -430,8 +399,7 @@ Rwell well vdd 1
         pins = [(0, 0, 0)] * 4
         expected = [None, None, (1, 0, 0), (0, 2, 1)]
         with patch.object(check, 'yosys_replay', return_value=expected):
-            result = check.verify_replay(None, [pins], expected, None, None, 300)
-            self.assertEqual(result['verified_cycles'], 2)
+            self.assertEqual(check.verify_replay(None, [pins], expected, None, None, 300)['verified_cycles'], 2)
             for wrong in ((0, 3, 1), (0, 2, 0)):
                 with self.subTest(wrong=wrong), self.assertRaisesRegex(check.ConversionFailure, 'cycle 3'):
                     check.verify_replay(None, [pins], [*expected[:3], wrong], None, None, 300)
@@ -440,24 +408,21 @@ Rwell well vdd 1
         def simulate(tool, work, *args):
             (work/'transient.dat').touch()
 
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            for ambiguous in (False, True):
-                def decode(trace, vin, conditions, result):
-                    result['capture_aperture_edges'] = [9] if ambiguous else []
-                    return (), ()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        for ambiguous in (False, True):
+            def decode(trace, vin, conditions, result):
+                result['capture_aperture_edges'] = [9] if ambiguous else []
+                return (), ()
 
-                folder = root/str(ambiguous)
-                with (patch.object(bench, 'ROOT', root),
-                      patch.object(bench, 'simulate', side_effect=simulate),
-                      patch.object(bench, 'audit_terminals', return_value=({}, [])),
-                      patch.object(check, 'decode', side_effect=decode),
-                      patch.object(check, 'verify_replay', return_value={})):
-                    row = check.run_point(folder, None, None, None, (None, ()),
-                                          bench.Conditions(), .625, None, None)
-                self.assertEqual(row['status'], 0)
-                self.assertEqual((folder/'transient.dat').exists(), ambiguous)
-                self.assertEqual('waveform' in row, ambiguous)
+            folder = root/str(ambiguous)
+            with (patch.object(bench, 'ROOT', root), patch.object(bench, 'simulate', side_effect=simulate),
+                  patch.object(bench, 'audit_terminals', return_value=({}, [])),
+                  patch.object(check, 'decode', side_effect=decode),
+                  patch.object(check, 'verify_replay', return_value={})):
+                row = check.run_point(folder, None, None, None, (None, ()), bench.Conditions(), .625, None, None)
+            self.assertEqual(row['status'], 0)
+            self.assertEqual((folder/'transient.dat').exists(), ambiguous)
+            self.assertEqual('waveform' in row, ambiguous)
 
 
 class NativeSolverOptions(unittest.TestCase):

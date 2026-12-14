@@ -12,7 +12,9 @@ from unittest.mock import patch
 
 from checks.digital.routed_spef.reader import read_spef
 from generators.digital.rcx import geometry, routed, spef, wire
+from generators.pex import section_store
 from generators.pex.solve_layout import calculate
+from tools import field_rc
 from tools import stage0_spef_p3_probe as probe
 
 
@@ -46,11 +48,32 @@ class ProbeTests(unittest.TestCase):
         reference = spef.Network(spef.SCHEMA, design.inventory.top, design.units,
                                  spef.Provenance('extracted', routed.EXTRACTOR, 'typ', design.route_sha),
                                  nets, mutual)
-        return read_spef(spef.serialize(reference, design.inventory))
+        return spef.serialize(reference, design.inventory)
+
+    def test_bracket_reuses_all_four_matrices_across_models(self):
+        args = ('metal2', 70, 'metal1', 'open', 80, 120)
+        uncached = field_rc.UncappedCoefficients(reuse_native_store=False)
+        self.addCleanup(uncached.bracket.cache_clear)
+        expected = uncached.bracket(*args)
+        obtain = section_store.obtain
+        solves = []
+
+        def count_solves(*args):
+            result = obtain(*args)
+            solves.append(result[1])
+            return result
+
+        with patch.object(field_rc, 'ROOT', self.work()), patch.object(section_store, 'obtain', count_solves):
+            cold = field_rc.UncappedCoefficients(reuse_native_store=True)
+            self.assertEqual(cold.bracket(*args), expected)
+            self.assertEqual(solves, [1] * 4)
+            warm = field_rc.UncappedCoefficients(reuse_native_store=True)
+            self.assertEqual(warm.bracket(*args), expected)
+            self.assertEqual(solves, [1] * 4 + [0] * 4)
 
     def test_exact_field_and_corner_control(self):
         design = probe.synthetic(1, self.corner)
-        exact = self.exact(design)
+        exact = read_spef(self.exact(design))
         fields, scan = [], probe.scan_field
         with patch.object(probe, 'scan_field', lambda *args: fields.append(scan(*args)) or fields[-1]):
             network, _ = probe.compute(design, self.corner)
@@ -87,6 +110,24 @@ class ProbeTests(unittest.TestCase):
         self.assertFalse(report['accepted'])
         self.assertEqual(report['missing_nets'], [dropped])
         self.assertEqual(len(report['missing_pins']), 2)
+
+    def test_compare_exact_temperature(self):
+        def run_exact(pdk, flow, corner, out, *, macro_manifest):
+            out.mkdir()
+            (out / 'routed.spef').write_text(self.exact(design), encoding='ascii')
+        design, root = probe.synthetic(1, self.corner), self.work()
+        self.enterContext(patch.object(probe.routed, 'run', run_exact))
+        self.enterContext(patch.object(probe, 'sta_load', return_value={'accepted': True}))
+        for temp in (27, -40, 125):
+            candidate, out = root / f'candidate-{temp}', root / f'comparison-{temp}'
+            probe.publish(candidate, design, *probe.compute(design, self.corner, temp_c=temp, tc1=0.0039))
+            cli = ['compare-exact', '--flow-dir', str(root / 'flow'), '--candidate', str(candidate), '--tc1', '0.0039']
+            self.assertEqual(probe.main([*cli, '--out', str(out), '--temp-c', str(temp)]), 0)
+            errors = json.loads((out / 'comparison.json').read_text())['max_relative_error_pct']
+            self.assertLess(max(errors.values()), 0.01, (temp, errors))
+        with patch('sys.stderr') as stderr:
+            self.assertEqual(probe.main([*cli, '--out', str(root / 'mismatch')]), 2)
+        self.assertIn('temperature provenance mismatch', str(stderr.write.call_args_list))
 
     def test_unshielded_far_field_fails_closed(self):
         design = probe.synthetic(1, self.corner)

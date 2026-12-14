@@ -244,6 +244,20 @@ def supply_paths(cells, frame):
     return measured
 
 
+def run_cases(out, cases, deck, rules, execute):
+    """Run the layout cases in parallel and keep each case's own error."""
+    def attempt(case):
+        try:
+            return execute(out, case, deck, rules)
+        except Exception as exc:
+            return dict(name=case.name, kind=case.kind, error=str(exc) or type(exc).__name__)
+
+    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
+        records = list(pool.map(attempt, cases))
+    write_json(out/'cases.json', records)
+    return records, [record['error'] for record in records if 'error' in record]
+
+
 def run(out, pdk, deck, rules, Case, execute):
     out.mkdir(parents=True, exist_ok=True)
     frame = Frame()
@@ -312,16 +326,7 @@ def run(out, pdk, deck, rules, Case, execute):
     reverse_reference.write_text(REFERENCE.replace('ANA VDDIO dio_pn', 'VDDIO ANA dio_np'))
     cases.append(Case('diode-reversed-confirmation', reverse, netlist=reverse_reference, top=TOP, mixed=True))
 
-    def attempt(case):
-        try:
-            return execute(out, case, deck, rules)
-        except Exception as exc:
-            return dict(name=case.name, kind=case.kind, error=str(exc) or type(exc).__name__)
-
-    with ThreadPoolExecutor(max_workers=job_budget()) as pool:
-        records = list(pool.map(attempt, cases))
-    write_json(out/'cases.json', records)
-    errors = [case['error'] for case in records if 'error' in case]
+    records, errors = run_cases(out, cases, deck, rules, execute)
     complete = [case for case in records if 'error' not in case]
     diode_detected = sum(case['name'] in ('diode-reversed', 'diode-reversed-confirmation')
                          for case in complete) == 2

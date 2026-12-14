@@ -85,9 +85,8 @@ class GridDeckTests(unittest.TestCase):
             self.assertEqual({p[key] for p in points}, axis)
         for p in points:
             deck = decks.deck(p)
-            self.assertEqual(deck.count('\n.lib '), 1)
-            self.assertEqual(deck.count('\nop\n'), 1)
-            self.assertEqual(deck.count('\ndc '), 6)
+            for statement, count in (('\n.lib ', 1), ('\nop\n', 1), ('\ndc ', 6)):
+                self.assertEqual(deck.count(statement), count, statement)
             self.assertNotIn('.options', deck)
             self.assertIn('Xn dn gn sn bn '+p['polarity']+'fet_core_x', deck)
             self.assertIn('Xs ss gs ds bs '+p['polarity']+'fet_core_x', deck)
@@ -134,22 +133,19 @@ class GridReaderTests(unittest.TestCase):
             self.assertRaises(ValueError, readers.derivative, x, y)
 
     def test_monotonic_and_gds_boundaries(self):
-        self.assertEqual(readers.monotonic([1, 1, 2])['verdict'], 'PASS')
-        self.assertEqual(readers.monotonic([1, 1-2e-12])['verdict'], 'FAIL')
-        self.assertEqual(readers.monotonic([1, 1-5e-13])['verdict'], 'PASS')
-        self.assertEqual(readers.nonnegative([0, 1])['verdict'], 'PASS')
-        self.assertEqual(readers.nonnegative([-2e-12, 1])['verdict'], 'FAIL')
-        self.assertEqual(readers.nonnegative([-5e-13, 1])['verdict'], 'PASS')
+        for measure, cases in ((readers.monotonic, ([1, 1, 2], [1, 1-2e-12], [1, 1-5e-13])),
+                (readers.nonnegative, ([0, 1], [-2e-12, 1], [-5e-13, 1]))):
+            for values, expected in zip(cases, ('PASS', 'FAIL', 'PASS'), strict=True):
+                self.assertEqual(measure(values)['verdict'], expected, values)
 
     def test_gm_ratio_and_continuity_boundaries(self):
         for temp in decks.TEMPS:
             bound = readers.Q/(readers.K*(temp+273.15))
-            self.assertEqual(readers.gm_ratio([1, 2], [bound, 2*bound], temp)['verdict'], 'PASS')
-            self.assertEqual(readers.gm_ratio([1, 2], [bound*(1+2e-12), 2*bound], temp)['verdict'], 'FAIL')
+            for gm, expected in ((bound, 'PASS'), (bound*(1+2e-12), 'FAIL')):
+                self.assertEqual(readers.gm_ratio([1, 2], [gm, 2*bound], temp)['verdict'], expected, (gm, temp))
         self.assertEqual(readers.gm_ratio([0, 1], [0, 1], 27)['verdict'], 'FAIL')
-        self.assertEqual(readers.gm_continuity([.95, 1])['verdict'], 'PASS')
-        self.assertEqual(readers.gm_continuity([.95-1e-11, 1])['verdict'], 'FAIL')
-        self.assertEqual(readers.gm_continuity([0, 0])['verdict'], 'PASS')
+        for gm, expected in (([.95, 1], 'PASS'), ([.95-1e-11, 1], 'FAIL'), ([0, 0], 'PASS')):
+            self.assertEqual(readers.gm_continuity(gm)['verdict'], expected, gm)
 
     def test_exchange_boundaries_and_historical_diagnostic(self):
         for a, b, expected in ((0, 1e-15, 'PASS'), (0, 1.0001e-15, 'FAIL'),
@@ -212,32 +208,32 @@ class GridReaderTests(unittest.TestCase):
 
     def test_signed_dc_sweep_scale(self):
         criteria = ('monotonic', 'gds', 'gm_over_id', 'gm_continuity', 'symmetry')
-        with scratch() as tmp:
-            for polarity, label, indices in (('p', 'vg_005', range(501)), ('n', 'vd_050', (100,))):
-                with self.subTest(polarity=polarity, analysis=label):
-                    p = point(polarity=polarity)
-                    tables = analytic(p)
-                    for name, rows in tables.items():
-                        path = Path(tmp)/(name+'.dat')
-                        write_table(path, rows)
-                        tables[name] = readers.read_table(path, op=name == 'op')
-                    checks = readers.assess(p, tables)['checks']
-                    for criterion in ('convergence', *criteria):
-                        self.assertEqual(checks[criterion]['verdict'], 'PASS')
-                    rows = tables[label]
-                    for i in indices:
-                        rows[i][0] *= -1
-                    path = Path(tmp)/(label+'.dat')
+        tmp = self.enterContext(scratch())
+        for polarity, label, indices in (('p', 'vg_005', range(501)), ('n', 'vd_050', (100,))):
+            with self.subTest(polarity=polarity, analysis=label):
+                p = point(polarity=polarity)
+                tables = analytic(p)
+                def read_written_table(name, rows):
+                    path = Path(tmp)/(name+'.dat')
                     write_table(path, rows)
-                    tables[label] = readers.read_table(path)
-                    result = readers.assess(p, tables)
-                    checks = result['checks']
-                    self.assertEqual(checks['convergence']['verdict'], 'FAIL')
-                    self.assertEqual(checks['convergence']['diagnostics'],
-                                     ['Error: table sweep scale does not match registered analysis '+label])
-                    for criterion in criteria:
-                        self.assertEqual(checks[criterion]['verdict'], 'NOT_TESTED')
-                    self.assertEqual(result['extractions'], {})
+                    return readers.read_table(path, op=name == 'op')
+
+                tables = {name: read_written_table(name, rows) for name, rows in tables.items()}
+                checks = readers.assess(p, tables)['checks']
+                for criterion in ('convergence', *criteria):
+                    self.assertEqual(checks[criterion]['verdict'], 'PASS')
+                rows = tables[label]
+                for i in indices:
+                    rows[i][0] *= -1
+                tables[label] = read_written_table(label, rows)
+                result = readers.assess(p, tables)
+                checks = result['checks']
+                self.assertEqual(checks['convergence']['verdict'], 'FAIL')
+                self.assertEqual(checks['convergence']['diagnostics'],
+                                 ['Error: table sweep scale does not match registered analysis '+label])
+                for criterion in criteria:
+                    self.assertEqual(checks[criterion]['verdict'], 'NOT_TESTED')
+                self.assertEqual(result['extractions'], {})
 
     def test_source_current_defines_criteria_and_gate_flags(self):
         tables = analytic()
@@ -252,23 +248,22 @@ class GridReaderTests(unittest.TestCase):
         self.assertEqual(changed['extractions']['vth_lin'], baseline['extractions']['vth_lin'])
 
     def test_parser_rejects_corrupt_tables(self):
-        with scratch() as tmp:
-            path = Path(tmp)/'table.dat'
-            rows = analytic()['vg_005']
-            write_table(path, rows)
-            self.assertEqual(readers.read_table(path), rows)
-            for corrupt in (rows[:-1], rows+[rows[-1]], [r[:-1] for r in rows]):
-                write_table(path, corrupt)
-                self.assertRaises(ValueError, readers.read_table, path)
-            for column, value in ((0, .009), (3, float('nan')), (3, float('inf'))):
-                bad = copy.deepcopy(rows)
-                bad[4][column] = value
-                write_table(path, bad)
-                self.assertRaises(ValueError, readers.read_table, path)
-            path.write_text('wrong header\n')
+        path = Path(self.enterContext(scratch()))/'table.dat'
+        rows = analytic()['vg_005']
+        write_table(path, rows)
+        self.assertEqual(readers.read_table(path), rows)
+        corrupt = [rows[:-1], rows+[rows[-1]], [r[:-1] for r in rows]]
+        for column, value in ((0, .009), (3, float('nan')), (3, float('inf'))):
+            bad = copy.deepcopy(rows)
+            bad[4][column] = value
+            corrupt.append(bad)
+        for case in corrupt:
+            write_table(path, case)
             self.assertRaises(ValueError, readers.read_table, path)
-            write_table(path, analytic()['op'])
-            self.assertEqual(len(readers.read_table(path, op=True)), 1)
+        path.write_text('wrong header\n')
+        self.assertRaises(ValueError, readers.read_table, path)
+        write_table(path, analytic()['op'])
+        self.assertEqual(len(readers.read_table(path, op=True)), 1)
 
 
 def assert_could_not_run(test, out, *options):
@@ -354,8 +349,7 @@ class GridOutcomeTests(unittest.TestCase):
         self.assert_no_new_children(prior_children)
 
     def test_child_reaping_check_catches_a_reused_pid(self):
-        pid = 1234
-        times = iter((500, 501))
+        pid, times = 1234, iter((500, 501))
         def stat_line(path):
             self.assertEqual(path, Path(f'/proc/{pid}/stat'))
             fields = ('Z', str(os.getpid()), *('0',) * 17, str(next(times)))
@@ -377,13 +371,11 @@ class GridOutcomeTests(unittest.TestCase):
     def test_planned_count_comes_from_the_plan(self):
         with scratch() as tmp, patch.dict('os.environ', {}, clear=True), \
                 patch.object(decks, 'grid', return_value=[point()]), patch.object(check, 'BUILD', Path(tmp)/'run'):
-            counts = assert_could_not_run(self, Path(tmp)/'result.json')['counts']
-            self.assertEqual(counts['planned_points'], 1)
+            self.assertEqual(assert_could_not_run(self, Path(tmp)/'result.json')['counts']['planned_points'], 1)
 
     def test_batch_retains_completed_results_on_infrastructure_failure(self):
         planned = [point(w=w) for w in (.09, .2, 1, 5, 20)]
-        rows = []
-        completed = []
+        rows, completed = [], []
         def simulate(simulator, p, directory, library):
             if p['w'] == .2:
                 raise check.CouldNotRun('named timeout')
@@ -458,7 +450,8 @@ class ExchangeRevisionTests(unittest.TestCase):
         self.assertIsNone(readers.accuracy_difference([row(1)], [row(0)])['max_relative']['relative_error'])
         self.assertTrue(readers.accuracy_difference([row(1)], [row(-1)])['exceeds_allowance'])
         self.assertRaises(ValueError, readers.accuracy_difference, [row(1)], [])
-        other = row(1); other[1] = .004
+        other = row(1)
+        other[1] = .004
         self.assertRaises(ValueError, readers.accuracy_difference, [row(1)], [other])
 
     def run_fixture(self, default, tightened, omit=False):
@@ -561,32 +554,31 @@ class CapacitanceReportTests(unittest.TestCase):
 
     def test_ac_reader_sign_units_ratios_and_invalid_samples(self):
         header = 'frequency '+' '.join('imag(i(v{}{}))'.format(t, tag) for tag in ('n', 's') for t in cap.TERMINALS)
-        with scratch() as work:
-            path = Path(work)/'ac.dat'
-            values = [cap.FREQUENCY] + [v*2*math.pi*cap.FREQUENCY*1e-15 for v in (2, 3, 4, -9, 4, 3, 2, -9)]
-            path.write_text(header+'\n'+' '.join(map(str, values))+'\n')
-            read = cap.read(path)
-            self.assertAlmostEqual(read['normal']['d']/1e-15, 2)
-            samples = {axis: copy.deepcopy(read) for axis in ('d', 's', 'b')}
-            for axis in ('d', 's'):
-                for orientation in ('normal', 'swapped'):
-                    samples[axis][orientation][axis] *= -1
-            report = cap.summarize(samples, 0)
-            self.assertAlmostEqual(report['normal']['body_drain_source_ratio'], .5)
-            self.assertAlmostEqual(report['swapped']['body_drain_source_ratio'], 2)
-            self.assertAlmostEqual(report['normal']['cdd_f']/1e-15, 2)
-            self.assertAlmostEqual(report['normal']['css_f']/1e-15, 4)
-            self.assertAlmostEqual(report['normal']['terminal_larger_smaller_ratio'], 2)
-            self.assertAlmostEqual(report['normal']['cbd_f']/1e-15, -9)
-            self.assertAlmostEqual(report['normal']['cbs_f']/1e-15, -9)
-            self.assertNotIn('cdb_f', cap.summarize(samples, 1)['normal'])
-            invalid = copy.deepcopy(samples)
-            invalid['s']['normal']['s'] = 0
-            self.assertRaises(ValueError, cap.summarize, invalid, 1)
-            for text in ('bad\n', header+'\n1 2\n', header+'\n'+' '.join(['nan']*9)+'\n',
-                         header+'\n'+' '.join(map(str, [1]+values[1:]))+'\n'):
-                path.write_text(text)
-                self.assertRaises(ValueError, cap.read, path)
+        path = Path(self.enterContext(scratch()))/'ac.dat'
+        values = [cap.FREQUENCY] + [v*2*math.pi*cap.FREQUENCY*1e-15 for v in (2, 3, 4, -9, 4, 3, 2, -9)]
+        path.write_text(header+'\n'+' '.join(map(str, values))+'\n')
+        read = cap.read(path)
+        self.assertAlmostEqual(read['normal']['d']/1e-15, 2)
+        samples = {axis: copy.deepcopy(read) for axis in ('d', 's', 'b')}
+        for axis in ('d', 's'):
+            for orientation in ('normal', 'swapped'):
+                samples[axis][orientation][axis] *= -1
+        report = cap.summarize(samples, 0)
+        self.assertAlmostEqual(report['normal']['body_drain_source_ratio'], .5)
+        self.assertAlmostEqual(report['swapped']['body_drain_source_ratio'], 2)
+        self.assertAlmostEqual(report['normal']['cdd_f']/1e-15, 2)
+        self.assertAlmostEqual(report['normal']['css_f']/1e-15, 4)
+        self.assertAlmostEqual(report['normal']['terminal_larger_smaller_ratio'], 2)
+        self.assertAlmostEqual(report['normal']['cbd_f']/1e-15, -9)
+        self.assertAlmostEqual(report['normal']['cbs_f']/1e-15, -9)
+        self.assertNotIn('cdb_f', cap.summarize(samples, 1)['normal'])
+        invalid = copy.deepcopy(samples)
+        invalid['s']['normal']['s'] = 0
+        self.assertRaises(ValueError, cap.summarize, invalid, 1)
+        for text in ('bad\n', header+'\n1 2\n', header+'\n'+' '.join(['nan']*9)+'\n',
+                     header+'\n'+' '.join(map(str, [1]+values[1:]))+'\n'):
+            path.write_text(text)
+            self.assertRaises(ValueError, cap.read, path)
 
 
 class RecordedFactsTests(unittest.TestCase):
@@ -604,11 +596,9 @@ class RecordedFactsTests(unittest.TestCase):
         self.assertEqual(report['default_accuracy']['tightened_points'], 1)
         maximum = report['default_accuracy']['max_absolute']
         self.assertEqual(maximum['point'], decks.point_id(point()))
-        self.assertEqual(maximum['analysis'], 'vd_025')
-        self.assertEqual(maximum['orientation'], 'normal')
-        self.assertEqual(maximum['absolute_error'], 1.23457e-12)
-        self.assertEqual(maximum['default_current'], 2.23457e-12)
-        self.assertEqual(maximum['tightened_current'], 1e-12)
+        for field, expected in (('analysis', 'vd_025'), ('orientation', 'normal'), ('absolute_error', 1.23457e-12),
+                                ('default_current', 2.23457e-12), ('tightened_current', 1e-12)):
+            self.assertEqual(maximum[field], expected)
         self.assertEqual(report['capacitance']['frequency_hz'], capacitance.FREQUENCY)
         self.assertEqual(report['capacitance']['observations'][0]['capacitances']['normal']['cgd_f'], 1.23457e-15)
         for frequency in (17, None, math.nextafter(capacitance.FREQUENCY, math.inf)):
@@ -634,17 +624,15 @@ class RecordedFactsTests(unittest.TestCase):
             self.assertTrue(facts.differences(changed, baseline))
 
     def test_record_requires_explicit_request_and_success(self):
-        with scratch() as work:
-            path = Path(work)/'measured.json'
-            baseline = dict(count=104, value=1.23456e-13)
-            result = facts.reconcile(baseline, record=True, eligible=True, path=path)
-            self.assertTrue(result['matched'])
-            original = path.read_bytes()
-            self.assertFalse(facts.reconcile(dict(baseline, count=103), path=path)['matched'])
-            self.assertEqual(path.read_bytes(), original)
-            self.assertRaises(ValueError, facts.reconcile, dict(baseline, count=103), record=True, path=path)
-            self.assertEqual(path.read_bytes(), original)
-            self.assertTrue(facts.reconcile(baseline, path=path)['matched'])
+        path = Path(self.enterContext(scratch()))/'measured.json'
+        baseline = dict(count=104, value=1.23456e-13)
+        self.assertTrue(facts.reconcile(baseline, record=True, eligible=True, path=path)['matched'])
+        original = path.read_bytes()
+        self.assertFalse(facts.reconcile(dict(baseline, count=103), path=path)['matched'])
+        self.assertEqual(path.read_bytes(), original)
+        self.assertRaises(ValueError, facts.reconcile, dict(baseline, count=103), record=True, path=path)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertTrue(facts.reconcile(baseline, path=path)['matched'])
 
     def test_report_keeps_independent_extrema_and_all_capacitance_sides(self):
         record = json.loads(facts.PATH.read_text())
@@ -703,10 +691,9 @@ class RecordedFactsTests(unittest.TestCase):
             junction.write_text((check.ROOT/'checks/models/junction/facts.json').read_text())
             cap, leakage = grid_lines(Path(work))
         text = '\n'.join(cap+leakage)
-        for phrase in ('1,234-point project run', 'allowance at 17 points', '1.234 %',
-                       '9.876e-13 A', '8.8 pA', '43 pA', 'LVS accepts either',
-                       'zero drain bias', 'abstol=1e-18', '1 pA at any current',
-                       '1 pA to tens', 'Points where the orientations agreed were not compared'):
+        for phrase in ('1,234-point project run', 'allowance at 17 points', '1.234 %', '9.876e-13 A',
+                       '8.8 pA', '43 pA', 'LVS accepts either', 'zero drain bias', 'abstol=1e-18',
+                       '1 pA at any current', '1 pA to tens', 'Points where the orientations agreed were not compared'):
             self.assertIn(phrase, text)
         for phrase in ('reference', 'fitted separately', 'equal starting values', 'repair this asymmetry',
                        'about 1 pA and below', 'default diffusion areas', 'acceptance criterion', 'selectors',
@@ -715,18 +702,16 @@ class RecordedFactsTests(unittest.TestCase):
         for phrase in ('body share', 'can be negative', 'Terminal-total ratio',
                        'higher voltage for nMOS', 'lower voltage for pMOS',
                        'tied together', 'pass transistor', 'including shared diffusions',
-                       'contact lobes', '9.7%', 'ratios grow at every sampled step', '`capmod`', '`xpart`', "model's target measurements"):
+                       'contact lobes', '9.7%', 'ratios grow at every sampled step', '`capmod`', '`xpart`',
+                       "model's target measurements", '| 9.88 |', 'largest recorded nMOS terminal-total ratio is 123',
+                       'W/L = 20/20 µm and |Vgs| = 0.3 V',
+                       'accepts these terms on direct and checked instances, including a partial set\n'
+                       'that the simulator refuses on a checked subcircuit.'):
             self.assertIn(phrase, text)
-        self.assertIn('| 9.88 |', text)
-        self.assertIn('largest recorded nMOS terminal-total ratio is 123', text)
-        self.assertIn('W/L = 20/20 µm and |Vgs| = 0.3 V', text)
-        self.assertIn('accepts these terms on direct and checked instances, including a partial set\n'
-                      'that the simulator refuses on a checked subcircuit.', text)
         self.assertNotIn('on direct instances only', text)
-        self.assertIn('gate shares have opposite signs', text)
-        self.assertIn('complex currents at the two channel terminals agree', text)
-        self.assertIn('give all four or none', text)
-        self.assertIn("schematic's drain passes LVS", text)
+        for phrase in ('gate shares have opposite signs', 'complex currents at the two channel terminals agree',
+                       'give all four or none', "schematic's drain passes LVS"):
+            self.assertIn(phrase, text)
         self.assertNotIn('PCell', text)
         self.assertNotIn('do not yet', text)
 
@@ -738,10 +723,9 @@ class RecordedFactsTests(unittest.TestCase):
                        if r['point'] == cap.point_id(p) and r['gate_magnitude_v'] == 1}
             for left, right in (('cgd_f', 'cgs_f'), ('cbd_f', 'cbs_f'), ('cdd_f', 'css_f')):
                 minus, zero, plus = [by_bias[bias]['normal'] for bias in (-1e-12, 0, 1e-12)]
-                self.assertEqual(minus[left], plus[right])
-                self.assertEqual(minus[right], plus[left])
-                self.assertEqual(zero[left], plus[left])
-                self.assertEqual(zero[right], plus[right])
+                for before, after in ((minus[left], plus[right]), (minus[right], plus[left]),
+                                      (zero[left], plus[left]), (zero[right], plus[right])):
+                    self.assertEqual(before, after)
                 for bias in (-1e-12, 1e-12):
                     self.assertEqual(by_bias[bias]['normal'][left], by_bias[bias]['swapped'][left])
             for side in ('normal', 'swapped'):
@@ -761,8 +745,7 @@ class RecordedFactsTests(unittest.TestCase):
         with scratch() as work, patch.dict('os.environ', {'ZPDK45_JOBS': '2'}, clear=True), \
                 patch.object(check, 'BUILD', Path(work)/'run'):
             for options, wanted in (([], 2), (['--jobs', '6'], 2), (['--jobs', '1'], 1)):
-                result = assert_could_not_run(self, Path(work)/'out.json', *options)
-                self.assertEqual(result['jobs'], wanted)
+                self.assertEqual(assert_could_not_run(self, Path(work)/'out.json', *options)['jobs'], wanted)
             for value in ('0', 'abc', '65'):
                 with patch.dict('os.environ', ZPDK45_JOBS=value), patch.object(check, 'run_grid') as run:
                     self.assertRaises(ValueError, check.main, [])

@@ -1,0 +1,9 @@
+{
+  "description": "Synthetic mixed-signal calibration descriptor of a fictional process; it holds no measured data.",
+  "process": "alien_std",
+  "devices": ["aln_nfet_rvt", "aln_pfet_rvt"],
+  "rails": {"supply": "VPWR", "ground": "VGND", "nwell": "VPB", "pwell": "VNB"},
+  "aggressor_net": "clk_alien",
+  "victim_net": "u_aln_0/y",
+  "coupling_f": 1.2e-14
+}

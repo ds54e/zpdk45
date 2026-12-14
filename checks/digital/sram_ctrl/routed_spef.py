@@ -22,6 +22,7 @@ from checks.common import ROOT, command, job_budget, write_json
 from checks.digital.routed_spef.check import READLINE_NOTICE, TOOL_LOCK, _annotation, _sections
 from checks.digital.routed_spef.reader import equivalent_resistance, read_spef
 from checks.digital.sram_ctrl import physical
+from checks.digital.sram_ctrl.physical import reject_if
 from generators.digital.flow import scripts
 from generators.digital.flow.physical import inventory as saved_inventory
 from generators.digital.flow.validate import macro_plan
@@ -45,11 +46,10 @@ STA_FF_TOLERANCE = 0.00002  # OpenSTA float arithmetic and nine printed pF decim
 def check_physical_pass(receipt, contract, doc, route, kit):
     drc = receipt.get('drc', {})
     markers = drc.get('markers', {})
-    if (drc.get('status') != 0 or drc.get('non_density') != 0 or not isinstance(markers, dict)
-            or any(not rule.startswith('PRJ.DENSITY.') or type(count) is not int or count <= 0
-                   for rule, count in markers.items())
-            or drc.get('density') != sum(markers.values())):
-        raise ValueError('Physical SRAM controller DRC did not pass')
+    reject_if(drc.get('status') != 0 or drc.get('non_density') != 0 or not isinstance(markers, dict)
+              or any(not rule.startswith('PRJ.DENSITY.') or type(count) is not int or count <= 0
+                     for rule, count in markers.items())
+              or drc.get('density') != sum(markers.values()), 'Physical SRAM controller DRC did not pass')
     if drc.get('categories') != len(output_rules(doc)):
         raise ValueError('Physical SRAM controller DRC category count differs from the selected deck')
 
@@ -110,8 +110,7 @@ def check_network(decoded, terminals):
     if actual != terminals or any(not wire.resistors for wire in decoded.wires.values()):
         raise ValueError('SPEF signal net or terminal inventory differs from the verified route')
     ports = {pin: attrs[0] for pins in terminals.values() for pin, attrs in pins.items() if len(attrs) == 1}
-    if decoded.ports != ports | dict.fromkeys(SUPPLIES, 'B'):
-        raise ValueError('SPEF top ports differ from the verified route')
+    reject_if(decoded.ports != ports | dict.fromkeys(SUPPLIES, 'B'), 'SPEF top ports differ from the verified route')
 
 
 def sta_version(sta, out):
@@ -148,8 +147,7 @@ def parse_sta(log):
     window = rf'{number}:{number}'
     clock = re.fullmatch(rf'\(clk \^\) r {window} f ---:---\n\(clk v\) r ---:--- f {window}\n'
                          rf'{re.escape(SINK)} \^ {window} v {window}', parts['CLOCK_TIMING'])
-    if clock is None:
-        raise ValueError('OpenSTA did not report a propagated SRAM clock arrival and slew')
+    reject_if(clock is None, 'OpenSTA did not report a propagated SRAM clock arrival and slew')
     clock_timing = dict(zip(('arrival_rise_ns', 'arrival_fall_ns', 'slew_rise_ns', 'slew_fall_ns'),
                             (list(map(float, clock.groups()[index:index + 2])) for index in range(0, 8, 2)),
                             strict=True))
@@ -160,8 +158,14 @@ def parse_sta(log):
     return dict(terminals={net: sorted(pins) for net, pins in inventory.items()},
                 unannotated_drivers=[pin for pin in missing if pin not in SUPPLIES],
                 excluded_supply_drivers=[pin for pin in missing if pin in SUPPLIES],
-                partially_annotated_drivers=partial,
-                capacitance_ff=caps, clock_timing=clock_timing)
+                partially_annotated_drivers=partial, capacitance_ff=caps, clock_timing=clock_timing)
+
+
+def has_diagnostic(result):
+    """True for any stderr text or warning, error or failure line other than the readline notice."""
+    diagnostic = re.compile(r'^\s*(Warning|Error|Failed)\b')
+    return (any(line.strip() and line != READLINE_NOTICE for line in result.stderr.splitlines())
+            or any(diagnostic.match(line) and line != READLINE_NOTICE for line in result.stdout.splitlines()))
 
 
 def annotate(sta, case, route, libraries, spef_path):
@@ -197,11 +201,8 @@ report_checks -path_delay min_max -format full_clock_expanded -fields {{cap slew
 puts "@END"
 ''')
     log = case / 'opensta.log'
-    result = command([sta, '-threads', '1', '-exit', probe], log, cwd=case,
-                     stdin=subprocess.DEVNULL, timeout=60)
-    diagnostic = re.compile(r'^\s*(Warning|Error|Failed)\b')
-    if (any(line.strip() and line != READLINE_NOTICE for line in result.stderr.splitlines())
-            or any(diagnostic.match(line) and line != READLINE_NOTICE for line in result.stdout.splitlines())):
+    result = command([sta, '-threads', '1', '-exit', probe], log, cwd=case, stdin=subprocess.DEVNULL, timeout=60)
+    if has_diagnostic(result):
         raise ValueError(f'OpenSTA emitted a diagnostic in {log.name}')
     return parse_sta(result.stdout)
 
@@ -261,8 +262,7 @@ def clock_fault(text, *, overload):
         total = sum((Decimal(row[-1]) for row in rows), Decimal(0))
         updated = ''.join(f'{index} {" ".join(row)}\n' for index, row in enumerate(rows, 1))
         result.append(f'*D_NET {net} {total:f}\n{connections}*CAP\n{updated}*RES\n{resistors}')
-    if not saw_branch:
-        raise ValueError('Cannot inject a fault without a baseline SRAM clock branch')
+    reject_if(not saw_branch, 'Cannot inject a fault without a baseline SRAM clock branch')
     return ''.join(result)
 
 
@@ -320,8 +320,7 @@ def run(pdk, out, clock_driver, physical_dir=None, *, export_handoff_dir=None):
         sources.append(physical_dir)
     if any(out == path or out in path.parents or path in out.parents for path in sources):
         raise ValueError('Output and input directories must be separate')
-    if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty')
+    reject_if(out.exists() and any(out.iterdir()), 'Output directory must be empty')
 
     import klayout.db as db
     from checks.digital.routed_rc.check import counter

@@ -1,0 +1,48 @@
+{
+  "case_id": "current_mirror_cc",
+  "consumer_gate": "analog PCell layout and DC proof",
+  "domain": "analog",
+  "indistinguishable_candidates": [],
+  "levers": [],
+  "limit_ids": [
+    "limit.checked-transistor-instances",
+    "limit.analog-examples"
+  ],
+  "metrics": {
+    "body_connected": 1,
+    "centroid_dx_m": 0.0,
+    "centroid_dy_m": 0.0,
+    "diode_connected": 1,
+    "dummy_units": 2,
+    "has_dummies": 1,
+    "i_out_a": 0.00015957304850734304,
+    "i_out_matched_a": 0.00015999999999999988,
+    "i_ref_a": 8e-05,
+    "out_units": 4,
+    "r_out_ohm": 34460.76238611009,
+    "ratio_error_matched": -8.881784197001252e-16,
+    "ratio_error_nominal": -0.0026684468291060526,
+    "ref_units": 2,
+    "v_dout_v": 0.6,
+    "v_dref_v": 0.6149101215133149,
+    "waveform_bytes_retained": 0
+  },
+  "negative_controls": [
+    {
+      "control_id": "lumped_or_missing_dummy",
+      "expected": "FAIL",
+      "observed": "FAIL",
+      "passed": true
+    }
+  ],
+  "next_best_probe": null,
+  "provenance": {
+    "gds_sha256": "5e52a59bb52ca274c125b66b02c5e7d3722027be38b50150103cd04a16d3a74c",
+    "model_sha256": "e4ba2b070491b09409a998a46329a416bcefcac9261c2956abc74de7b3eb44cd"
+  },
+  "schema_version": 1,
+  "sha256": "10fbbeceb26e28974705a2344d9ed27df40af35cee775c093aae744b9670ef49",
+  "source_card_sha256": "5e52a59bb52ca274c125b66b02c5e7d3722027be38b50150103cd04a16d3a74c",
+  "summary": "GDS structure, DC criteria and negative controls verified",
+  "verdict": "PASS"
+}

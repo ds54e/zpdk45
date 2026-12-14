@@ -8,6 +8,35 @@ text = '''
 '''
 
 [[blocks]]
+when = "release_55"
+text = '''
+## 5.5
+
+This predictive release installs five measured records in
+`models/lib/v55_receipts/`. See the [results and measurement limits](limits.md#release-55-evidence-cards).
+
+- **Analog layouts.** Common-centroid pair matching, current mirror layout
+  and cascode layout passed their checks at the typical corner.
+- **Mixed-signal fault robustness.** In the zero-margin leave-one-seed-out
+  check, 240 of 4,320 trials exceeded their own fault’s `[min, max]`
+  calibration interval (2 extremes in each of 120 corner–fault cells).
+  Of those 240, 58 fell outside every fault’s interval with overhangs of
+  0.506–283.297 µV, yielding UNSUPPORTED. The other 182 fell inside another
+  fault’s interval and counted as detected. Detection was 98.66% (4,262/4,320),
+  with zero false alarms and zero threshold misses. All 7 negative controls
+  passed, as did Icarus Verilog cycle parity on all 1,024 codes. The current
+  stimuli left 27 fault pairs indistinguishable. Release 6.0 plans to correct
+  the leave-one-seed-out margin and remeasure with stimuli that distinguish
+  those pairs.
+- **Timing tables.** The audit passed for 1 routed-SI case (`metal1 L50 tt`) and 1 sequential LVF case (`DLH_X1 tt`). The current consumer excludes 71 of 106 LVF records, all combinational, including 4 with negative values tracked for 6.0.
+
+Run `make kit-version VERSION=5.5` and then `make pdk` to build this release.
+The [version guide](guide/versions.md#which-release-am-i-using) covers
+selection of the 4.5 and 5.0 kits.
+
+'''
+
+[[blocks]]
 when = "release_50"
 text = '''
 ## 5.0
@@ -98,7 +127,8 @@ and are not part of `make check`.
   extraction of a layout.
 
 Rerun a bench from the top of the source tree or of the installed kit, into a
-new path under `build/`. The benches need Python with NumPy and ngspice 44.2.
+new path under `build/`. The benches need Python 3.12 or later, NumPy, SciPy,
+and ngspice 44.2.
 In the installed kit, set `TOOLS_PREFIX` to the absolute path of the tool
 installation. The installed copies of `examples/analog/schematic.py`,
 `tools/clkbuf_handoff.py` and `tools/release_closure.py` hold only the
@@ -150,7 +180,7 @@ text = '''
   Driving source or drain can give unequal gate-charge derivatives in this
   model form. See `models/lib/v40/model_form_limits.json` for the
   family results. The accompanying `default_dominance_ledger.json`
-  records the dominant defaults, with zero undeclared.
+  records the dominant defaults for a 1 µm channel length, with zero undeclared at that length.
   The six model cards pass 21% to 86% of their fit target rows, with the
   nMOS and pMOS thick-oxide cards passing 158 of 491 and 104 of 491 rows,
   respectively (see the [fit record](../models/lib/v40/m1_reseal_handoff.json)

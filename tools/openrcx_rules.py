@@ -71,7 +71,6 @@ FF_PER_F = 10**15
 M_PER_NM = 1e-9
 FF_PER_NM_PER_F_PER_M = FF_PER_F * M_PER_NM
 
-
 @dataclass(frozen=True)
 class Metal:
     name: str
@@ -80,7 +79,6 @@ class Metal:
     sheet: float
     bottom: float
     top: float
-
 
 @dataclass(frozen=True)
 class Via:
@@ -98,10 +96,8 @@ class Via:
             along = max(self.size + 2 * enclosure, metal.widths[0])
             across = max(self.size, metal.widths[0])
             directions.append((along, across) if horizontal else (across, along))
-            if along != across:
-                aliases = (self.name.upper() + '_H', self.name.upper() + '_V')
+            if along != across: aliases = (self.name.upper() + '_H', self.name.upper() + '_V')
         return aliases, tuple(map(max, zip(*directions, strict=True)))
-
 
 @dataclass(frozen=True)
 class Technology:
@@ -122,20 +118,17 @@ class Technology:
         for start, stop, eps in self.bands:
             start, stop = max(start, low) - low, min(stop, high) - low
             if start < stop:
-                if bands and bands[-1][2] == eps:
-                    start = bands.pop()[0]
+                if bands and bands[-1][2] == eps: start = bands.pop()[0]
                 bands.append((start, stop, eps))
         return Environment(wire.top - wire.bottom, wire.bottom - low, high - wire.top if upper else None,
                            tuple(bands))
-
 
 def _technology(raw):
     stack = json.loads(raw['stack'])
     rules.validate_stack(stack)
     design = json.loads(raw['rules'])['rules']
     by_id = {row['id']: row for row in design}
-    if len(by_id) != len(design):
-        raise ValueError('Duplicate rule ID')
+    if len(by_id) != len(design): raise ValueError('Duplicate rule ID')
     grid = rules.positive(by_id['GRID.1']['value'], 'GRID.1') / NM_PER_UM  # pm to nm
     oxide = stack['field_oxide_reference']
     depth = rules.positive(oxide['depth_nm']['value'], 'field oxide depth')
@@ -163,23 +156,18 @@ def _technology(raw):
                 raise ValueError(f'{name}: stack cut size differs from the design rule')
             lands = routing[len(metals) - 1:len(metals) + 1]
             enclosure = tuple(max(rule['value'] for rule in design if rule['kind'].startswith('enclosure')
-                                  and land in rule['layers'] and name in (rule.get('relative_to') or ()))
-                              for land in lands)
+                    and land in rule['layers'] and name in (rule.get('relative_to') or ())) for land in lands)
             vias.append(Via(name, size, rules.number(row['via_res_ohm'], name), enclosure))
     if tuple(v.name for v in vias) != tuple(f'via{i}' for i in range(1, len(routing))):
         raise ValueError('Missing routing layers or via transitions')
     return Technology(tuple(metals), tuple(vias), tuple(bands), grid)
 
-
 def _inputs():
     return {name: (ROOT / 'tech' / filename).read_bytes() for name, filename in INPUTS.items()}
 
-
 def _corner(raw, corner):
-    if corner not in SELECTORS:
-        raise ValueError('Select min, typ or max')
+    if corner not in SELECTORS: raise ValueError('Select min, typ or max')
     return corners.parse_corners(raw['corners'], corners.FILENAME)[SELECTORS[corner]]
-
 
 @dataclass(frozen=True)
 class Capacitance:
@@ -190,7 +178,6 @@ class Capacitance:
     def total(self):
         return self.ground + self.mutual
 
-
 @dataclass(frozen=True)
 class Section:
     width: float
@@ -198,10 +185,8 @@ class Section:
     wires: int
     environment: Environment
 
-
 def _field(case, resolution):
     from generators.pex.field_solver import solve
-
     solution = solve(*section_mesh(case.environment, (case.width,) * case.wires, case.gap, resolution=resolution))
     names = solution.terminals
     index = names.index(f'wire{case.wires // 2}')
@@ -214,28 +199,22 @@ def _field(case, resolution):
         raise ValueError(f'Invalid field solution for {case}')
     return cap
 
-
 def _bias(actual, expected):
-    if expected == 0:
-        return 0.0 if actual == 0 else float('inf')
+    if expected == 0: return 0.0 if actual == 0 else float('inf')
     return (actual - expected) / expected * 100
-
 
 def _cap_delta(actual, expected):
     return max(abs(_bias(a, b)) for a, b in zip((actual.ground, actual.mutual, actual.total),
                                                (expected.ground, expected.mutual, expected.total), strict=True))
-
 
 def _qualify(case):
     coarse = _field(case, 12)
     for resolution in (18, 26, 36):
         refined = _field(case, resolution)
         delta = _cap_delta(coarse, refined)
-        if delta <= MAX_MESH_DELTA:
-            return refined, delta
+        if delta <= MAX_MESH_DELTA: return refined, delta
         coarse = refined
     raise ValueError(f'mesh_convergence_exceeded: {case}, delta {delta:.9g}%')
-
 
 def _context_headers(level, family, metal_count):
     if family in ('RESOVER', 'OVER', 'OVER0', 'OVER1'):
@@ -249,14 +228,11 @@ def _context_headers(level, family, metal_count):
             for upper in range(level + 1, metal_count + 1):
                 yield (lower, upper), f'Metal {level} OVER {lower} UNDER {upper}'
 
-
 def _families(level, metal_count):
     yield from ('RESOVER', 'OVER', 'OVER0', 'OVER1')
     if level < metal_count:
         yield from ('UNDER', 'UNDER0', 'UNDER1')
-        if level > 1:
-            yield from ('OVERUNDER', 'OVERUNDER0', 'OVERUNDER1')
-
+        if level > 1: yield from ('OVERUNDER', 'OVERUNDER0', 'OVERUNDER1')
 
 def _sections(tech):
     for level, metal in enumerate(tech.metals, 1):
@@ -268,7 +244,6 @@ def _sections(tech):
                     for gap in metal.gaps:
                         yield Section(width, gap, 2, env)
                         yield Section(width, gap, 3, env)
-
 
 def _open_private_sweep_directory(path, *, dir_fd=None):
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -285,8 +260,7 @@ def _open_private_sweep_directory(path, *, dir_fd=None):
         else:
             fd = os.open(path, flags, dir_fd=dir_fd)
     except OSError as exc:
-        if fd is not None:
-            os.close(fd)
+        if fd is not None: os.close(fd)
         raise ValueError(f'Invalid OpenRCX sweep store directory: {path}') from exc
     try:
         mode = os.fstat(fd).st_mode
@@ -297,16 +271,12 @@ def _open_private_sweep_directory(path, *, dir_fd=None):
         raise
     return fd
 
-
 def _open_sweep_store():
     """Return an open directory descriptor, or None when the store is unset."""
     path = os.environ.get(SWEEP_STORE_ENV)
-    if path is None:
-        return None
-    if not path:
-        raise ValueError(f'{SWEEP_STORE_ENV} must name a private directory')
+    if path is None: return None
+    if not path: raise ValueError(f'{SWEEP_STORE_ENV} must name a private directory')
     return _open_private_sweep_directory(Path(path))
-
 
 @contextmanager
 def _sweep_store():
@@ -314,19 +284,12 @@ def _sweep_store():
     try:
         yield store
     finally:
-        if store is not None:
-            os.close(store)
-
+        if store is not None: os.close(store)
 
 def _sweep_cache_key(tech, items, *, extra_paths=()):
-    paths = (
-        *(ROOT / 'tech' / filename for filename in INPUTS.values()),
-        ROOT / 'generators/pex/field_solver.py',
-        ROOT / 'generators/pex/coefficients.py',
-        ROOT / 'generators/pex/rules.py',
-        ROOT / 'tools/openrcx_rules.py',
-        *extra_paths,
-    )
+    paths = (*(ROOT / 'tech' / filename for filename in INPUTS.values()), ROOT / 'generators/pex/field_solver.py',
+        ROOT / 'generators/pex/coefficients.py', ROOT / 'generators/pex/rules.py', ROOT / 'tools/openrcx_rules.py',
+        *extra_paths)
     digest = sha256()
     inputs = json.dumps([asdict(tech), [asdict(item) for item in items]],
                         sort_keys=True, allow_nan=False, separators=(',', ':')).encode('utf-8')
@@ -337,7 +300,6 @@ def _sweep_cache_key(tech, items, *, extra_paths=()):
         digest.update(len(data).to_bytes(8, 'big'))
         digest.update(data)
     return digest.hexdigest()
-
 
 def _read_sweep_shard(directory, name, items, *, diagonal):
     try:
@@ -361,9 +323,8 @@ def _read_sweep_shard(directory, name, items, *, diagonal):
         raise ValueError(f'Invalid OpenRCX sweep shard length: {name}')
     solved = []
     for item, row in zip(items, rows, strict=True):
-        if (type(row) is not list or len(row) != 3
-                or any(type(value) is not float or not isfinite(value) for value in row)
-                or not 0 <= row[2] <= MAX_MESH_DELTA):
+        if (type(row) is not list or len(row) != 3 or any(type(value) is not float or not isfinite(
+                    value) for value in row) or not 0 <= row[2] <= MAX_MESH_DELTA):
             raise ValueError(f'Invalid OpenRCX sweep shard row: {name}')
         ground, mutual, delta = row
         cap = Capacitance(ground, mutual)
@@ -373,7 +334,6 @@ def _read_sweep_shard(directory, name, items, *, diagonal):
             raise ValueError(f'Invalid OpenRCX sweep shard row: {name}')
         solved.append((cap, delta))
     return solved
-
 
 def _write_sweep_shard(directory, name, solved):
     temporary = f'.{name}-{uuid4().hex}.tmp'
@@ -387,15 +347,12 @@ def _write_sweep_shard(directory, name, solved):
     finally:
         try:
             os.unlink(temporary, dir_fd=directory)
-        except FileNotFoundError:
-            pass
-
+        except FileNotFoundError: pass
 
 def _sweep_shard(directory, stem, items, solver, *, diagonal, wait):
     name = stem + '.json'
     solved = _read_sweep_shard(directory, name, items, diagonal=diagonal)
-    if solved is not None:
-        return solved
+    if solved is not None: return solved
     flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         lock = os.open(stem + '.lock', flags, 0o600, dir_fd=directory)
@@ -408,10 +365,8 @@ def _sweep_shard(directory, stem, items, solver, *, diagonal, wait):
         if wait:
             fcntl.flock(lock, fcntl.LOCK_SH)
             solved = _read_sweep_shard(directory, name, items, diagonal=diagonal)
-            if solved is not None:
-                return solved
-            # The peer released its lock without committing. Release our shared
-            # lock before queuing for exclusive access and checking again.
+            if solved is not None: return solved
+            # The peer never committed. Drop the shared lock before queuing for exclusive access and rechecking.
             fcntl.flock(lock, fcntl.LOCK_UN)
             fcntl.flock(lock, fcntl.LOCK_EX)
         else:
@@ -420,19 +375,16 @@ def _sweep_shard(directory, stem, items, solver, *, diagonal, wait):
             except BlockingIOError:
                 return None
         solved = _read_sweep_shard(directory, name, items, diagonal=diagonal)
-        if solved is not None:
-            return solved
+        if solved is not None: return solved
         solved = list(map(solver, items))
         _write_sweep_shard(directory, name, solved)
         return solved
     finally:
         os.close(lock)
 
-
 def _sweep_values(items, solved):
     return ({item: cap for item, (cap, _) in zip(items, solved, strict=True)},
             max((delta for _, delta in solved), default=0.0))
-
 
 def _cooperative_sweep(store, namespace, tech, items, solver, shard_count, *, shard_index=None, extra_paths=()):
     """Solve available shards first, then wait for any shards held by peers."""
@@ -440,8 +392,7 @@ def _cooperative_sweep(store, namespace, tech, items, solver, shard_count, *, sh
     diagonal = namespace == 'diag'
     try:
         os.mkdir(cache_key, 0o700, dir_fd=store)
-    except FileExistsError:
-        pass
+    except FileExistsError: pass
     directory = _open_private_sweep_directory(cache_key, dir_fd=store)
     try:
         indices = range(shard_count) if shard_index is None else (shard_index,)
@@ -451,8 +402,7 @@ def _cooperative_sweep(store, namespace, tech, items, solver, shard_count, *, sh
             stem = f'{namespace}-{index:02d}-of-{shard_count:02d}'
             shard = items[index::shard_count]
             solved = _sweep_shard(directory, stem, shard, solver, diagonal=diagonal, wait=False)
-            if solved is None:
-                pending.append((stem, shard))
+            if solved is None: pending.append((stem, shard))
             else:
                 results.update(zip(shard, solved, strict=True))
         for stem, shard in pending:
@@ -463,46 +413,36 @@ def _cooperative_sweep(store, namespace, tech, items, solver, shard_count, *, sh
     finally:
         os.close(directory)
 
-
 def solve_base_sweep_shard(tech, shard_index, shard_count=BASE_SWEEP_SHARDS):
-    if not 0 <= shard_index < shard_count:
-        raise ValueError('Invalid base sweep shard index')
+    if not 0 <= shard_index < shard_count: raise ValueError('Invalid base sweep shard index')
     return _qualified_sweep(tech, shard_index=shard_index, shard_count=shard_count)
-
 
 def _qualified_sweep(tech, *, shard_index=None, shard_count=BASE_SWEEP_SHARDS):
     with _sweep_store() as store:
         if store is not None:
             cases = tuple(dict.fromkeys(_sections(tech)))
-            return _cooperative_sweep(store, 'base', tech, cases, _qualify,
-                                      shard_count, shard_index=shard_index)
+            return _cooperative_sweep(store, 'base', tech, cases, _qualify, shard_count, shard_index=shard_index)
     if shard_index is not None:
         cases = tuple(dict.fromkeys(_sections(tech)))[shard_index::shard_count]
         return _sweep_values(cases, list(map(_qualify, cases)))
     return _qualified_sweep_local(tech)
 
-
 @lru_cache(maxsize=1)
 def _qualified_sweep_local(tech):
     cases = tuple(dict.fromkeys(_sections(tech)))
     slots = min(5, job_budget() - 1)
-    if slots < 2:
-        results = list(map(_qualify, cases))
+    if slots < 2: results = list(map(_qualify, cases))
     else:
         with ProcessPoolExecutor(max_workers=slots) as pool:
             results = list(pool.map(_qualify, cases, chunksize=4))
-    return ({case: cap for case, (cap, _) in zip(cases, results, strict=True)},
-            max(delta for _, delta in results))
-
+    return ({case: cap for case, (cap, _) in zip(cases, results, strict=True)}, max(delta for _, delta in results))
 
 def _numeric_row(*values):
     return ' '.join(format(value, '.17g') for value in values)
 
-
 def _format_rules(tech, selector, corner, sweep):
     # OpenRCX reads geometry in um, distributed R in ohm/nm, and C in fF/nm.
-    # The v2 evaluator takes half of the total ground per side. In open tables
-    # it also doubles the coupling row for the one remaining neighbour.
+    # The v2 evaluator halves ground C per side and doubles open-table coupling for the sole remaining neighbour.
     metal_count = len(tech.metals)
     text = ['Extraction Rules for OpenRCX', 'Version 1.2', 'DIAGMODEL OFF', f'LayerCount {metal_count}',
             'DensityRate 1 0', f'Corners 1 : {selector}', 'DensityModel 0']
@@ -544,7 +484,6 @@ def _format_rules(tech, selector, corner, sweep):
     text.append('END DensityModel 0')
     return ('\n'.join(text) + '\n').encode('ascii')
 
-
 def _atomic_write(path, data):
     with NamedTemporaryFile(dir=path.parent, prefix=f'.{path.name}.', delete=False) as stream:
         pending = Path(stream.name)
@@ -557,12 +496,10 @@ def _atomic_write(path, data):
         finally:
             pending.unlink(missing_ok=True)
 
-
 def generate_openrcx_rules(output, corner='typ'):
     """Write a rules file and its adjacent seal. Use a separate directory per corner."""
     output = Path(output)
-    if output.suffix != '.rules':
-        raise ValueError('OpenRCX rules output must end in .rules')
+    if output.suffix != '.rules': raise ValueError('OpenRCX rules output must end in .rules')
     raw = _inputs()
     factors = _corner(raw, corner)
     tech = _technology(raw)
@@ -585,13 +522,10 @@ def generate_openrcx_rules(output, corner='typ'):
         os.close(directory)
     return seal
 
-
 def _unique_object(items):
     result = dict(items)
-    if len(result) != len(items):
-        raise ValueError('Duplicate manifest field')
+    if len(result) != len(items): raise ValueError('Duplicate manifest field')
     return result
-
 
 def _verified_manifest(path, data, raw):
     seal = json.loads(path.with_name(MANIFEST).read_bytes(), object_pairs_hook=_unique_object)
@@ -605,16 +539,13 @@ def _verified_manifest(path, data, raw):
             0 <= seal['mesh_convergence_max_pct'] <= MAX_MESH_DELTA):
         raise ValueError('Invalid OpenRCX mesh convergence in manifest')
     for key, digest in digests.items():
-        if seal[key] != digest:
-            raise ValueError(f'stale_manifest_digest: {key}')
+        if seal[key] != digest: raise ValueError(f'stale_manifest_digest: {key}')
     return seal
-
 
 def verify_rules_manifest(rules_path):
     """Verify the seal against the rules bytes and the three shipped declarations."""
     path = Path(rules_path)
     return _verified_manifest(path, path.read_bytes(), _inputs())
-
 
 def validate_openrcx_spef_path(path):
     """Admit only the alternate suffix and refuse aliases of existing files."""
@@ -630,7 +561,6 @@ def validate_openrcx_spef_path(path):
         raise ValueError('OpenRCX output must be a regular, unaliased file')
     return path
 
-
 @dataclass(frozen=True)
 class ParsedRules:
     corner: str
@@ -639,7 +569,6 @@ class ParsedRules:
     capacitance: dict  # (level, family, lower, upper, width_um, gap_um) -> (fF/nm, fF/nm, ohm/nm)
     vias: dict  # Cut-layer name -> ohm/cut
     via_aliases: dict  # LEF via name -> bounding-box width and height in DBU
-
 
 class _RulesReader:
     def __init__(self, data):
@@ -657,22 +586,17 @@ class _RulesReader:
 
     def distance_rows(self, width):
         header = self.take(('DIST', 'count'), 5)
-        if header[3] != 'width' or _finite(header[4]) != width:
-            raise ValueError('Invalid OpenRCX DIST width')
+        if header[3] != 'width' or _finite(header[4]) != width: raise ValueError('Invalid OpenRCX DIST width')
         count = int(header[2])
-        if count < 1:
-            raise ValueError('Empty OpenRCX DIST table')
+        if count < 1: raise ValueError('Empty OpenRCX DIST table')
         rows = [tuple(map(_finite, self.take(count=4))) for _ in range(count)]
         self.expect('END DIST')
         return rows
 
-
 def _finite(token):
     value = float(token)
-    if not isfinite(value) or value < 0:
-        raise ValueError('Invalid OpenRCX numeric value')
+    if not isfinite(value) or value < 0: raise ValueError('Invalid OpenRCX numeric value')
     return value
-
 
 def _parse_rules(data, metal_count):
     reader = _RulesReader(data)
@@ -682,8 +606,7 @@ def _parse_rules(data, metal_count):
     reader.expect(f'LayerCount {metal_count}')
     reader.expect('DensityRate 1 0')
     selector = reader.take(('Corners', '1', ':'), 4)[3]
-    if selector not in SELECTORS:
-        raise ValueError('Invalid OpenRCX corner')
+    if selector not in SELECTORS: raise ValueError('Invalid OpenRCX corner')
     reader.expect('DensityModel 0')
     axes, resistances, caps, vias = {}, {}, {}, {}
     for level in range(1, metal_count + 1):
@@ -694,8 +617,7 @@ def _parse_rules(data, metal_count):
             if (header[2:4] != [str(len(WIDTH_FACTORS)), 'entries:'] or len(widths) != len(WIDTH_FACTORS)
                     or not 0 < widths[0] < widths[1] < widths[2]):
                 raise ValueError('Invalid OpenRCX width table')
-            if widths != axes.setdefault(level, widths):
-                raise ValueError('Inconsistent OpenRCX width axes')
+            if widths != axes.setdefault(level, widths): raise ValueError('Inconsistent OpenRCX width axes')
             for (lower, upper), context in _context_headers(level, family, metal_count):
                 reader.expect(context)
                 for width in widths:
@@ -706,8 +628,7 @@ def _parse_rules(data, metal_count):
                                 or [(a, b) for a, b, _, _ in rows] != list(combinations_with_replacement(gaps, 2))):
                             raise ValueError('Invalid OpenRCX RESOVER axes')
                         for a, b, unused, resistance in rows:
-                            if unused != 0 or resistance <= 0:
-                                raise ValueError('Invalid OpenRCX RESOVER value')
+                            if unused != 0 or resistance <= 0: raise ValueError('Invalid OpenRCX RESOVER value')
                             resistances[level, lower, width, a, b] = resistance
                     else:
                         if (len(rows) != len(GAP_FACTORS) + 1 or rows[-1][:2] != (ISOLATED_UM, 0)
@@ -737,30 +658,25 @@ def _parse_rules(data, metal_count):
         raise ValueError('Invalid OpenRCX VIARES coverage')
     reader.expect('END VIARES')
     reader.expect('END DensityModel 0')
-    if next(reader.lines, None) is not None:
-        raise ValueError('Unexpected trailing OpenRCX rules data')
+    if next(reader.lines, None) is not None: raise ValueError('Unexpected trailing OpenRCX rules data')
     return ParsedRules(selector, axes, resistances, caps, vias, aliases)
-
 
 def parse_openrcx_rules(path):
     """Read the generated OpenRCX subset independently of the sweep and manifest."""
     return _parse_rules(Path(path).read_bytes(), len(_technology(_inputs()).metals))
-
 
 def _check_resistance(model, tech, factors):
     axes = {level: (0, *(gap / NM_PER_UM for gap in metal.gaps), ISOLATED_UM)
             for level, metal in enumerate(tech.metals, 1)}
     expected_widths = {level: tuple(w / NM_PER_UM for w in metal.widths)
                        for level, metal in enumerate(tech.metals, 1)}
-    if model.widths_um != expected_widths:
-        raise ValueError('OpenRCX widths differ from the shipped rules')
+    if model.widths_um != expected_widths: raise ValueError('OpenRCX widths differ from the shipped rules')
     aliases = {}
     for level, via in enumerate(tech.vias, 1):
         names, bounds = via.lef_geometry(level, *tech.metals[level - 1:level + 1])
         bbox = tuple(round(value * tech.dbu_per_nm) for value in bounds)
         aliases.update(dict.fromkeys(names, bbox))
-    if model.via_aliases != aliases:
-        raise ValueError('OpenRCX vias differ from the generated technology LEF')
+    if model.via_aliases != aliases: raise ValueError('OpenRCX vias differ from the generated technology LEF')
     values = [(via.name, model.vias[via.name], via.ohms * float(factors.via_r_per_cut_multiplier))
               for via in tech.vias]
     sheet = float(factors.metal_sheet_r_multiplier)
@@ -778,7 +694,6 @@ def _check_resistance(model, tech, factors):
         if not isclose(actual, expected, rel_tol=1e-12):
             raise ValueError(f'res_correlation_exceeded: {name} has {actual:.9g} ohm, expected {expected:.9g}')
 
-
 def _check_plane_tables(model, tech, factors, mesh_claim):
     sweep, delta = _qualified_sweep(tech)
     if not isclose(delta, mesh_claim, rel_tol=1e-8, abs_tol=1e-8):
@@ -795,7 +710,6 @@ def _check_plane_tables(model, tech, factors, mesh_claim):
             raise ValueError(f'cap_correlation_exceeded: metal{level} {family} {lower}/{upper} '
                              f'width {width:g} spacing {gap:g} vs 2D FVM, {error:.9g}%')
 
-
 @dataclass(frozen=True)
 class Run:
     level: int
@@ -811,12 +725,10 @@ class Run:
     def rect(self):
         return self.left - self.left_pad, self.y - self.width / 2, self.right + self.right_pad, self.y + self.width / 2
 
-
 @dataclass(frozen=True)
 class Coupon:
     name: str
     routes: tuple  # Each route has serial runs and one cut between adjacent levels.
-
 
 def _coupons(tech):
     for level, metal in enumerate(tech.metals, 1):
@@ -831,7 +743,6 @@ def _coupons(tech):
         yield Coupon(f'metal{level}_short', ((Run(level, width, 0, 16 * width, tech.grid, tech.grid),),))
     yield from _via_coupons(tech, minimum_width=False)
 
-
 def _via_coupons(tech, *, minimum_width):
     for level, via in enumerate(tech.vias, 1):
         lower, upper = tech.metals[level - 1:level + 1]
@@ -841,12 +752,10 @@ def _via_coupons(tech, *, minimum_width):
         name = f'{via.name}_1w' if minimum_width else via.name
         yield Coupon(name, ((left, right),))
 
-
 @lru_cache(maxsize=256)
 def _reference_field(case):
     # Use a separate mesh from the qualified generation sweep.
     return _field(case, 24)
-
 
 def _reference_and_model(model, tech, factors, corpus):
     cap_factor = float(factors.interconnect_c_multiplier)
@@ -883,10 +792,8 @@ def _reference_and_model(model, tech, factors, corpus):
         output[coupon.name] = comparison
     return output
 
-
 def _tool(prefix, name):
     return prefix / 'bin' / name
-
 
 def _run_tool(command, work, extra=None):
     env = single_thread_env(extra={'PYTHONDONTWRITEBYTECODE': '1', 'QT_QPA_PLATFORM': 'offscreen', **(extra or {})})
@@ -895,7 +802,6 @@ def _run_tool(command, work, extra=None):
         raise ValueError(f'{Path(command[0]).name} exited {process.returncode}: '
                          f'{(process.stdout + process.stderr).strip()}')
     return process.stdout
-
 
 # KLayout's application exposes RNetExtractor. The PyPI wheel supplies geometry
 # classes in the caller but does not expose the resistance solver.
@@ -924,15 +830,12 @@ for case, request in job['coupons'].items():
 Path('native-resistance.json').write_text(json.dumps(results, allow_nan=False))
 '''
 
-
 def _native_results(corpus, tech, factors, prefix, work):
     import klayout.db as db
     from generators.digital.rcx import spef, wire
     from generators.pex import capacitance, coefficients, solve_layout, spice_writer
-
     app = _tool(prefix, 'klayout')
-    if not app.is_file():
-        raise ValueError('Native RCX correlation requires the pinned KLayout application')
+    if not app.is_file(): raise ValueError('Native RCX correlation requires the pinned KLayout application')
     native_tech = spice_writer.metal_technology()
     dbu = native_tech['dbu_nm']
     layers = {level: metal.name for level, metal in enumerate(tech.metals, 1)}
@@ -948,10 +851,9 @@ def _native_results(corpus, tech, factors, prefix, work):
                 via = tech.vias[run.level - 1]
                 half = via.size / 2 / dbu
                 regions[name][via.name] = db.Region(db.Box(*map(round, (-half, -half, half, half))))
-            pins[name] = {'A': [(layers[route[0].level], db.Point(round(route[0].left / dbu),
-                                                                    round(route[0].y / dbu)))],
-                          'Z': [(layers[route[-1].level], db.Point(round(route[-1].right / dbu),
-                                                                      round(route[-1].y / dbu)))]}
+            pins[name] = {
+                'A': [(layers[route[0].level], db.Point(round(route[0].left / dbu), round(route[0].y / dbu)))],
+                'Z': [(layers[route[-1].level], db.Point(round(route[-1].right / dbu), round(route[-1].y / dbu)))]}
             records = [(layers[run.level], *(round(n / dbu) for n in run.rect)) for run in route]
             vertices[name] = wire.segment_sites(records, pins[name], db)
             logical[name] = spef.LogicalNet('signal', (spef.Terminal('A', 'I'), spef.Terminal('Z', 'O')))
@@ -965,7 +867,6 @@ def _native_results(corpus, tech, factors, prefix, work):
     driver.write_text(_KLAYOUT_DRIVER)
     _run_tool([app, '-b', '-r', driver, '-rd', f'checkout={ROOT}'], work)
     resistances = json.loads((work / 'native-resistance.json').read_text())
-
     # Batch the same native field requests as the shipped routed extractor,
     # keeping its intermediates out of the checkout and sharing solved sections.
     provider = coefficients.Coefficients()
@@ -983,12 +884,10 @@ def _native_results(corpus, tech, factors, prefix, work):
             fsum(c.farads for c in mutuals if net in (c.a[0], c.b[0])))) for net, network in nets.items()}
     return output
 
-
 def _stats(biases):
     signed_max = max(biases, key=abs)
     return dict(max_abs_pct=abs(signed_max), signed_at_max_abs_pct=signed_max,
                 mean_signed_pct=fsum(biases) / len(biases))
-
 
 def _compare(analytic, native):
     by_coupon = {}
@@ -1002,17 +901,14 @@ def _compare(analytic, native):
             delta = _cap_delta(cap, native_cap)
             if delta > MAX_NATIVE_ERROR:
                 raise ValueError(f'cap_correlation_exceeded: {coupon}/{net} vs native RCX, {delta:.9g}%')
-            results[net] = dict(r_ohm=res, native_r_ohm=native_res, r_native_bias_pct=res_bias,
-                                c_gnd_F=cap.ground, c_c_F=cap.mutual, c_total_F=cap.total,
-                                fvm_c_gnd_F=fvm.ground, fvm_c_c_F=fvm.mutual, fvm_c_total_F=fvm.total,
-                                native_c_gnd_F=native_cap.ground, native_c_c_F=native_cap.mutual,
-                                native_c_total_F=native_cap.total,
-                                c_total_fvm_bias_pct=_bias(cap.total, fvm.total),
-                                c_total_native_bias_pct=_bias(cap.total, native_cap.total),
-                                c_c_native_bias_pct=_bias(cap.mutual, native_cap.mutual))
+            results[net] = dict(r_ohm=res, native_r_ohm=native_res, r_native_bias_pct=res_bias, c_gnd_F=cap.ground,
+                c_c_F=cap.mutual, c_total_F=cap.total, fvm_c_gnd_F=fvm.ground, fvm_c_c_F=fvm.mutual,
+                fvm_c_total_F=fvm.total, native_c_gnd_F=native_cap.ground, native_c_c_F=native_cap.mutual,
+                native_c_total_F=native_cap.total, c_total_fvm_bias_pct=_bias(cap.total, fvm.total),
+                c_total_native_bias_pct=_bias(cap.total, native_cap.total),
+                c_c_native_bias_pct=_bias(cap.mutual, native_cap.mutual))
         by_coupon[coupon] = results
     return by_coupon
-
 
 def _live_inputs(tech, coupons, work):
     """Write the full kit LEF and DEF for the isolated wires and via routes."""
@@ -1059,14 +955,11 @@ def _live_inputs(tech, coupons, work):
     (work / 'zpdk45.tech.lef').write_text(generate_tech_lef(), encoding='ascii')
     (work / 'correlation.def').write_text('\n'.join(design) + '\n', encoding='ascii')
 
-
 def _extract_openroad(prefix, tech, data, coupons, work):
     app = _tool(prefix, 'openroad')
-    if not app.is_file():
-        return dict(version=None, status='not_available')
+    if not app.is_file(): return dict(version=None, status='not_available')
     version = _run_tool([app, '-version'], work).strip()
-    if not version:
-        raise ValueError('Pinned OpenROAD returned no version')
+    if not version: raise ValueError('Pinned OpenROAD returned no version')
     _live_inputs(tech, coupons, work)
     (work / 'correlation.rules').write_bytes(data)
     spef = validate_openrcx_spef_path(work / 'correlation.openrcx.spef')
@@ -1085,12 +978,10 @@ write_spef ''' + spef.name + '''
 puts ZPDK45_OPENRCX_PARSED
 ''', encoding='ascii')
     log = _run_tool([app, '-threads', '1', '-exit', script], work)
-    if 'ZPDK45_OPENRCX_UNSUPPORTED' in log.splitlines():
-        return dict(version=version, status='unsupported')
+    if 'ZPDK45_OPENRCX_UNSUPPORTED' in log.splitlines(): return dict(version=version, status='unsupported')
     if 'ZPDK45_OPENRCX_PARSED' not in log.splitlines() or not spef.is_file():
         raise ValueError(f'OpenROAD extraction did not complete: {log.strip()}')
-    # This fixture is uncoupled. The SPEF reader checks the *D_NET total
-    # against the *CAP rows and normalizes the declared units to fF and ohms.
+    # For this uncoupled fixture, the SPEF reader checks *D_NET against *CAP and converts units to fF and ohms.
     wires = read_spef(spef.read_text(encoding='ascii')).wires
     if set(wires) != {coupon.name for coupon in coupons}:
         raise ValueError('OpenROAD SPEF net inventory differs from the routed coupons')
@@ -1103,29 +994,21 @@ puts ZPDK45_OPENRCX_PARSED
         nets[name] = dict(r_ohm=resistance, c_total_F=total)
     return dict(version=version, status='parsed', spef_nets=len(nets), nets=nets)
 
-
 def _live_openroad(prefix, tech, data, coupons, reference, work):
     report = _extract_openroad(prefix, tech, data, coupons, work)
-    report.update(
-        resistance_scope='min_width_only',
-        openroad_scope=(
+    report.update(resistance_scope='min_width_only', openroad_scope=(
             'isolated minimum-width wires (no same-layer neighbour and no metal on another layer above or below) '
-            'and 1×/1× minimum-width via routes (arms 128 wire widths long)'
-        ),
-        known_binary_limitations=[
-            'OpenRCX 2.0 calcRes0 uses the minimum-width RESOVER table for wider wire resistance.',
-            'OpenRCX 2.0 capacitance on via routes that are not 1× on both metals depends on which end drives '
-            'the net and reads up to 22.5% low (straight single-via routes, '
-            'including −18.8% on 4×/4× equal-width vias).',
-            'Native v1.5 RCX remains canonical for wide wires and for every via route that is not 1× on both metals.',
-            'The rules switch the OpenRCX diagonal model off, so OpenROAD ignores signal wires on other layers '
-            'that run parallel to a wire. A minimum-width wire over or under minimum-pitch parallel wires reads '
-            '14% to 31% low against native RCX two layers apart and up to 56% low on adjacent layers. '
-            'Native v1.5 RCX remains canonical for every net with signal wires on another layer above or below it.',
-        ],
-    )
-    if report['status'] != 'parsed':
-        return report
+            'and 1×/1× minimum-width via routes (arms 128 wire widths long)'), known_binary_limitations=[
+        'OpenRCX 2.0 calcRes0 uses the minimum-width RESOVER table for wider wire resistance.',
+        'OpenRCX 2.0 capacitance on via routes that are not 1× on both metals depends on which end drives the net '
+        'and reads up to 22.5% low (straight single-via routes, including −18.8% on 4×/4× equal-width vias).',
+        'Native v1.5 RCX remains canonical for wide wires and for every via route that is not 1× on both metals.',
+        'The rules switch the OpenRCX diagonal model off, so OpenROAD ignores signal wires on other layers '
+        'that run parallel to a wire. A minimum-width wire over or under minimum-pitch parallel wires reads '
+        '14% to 31% low against native RCX two layers apart and up to 56% low on adjacent layers. '
+        'Native v1.5 RCX remains canonical for every net with signal wires on another layer above or below it.',
+        ])
+    if report['status'] != 'parsed': return report
     for coupon in coupons:
         in_scope = all(run.width == tech.metals[run.level - 1].widths[0] for run in coupon.routes[0])
         row = report['nets'][coupon.name]
@@ -1142,7 +1025,6 @@ def _live_openroad(prefix, tech, data, coupons, reference, work):
                    r_native_bias_pct=r_bias, c_total_native_bias_pct=c_bias)
     return report
 
-
 def correlate_with_native_rcx(rules_path, *, tools_prefix=None):
     """Verify and parse the sealed model, then evaluate the FVM and native benchmarks."""
     path = Path(rules_path)
@@ -1150,8 +1032,7 @@ def correlate_with_native_rcx(rules_path, *, tools_prefix=None):
     seal = _verified_manifest(path, data, raw)
     tech = _technology(raw)
     model = _parse_rules(data, len(tech.metals))
-    if model.corner != seal['corner']:
-        raise ValueError('OpenRCX corner differs from the rules manifest')
+    if model.corner != seal['corner']: raise ValueError('OpenRCX corner differs from the rules manifest')
     factors = _corner(raw, model.corner)
     corpus = tuple(_coupons(tech))
     _check_resistance(model, tech, factors)
@@ -1169,13 +1050,11 @@ def correlate_with_native_rcx(rules_path, *, tools_prefix=None):
     layers = {}
     for layer in (*(metal.name for metal in tech.metals), 'via'):
         prefix = layer if layer == 'via' else layer + '_'
-        selected = [net for name, nets in results.items() if name.startswith(prefix)
-                    for net in nets.values()]
+        selected = [net for name, nets in results.items() if name.startswith(prefix) for net in nets.values()]
         layers[layer] = dict(nets=len(selected), **{metric: _stats([net[metric] for net in selected])
                                                   for metric in metrics})
     return dict(corner=model.corner, mesh_convergence_max_pct=seal['mesh_convergence_max_pct'],
                 layers=layers, nets=results, openroad=live)
-
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1188,8 +1067,7 @@ def main(argv=None):
     correlate.add_argument('--tools-prefix', type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == 'generate':
-            result = generate_openrcx_rules(args.rules, args.corner)
+        if args.command == 'generate': result = generate_openrcx_rules(args.rules, args.corner)
         else:
             result = correlate_with_native_rcx(args.rules, tools_prefix=args.tools_prefix)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1197,6 +1075,4 @@ def main(argv=None):
     print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
     return 0
 
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == '__main__': raise SystemExit(main())

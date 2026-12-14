@@ -17,6 +17,7 @@ from env.python_requirement import require_python
 require_python()
 
 from checks.digital.sram_ctrl import physical, routed_power, routed_spef
+from checks.digital.sram_ctrl.physical import reject_if
 from generators.digital.flow.validate import macro_plan
 from generators.digital.library import LIBERTY_PATH, read as read_libraries
 from generators.digital.rcx import geometry, routed, spef
@@ -28,15 +29,11 @@ QUALIFICATION = CLOCK_LIBRARY / 'qualification.json'
 DRIVER_LIBERTIES = {f'zpdk45_clock_driver__{tag}__{mode}.lib'
                     for _, _, tag in physical.CORNERS.values() for mode in ('min', 'max')}
 ROUTE_FILES = routed_spef.BINDINGS | routed.FLOW_FILES.keys() | routed.MACRO_FILES.keys() | {
-    'flow.json', 'merge.json',
-}
-PHYSICAL_FILES = {Path('result.json'), Path('macro-flow.json'),
-                  *(Path('route') / name for name in ROUTE_FILES)}
-REQUIRED_FILES = {
-    Path('result.json'), Path('physical/pdk') / QUALIFICATION,
-    *(Path('physical') / path for path in PHYSICAL_FILES),
-    *(Path(corner) / name for corner in routed_spef.CORNERS for name in routed.OUTPUTS),
-}
+    'flow.json', 'merge.json'}
+PHYSICAL_FILES = {Path('result.json'), Path('macro-flow.json'), *(Path('route') / name for name in ROUTE_FILES)}
+REQUIRED_FILES = {Path('result.json'), Path('physical/pdk') / QUALIFICATION,
+                  *(Path('physical') / path for path in PHYSICAL_FILES),
+                  *(Path(corner) / name for corner in routed_spef.CORNERS for name in routed.OUTPUTS)}
 
 
 def reject_symlink_path(path):
@@ -125,8 +122,7 @@ def _read_object(path):
     try:
         result = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_object,
                             parse_constant=reject_constant, parse_float=finite_float)
-        if not isinstance(result, dict):
-            raise ValueError('Expected a JSON object')
+        reject_if(not isinstance(result, dict), 'Expected a JSON object')
     except ValueError as exc:
         raise ValueError(f'{path.name}: {exc}') from exc
     return result
@@ -155,8 +151,7 @@ def _check_qualification(kit, base, digests, liberty):
 
 def _check_corners(root, route, binding, summaries, digests):
     units, nets = physical.read_geometry((route / 'geometry.tsv').read_text())
-    if nets.keys() & routed_spef.SUPPLIES:
-        raise ValueError('Unexpected supply net in the bound signal geometry')
+    reject_if(nets.keys() & routed_spef.SUPPLIES, 'Unexpected supply net in the bound signal geometry')
     inventory = spef.Inventory(physical.TOP, {
         name: spef.LogicalNet(geometry.KINDS[net.kind], tuple(
             spef.Terminal(pin, row.direction, row.master or None) for pin, row in net.pins.items()))
@@ -179,8 +174,7 @@ def _check_corners(root, route, binding, summaries, digests):
         caps.append(decoded.wires[physical.DRIVER_NET].total)
         corner_digests[name] = digest
     low, typ, high = caps
-    if not 0 < low < typ < high:
-        raise ValueError('Expected min < typ < max extracted clock wire capacitance')
+    reject_if(not 0 < low < typ < high, 'Expected min < typ < max extracted clock wire capacitance')
     for name, cap in zip(routed_spef.CORNERS, caps, strict=True):
         if summaries[name]['clock']['wire_ff'] != float(cap * routed_spef.FF):
             raise ValueError(f'Clock wire capacitance differs from the SPEF result at {name}')
@@ -202,11 +196,9 @@ def _manifest(root, pdk, files, *, listed=None):
         library = Path(contract.data['library'])
         contract_file = library / 'macro.json'
         behavior = library / 'verilog' / f'{macro["master"]}.v'
-        overlay = {
-            *(path.relative_to(kit) for key in routed.MACRO_VIEWS for path in macro[key]),
-            contract_file, behavior, QUALIFICATION,
-            *(CLOCK_LIBRARY / 'liberty' / name for name in DRIVER_LIBERTIES),
-        }
+        overlay = {*(path.relative_to(kit) for key in routed.MACRO_VIEWS for path in macro[key]),
+                   contract_file, behavior, QUALIFICATION,
+                   *(CLOCK_LIBRARY / 'liberty' / name for name in DRIVER_LIBERTIES)}
         required = REQUIRED_FILES | {kit_prefix / path for path in set(map(Path, base)) | overlay}
         _require_files(files, required)
         if listed is not None and files != required | {MANIFEST}:
@@ -273,11 +265,9 @@ def verify_handoff(handoff_dir, pdk):
     if directories != expected_dirs:
         raise ValueError('Unexpected handoff directories: ' +
                          ', '.join(sorted(map(str, directories - expected_dirs))))
-    if list(listed) != sorted(listed):
-        raise ValueError('Handoff manifest file paths must be sorted')
+    reject_if(list(listed) != sorted(listed), 'Handoff manifest file paths must be sorted')
     expected = _manifest(handoff_dir, pdk, files, listed=listed)
-    if manifest != expected:
-        raise ValueError('Handoff manifest metadata differs from the verified inputs')
+    reject_if(manifest != expected, 'Handoff manifest metadata differs from the verified inputs')
     return manifest
 
 
@@ -286,12 +276,10 @@ def export_handoff(spef_dir, out, pdk):
     spef_dir, pdk, out = _directory(spef_dir), _directory(pdk), _directory(out, may_be_absent=True)
     if any(out.is_relative_to(path) or path.is_relative_to(out) for path in (spef_dir, pdk)):
         raise ValueError('Output and input directories must be separate')
-    if out.exists() and any(out.iterdir()):
-        raise ValueError('Output directory must be empty')
+    reject_if(out.exists() and any(out.iterdir()), 'Output directory must be empty')
     manifest = _manifest(spef_dir, pdk, _tree(spef_dir)[0])
     temp = out.parent / f'.spef-handoff-{os.getpid()}'
-    if temp == out:
-        raise ValueError('Output path collides with the handoff staging directory')
+    reject_if(temp == out, 'Output path collides with the handoff staging directory')
     out.parent.mkdir(parents=True, exist_ok=True)
     temp.mkdir()
     try:

@@ -30,12 +30,10 @@ FIXTURE = Path(__file__).with_name('fixtures') / 'manifest.json'
 SCHEMA = 1
 TIMING_VIEWS = ('cell_early', 'cell_late', 'sram_early', 'sram_late')
 MODE_NAMES = {'read', 'write', 'clocked-idle'}
-ROLE_DIRECTIONS = {
-    'write-data': 'register-to-macro', 'write-address': 'register-to-macro',
-    'read-address': 'register-to-macro', 'chip-select': 'register-to-macro',
-    'write-enable': 'register-to-macro', 'read-data': 'macro-to-register',
-    'controller': 'register-to-register',
-}
+ROLE_DIRECTIONS = {'write-data': 'register-to-macro', 'write-address': 'register-to-macro',
+                   'read-address': 'register-to-macro', 'chip-select': 'register-to-macro',
+                   'write-enable': 'register-to-macro', 'read-data': 'macro-to-register',
+                   'controller': 'register-to-register'}
 DIGEST = re.compile(r'[0-9a-f]{64}')
 LABEL = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]*')
 SIGNAL = re.compile(r'[^\s{}\\]+')
@@ -210,8 +208,7 @@ def timing_contract(data):
     require(all_roles == ROLE_DIRECTIONS.keys(), 'inventory',
             f'Missing timing path roles: {sorted(ROLE_DIRECTIONS.keys() - all_roles)}')
     macro_nets = {terminal_net[path['launch'] if path['direction'] == 'macro-to-register' else path['capture']]
-                  for mode in modes.values() for path in mode['paths']
-                  if path['direction'] != 'register-to-register'}
+                  for mode in modes.values() for path in mode['paths'] if path['direction'] != 'register-to-register'}
     return nets, modes, data['unannotated_drivers'], macro_nets
 
 
@@ -409,8 +406,7 @@ def compile_cases(manifest_file, replacement=None):
             script = power.commands(data['top'], netlist.staged, [view.staged for view in power_views],
                                     sdc.staged, parasitic.staged, nets, cfg, window, trace.staged, coupon)
             files = (*common, sdc, spef, parasitic, *power_views, coupon_file, trace)
-            cases[key] = Case(key, files, script, nets, allowed, parasitic, window,
-                              cfg, trace, power_views, coupon)
+            cases[key] = Case(key, files, script, nets, allowed, parasitic, window, cfg, trace, power_views, coupon)
 
         for name, window in windows.items():
             add_window(name, window, spef)
@@ -453,8 +449,7 @@ def run_native(case, tool, command, session, label, report_parent):
         staged = session / file.staged
         if not staged.exists():
             staged.write_bytes(file.raw)
-        require(digest(staged.read_bytes()) == file.sha, 'provenance',
-                f'Staged input digest differs: {file.path}')
+        require(digest(staged.read_bytes()) == file.sha, 'provenance', f'Staged input digest differs: {file.path}')
     script = session / (label + '.tcl')
     log = session / (label + '.log')
     source = case.script(tool).encode()
@@ -502,8 +497,7 @@ def verified_file(receipt, field, parent):
         raw = path.read_bytes()
     except OSError as error:
         raise Rejected('inventory', f'Missing native {field}: {receipt[field]}') from error
-    require(digest(raw) == receipt[f'{field}_sha256'], 'inventory',
-            f'Changed native {field}: {receipt[field]}')
+    require(digest(raw) == receipt[f'{field}_sha256'], 'inventory', f'Changed native {field}: {receipt[field]}')
     return raw
 
 
@@ -551,8 +545,7 @@ def run_result(cases, rows, tool, parent, report):
         if report['classification'] == 'synthetic-fixture':
             require(min(active.values()) > max(idle.values()), 'power',
                     f'Active dynamic power is not strictly larger than idle at {corner}')
-        summary = dict(pvt=corner[0], wire_corner=corner[1], idle_dynamic_w=idle,
-                       active_dynamic_w=active)
+        summary = dict(pvt=corner[0], wire_corner=corner[1], idle_dynamic_w=idle, active_dynamic_w=active)
         if 'delta_load' in cfg:
             summary['switching_delta'] = power.compare_delta(cfg, windows[cfg['delta_load']['window']],
                                                             windows['delta-load'])
@@ -644,9 +637,8 @@ def fixture_controls(cases, rows, tool, command, session, parent):
         ('skewed-scalar-power-edges', b'0.001', b'0.029', None),
         ('slew-dependent-zero-power-edge', b'0, 0, 0.016', b'0.030', b'0.01, 0.20, 0.30'),
     ):
-        rejected, (_, restored_instances, _) = native(
-            name, read_power_case(rise, fall, read.coupon, indices=indices),
-            'model coverage', 'read CLK rise coupon edge (CS*!WE): Liberty')
+        rejected, (_, restored_instances, _) = native(name, read_power_case(rise, fall, read.coupon, indices=indices),
+                                                      'model coverage', 'read CLK rise coupon edge (CS*!WE): Liberty')
         rejected_log = verified_file(rejected, 'log', parent).decode('utf-8')
         rejected_blocks = sta.reports(rejected_log, rejected['native_exit'])
         instances = power.power_table(rejected_blocks['instance-power'], instances=True)
@@ -665,8 +657,7 @@ def fixture_controls(cases, rows, tool, command, session, parent):
     for name, edited, expected_cases, reason in (
         ('malformed-result', [dict(rows[0], case='malformed'), *rows[1:]], cases, 'Malformed'),
         ('duplicate-result', [*rows, rows[0]], cases, 'Duplicate'),
-        ('stale-result', rows, revised, 'Stale'),
-    ):
+        ('stale-result', rows, revised, 'Stale')):
         try:
             inventory(edited, expected_cases, tool)
         except Rejected as error:

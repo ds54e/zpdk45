@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 The ZPDK45 contributors
 # SPDX-License-Identifier: Apache-2.0
-"""Check attribution and fail-closed challenge receipts without native tools."""
+"""Check attribution, native measurements and fail-closed challenge receipts."""
 from contextlib import redirect_stderr
 from hashlib import sha256
 from io import StringIO
@@ -11,7 +11,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.mixed import f0_extensions as f0
+from checks.common import guarded_spice_command
+from checks.mixed import counterfactual_f0 as native, f0_extensions as f0
 
 
 class Attribution(unittest.TestCase):
@@ -70,6 +71,40 @@ class Attribution(unittest.TestCase):
             f0.detect_fault('pdn_decap_halved', self.nominal, self.nominal | {'peak_droop_v': .024})
         result = f0.detect_fault('pdn_decap_halved', self.nominal, self.fault(P=-4) | {'peak_droop_v': .024})
         self.assertEqual(result['peak_droop_ratio'], 2)
+
+
+class NativeF0(unittest.TestCase):
+    def test_conductance_diagonal(self):
+        rows = dict.fromkeys(native.MASKS, (0., 46.3e-15, .0005))
+        self.assertEqual(native.validate_diagonals(dict.fromkeys(rows, (0., 46.3e-15)))['max_dc_delta_v'], 0.)
+        self.assertEqual(native.validate_diagonals(rows)['max_relative_conductance_delta'], 0.)
+        for g in (.001, 0., -.0005, float('inf'), float('nan')):
+            with self.subTest(g=g), self.assertRaisesRegex(ValueError, 'Mask diagonal invariance failed'):
+                native.validate_diagonals(rows | {'001': (0., 46.3e-15, g)})
+
+    def test_native_conductance_measurement(self):
+        ecf = native.run_die('tt', 0, 'active')['ecf_and_limits.json']
+        diagonals = ecf['diagonal_invariance']
+        self.assertLessEqual(diagonals['max_relative_conductance_delta'], 1e-9)
+        for row in diagonals['masks'].values():
+            self.assertAlmostEqual(row['self_conductance_s'], .0005, places=14)
+
+    def test_sar_msb_carry(self):
+        build = f0.ROOT/'build'
+        build.mkdir(exist_ok=True)
+        work = Path(self.enterContext(TemporaryDirectory(dir=build)))
+        default = f0.challenges(work)
+        self.assertEqual(default['nominal']['masks']['000']['code'], 22)
+        binary = f0.executable('ngspice')
+        outputs = [work/name for name in ('dc.dat', 'ac.dat', 'transient.dat')]
+        codes = []
+        for vin in (.73850, .73870, .73872, .73900):
+            with patch.object(f0, 'VIN', vin):
+                (work/'challenge.cir').write_text(f0.deck(), encoding='ascii')
+            guarded_spice_command([binary, '-n', '-b', 'challenge.cir'], work/'ngspice.log',
+                                  cwd=work, timeout=60, fresh=outputs)
+            codes.append(f0.read_metrics(work)['nominal'][0]['code'])
+        self.assertEqual(codes, [31, 31, 32, 32])
 
 
 class Receipt(unittest.TestCase):

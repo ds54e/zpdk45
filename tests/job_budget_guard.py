@@ -4,7 +4,6 @@
 import ast
 import shlex
 
-
 # No check currently needs direct fan-out. Any exception must name a file and
 # explain how its live children stay within the shared process limit.
 FANOUT_EXCEPTIONS = {}
@@ -12,9 +11,7 @@ LIMIT_NAMES = {'max_workers', 'processes', 'jobs'}
 BUDGET_SOURCES = {'checks.common.job_budget', 'checks.common.elastic_job_ceiling'}
 FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 SCOPES = (*FUNCTIONS, ast.ClassDef, ast.Module)
-LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp,
-         ast.DictComp, ast.GeneratorExp)
-
+LOOPS = (ast.For, ast.AsyncFor, ast.While, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 def fixed_limits(source, filename=''):
     """Return lines whose concurrency setting lacks approved provenance.
@@ -40,7 +37,6 @@ def fixed_limits(source, filename=''):
         if isinstance(node, ast.Dict):
             return (part for pair in zip(node.keys, node.values) for part in pair)
         return ast.iter_child_nodes(node)
-
     # Visit children from last to first and the parent before its children.
     # Reversing that traversal gives the completion order of the operations.
     pending = [tree]
@@ -63,16 +59,11 @@ def fixed_limits(source, filename=''):
             node = parent
         return None
 
-    def outer(frame):
-        return scope(frame) if frame is not tree else None
-
-    global_names = {}
-    nonlocal_names = {}
+    global_names, nonlocal_names = {}, {}
+    scopes = {ast.Global: global_names, ast.Nonlocal: nonlocal_names}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Global):
-            global_names.setdefault(scope(node), set()).update(node.names)
-        elif isinstance(node, ast.Nonlocal):
-            nonlocal_names.setdefault(scope(node), set()).update(node.names)
+        if type(node) in scopes:
+            scopes[type(node)].setdefault(scope(node), set()).update(node.names)
 
     def binding_scope(frame, name):
         return tree if name in global_names.get(frame, ()) else frame
@@ -82,10 +73,10 @@ def fixed_limits(source, filename=''):
             frame = binding_scope(frame, name)
             if name not in nonlocal_names.get(frame, ()):
                 yield frame
-            frame = outer(frame)
+            frame = scope(frame)
             # Skip class namespaces when walking outward from a nested scope.
             while isinstance(frame, ast.ClassDef):
-                frame = outer(frame)
+                frame = scope(frame)
 
     bindings = {}
     imports = {}
@@ -98,6 +89,10 @@ def fixed_limits(source, filename=''):
     assigned_targets = {}
     references = {}
     generator_frames = set()
+    def argument_defaults(args):
+        positional = (*args.posonlyargs, *args.args)
+        yield from zip(positional[len(positional) - len(args.defaults):], args.defaults)
+        yield from ((arg, value) for arg, value in zip(args.kwonlyargs, args.kw_defaults) if value is not None)
 
     def bind_import(frame, name, qualified_name, statement):
         key = (binding_scope(frame, name), name)
@@ -116,8 +111,7 @@ def fixed_limits(source, filename=''):
                 and isinstance(parent, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Expr, ast.Return)))
 
     def record_name_write(frame, name, statement, value, *, point=None):
-        if statement is not None and (parents.get(statement) is frame
-                                      or isinstance(statement, ast.NamedExpr)
+        if statement is not None and (parents.get(statement) is frame or isinstance(statement, ast.NamedExpr)
                                       and straight_line_expression(frame, statement)):
             name_writes.setdefault((frame, name), []).append((point or statement, value))
 
@@ -152,20 +146,16 @@ def fixed_limits(source, filename=''):
             prefix = '.' * node.level + (node.module + '.' if node.module else '')
             for alias in node.names:
                 bind_import(frame, alias.asname or alias.name, prefix + alias.name, node)
-        elif isinstance(node, ast.ClassDef):
-            bindings.setdefault((binding_scope(frame, node.name), node.name), []).append(None)
-            record_name_write(frame, node.name, node, None)
-        elif isinstance(node, FUNCTIONS):
+        elif isinstance(node, (ast.ClassDef, *FUNCTIONS)):
             if not isinstance(node, ast.Lambda):
                 bindings.setdefault((binding_scope(frame, node.name), node.name), []).append(None)
                 record_name_write(frame, node.name, node, None)
-            args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
-            parameters[node] = {arg.arg for arg in (*args, node.args.vararg, node.args.kwarg) if arg is not None}
-            positional = [*node.args.posonlyargs, *node.args.args]
-            defaults = node.args.defaults
-            defaults = list(zip(positional[-len(defaults):], defaults)) if defaults else []
-            defaults += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
-            parameter_defaults.update(((node, arg.arg), value) for arg, value in defaults if value is not None)
+            if isinstance(node, ast.ClassDef):
+                continue
+            args = node.args
+            parameters[node] = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                                                    args.vararg, args.kwarg) if arg is not None}
+            parameter_defaults.update(((node, arg.arg), value) for arg, value in argument_defaults(args))
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.AugAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
@@ -174,7 +164,6 @@ def fixed_limits(source, filename=''):
             references.setdefault(node.id, []).append(node)
         elif isinstance(node, (ast.Yield, ast.YieldFrom)):
             generator_frames.add(frame)
-
     # A loop target, with-target or other unrecognised write must not inherit
     # approval from a same-named parameter or an earlier assignment.
     for node in ast.walk(tree):
@@ -183,10 +172,8 @@ def fixed_limits(source, filename=''):
                 bind(scope(node), node, None)
 
     def name_binding_frame(frame, name):
-        return next((current for current in binding_frames(frame, name)
-                     if (current, name) in bindings or (current, name) in imports
-                     or name in parameters.get(current, ())), None)
-
+        return next((current for current in binding_frames(frame, name) if (current,
+                    name) in bindings or (current, name) in imports or name in parameters.get(current, ())), None)
     # Keep possible sources of nonlocal writes, with an unknown value to keep the
     # enclosing binding ineligible for pool approval.
     for frame, names in nonlocal_names.items():
@@ -216,10 +203,8 @@ def fixed_limits(source, filename=''):
                    key=lambda write: sequence[write[0]], default=(None, None))
 
     def straight_line_writes(frame, name, sources):
-        writes = [(statement, qualified_name) for qualified_name, statement in sources
-                  if parents.get(statement) is frame]
-        writes.extend(name_writes.get((frame, name), ()))
-        return writes
+        imported = ((statement, name) for name, statement in sources if parents.get(statement) is frame)
+        return [*imported, *name_writes.get((frame, name), ())]
 
     def last_name_write(frame, node, sources):
         return last_write(straight_line_writes(frame, node.id, sources), node)
@@ -260,8 +245,8 @@ def fixed_limits(source, filename=''):
     def enclosing_writes(frame, name, nested, sources, local_imports):
         writes = straight_line_writes(frame, name, sources)
         entry = nested
-        while outer(entry) is not frame:
-            entry = outer(entry)
+        while scope(entry) is not frame:
+            entry = scope(entry)
         calls = direct_calls(frame, entry)
         if calls:
             incoming = {last_write(writes, call) for call in calls}
@@ -269,8 +254,7 @@ def fixed_limits(source, filename=''):
                 return incoming, True
             if len(incoming) == len(calls):
                 return incoming, False
-            # Calls with the same preceding write can inherit the final
-            # binding left by an earlier call.
+            # Calls with the same preceding write can inherit the final binding left by an earlier call.
             final = final_name_write(nested, name, local_imports)
             if final[0] is None:
                 return incoming, True
@@ -291,9 +275,7 @@ def fixed_limits(source, filename=''):
             point, value = prior
         if isinstance(value, str):
             return {(value, point)}
-        if key in seen:
-            return set()
-        return imported_sources(value, scope(value), seen | {key}, for_arity=True)
+        return set() if key in seen else imported_sources(value, scope(value), seen | {key}, for_arity=True)
 
     def imported_sources(node, frame, seen=frozenset(), *, possible=False, for_arity=False):
         expression = node
@@ -344,11 +326,9 @@ def fixed_limits(source, filename=''):
                 preceding = [source for source in candidates if sequence[source[1]] < sequence[node]]
                 if preceding:
                     candidates = {max(preceding, key=lambda source: sequence[source[1]])}
-            if for_arity and suffix:
-                return {(name + suffix, expression) for name, _ in candidates}
-            return {(name + suffix, statement) for name, statement in candidates}
+            return {(name + suffix, expression if for_arity and suffix else statement)
+                    for name, statement in candidates}
         return set()
-
     # Attribute writes affect the imported module regardless of its local name.
     attribute_writes = set()
     module_writes = {}
@@ -358,7 +338,6 @@ def fixed_limits(source, filename=''):
         frame = scope(target)
         for owner, _ in imported_sources(target.value, frame, possible=True):
             attribute_writes.add(owner + '.' + target.attr)
-
         # A straight-line module assignment to a known owner changes the value
         # that a later direct import captures.
         statement = parents[target]
@@ -382,10 +361,8 @@ def fixed_limits(source, filename=''):
             if isinstance(value, str):
                 return isinstance(statement, ast.ImportFrom) and module_has_budget_source(value, statement)
             return restores_budget_source(value)
-        if isinstance(node, ast.Attribute):
-            return any(module_has_budget_source(owner + '.' + node.attr, node)
-                       for owner, _ in imported_sources(node.value, tree))
-        return False
+        return isinstance(node, ast.Attribute) and any(
+            module_has_budget_source(owner + '.' + node.attr, node) for owner, _ in imported_sources(node.value, tree))
 
     def unmodified_budget_source(name):
         return name in BUDGET_SOURCES and name not in attribute_writes and 'checks.common' not in attribute_writes
@@ -425,8 +402,7 @@ def fixed_limits(source, filename=''):
             name = qualified(node.func, frame)
             if imports_budget_source(node.func, frame):
                 return not (node.args or node.keywords)
-            # The scheduler separately tests this thread limit and its
-            # process-slot accounting.
+            # The scheduler separately tests this thread limit and its process-slot accounting.
             if name == 'division' and filename == 'checks/run_all.py':
                 return len(node.args) == 1 and not node.keywords and approved(node.args[0], frame, seen)
             if name in ('str', 'int') and len(node.args) == 1 and not node.keywords:
@@ -449,7 +425,7 @@ def fixed_limits(source, filename=''):
             if isinstance(node, ast.Name) and key in parameters.get(current, set()):
                 default = parameter_defaults.get((current, key))
                 return (default is None or isinstance(default, ast.Constant) and default.value is None
-                        or approved(default, outer(current), seen))
+                        or approved(default, scope(current), seen))
             if cli_value(node, current, seen):
                 return True
         return False
@@ -459,9 +435,7 @@ def fixed_limits(source, filename=''):
             return False
         parser = parsed_args.get((frame, ast.unparse(node.value)))
         return parser is not None and approved(cli_defaults.get((frame, parser)), frame, seen)
-
     found = set()
-
     def require(value, owner):
         if not approved(value, scope(owner)):
             found.add(owner.lineno)
@@ -481,35 +455,29 @@ def fixed_limits(source, filename=''):
             elif isinstance(element, ast.JoinedStr) and element.values:
                 prefix = element.values[0]
                 if isinstance(prefix, ast.Constant) and prefix.value.startswith(('--jobs=', '-j')):
-                    if (prefix.value not in ('--jobs=', '-j') or len(element.values) != 2
-                            or not isinstance(element.values[1], ast.FormattedValue)
-                            or element.values[1].format_spec is not None):
+                    if (prefix.value not in ('--jobs=', '-j') or len(element.values) != 2 or not isinstance(
+                            element.values[1], ast.FormattedValue) or element.values[1].format_spec is not None):
                         found.add(owner.lineno)
                     else:
                         require(element.values[1].value, owner)
 
     for node in ast.walk(tree):
         if isinstance(node, FUNCTIONS):
-            args = [*node.args.posonlyargs, *node.args.args]
-            defaults = list(zip(args[-len(node.args.defaults):], node.args.defaults)) if node.args.defaults else []
-            defaults += list(zip(node.args.kwonlyargs, node.args.kw_defaults))
-            for arg, value in defaults:
-                if arg.arg in LIMIT_NAMES and value is not None:
-                    # None is the standalone runner's sentinel; its body must
-                    # replace it with job_budget before constructing a pool.
-                    if not (isinstance(value, ast.Constant) and value.value is None):
-                        require(value, node)
+            for arg, value in argument_defaults(node.args):
+                # None is the runner's sentinel. Its body must read the budget before constructing a pool.
+                if arg.arg in LIMIT_NAMES and not (isinstance(value, ast.Constant) and value.value is None):
+                    require(value, node)
         if isinstance(node, (ast.List, ast.Tuple)):
             argument_list(node.elts, node)
         if not isinstance(node, ast.Call):
             continue
         frame = scope(node)
-        if node.args or node.keywords:
-            # A direct import can keep the original function across later module writes.
-            if imports_budget_source(node.func, frame) or any(
-                    captures_budget_source(name, statement)
-                    for name, statement in imported_sources(node.func, frame, for_arity=True)):
-                found.add(node.lineno)
+        # A direct import can keep the original function across later module writes.
+        if (node.args or node.keywords) and (
+            imports_budget_source(node.func, frame) or any(captures_budget_source(name, statement)
+                for name, statement in imported_sources(node.func, frame, for_arity=True))
+        ):
+            found.add(node.lineno)
         name = qualified(node.func, frame)
         short = name.rsplit('.', 1)[-1]
         if short == 'collect_jobs':
@@ -525,10 +493,10 @@ def fixed_limits(source, filename=''):
         if short == 'add_argument' and any(
                 isinstance(arg, ast.Constant) and arg.value in ('--jobs', '-j') for arg in node.args):
             require(next((kw.value for kw in node.keywords if kw.arg == 'default'), None), node)
-        if name in ('threading.Thread', 'subprocess.Popen'):
+        if name in ('threading.Thread', 'subprocess.Popen') and filename not in FANOUT_EXCEPTIONS:
             parent = parents.get(node)
             while parent is not None and not isinstance(parent, SCOPES):
-                if isinstance(parent, LOOPS) and filename not in FANOUT_EXCEPTIONS:
+                if isinstance(parent, LOOPS):
                     found.add(node.lineno)
                     break
                 parent = parents.get(parent)

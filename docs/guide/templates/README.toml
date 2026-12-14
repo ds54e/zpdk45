@@ -61,6 +61,24 @@ The published digital library has
 '''
 
 [[blocks]]
+when = "release_55"
+text = '''
+**Release 5.5, predictive only.** `make pdk` installs the 56-cell library
+and measured records for analog layout, mixed-signal faults, and timing
+tables. See the [release notes](docs/release-notes.md#55),
+[evidence cards and limits](docs/limits.md#release-55-evidence-cards), and
+[check results](docs/status.md).
+
+Use `make kit-version VERSION=4.5` or `make kit-version VERSION=5.0`
+to select an earlier kit. Use `make kit-version VERSION=5.5` to return
+to this release. Run `make pdk` after switching.
+
+<details>
+<summary>Release 5.0 preview notes</summary>
+
+'''
+
+[[blocks]]
 when = "release_50"
 text = '''
 **Release 5.0 preview, predictive only.** `make pdk` installs 56 standard
@@ -72,6 +90,13 @@ For the 4.5 kit, run
 `make kit-version VERSION=5.0` selects this release again.
 [Release notes](docs/release-notes.md#50) · [Limits](docs/limits.md#release-50-compact-standard-cells) ·
 [Check results](docs/status.md)
+
+'''
+
+[[blocks]]
+when = "release_55"
+text = '''
+</details>
 
 '''
 
@@ -312,6 +337,22 @@ set `PYTHON` to choose an interpreter explicitly. An older Python is refused
 before work starts. Use the pinned tool prefix or the container described in
 [env/README.md](env/README.md).
 
+Run the fast suite in `tests/` with `make check-fast` using the pinned Python
+3.12 at `TOOLS_PREFIX/bin/python` with the `klayout` wheel, NumPy and SciPy.
+Put `TOOLS_PREFIX/bin` first on `PATH` so the installed command tests find
+`python3` version 3.12 or later. The suite needs ngspice 44.2 at
+`TOOLS_PREFIX/bin/ngspice`, the pinned KLayout application at
+`TOOLS_PREFIX/bin/klayout` for batch DRC and LVS, and `tclsh` on `PATH` from
+the system `tcl` package.
+The suite needs the pinned `ngspice-44.2.tar.gz` source archive in
+`TOOLS_CACHE` (default `build/cache`). To use an existing cache, run
+`make check-fast TOOLS_CACHE=/path/to/cache`. The suite can run without
+`openroad`, `sta`, `yosys`, `netgen` or a display.
+When run on its own, the live resistor test looks for `ngspice` on `PATH`
+and skips the measurement if the executable is missing.
+`make check` runs the full checks in `checks/`, including the external EDA tools. Use
+`make check-in-container` to run the full checks in the container.
+
 ## Layout
 
 ```text
@@ -322,8 +363,8 @@ models/      targets, fit scripts and logs, generated model libraries
 generators/  PCells, symbols, rule decks, standard cells, flow files
 examples/    analog, digital and mixed-signal reference designs
 tools/       user commands (DRC, LVS, parasitic extraction, metal fill, digital flow, die assembly)
-tests/       fast tests that need no EDA tool
-checks/      checks that run the EDA tools
+tests/       Python test suite, including the fast tests
+checks/      full checks in the pinned tool environment
 env/         recipe for the pinned tool environment
 docs/        user documentation
 ```

@@ -13,6 +13,7 @@ from checks.common import ROOT, write_json
 from checks.digital import scan_liberty
 from checks.digital.simulation import rising_samples
 from checks.liberty import sta, validation
+from checks.digital.paths.physical import reject_if
 from env.lock import load_lock
 from generators.digital.flow import scripts
 from generators.digital.flow.run import Runner
@@ -48,8 +49,7 @@ def qualify_views(out, source, cdl):
     if (source/'record.json').read_bytes() != trusted_record:
         raise ValueError('Installed Liberty record differs from the checkout record')
     published = record.verify(trusted)
-    if published['views'] != ['min', 'max']:
-        raise ValueError('Expected the published minimum and maximum Liberty pairs')
+    reject_if(published['views'] != ['min', 'max'], 'Expected the published minimum and maximum Liberty pairs')
     if {path.name for path in source.glob('*.lib')} != published['files'].keys():
         raise ValueError('Installed Liberty file inventory differs from the checkout record')
     originals = {}
@@ -159,15 +159,13 @@ def registers(module, cell):
 def reported_chain(log):
     report = re.search(r'^Report DFT Plan\nNumber of chains: (\d+)\nClock domain: No Mix\n\*+\n(.*?)\Z',
                        log, re.M | re.S)
-    if report is None:
-        raise ValueError('Missing OpenROAD DFT plan')
+    reject_if(report is None, 'Missing OpenROAD DFT plan')
     count = int(report[1])
     if count == 0:
         return count, []
     chain = re.match(r"\s*Scan chain '[^']+' has 4 cells \(4 bits\)\n\n"
                      r"  (\S+) \(clk, rising\)\n((?:  [^\s]+\n){3})\n", report[2])
-    if count != 1 or chain is None:
-        raise ValueError('Expected one rising-edge OpenROAD chain with four cells')
+    reject_if(count != 1 or chain is None, 'Expected one rising-edge OpenROAD chain with four cells')
     return count, [chain[1], *chain[2].split()]
 
 
@@ -213,8 +211,7 @@ def chain_order(module, reported, synthesized):
                 or pins['CLK'] != ports['clk']['bits'] or pins['SE'] != ports['scan_en']['bits']):
             raise ValueError('Incorrect scan register pinout, clock or enable')
         source = pins['SI'][0]
-        if source in links:
-            raise ValueError('Scan chain branches')
+        reject_if(source in links, 'Scan chain branches')
         links[source] = (instance, pins['Q'][0])
     link, = ports['scan_in']['bits']
     order, bits = [], []
@@ -229,8 +226,7 @@ def chain_order(module, reported, synthesized):
 
 def insert(runner, pdk, library, *, label):
     platform = pdk/'libs.tech/openroad'
-    inputs = [library, pdk/'libs.tech/lef/zpdk45.tech.lef',
-              pdk/'libs.ref'/LIBRARY/'lef'/(LIBRARY+'.lef'),
+    inputs = [library, pdk/'libs.tech/lef/zpdk45.tech.lef', pdk/'libs.ref'/LIBRARY/'lef'/(LIBRARY+'.lef'),
               *(platform/name for name in ('floorplan.tcl', 'tracks.tcl', 'rc.tcl', 'config.mk'))]
     script = scripts.setup(pdk, library, None) + f'''read_verilog synth.v
 link_design {TOP}
@@ -263,8 +259,7 @@ def read_netlist(runner, library, name, *, check_connections=True):
     check = 'check -assert\n' if check_connections else ''
     ys.write_text(f'read_liberty -lib "{library}"\nread_verilog {name}.v\n'
                   f'hierarchy -check -top {TOP}\n{check}write_json {name}.json\n')
-    runner.stage(name+'-read', [executable('yosys'), '-s', ys], [library, ys, out/(name+'.v')],
-                 [name+'.json'])
+    runner.stage(name+'-read', [executable('yosys'), '-s', ys], [library, ys, out/(name+'.v')], [name+'.json'])
 
 
 def rewire(text, instance, pin, source):
@@ -345,8 +340,7 @@ sim -q -clock clk -n {width} -vcd {label}.vcd
 ''')
     runner.stage(label, [executable('yosys'), '-s', script], [model, netlist, bench, script], [label+'.vcd'])
     samples = rising_samples(out/(label+'.vcd'), 'clk', ('sample', 'serial', 'state'))
-    if [int(cycle, 2) for cycle, _, _ in samples] != list(range(width)):
-        raise ValueError('Incomplete simulation')
+    reject_if([int(cycle, 2) for cycle, _, _ in samples] != list(range(width)), 'Incomplete simulation')
     return [(serial, state.rjust(WIDTH, state[0] if state[0] in 'xz' else '0')) for _, serial, state in samples]
 
 
@@ -384,11 +378,9 @@ def exercise_scan(runner, model, netlist, instances_in_order, order):
     swapped = simulate(runner, model, control, 'swapped-links', stimuli)
     if swapped != reference([order[index] for index in wrong], stimuli):
         raise ValueError('Swapped chain differed from its reference trace')
-    if swapped[loaded:loaded+2] != actual[loaded:loaded+2]:
-        raise ValueError('Swap control changed loaded or captured state')
+    reject_if(swapped[loaded:loaded+2] != actual[loaded:loaded+2], 'Swap control changed loaded or captured state')
     differing = [i for i in range(WIDTH-1, loaded) if swapped[i][1] != actual[i][1]]
-    if not differing:
-        raise ValueError('Swapped chain escaped the parallel shift check')
+    reject_if(not differing, 'Swapped chain escaped the parallel shift check')
 
     faults = []
     by_bit = dict(zip(order, instances_in_order, strict=True))
@@ -407,8 +399,7 @@ def exercise_scan(runner, model, netlist, instances_in_order, order):
         faults.append(dict(pin=pin, state_bit=bit, instance=by_bit[bit], stuck_at=stuck,
                            load=stream, capture_step=step, unload_input='0'*WIDTH,
                            expected_clean=unload(clean_expected), actual_clean=observed[0],
-                           expected_faulty=unload(faulty_expected), actual_faulty=observed[1],
-                           detected=True))
+                           expected_faulty=unload(faulty_expected), actual_faulty=observed[1], detected=True))
     return dict(shift_capture=dict(stimuli=stimuli, expected=expected, actual=actual,
                                    swapped_links=swapped, differing_shift_cycles=differing),
                 faults=faults, detected=sum(row['detected'] for row in faults), declared=len(faults))
@@ -416,8 +407,7 @@ def exercise_scan(runner, model, netlist, instances_in_order, order):
 
 def qualify(out, pdk):
     # Shared STA and simulation readers also check native output with assertions.
-    if not __debug__:
-        raise ValueError('Scan insertion qualification requires Python assertions to be enabled')
+    reject_if(not __debug__, 'Scan insertion qualification requires Python assertions to be enabled')
     versions = tool_versions()
     library_root = pdk/'libs.ref'/LIBRARY
     source = pdk/LIBERTY_PATH
@@ -432,11 +422,9 @@ def qualify(out, pdk):
     runner.stage('synthesis', [executable('yosys'), '-s', synthesis], [synthesis], ['synth.v', 'synth.json'])
     initial = design(run/'synth.json')
     expected = registers(initial, BASE)
-    if len(expected) != WIDTH or registers(initial, SCAN):
-        raise ValueError('Unexpected ordinary synthesis mapping')
+    reject_if(len(expected) != WIDTH or registers(initial, SCAN), 'Unexpected ordinary synthesis mapping')
     count, planned = insert(runner, pdk, library, label='inserted')
-    if count != 1:
-        raise ValueError('Expected one automatic scan chain')
+    reject_if(count != 1, 'Expected one automatic scan chain')
     verify_replacement(design(run/'inserted-replaced.json'), initial)
     order, bits = chain_order(design(run/'inserted.json'), planned, initial)
 

@@ -23,6 +23,14 @@ inward. The two taps sit to the left. The wide well rectangles join each
 tap to its transistor's well. Metal1 joins the gates in the middle, the
 drains around the right, and each source to its tap on the left.
 
+Direct library placement with `ly.create_cell(..., "ZPDK45", ...)` into a 1 nm
+(0.001 µm) database unit (DBU) layout silently rounds half-nanometer edges
+off the 2.5 nm `GRID.1` grid. KLayout generates the PCell in the library's
+own 0.0005 µm layout, then copies the geometry to the destination layout.
+Set `ly.dbu = 0.0005` and use `zpdk45_pcells.create(ly, ...)` to check the
+destination DBU before placement. This function raises `ValueError` if the
+destination DBU differs from the technology DBU.
+
 <!-- guide: own-layout-draw -->
 ```sh
 mkdir -p build/own-layout

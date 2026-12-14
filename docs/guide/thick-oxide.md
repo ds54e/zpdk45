@@ -145,8 +145,8 @@ comparison report is written. Use mixed LVS for the higher-metal IO examples.
 
 ### Extract wire resistance and capacitance
 
-Use kit 1.4 and write one flat SPICE subcircuit using the installed guarded
-IO wrappers. For the four-net example, save this reference as
+Use kit 1.4 or later and write one flat SPICE subcircuit using the installed
+guarded IO wrappers. For the four-net example, save this reference as
 `build/thick-oxide/unit.spice`.
 
 ```spice

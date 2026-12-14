@@ -13,8 +13,8 @@ from env.python_requirement import require_python
 require_python()
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from concurrent.futures import Future, ThreadPoolExecutor
+from functools import lru_cache, partial
 import math
 import shutil
 import stat
@@ -52,6 +52,7 @@ GRID_NAME = 'grid-7x7-spec.json'
 CELL_PARASITICS = 'euler_v2_diffusion_geometry_cdl'
 LARGE_LOAD_FF = 48
 SETTLING_PS = 12000
+MAX_SETTLING_PS = 48000
 # Each ngspice run gets a directory of its own here, or under the work directory without it.
 SCRATCH = Path('/dev/shm')
 MAX_JOBS = 16
@@ -309,6 +310,7 @@ class Simulator(run.Simulator):
         self.counter = self.table_entries_with_retries = 0
         self.lock = threading.Lock()
         self.sequential_cache = {}
+        self.static_leakage_cache = {}
         self.environment = dict(os.environ, OMP_NUM_THREADS='1', OMP_THREAD_LIMIT='1', OPENBLAS_NUM_THREADS='1')
         version = subprocess.check_output([self.binary, '--version'], env=self.environment, text=True)
         if 'ngspice-44.2 ' not in version:
@@ -422,10 +424,7 @@ def timing_piece(sim, cell, jobs=None):
     return result
 
 
-def event_energy(sim, cell, event, slew, load):
-    spec = sim.specs[cell]
-    deck = power_bench.deck(cell, spec, sim.corner, event, slew, load)
-    extra_ps = SETTLING_PS if load >= LARGE_LOAD_FF else 0
+def settled_power_deck(deck, spec, extra_ps):
     initial = extra_ps if 'sequential' in spec else 0
     if extra_ps:
         # The initialization clock is high between its 800 and 1700 ps edges.
@@ -437,11 +436,37 @@ def event_energy(sim, cell, event, slew, load):
         for t in reversed(times):
             shifted = t + initial + (extra_ps if t >= power_bench.END_PS else 0)
             deck = re.sub(rf'(?<![.\d]){t}p\b', f'{shifted}p', deck)
-    measures = power_bench.measure_log(sim.execute(deck))
-    row = power_bench.account(measures, sim.voltage, event, slew, load)
-    row['leakage_j'] += measures['idle1'] * extra_ps * 1e-12
-    row['internal_j'] = row['gross_j'] - row['leakage_j'] - row['external_j']
-    return row
+    return deck
+
+
+def event_energy(sim, cell, event, slew, load, *, static_leakage=None):
+    def leakage(before, q):
+        key = tuple(sorted(before.items())), q
+        if static_leakage is not None:
+            return getattr(static_leakage, '__getitem__', static_leakage)(key)
+        key = cell, *key
+        if key not in sim.static_leakage_cache:
+            sim.static_leakage_cache[key] = state_leakage(sim, cell, before, q)['leakage_w']
+        return sim.static_leakage_cache[key]
+
+    spec = sim.specs[cell]
+    deck = power_bench.deck(cell, spec, sim.corner, event, slew, load)
+    extra_ps = SETTLING_PS if load >= LARGE_LOAD_FF else 0
+    measures = power_bench.measure_log(sim.execute(settled_power_deck(deck, spec, extra_ps)))
+    idle0_w = leakage(dict(event.before), event.q0)
+    idle1_w = leakage(event.after(), event.q1)
+    tolerance_w = max(5e-9, 0.20 * idle1_w)
+    while True:
+        try:
+            return power_bench.account(measures, sim.voltage, event, slew, load, extra_ps=extra_ps,
+                                       idle0_w=idle0_w, idle1_w=idle1_w, max_idle_excess_w=tolerance_w)
+        except ValueError as exc:
+            if extra_ps == MAX_SETTLING_PS or not str(exc).startswith((
+                    'Incorrect or unsettled endpoint:', 'Output did not settle:',
+                    'After-edge supply draw did not settle to static leakage:')):
+                raise
+        extra_ps = min(MAX_SETTLING_PS, max(SETTLING_PS, 2 * extra_ps))
+        measures = power_bench.measure_log(sim.execute(settled_power_deck(deck, spec, extra_ps)))
 
 
 def state_leakage(sim, cell, before, q):
@@ -462,10 +487,26 @@ def state_leakage(sim, cell, before, q):
 
 def power_piece(sim, cell, jobs=None):
     spec = sim.specs[cell]
+    static_states = list(inventory.states(cell, spec))
+    pending = {(tuple(sorted(before.items())), q): Future() for before, q in static_states}
+
+    def measure_state(before, q):
+        future = pending[tuple(sorted(before.items())), q]
+        try:
+            row = state_leakage(sim, cell, before, q)
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        future.set_result(row)
+        return row
+
     points = [(event, slew, load) for event in inventory.events(cell, spec) for slew in AXES.slews_ps
               for load in (AXES.loads_ff if event.switching else (inventory.INPUT_LOAD_FF,))]
-    events = parallel_map(lambda point: event_energy(sim, cell, *point), points, jobs)
-    leakage = parallel_map(lambda state: state_leakage(sim, cell, *state), inventory.states(cell, spec), jobs)
+    characterize = partial(event_energy, sim, cell, static_leakage=lambda key: pending[key].result()['leakage_w'])
+    tasks = [partial(measure_state, *state) for state in static_states]
+    tasks.extend(partial(characterize, *point) for point in points)
+    rows = parallel_map(lambda task: task(), tasks, jobs)
+    leakage, events = rows[:len(static_states)], rows[len(static_states):]
     tables, states = power_tables.payload(dict(header=dict(mode='production'), events=events, leakage=leakage), spec)
     groups = []
     for table in tables:

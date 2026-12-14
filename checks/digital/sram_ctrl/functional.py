@@ -27,9 +27,14 @@ SDC = EXAMPLE / 'sram_ctrl.sdc'
 CONTROLLER = EXAMPLE / 'controller.v'
 BENCH = 'bench'
 DUT = (BENCH, 'dut')
-PIN_ROLES = ('clock', 'select', 'write_enable', 'word_address', 'write_data',
-             'primary_power', 'primary_ground')
+PIN_ROLES = ('clock', 'select', 'write_enable', 'word_address', 'write_data', 'primary_power', 'primary_ground')
 MODES = ('idle', 'read', 'write')
+
+
+def fail_if(failed, message, error=AssertionError):
+    """Raise `error(message)` when `failed` is true."""
+    if failed:
+        raise error(message)
 
 
 @dataclass(frozen=True)
@@ -70,8 +75,7 @@ def stimulus(contract):
     active = []
     shifts = range(0, address_width, width)
     for shift in shifts:
-        active += [write(address, ((address >> shift) ^ (mask - 1)) & mask)
-                   for address in range(words)]
+        active += [write(address, ((address >> shift) ^ (mask - 1)) & mask) for address in range(words)]
         active += [read(address) for address in range(words)]
     final_value_at_one = ((1 >> shifts[-1]) ^ (mask - 1)) & mask
     active += [write(1, final_value_at_one ^ mask), read(1), read(0), idle, idle]
@@ -86,8 +90,7 @@ def stimulus(contract):
 def clock_period_ps(sdc=SDC):
     """Read the example's sole cycle definition for zero-delay replay."""
     clock, = re.findall(r'^create_clock -name clk -period ([\d.]+) '
-                        r'-waveform \{([\d.]+) ([\d.]+)\} \[get_ports clk\]$',
-                        sdc.read_text(), re.M)
+                        r'-waveform \{([\d.]+) ([\d.]+)\} \[get_ports clk\]$', sdc.read_text(), re.M)
     period, rise, fall = map(Decimal, clock)
     period_ps = period * 1000
     if not (rise == 0 and 0 < fall * 2 == period and period_ps % 4 == 0):
@@ -150,24 +153,20 @@ def expected_history(contract, cycles):
         captured_from = None
         selected = not cycle.reset and issued is not None and issued.selected
         mode = issued.mode if selected else 'idle'
-        by_role = {
-            'clock': '1',
-            'select': str(cs if selected else 1 - cs),
-            'write_enable': bits(None if issued is None else
-                                 we if issued.writing else 1 - we, 1),
-            'word_address': bits(None if issued is None else issued.address, aw),
-            'write_data': bits(None if issued is None else issued.data, dw),
-            'primary_power': '1',
-            'primary_ground': '0',
-        }
+        by_role = {'clock': '1',
+                   'select': str(cs if selected else 1 - cs),
+                   'write_enable': bits(None if issued is None else we if issued.writing else 1 - we, 1),
+                   'word_address': bits(None if issued is None else issued.address, aw),
+                   'write_data': bits(None if issued is None else issued.data, dw),
+                   'primary_power': '1',
+                   'primary_ground': '0'}
         if cycle.reset:
             registered, pending = 0, None
             issued = Access(False, False, 0, 0)
         else:
             if pending is not None:
                 captured_from, registered = pending
-                if edge != captured_from + latency:
-                    raise AssertionError('Unexpected capture latency in scoreboard')
+                fail_if(edge != captured_from + latency, 'Unexpected capture latency in scoreboard')
             pending = None
             if mode == 'write':
                 storage[issued.address] = issued.data
@@ -175,16 +174,13 @@ def expected_history(contract, cycles):
                 read_data = storage[issued.address]
                 pending = (edge, read_data)
             issued = cycle.command
-        rows.append({
-            'edge': edge, 'operation': mode,
-            'pins_at_sample': {port['name']: by_role[port['role']]
-                               for port in contract.data['ports_in_order']
-                               if port['role'] in by_role},
-            'macro_word_after_sample': bits(read_data, dw),
-            'readback_before_edge': bits(before, dw),
-            'readback_after_capture': bits(registered, dw),
-            'captured_from_edge': captured_from,
-        })
+        rows.append({'edge': edge, 'operation': mode,
+                     'pins_at_sample': {port['name']: by_role[port['role']]
+                                        for port in contract.data['ports_in_order'] if port['role'] in by_role},
+                     'macro_word_after_sample': bits(read_data, dw),
+                     'readback_before_edge': bits(before, dw),
+                     'readback_after_capture': bits(registered, dw),
+                     'captured_from_edge': captured_from})
     return rows
 
 
@@ -332,8 +328,7 @@ def score_trace(trace, contract, expected, period, macro):
         if tick and changes.get(clock.code) == '1':
             edge = tick // period
             want = expected[edge - 1]
-            sampled = {name: ('1' if name == clock_name else values[pin.code])
-                       for name, pin in pins.items()}
+            sampled = {name: ('1' if name == clock_name else values[pin.code]) for name, pin in pins.items()}
             for name, pin in pins.items():
                 require_value(edge, tick, pin.path, pin.indices, want['pins_at_sample'][name], sampled[name])
             require_value(edge, tick, readback.path + ' before edge', readback.indices,
@@ -392,13 +387,11 @@ def export_window(trace, rows, period, window, path, macro):
             state.update(changes)
         else:
             break
-    if not cropped or end > max(trace.events):
-        raise AssertionError('Incomplete activity window')
+    fail_if(not cropped or end > max(trace.events), 'Incomplete activity window')
     cropped[duration] = {}
     write_vcd(path, trace.header, cropped)
 
-    bit_counts = {name: {'known': transitions[signal.code, offset],
-                         'unknown': unknown[signal.code, offset]}
+    bit_counts = {name: {'known': transitions[signal.code, offset], 'unknown': unknown[signal.code, offset]}
                   for signal in trace.signals.values() if signal.scope[:len(DUT)] == DUT
                   for offset, name in enumerate(signal.bit_names())}
     if bit_counts[path_name((*DUT, 'clk'))] != {'known': 2 * cycles, 'unknown': 0}:
@@ -450,8 +443,7 @@ def yosys(work, label, script):
     work.mkdir(parents=True, exist_ok=True)
     source = work / f'{label}.ys'
     source.write_text(script, encoding='ascii')
-    command([executable('yosys'), '-Q', '-T', '-s', source.name], work / f'{label}.log',
-            cwd=work, timeout=60)
+    command([executable('yosys'), '-Q', '-T', '-s', source.name], work / f'{label}.log', cwd=work, timeout=60)
 
 
 def simulate(work, contract, behavior, sources, bench, macro, period, ncycles, *, power_pins=False):
@@ -484,9 +476,8 @@ def check_io_constraints(setup, effective_sdc, contract):
     for line in lines:
         if not line.strip():
             continue
-        warning = re.fullmatch(
-            r'Warning: There (?:is|are) (\d+) (input ports? missing set_input_delay|'
-            r'output ports? missing set_output_delay|unconstrained endpoints?)\.', line)
+        warning = re.fullmatch(r'Warning: There (?:is|are) (\d+) (input ports? missing set_input_delay|'
+                               r'output ports? missing set_output_delay|unconstrained endpoints?)\.', line)
         if warning is None:
             raise TimingConstraintMismatch(f'{setup.name}: {line}')
         count, category = warning.groups()
@@ -498,12 +489,9 @@ def check_io_constraints(setup, effective_sdc, contract):
 
     ports = roles(contract)
     aw, dw = (ports[role]['width'] for role in ('word_address', 'read_data'))
-    expected = {
-        'set_input_delay': {'reset', 'request', 'write_enable'}
-        | {f'address[{bit}]' for bit in range(aw)}
-        | {f'write_data[{bit}]' for bit in range(dw)},
-        'set_output_delay': {f'readback[{bit}]' for bit in range(dw)},
-    }
+    expected = {'set_input_delay': {'reset', 'request', 'write_enable'} | {f'address[{bit}]' for bit in range(aw)}
+                | {f'write_data[{bit}]' for bit in range(dw)},
+                'set_output_delay': {f'readback[{bit}]' for bit in range(dw)}}
     actual = {name: set() for name in expected}
     for line in effective_sdc.read_text().splitlines():
         name, _, arguments = line.strip().partition(' ')
@@ -511,17 +499,15 @@ def check_io_constraints(setup, effective_sdc, contract):
             continue
         # Without edge or min/max qualifiers, the constraint applies to
         # both transitions for setup and hold.
-        delay = re.fullmatch(
-            r'0(?:\.0+)? -clock \[get_clocks \{clk\}\] -add_delay \[get_ports \{([^}]+)\}\]',
-            arguments)
+        delay = re.fullmatch(r'0(?:\.0+)? -clock \[get_clocks \{clk\}\] -add_delay \[get_ports \{([^}]+)\}\]',
+                             arguments)
         if delay is None or delay[1] in actual[name]:
             raise TimingConstraintMismatch(f'{effective_sdc.name}: unexpected constraint: {line}')
         actual[name].add(delay[1])
     for name, pins in expected.items():
         if actual[name] != pins:
-            raise TimingConstraintMismatch(
-                f'{effective_sdc.name}: {name} missing {sorted(pins - actual[name])}, '
-                f'unexpected {sorted(actual[name] - pins)}')
+            raise TimingConstraintMismatch(f'{effective_sdc.name}: {name} missing {sorted(pins - actual[name])}, '
+                                           f'unexpected {sorted(actual[name] - pins)}')
     return dict(input_ports=sorted(actual['set_input_delay']), output_ports=sorted(actual['set_output_delay']),
                 setup_exceptions=exceptions)
 
@@ -538,8 +524,7 @@ def time_corner(work, pdk, netlist, corner, sdc, contract, path_reports=()):
              f'write_sdc -no_timestamp -digits 9 {effective_sdc.name}', *path_reports]
     script.write_text('\n'.join(['if {[catch {', *lines, '} message]} {',
                                  '  puts stderr $message', '  exit 1', '}', '']), encoding='ascii')
-    result = command([executable('sta'), '-exit', script.name], work / f'{script.stem}.log',
-                     cwd=work, timeout=60)
+    result = command([executable('sta'), '-exit', script.name], work / f'{script.stem}.log', cwd=work, timeout=60)
     if re.search(r'^Error:', result.stdout + '\n' + result.stderr, re.M):
         raise AssertionError(f'OpenSTA error in {script.stem}.log')
     return check_io_constraints(setup, effective_sdc, contract)
@@ -556,10 +541,8 @@ def time_design(work, pdk, netlist, contract, instances):
     outputs = pin_list(('read_data',))
     launch = ' '.join(f'{name}/Q' for name in instances['flip_flops'])
     capture = ' '.join(f'{name}/D' for name in instances['capture_flops'])
-    filters = {
-        'register_to_macro': f'-from [get_pins {{{launch}}}] -to [get_pins {{{inputs}}}]',
-        'macro_to_capture': f'-through [get_pins {{{outputs}}}] -to [get_pins {{{capture}}}]',
-    }
+    filters = {'register_to_macro': f'-from [get_pins {{{launch}}}] -to [get_pins {{{inputs}}}]',
+               'macro_to_capture': f'-through [get_pins {{{outputs}}}] -to [get_pins {{{capture}}}]'}
     results, io_constraints = {}, {}
     for corner in ('tt', 'ss', 'ff'):
         reports = []
@@ -583,8 +566,7 @@ def missing_input_delay(work, pdk, netlist, contract):
     work.mkdir(parents=True, exist_ok=True)
     original = SDC.read_text()
     fault = original.replace('reset request write_enable', 'reset write_enable', 1)
-    if fault == original:
-        raise AssertionError('Cannot remove the request delay from the example SDC')
+    fail_if(fault == original, 'Cannot remove the request delay from the example SDC')
     sdc = work / SDC.name
     sdc.write_text(fault, encoding='ascii')
     try:
@@ -637,10 +619,9 @@ def installed_views(pdk, contract):
 def simulation_faults(work, contract, inputs, expected, period, macro, simulate_with):
     """Modify one connection or capture expression per independently simulated run."""
     controller = CONTROLLER.read_text()
-    if any(controller.count(text) != 1 for text in (
-            '  reg read_pending;', 'if (read_pending)', 'readback <= macro_read_data;',
-            'request_q <= request;')):
-        raise AssertionError('Cannot apply the simulation controls to this controller')
+    fail_if(any(controller.count(text) != 1 for text in (
+        '  reg read_pending;', 'if (read_pending)', 'readback <= macro_read_data;',
+        'request_q <= request;')), 'Cannot apply the simulation controls to this controller')
     inverted = controller.replace('readback <= macro_read_data;', "readback <= macro_read_data ^ 1'b1;")
     delayed = controller.replace(
         '  reg read_pending;', """  reg read_pending;
@@ -733,14 +714,12 @@ def corrupt_traces(work, nominal, contract, expected, period, macro):
 
 
 def replay(work, contract, behavior, sources, bench, macro, period, expected, windows, *, power_pins=False):
-    wave = simulate(work, contract, behavior, sources, bench, macro, period, len(expected),
-                    power_pins=power_pins)
+    wave = simulate(work, contract, behavior, sources, bench, macro, period, len(expected), power_pins=power_pins)
     trace = read_vcd(wave)
     scope = (*DUT, *macro)
     rows = score_trace(trace, contract, expected, period, scope)
     counts = operation_counts(rows)
-    if counts != operation_counts(expected):
-        raise AssertionError('Observed operation counts differ from the scoreboard')
+    fail_if(counts != operation_counts(expected), 'Observed operation counts differ from the scoreboard')
     activity = {name: export_window(trace, rows, period, window, work / f'{name}.vcd', scope)
                 for name, window in windows.items()}
     idle, active = activity['idle'], activity['active']
@@ -795,12 +774,10 @@ def run(pdk, out, *, netlist=None, macro=(INSTANCE,), power_pins=False):
     mapped_path = out / 'mapped'
     instances = map_design(mapped_path, stub)
     mapped_netlist = mapped_path / 'synth.v'
-    rtl, nominal = replay(out / 'rtl', contract, behavior, (top, CONTROLLER), bench, macro,
-                          period, expected, windows)
+    rtl, nominal = replay(out / 'rtl', contract, behavior, (top, CONTROLLER), bench, macro, period, expected, windows)
     mapped, _ = replay(mapped_path, contract, behavior, (mapped_netlist, std), bench, macro,
                        period, expected, windows)
-    if rtl['history'] != mapped['history']:
-        raise AssertionError('RTL and mapped pin/readback histories differ')
+    fail_if(rtl['history'] != mapped['history'], 'RTL and mapped pin/readback histories differ')
 
     def simulate_with(work, sources):
         return simulate(work, contract, behavior, sources, bench, macro, period, len(cycles))
@@ -819,8 +796,7 @@ def run(pdk, out, *, netlist=None, macro=(INSTANCE,), power_pins=False):
     # Faults use separate files. Replay the original sources again after them.
     restored_wave = simulate_with(out / 'restored', (top, CONTROLLER))
     restored = score_trace(read_vcd(restored_wave), contract, expected, period, (*DUT, *macro))
-    if restored != rtl['history']:
-        raise AssertionError('Restored design differs from the original replay')
+    fail_if(restored != rtl['history'], 'Restored design differs from the original replay')
 
     diagnostics['missing-input-delay'] = missing_input_delay(
         out / 'missing-input-delay', pdk, mapped_netlist, contract)

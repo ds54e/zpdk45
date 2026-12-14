@@ -60,6 +60,18 @@ class ZProbeTests(unittest.TestCase):
                     self.assertEqual(result['indistinguishable_candidates'], ['P', 'S'])
                     self.assertEqual(result['next_best_probe']['discriminates'], ['P', 'S'])
 
+    def test_quiet_observations_pass_without_a_probe(self):
+        for contribution in (0., 1e-7):
+            with self.subTest(contribution=contribution):
+                self.replace_samples(0, (1024*contribution, 1024*contribution, 0.))
+                observation = 1024*(2*contribution)
+                result = self.observe(observation, observation, limit_v=5e-3)
+                self.assertEqual(result['verdict'], 'PASS')
+                self.assertEqual(result['indistinguishable_candidates'], [])
+                self.assertIsNone(result['next_best_probe'])
+                self.assertEqual(result['levers'], [])
+                self.assertIs(validate_receipt(result), result)
+
     def test_three_way_ambiguity_limits_the_single_drive_probe_to_one_pair(self):
         self.replace_samples(3, (0, 0, 4))
         result = self.observe(4, 4)

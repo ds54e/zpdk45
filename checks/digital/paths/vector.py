@@ -23,24 +23,33 @@ class NoStableSensitization(ValueError):
 def logic_order(design, sources):
     """Resolve the combinational evaluation order once for a set of boundaries."""
     known = set(sources)
-    pending = [(inst, {p: net for p, net in inst.pins.items() if p not in ('Y', 'VDD', 'VSS')})
-               for inst in design.instances.values() if 'Y' in inst.pins]
+    pending = []
+    for inst in design.instances.values():
+        if 'Q' in inst.pins:
+            continue
+        outputs = ('S', 'CO') if inst.master == 'FA_X1' else ('Y',)
+        if not any(pin in inst.pins for pin in outputs):
+            continue
+        data = tuple((pin, net) for pin, net in inst.pins.items() if pin not in (*outputs, 'VDD', 'VSS'))
+        pending.append((inst, outputs, data))
     ordered = []
     while pending:
         ready, waiting = [], []
-        for inst, data in pending:
-            if all(net in known for net in data.values()):
-                ready.append((inst, data))
+        for inst, outputs, data in pending:
+            if all(net in known for _, net in data):
+                ready.append((inst, outputs, data))
             else:
-                waiting.append((inst, data))
+                waiting.append((inst, outputs, data))
         if not ready:
             raise ValueError('Routed combinational loop or missing primary input')
-        for inst, data in ready:
-            output = inst.pins['Y']
-            if output in known:
-                raise ValueError(f'Multiple drivers during logic evaluation: {output}')
-            known.add(output)
-            ordered.append((output, inst.master, tuple(data.items())))
+        for inst, outputs, data in ready:
+            for pin in outputs:
+                output = inst.pins[pin]
+                if output in known:
+                    raise ValueError(f'Multiple drivers during logic evaluation: {output}')
+                known.add(output)
+                entry = (output, inst.master, data)
+                ordered.append(entry if pin == 'Y' else (*entry, pin))
         pending = waiting
     return ordered
 
@@ -50,8 +59,20 @@ def snapshot(design, state, inputs, flops, *, order=None):
     values = {**inputs, **state}
     if order is None:
         order = logic_order(design, values)
-    for output, master, terminals in order:
-        values[output] = logic_value(master, {pin: values[net] for pin, net in terminals})
+    for output, master, terminals, *pins in order:
+        bits = {pin: values[net] for pin, net in terminals}
+        if pins:
+            if bits.keys() != {'A', 'B', 'CI'} or any(type(bit) is not int or bit not in (0, 1)
+                                                     for bit in bits.values()):
+                raise ValueError('Invalid binary input vector')
+            # The full-adder outputs are the low and high bits of the sum.
+            carry, sum_bit = divmod(sum(bits.values()), 2)
+            values[output] = {'S': sum_bit, 'CO': carry}[pins[0]]
+        else:
+            values[output] = logic_value(master, bits)
+    for inst in flops.values():
+        if 'SE' in inst.pins and values.get(inst.pins['SE'], 0) != 0:
+            raise ValueError(f'Functional scan select must be tied low on {inst.pins["SE"]}')
     next_state = {out: values[inst.pins['D']] if 'RN' not in inst.pins or values[inst.pins['RN']] else 0
                   for out, inst in flops.items()}
     return values, next_state

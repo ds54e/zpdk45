@@ -59,11 +59,11 @@ def check_controls(work, runner, _lvs, top, source, sdc, counts, _measurements):
             check: dict(worst_slack_ns=min(slacks.values()), endpoints=len(slacks))
             for check, slacks in paths.items()
         }
-        if corner == 'tt' and not reset_timing_met(paths, expected):
+        if not reset_timing_met(paths, expected):
             failures = [f"{check} slack {row['worst_slack_ns']} ns"
                         for check, row in summary.items() if row['worst_slack_ns'] < 0]
-            raise AssertionError(f"Typical routed reset timing failed ({', '.join(failures)}). "
-                                 'See timing-reset-tt.log')
+            raise AssertionError(f"{corner} routed reset timing failed ({', '.join(failures)}). "
+                                 f'See timing-reset-{corner}.log')
 
     reset_control = report_reset(runner, pdk, sdc, 'tt', len(expected), unconstrained=True)
     assert reset_control == {'recovery': {}, 'removal': {}} and not reset_timing_met(

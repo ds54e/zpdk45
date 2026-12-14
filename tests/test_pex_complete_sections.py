@@ -2,20 +2,55 @@
 # SPDX-License-Identifier: Apache-2.0
 """Window geometry, partition boundaries and pre-emission faults without EDA."""
 from collections import defaultdict
+from contextlib import contextmanager, redirect_stdout
+from copy import deepcopy
+import gc
+from functools import cached_property, partial
+import gzip
+from hashlib import sha256
+import io
+from itertools import chain
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import weakref
 
+import numpy as np
+from scipy.sparse import csc_matrix
+from scipy.sparse.linalg._dsolve import _superlu
+
+from checks import common, run_all
+from checks.pex import complete_live, complete_record as record
+from checks.pex.complete_corpus import assess, input_case, shorted_observation, substrate_exempt
+from checks.pex.complete_live import (
+    check_owner_windows, sample_cases, single_process_stage, sparse_owner_sample, window_batches)
+from checks.pex.complete_mesh_proof import verify_mesh
+from checks.pex.complete_reference_order import reference_order, separator_order
+from checks.pex.complete_truncation import verify_truncation
+from checks.pex.qualification import canonical
+
+from generators.pex import (coefficients, complete_layout, complete_memory, complete_mesh, complete_order,
+                            field_solver, generate, section_store, solve_layout, spice_writer as writer)
 from generators.pex.capacitance import Shape, extract
 from generators.pex.complete_sections import (Flux, CONDUCTOR_LIMITS, unknown_limit, Ownership, Run,
                                               Stretch, assemble, outside, strips, windows)
 from tests.test_pex_capacitance import FakeTables
 
+patch_record = partial(patch.object, record)
+
+@contextmanager
+def temporary_path():
+    with tempfile.TemporaryDirectory() as directory:
+        yield Path(directory)
 
 class CompleteLayoutPathTests(unittest.TestCase):
     def setUp(self):
-        from unittest.mock import patch
-        from generators.pex import coefficients, complete_mesh, section_store
         self.enterContext(patch.dict('os.environ', ZPDK45_JOBS='1'))
         self.request = dict(order=['metal1'], substrate='ground', section_limit=20, audit_sections=True,
                             shapes=[dict(net='a', layer='metal1', rect=(-35, 0, 35, 100000))])
@@ -24,11 +59,6 @@ class CompleteLayoutPathTests(unittest.TestCase):
         self.present_key = section_store.matrix_key(section_store.SectionStore().identity, self.mesh)
 
     def test_calculate_many_factors_the_complete_permuted_block(self):
-        from unittest.mock import patch
-        from scipy.sparse import csc_matrix
-        from scipy.sparse.linalg._dsolve import _superlu
-        from generators.pex import complete_order, field_solver, solve_layout
-
         # Observe what splu passes to SuperLU without replacing either solver.
         with patch.object(_superlu, 'gstrf', wraps=_superlu.gstrf) as factor:
             solve_layout.calculate_many([dict(self.request, wire_model='present')])
@@ -55,21 +85,15 @@ class CompleteLayoutPathTests(unittest.TestCase):
         self.assertNotIn(self.present_key, keys)
 
     def test_calculate_many_keeps_present_and_complete_entries_separate(self):
-        from unittest.mock import patch
-        from scipy.sparse.linalg._dsolve import _superlu
-        from generators.pex import section_store, solve_layout
-        with tempfile.TemporaryDirectory() as tmp, patch.object(_superlu, 'gstrf', wraps=_superlu.gstrf) as factor:
-            directory = Path(tmp)
+        with temporary_path() as directory, patch.object(_superlu, 'gstrf', wraps=_superlu.gstrf) as factor:
 
             def entries():
                 return {path.stem: path.read_bytes() for path in directory.glob('*.json')}
-
             present, complete = (dict(self.request, wire_model=model) for model in ('present', 'complete'))
             cold_present, = solve_layout.calculate_many([present], directory)
             self.assertEqual(cold_present['report']['section_solves'], 1)
             present_entries = entries()
             self.assertEqual(present_entries.keys(), set(cold_present['report']['section_keys']))
-
             # The two models normally draw different grids. Also publish a
             # minimum-degree entry on the exact grid the complete run will use.
             _, solved, _ = section_store.obtain(directory, (self.present_key, self.mesh))
@@ -95,16 +119,12 @@ class CompleteLayoutPathTests(unittest.TestCase):
                     self.assertEqual(entries(), cold_entries)
             factor.assert_not_called()
 
-
 class CompleteSectionsTests(unittest.TestCase):
+    @cached_property
+    def scratch(self):
+        return self.enterContext(temporary_path())
+
     def test_registered_complete_check_uses_its_own_section_store(self):
-        import io
-        import json
-        import os
-        import subprocess
-        from contextlib import redirect_stdout
-        from unittest.mock import patch
-        from checks import run_all
         name = 'pex/complete'
         def invoke(argv, *, env, **kwargs):
             self.assertEqual(argv[1:3], ['-c', run_all.CHECK_WATCHDOG])
@@ -115,43 +135,35 @@ class CompleteSectionsTests(unittest.TestCase):
             (report_fd,) = kwargs['pass_fds']
             os.write(report_fd, b'0\n{"returncode": 0}\n')
             return subprocess.CompletedProcess(argv, 0, '', '')
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root/'pex').mkdir()
-            with patch.object(run_all, 'BUILD', root), patch.dict(os.environ,
-                    ZPDK45_PEX_SECTION_STORE='ambient', ZPDK45_CHECK_SECTION_STORE='ambient'), \
-                    patch.object(run_all.subprocess, 'run', side_effect=invoke), redirect_stdout(io.StringIO()):
-                self.assertEqual(run_all.run_one(name, 2, root/'shared')['status'], 'pass')
+        (self.scratch/'pex').mkdir()
+        with patch.object(run_all, 'BUILD', self.scratch), patch.dict(os.environ,
+                ZPDK45_PEX_SECTION_STORE='ambient', ZPDK45_CHECK_SECTION_STORE='ambient'), \
+                patch.object(run_all.subprocess, 'run', side_effect=invoke), redirect_stdout(io.StringIO()):
+            self.assertEqual(run_all.run_one(name, 2, self.scratch/'shared')['status'], 'pass')
 
     def test_standalone_replays_allocate_the_reader_and_numerical_caller(self):
-        from unittest.mock import patch
         from checks.pex import complete_proof
         for budget, expected in ((2,1), (6,3)):
             for stage, method in (('corpus','complete_corpus.replay'), ('regroupings','complete_corpus.regroupings'),
                                   ('preservation','complete_preservation.preservation')):
-                with self.subTest(stage=stage, budget=budget), patch(
-                        'checks.common.job_budget',return_value=budget), patch(
-                        'checks.pex.'+method) as replay, patch(
-                        'sys.argv',['qualify','--stage',stage,'--work','unused']):
+                with self.subTest(stage=stage, budget=budget), patch('checks.common.job_budget',
+                    return_value=budget), patch('checks.pex.'+method) as replay, patch('sys.argv',
+                    ['qualify','--stage',stage,'--work','unused']):
                     complete_proof.main()
                     self.assertEqual(replay.call_args.args[-1],budget-1 if stage=='preservation' else expected)
 
     def test_shared_layout_reader_restores_solve_order(self):
-        from unittest.mock import patch
         from checks.pex.complete_native import solve_batches
-        from generators.pex import spice_writer
         batches = []
         def solve(requests,root,section_store):
             self.assertEqual(section_store,'store')
             batches.append(requests)
             return [2*r for r in requests]
-        with patch.object(spice_writer,'solve_field_requests',side_effect=solve), \
+        with patch.object(writer,'solve_field_requests',side_effect=solve), \
                 patch('checks.common.job_budget',return_value=1):
             self.assertEqual(solve_batches(list(range(9)),'store',5),list(range(0,18,2)))
             self.assertCountEqual(batches,[[0,5],[1,6],[2,7],[3,8],[4]])
-            with self.assertRaisesRegex(ValueError,'allocation'):
-                solve_batches([0],'store',6)
+            self.assertRaisesRegex(ValueError, 'allocation', solve_batches, [0], 'store', 6)
 
     def test_inclusive_symmetric_gap_and_real_widths(self):
         runs = [Run('a',0,8,'n'),Run('b',3,100,'n'),Run('c',18,24,'m'),Run('d',19,30,'x')]
@@ -186,26 +198,21 @@ class CompleteSectionsTests(unittest.TestCase):
             check_peak('bus', 'key', (limit+1) * BYTES_PER_UNKNOWN, PROCESS_LIMIT)
 
     def test_complete_cache_is_separate_and_reuses_the_qualified_ordering(self):
-        from unittest.mock import patch
-        import numpy as np
-        from generators.pex import complete_order, field_solver, section_store
         edges = np.arange(13.)
         mesh = (edges, edges, [field_solver.Rectangle('wire', 3, 4, 7, 8)], [(0, 12, 4)], {'bottom': 'ground'})
         present_key = section_store.matrix_key({}, mesh)
         key = section_store.matrix_key(complete_order.identity({}), mesh)
         self.assertNotEqual(key, present_key)
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            section_store.obtain(directory, (present_key, mesh))
-            matrix, cold, _ = complete_order.obtain(directory, (key, mesh))
-            cached, warm, _ = complete_order.obtain(directory, (key, mesh))
-            self.assertEqual((cold, warm), (1, 0))
-            np.testing.assert_array_equal(matrix.matrix_F_per_m, cached.matrix_F_per_m)
-            with patch.object(complete_order, 'solve', wraps=complete_order.solve) as changed:
-                _, calls, reason = complete_order.obtain(directory, (key, mesh))
-                self.assertEqual((calls, reason), (1, 'solver replaced'))
-                changed.assert_called_once()
-            self.assertTrue(complete_order.unmodified())
+        section_store.obtain(self.scratch, (present_key, mesh))
+        matrix, cold, _ = complete_order.obtain(self.scratch, (key, mesh))
+        cached, warm, _ = complete_order.obtain(self.scratch, (key, mesh))
+        self.assertEqual((cold, warm), (1, 0))
+        np.testing.assert_array_equal(matrix.matrix_F_per_m, cached.matrix_F_per_m)
+        with patch.object(complete_order, 'solve', wraps=complete_order.solve) as changed:
+            _, calls, reason = complete_order.obtain(self.scratch, (key, mesh))
+            self.assertEqual((calls, reason), (1, 'solver replaced'))
+            changed.assert_called_once()
+        self.assertTrue(complete_order.unmodified())
 
     def test_memory_rate_uses_worst_trial_in_each_layer_and_grid_kind(self):
         from checks.pex.complete_envelope import rates
@@ -220,20 +227,15 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertEqual(result[1,False]['name'],'single')
 
     def test_all_windows_choose_smaller_grid_original_on_ties(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
-        from generators.pex import complete_mesh as mesh
         wires = [('metal1',-6000,6000),('metal2',0,70)]
         for a,b in ((100,50),(100,100),(50,100)):
             first,second = SimpleNamespace(cells=a),SimpleNamespace(cells=b)
-            with patch.object(mesh,'grid',side_effect=[first,second]) as grids:
-                self.assertIs(mesh.chosen_grid(wires,{}),first if a<=b else second)
+            with patch.object(complete_mesh,'grid',side_effect=[first,second]) as grids:
+                self.assertIs(complete_mesh.chosen_grid(wires,{}),first if a<=b else second)
                 self.assertEqual(grids.call_args_list[0].args[-1],16)
                 self.assertEqual(grids.call_args_list[1].kwargs,{'physical':True})
 
     def test_admitted_memory_error_names_section_and_cleans_worker_marker(self):
-        from unittest.mock import patch
-        from generators.pex import complete_memory, section_store
         with tempfile.TemporaryDirectory() as directory, patch.object(complete_memory, 'PROCESS_LIMIT', 1), \
                 patch.object(section_store, 'obtain') as solve:
             with self.assertRaisesRegex(ValueError, 'net/metal2.*limit 1 bytes'):
@@ -242,12 +244,9 @@ class CompleteSectionsTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_guard_replans_only_connected_group(self):
-        from unittest.mock import patch
-        from generators.pex import complete_memory, solve_layout
         request = dict(order=['metal1'], substrate='ground', section_limit=100, wire_model='complete',
-                       shapes=[dict(net='a',layer='metal1',rect=(0,0,65,100000)),
-                               dict(net='b',layer='metal1',rect=(130,0,195,100000)),
-                               dict(net='c',layer='metal1',rect=(30000,0,30070,100000))])
+            shapes=[dict(net='a',layer='metal1',rect=(0,0,65,100000)), dict(net='b',layer='metal1',
+                    rect=(130,0,195,100000)), dict(net='c',layer='metal1',rect=(30000,0,30070,100000))])
         original = complete_memory.obtain
         def trip(directory,activity,item):
             section,key,_ = item
@@ -264,13 +263,10 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertCountEqual(mixed['caps'],left['caps']+right['caps'])
 
     def test_complete_worker_count_reserves_live_callers(self):
-        from unittest.mock import patch
-        from generators.pex import complete_layout, solve_layout
         request = dict(shapes=[],order=[],substrate='ground',wire_model='complete')
         for budget,reader,expected in ((2,True,1),(6,True,4),(6,False,5)):
-            with self.subTest(budget=budget,reader=reader), patch.object(
-                    solve_layout,'job_budget',return_value=budget), patch.object(
-                    complete_layout,'calculate') as solve:
+            with self.subTest(budget=budget,reader=reader), patch.object(solve_layout,'job_budget',
+                return_value=budget), patch.object(complete_layout,'calculate') as solve:
                 activity = Path('active') if reader else None
                 solve_layout.calculate(request,provider=object(),store=object(),activity=activity)
                 self.assertEqual(solve.call_args.args[3],expected)
@@ -295,11 +291,9 @@ class CompleteSectionsTests(unittest.TestCase):
 
     def test_crossings_pads_device_mask_and_parallel_ends(self):
         wire = Shape('bus','m1',(0,0,100,4))
-        for blocker,mask,poly,owner,lo,hi in (
-                (Shape('cross','m2',(40,-10,45,14)),[],[],wire,40,45),
-                (Shape('square','m2',(40,0,44,4)),[],[],wire,40,44),
-                (None,[(40,1,45,2)],[],wire,40,45),
-                (None,[],[(40,0,45,4)],Shape('gate','poly',wire.rect),40,45)):
+        for blocker,mask,poly,owner,lo,hi in ((Shape('cross','m2',(40,-10,45,14)),[],[],wire,40,45),
+            (Shape('square','m2',(40,0,44,4)),[],[],wire,40,44), (None,[(40,1,45,2)],[],wire,40,45),
+            (None,[],[(40,0,45,4)],Shape('gate','poly',wire.rect),40,45)):
             shapes = [owner]+([blocker] if blocker else [])
             order = ['poly','m1','m2']
             ledger = Ownership()
@@ -321,15 +315,14 @@ class CompleteSectionsTests(unittest.TestCase):
         ledger = Ownership()
         stretch = Stretch(0,0,10,Run('m1',0,2,'bus'))
         ledger.add(stretch)
-        with self.assertRaisesRegex(ValueError,'Duplicate stretch ownership: bus/m1'):
-            ledger.add(stretch)
+        self.assertRaisesRegex(ValueError, 'Duplicate stretch ownership: bus/m1', ledger.add, stretch)
 
     def test_staggered_start_and_stop_partition_each_wire_once(self):
         shapes = [Shape('a','m1',(0,0,100,4)),Shape('b','m2',(30,6,70,10))]
         owners = defaultdict(list)
-        for group in strips(shapes,['m1','m2'],[],{'m1':16,'m2':16}):
-            for s,window in group:
-                owners[s.owner.net].append((s.lo,s.hi,len(window)))
+        windows_by_layer = strips(shapes, ['m1', 'm2'], [], {'m1': 16, 'm2': 16})
+        for stretch, window in chain.from_iterable(windows_by_layer):
+            owners[stretch.owner.net].append((stretch.lo, stretch.hi, len(window)))
         self.assertEqual(owners['a'],[(0,30,1),(30,70,2),(70,100,1)])
         self.assertEqual(owners['b'],[(30,70,2)])
 
@@ -353,8 +346,6 @@ class CompleteSectionsTests(unittest.TestCase):
             self.assertEqual(bool(result),detected,obs)
 
     def test_mesh_checks_each_resolution_and_truncation_checks_membership(self):
-        from checks.pex.complete_mesh_proof import verify_mesh
-        from checks.pex.complete_truncation import verify_truncation
         raw = dict(total=[1.],substrate=[1.],mutual=[[0.]])
         case = dict(case=dict(wires=[('metal1',0,70)]),extracted=raw,
                     refinements=[dict(raw,divisions=24,total=[.8]),dict(raw,divisions=32)])
@@ -362,11 +353,9 @@ class CompleteSectionsTests(unittest.TestCase):
             verify_mesh(Path(tmp),{'coupon':case})
         for pair in (dict(relative=.101,windows_differ=True),dict(relative=0.,windows_differ=False)):
             row = dict(case=dict(name='coupon'),errors=[],reciprocity=[dict(pair,exempt=False)])
-            with self.assertRaisesRegex(ValueError,'coupon'):
-                verify_truncation([row])
+            self.assertRaisesRegex(ValueError, 'coupon', verify_truncation, [row])
 
     def test_mesh_skip_needs_an_original_grid_and_a_measured_resident_limit(self):
-        from checks.pex.complete_mesh_proof import verify_mesh
         raw = dict(total=[1.],substrate=[1.],mutual=[[0.]])
         limit = 8_000_000_000
         refusal = dict(divisions=48,physical=False,single_process_limit_bytes=limit, peak_bytes=limit-64_000_000,
@@ -376,12 +365,9 @@ class CompleteSectionsTests(unittest.TestCase):
             verify_mesh(Path(tmp),{'bus':table})
             for change in (dict(physical=True),dict(peak_bytes=1_192_576),dict(memory_error='')):
                 table['refinements'][-1] = dict(refusal,**change)
-                with self.assertRaisesRegex(ValueError,'Mesh refinement'):
-                    verify_mesh(Path(tmp),{'bus':table})
+                self.assertRaisesRegex(ValueError, 'Mesh refinement', lambda: verify_mesh(Path(tmp),{'bus':table}))
 
     def test_truncation_requires_drawn_window_and_separate_memory_limits(self):
-        from copy import deepcopy
-        from checks.pex.complete_truncation import verify_truncation
         names = [name for i in (1,2,3) for name in (f'densest-{i}',f'block-{i}-128')]
         template = dict(case=dict(wires=[0,1,2,3,4],central_index=1,central_members=[1,2]),
                         report=dict(fallback_count=0,directed=[dict(net='n1',mutual=[('n2',1.)])]),
@@ -396,18 +382,13 @@ class CompleteSectionsTests(unittest.TestCase):
                                  ('product_resources','per_process_hwm_bytes',{'process':2_000_000_001})):
             broken = deepcopy(rows)
             broken[0][path][field] = value
-            with self.assertRaisesRegex(ValueError,'densest-1'):
-                verify_truncation(broken)
+            self.assertRaisesRegex(ValueError, 'densest-1', verify_truncation, broken)
 
     def test_writer_rejects_unknown_model_before_collecting_geometry(self):
-        from generators.pex.spice_writer import write, write_many
-        with self.assertRaisesRegex(ValueError,'Unknown wire model'):
-            write_many([],wire_model='other')
-        with self.assertRaisesRegex(ValueError,'Unknown wire model'):
-            write({},None,None,wire_model='other')
+        self.assertRaisesRegex(ValueError, 'Unknown wire model', writer.write_many, [], wire_model='other')
+        self.assertRaisesRegex(ValueError, 'Unknown wire model', writer.write, {}, None, None, wire_model='other')
 
     def test_corpus_translation_keeps_exact_fractional_requests(self):
-        from checks.pex.complete_corpus import input_case
         case = dict(name='fractional',wires=[('metal1',.25,2.25),('metal2',3.25,5.25)])
         result = input_case(case,.5)
         self.assertEqual(result['path'],'GDS')
@@ -418,7 +399,6 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertEqual(result['wires'],case['wires'])
 
     def test_floor_exempts_only_small_reference_substrates(self):
-        from checks.pex.complete_corpus import assess
         reference = dict(total=[2,3],substrate=[1e-12,2e-12],mutual=[[0,.001],[.001,0]])
         case = dict(name='stack',wires=[('metal1',0,1),('metal2',0,1)],reference=reference)
         actual = dict(reference,total=[2.28,3],substrate=[1.6e-12,2e-12],mutual=[[0,0],[0,0]])
@@ -426,7 +406,6 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertEqual([obs['kind'] for obs in near],['total'])
         self.assertFalse(missed)
         self.assertTrue(next(obs['exempt'] for obs in rows if obs['kind']=='stacked'))
-        from checks.pex.complete_corpus import substrate_exempt
         self.assertFalse(substrate_exempt(.05,5.))
         self.assertTrue(substrate_exempt(.049,5.))
         self.assertTrue(next(obs['exempt'] for obs in rows if obs['kind']=='nearest'))
@@ -436,10 +415,7 @@ class CompleteSectionsTests(unittest.TestCase):
         _,_,missed = assess(case,actual)
         self.assertEqual([obs['kind'] for obs in missed],['total','stacked'])
 
-
     def test_first_admissible_pitch_includes_unknown_and_count_gates(self):
-        from types import SimpleNamespace
-        from unittest.mock import patch
         from checks.pex import complete_dense_proof as proof
         provider = SimpleNamespace(environment=lambda l:({'minimum_width':1,'minimum_spacing':1,
                                                           'cutoff':10},None,None))
@@ -454,12 +430,8 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertEqual(len(case['wires']),2*len(case['central_members'])+1)
 
     def test_writer_memory_guard_keeps_failed_process_receipt(self):
-        import json
-        import os
-        import sys
         from checks.pex.complete_cost import measure
-        with tempfile.TemporaryDirectory() as folder:
-            work = Path(folder)
+        with temporary_path() as work:
             with self.assertRaisesRegex(ValueError,'writer exited'):
                 measure([sys.executable,'-c','import time; time.sleep(10)'], work,os.environ,process_limit=1_000_000)
             receipt = json.loads((work/'timing.json').read_bytes())
@@ -468,16 +440,10 @@ class CompleteSectionsTests(unittest.TestCase):
             self.assertEqual(len(receipt['start_load']),3)
 
     def test_separator_factor_and_permutation_are_released_at_return(self):
-        import gc
-        import weakref
-        from unittest.mock import patch
-        import numpy as np
-        from generators.pex import complete_memory, complete_order
         from generators.pex.field_solver import Rectangle
         faces = np.arange(17.)
         mesh = (faces, faces, [Rectangle('a', 2, 2, 5, 5)], [(0, 16, 3)], {'bottom': 'ground'})
-        raw_splu = complete_order.splu
-        raw_order = complete_order.separator_order
+        raw_splu, raw_order = complete_order.splu, complete_order.separator_order
         references = {}
 
         class NativeFactor:
@@ -493,7 +459,6 @@ class CompleteSectionsTests(unittest.TestCase):
             indices = raw_order(grid)
             references['permutation'] = weakref.ref(indices)
             return indices
-
         enabled = gc.isenabled()
         gc.disable()
         try:
@@ -511,10 +476,6 @@ class CompleteSectionsTests(unittest.TestCase):
                 gc.enable()
 
     def test_complete_orderings_share_the_field_equations(self):
-        from unittest.mock import patch
-        import numpy as np
-        from generators.pex import complete_order, field_solver
-        from checks.pex.complete_reference_order import reference_order
         x, y = np.arange(20.), np.arange(14.)
         wires = [field_solver.Rectangle('a', 2, 2, 4, 5), field_solver.Rectangle('b', 10, 6, 13, 9)]
         mesh = (x, y, wires, [(0, 5, 3), (5, 13, 2)], {'bottom': 'ground'})
@@ -534,14 +495,10 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertEqual(field_solver.implementation(), field_solver.ORIGINAL_IMPLEMENTATION)
 
     def test_whole_reference_permutation_preserves_every_terminal(self):
-        from checks.pex.complete_reference_order import separator_order, reference_order
-        from generators.pex import field_solver
-        import numpy as np
         edges = np.arange(17, dtype=float)
         conductors = [field_solver.Rectangle('a',2,2,5,5), field_solver.Rectangle('b',8,7,10,11)]
         mesh = (edges,edges,conductors,[(0,16,3)],{'bottom':'ground'})
-        permutation = separator_order(mesh)
-        np.testing.assert_array_equal(sorted(permutation),np.arange(256-9-8))
+        np.testing.assert_array_equal(sorted(separator_order(mesh)), np.arange(256-9-8))
         original = field_solver.solve(*mesh)
         with reference_order(mesh):
             changed = field_solver.solve(*mesh)
@@ -549,37 +506,30 @@ class CompleteSectionsTests(unittest.TestCase):
         np.testing.assert_allclose(changed.matrix_F_per_m,original.matrix_F_per_m,rtol=1e-12,atol=0)
         self.assertEqual(field_solver.implementation(),field_solver.ORIGINAL_IMPLEMENTATION)
 
-
     def test_dense_reference_mesh_allowance_counts_against_same_limit(self):
-        from checks.pex.complete_truncation import verify_truncation
         row = dict(case=dict(name='dense'),errors=[dict(kind='total',relative=.14,combined_error=.151)],
                    reciprocity=[],report=dict(fallback_count=0))
-        with self.assertRaisesRegex(ValueError,'dense'):
-            verify_truncation([row])
+        self.assertRaisesRegex(ValueError, 'dense', verify_truncation, [row])
 
     def test_existing_qualification_compares_both_outer_wires_and_both_adjacent_pairs(self):
         from checks.pex.complete_preservation import compare, plane_coupon
         case = plane_coupon('row','metal2','metal1','open',[70]*3,[70]*2)
         unit = case['length_nm']*1e-9
         reference = dict(solver=dict(total=[2,3,4],mutual=[[0,1,0],[1,0,1],[0,1,0]]))
-        actual = dict(report=dict(net_totals_F=dict(w0=2*unit,w1=3*unit,w2=5*unit),
-                                  complete_stretches=4,fallback_count=0),
-                      caps=[dict(a='w0',b='w1',farads=unit),dict(a='w1',b='w2',farads=unit/2)])
+        actual = dict(report=dict(net_totals_F=dict(w0=2*unit,w1=3*unit,w2=5*unit), complete_stretches=4,
+                fallback_count=0), caps=[dict(a='w0',b='w1',farads=unit),dict(a='w1',b='w2',farads=unit/2)])
         row = compare('flanked',case,reference,actual,None)
         missed = [(v['quantity'],v['port']) for v in row['readings'] if abs(v['relative'])>v['limit']]
         self.assertEqual(missed,[('total',2),('adjacent',1)])
 
     def test_preservation_counts_fallback_separately_from_solved_comparisons(self):
-        import json
-        from unittest.mock import patch
         from checks.pex import complete_preservation as proof
         names = ('solved','outside')
         rows = [dict(case=n,kind='isolated',complete=1-i,fallback=i,
                      readings=[dict(quantity='total',relative=float(i),limit=.01)]) for i,n in enumerate(names)]
         prior = dict(summary=dict(flanked_mutual_exceptions=[],flanked_total_failures=0), arrays=[],extrapolation=[])
-        with tempfile.TemporaryDirectory() as folder, patch.object(
+        with temporary_path() as work, patch.object(
                 proof,'inventory',return_value=[(None,{'name':n},None) for n in names]):
-            work = Path(folder)
             batch = work/'batch-0'
             batch.mkdir()
             (batch/'comparisons.json').write_text(json.dumps(rows))
@@ -592,54 +542,41 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertFalse(result['missed_cases'])
 
     def test_complete_record_rejects_changed_body_inputs_and_partial_inventory(self):
-        import gzip
-        import hashlib
-        from unittest.mock import patch
-        from checks.pex import complete_record as record
-        from checks.pex.qualification import canonical
         body = canonical(['sample',{}])+b'\n'
         header = dict(schema=1,counts={'sample':1},passed=True,stage_failures={},inputs={'stack':'original'},
-                      payload_sha256=hashlib.sha256(body).hexdigest())
-        with (tempfile.TemporaryDirectory() as tmp, patch.object(record,'identities',return_value=header['inputs']),
-              patch.object(record,'expected_counts',return_value=header['counts'])):
+                      payload_sha256=sha256(body).hexdigest())
+        with (tempfile.TemporaryDirectory() as tmp, patch_record('identities',return_value=header['inputs']),
+              patch_record('expected_counts',return_value=header['counts'])):
             path = Path(tmp)/'complete_qualification.json.gz'
             def pack(meta,data):
-                meta = dict(meta,header_sha256=hashlib.sha256(canonical(meta)).hexdigest())
+                meta = dict(meta,header_sha256=sha256(canonical(meta)).hexdigest())
                 path.write_bytes(gzip.compress(canonical(meta)+b'\n'+data))
             pack(header,body)
             self.assertEqual(record.load_record(path),header)
-            from generators.pex import generate
-            with patch.object(record,'RECORD',path):
+            with patch_record('RECORD',path):
                 destination = generate.install(Path(tmp)/'pdk')/path.name
-            installed = path.read_bytes()
-            self.assertEqual(destination.read_bytes(),installed)
+            self.assertEqual(destination.read_bytes(),path.read_bytes())
             partial = dict(header,passed=False,stage_failures={'truncation':'missing comparisons'})
             pack(partial,body)
             self.assertEqual(record.load_record(path,require_pass=False),partial)
-            with patch.object(record,'RECORD',path):
+            with patch_record('RECORD',path):
                 generate.install(Path(tmp)/'pdk')
             self.assertFalse(destination.exists())
-            with self.assertRaisesRegex(ValueError,'Regenerate'):
-                record.load_record(path)
+            self.assertRaisesRegex(ValueError, 'Regenerate', record.load_record, path)
             pack(partial,2*body)
-            with self.assertRaisesRegex(ValueError,'Regenerate'):
-                record.load_record(path,require_pass=False)
+            self.assertRaisesRegex(ValueError, 'Regenerate', record.load_record, path, require_pass=False)
             for metadata,data in ((dict(header,inputs={}),body),(dict(header,passed=False),body),
                                   (dict(header,counts={}),body),(header,body[:-1]),
-                                  (dict(header,payload_sha256=hashlib.sha256(2*body).hexdigest()),2*body)):
+                                  (dict(header,payload_sha256=sha256(2*body).hexdigest()),2*body)):
                 pack(metadata,data)
-                with self.assertRaisesRegex(ValueError,'Regenerate'):
-                    record.load_record(path)
+                self.assertRaisesRegex(ValueError, 'Regenerate', record.load_record, path)
 
     def test_live_samples_include_two_drawings_when_family_has_them(self):
-        from unittest.mock import patch
-        from checks.pex.complete_live import sample_cases
         saved = [dict(name=n,family='bus',wires=[('metal1',0,width)],reference={'total':[1]})
                  for n,width in (('a',1),('translated',1),('b',2),('c',3))]
         rows = [dict(case=saved[0],refinements=[dict(divisions=48,total=[2])])]
-        for case in list(saved[:3]):
-            saved.append(dict(case,name=case['name']+'-plane',family='bus+plane',
-                              wires=[*case['wires'],('metal2',-100,100)]))
+        saved.extend(dict(case, name=case['name'] + '-plane', family='bus+plane',
+                          wires=[*case['wires'], ('metal2', -100, 100)]) for case in saved[:3])
         rows.append(dict(case=saved[4],refinements=[dict(divisions=48,total=[2,3])]))
         with patch('checks.pex.complete_corpus.saved_cases',return_value=saved):
             selected = sample_cases(rows)
@@ -647,8 +584,6 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertEqual(selected[0]['reference']['divisions'],48)
 
     def test_live_bus_keeps_its_finest_grid_and_records_secondary_in_corpus(self):
-        from unittest.mock import patch
-        from checks.pex.complete_live import sample_cases
         cases = [dict(name=n,family='two-layer-bus',group='two',wires=[('metal1',0,w)])
                  for n,w in [('primary',70),('secondary',140)]]
         rows = [dict(case=cases[0],refinements=[dict(divisions=48,total=[1])])]
@@ -656,23 +591,18 @@ class CompleteSectionsTests(unittest.TestCase):
             self.assertEqual([r['name'] for r in sample_cases(rows)],['primary'])
 
     def test_live_comparison_reports_a_dropped_family(self):
-        from unittest.mock import patch
-        from checks.pex import complete_live
         rows = [dict(case=dict(family=family)) for family in ('plane','bus')]
         with patch.object(complete_live,'sample_cases',return_value=[dict(family='bus')]), \
                 self.assertRaisesRegex(AssertionError,'Missing live families: plane'):
             complete_live.run_samples(Path('unused'),rows,{})
 
     def test_live_inventory_rejects_a_missing_drawing_of_a_retained_family(self):
-        from unittest.mock import patch
-        from checks.pex import complete_live
         case = dict(name='first',family='bus')
         with patch.object(complete_live,'sample_cases',return_value=[case]), self.assertRaisesRegex(
                 AssertionError,'1 of 2'):
             complete_live.run_samples(None,[dict(case=case)],{},expected=['first','second'])
 
     def test_sparse_live_owners_keep_windows_for_reverse_values(self):
-        from checks.pex.complete_live import sparse_owner_sample, check_owner_windows
         wires = [('metal1',2*i,2*i+1) for i in range(7)]
         directed = [dict(net=f'n{i}',mutual=[(f'n{j}',1.) for j in (i-1,i+1) if 0<=j<7]) for i in range(7)]
         truth = dict(total=[2.]*7,substrate=[1.]*7,mutual=[[0.]*7 for _ in wires])
@@ -692,20 +622,15 @@ class CompleteSectionsTests(unittest.TestCase):
             check_owner_windows(sample,expected)
 
     def test_live_batches_keep_every_drawn_case(self):
-        from checks.pex.complete_live import window_batches
         cases = [dict(name=str(i),wires=[('metal1',0,width)]) for i,width in enumerate((70,140,280,560))]
         groups = window_batches(cases,2)
         self.assertEqual(len(groups),2)
         self.assertTrue(all(groups))
         self.assertCountEqual([c['name'] for group in groups for c in group],[c['name'] for c in cases])
         self.assertEqual(len(window_batches(cases,1)),1)
-        with self.assertRaisesRegex(ValueError,'No live'):
-            window_batches([],2)
+        self.assertRaisesRegex(ValueError, 'No live', window_batches, [], 2)
 
     def write_complete_record(self, path, inputs):
-        import gzip
-        from hashlib import sha256
-        from checks.pex.qualification import canonical
         body = canonical(['case',{}])+b'\n'
         header = dict(schema=1,counts={'case':1},passed=True,stage_failures={},
                       inputs=inputs,payload_sha256=sha256(body).hexdigest())
@@ -714,97 +639,74 @@ class CompleteSectionsTests(unittest.TestCase):
         return header, body
 
     def test_optional_install_and_both_writer_entries(self):
-        import gzip
-        from hashlib import sha256
-        from unittest.mock import patch
-        from checks.pex import complete_record as record
-        from checks.pex.qualification import canonical
-        from generators.pex import generate, spice_writer as writer
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            dest = root/'build/pdk'
-            source = root/record.RECORD.name
-            header, body = self.write_complete_record(source, {'grid':'a'})
-            for condition in ('current','changed inputs: grid','incomplete qualification','Not a gzipped file','missing record'):
-                if condition=='incomplete qualification':
-                    partial = dict(header,passed=False,stage_failures={'mesh':'failed'})
-                    del partial['header_sha256']
-                    partial['header_sha256'] = sha256(canonical(partial)).hexdigest()
-                    source.write_bytes(gzip.compress(canonical(partial)+b'\n'+body))
-                if condition=='Not a gzipped file':
-                    source.write_bytes(b'invalid')
-                if condition=='missing record':
-                    source.unlink()
-                with patch.object(record,'RECORD',source), patch.object(record,'identities',
-                        return_value={'grid':'b' if condition=='changed inputs: grid' else 'a'}), patch.object(
-                        record,'expected_counts',return_value={'case':1}):
-                    installed = generate.install(dest)
-                    self.assertTrue((installed/'qualification.json.gz').exists())
-                    self.assertEqual((installed/source.name).exists(),condition=='current')
-                    if condition != 'current':
-                        with patch('subprocess.check_output', side_effect=['KLayout', b'']):
-                            code, result = self.live_check_result(root)
-                        self.assertEqual((code, result['status']), (1, 'fail'))
-                        self.assertIn(condition, result['error'])
-                    for mode in ('present','complete'):
-                        for call,args in ((writer.write,({},None,None)),(writer.write_many,([],))):
-                            with patch.object(writer,'substrate_net',side_effect=RuntimeError('geometry')), patch.object(
-                                    writer,'solve_field_requests',side_effect=RuntimeError('geometry')):
-                                if mode=='complete' and condition!='current':
-                                    with self.assertRaisesRegex(ValueError,condition+'.*Regenerate'):
-                                        call(*args,root=root,wire_model=mode)
-                                else:
-                                    with self.assertRaisesRegex(RuntimeError,'geometry'):
-                                        call(*args,root=root,wire_model=mode)
+        dest, source = self.scratch/'build/pdk', self.scratch/record.RECORD.name
+        header, body = self.write_complete_record(source, {'grid':'a'})
+        for condition in ('current','changed inputs: grid','incomplete qualification','Not a gzipped file','missing record'):
+            if condition=='incomplete qualification':
+                partial = dict(header,passed=False,stage_failures={'mesh':'failed'})
+                del partial['header_sha256']
+                partial['header_sha256'] = sha256(canonical(partial)).hexdigest()
+                source.write_bytes(gzip.compress(canonical(partial)+b'\n'+body))
+            if condition=='Not a gzipped file':
+                source.write_bytes(b'invalid')
+            if condition=='missing record':
+                source.unlink()
+            with patch_record('RECORD',source), patch_record('identities',
+                    return_value={'grid':'b' if condition=='changed inputs: grid' else 'a'}), patch.object(
+                    record,'expected_counts',return_value={'case':1}):
+                installed = generate.install(dest)
+                self.assertTrue((installed/'qualification.json.gz').exists())
+                self.assertEqual((installed/source.name).exists(),condition=='current')
+                if condition != 'current':
+                    with patch('subprocess.check_output', side_effect=['KLayout', b'']):
+                        code, result = self.live_check_result(self.scratch)
+                    self.assertEqual((code, result['status']), (1, 'fail'))
+                    self.assertIn(condition, result['error'])
+                for mode in ('present','complete'):
+                    for call,args in ((writer.write,({},None,None)),(writer.write_many,([],))):
+                        with patch.object(writer,'substrate_net',side_effect=RuntimeError('geometry')), patch.object(
+                                writer,'solve_field_requests',side_effect=RuntimeError('geometry')):
+                            if mode=='complete' and condition!='current':
+                                with self.assertRaisesRegex(ValueError,condition+'.*Regenerate'):
+                                    call(*args,root=self.scratch,wire_model=mode)
+                            else:
+                                with self.assertRaisesRegex(RuntimeError,'geometry'):
+                                    call(*args,root=self.scratch,wire_model=mode)
 
     def live_check_result(self, root):
-        from contextlib import redirect_stdout
-        import io
-        import json
-        from unittest.mock import patch
-        from checks import common
-        from checks.pex.complete_live import run
         out = root/'result.json'
         with patch('generators.pex.rules.ROOT', root), patch.object(common, 'BUILD', root/'build/checks'), \
                 patch('sys.argv', ['check', '--out', str(out)]), redirect_stdout(io.StringIO()):
-            code = common.main('pex/complete', run)
+            code = common.main('pex/complete', complete_live.run)
         return code, json.loads(out.read_text())
 
     def test_live_check_with_missing_tools_is_could_not_run(self):
-        from unittest.mock import patch
         probes = (('KLayout', [FileNotFoundError('KLayout is missing')]),
                   ('pinned Python', ['KLayout', FileNotFoundError('pinned Python is missing')]))
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            installed = root/'build/pdk/libs.tech/pex'
-            installed.mkdir(parents=True)
-            (installed/'rules.json').touch()
-            (installed/'complete-unavailable.txt').write_text('changed inputs: grid\n')
-            for tool, outputs in probes:
-                with self.subTest(tool=tool), patch('subprocess.check_output', side_effect=outputs):
-                    code, result = self.live_check_result(root)
-                self.assertEqual((code, result['status']), (2, 'could not run'))
-                self.assertIn(f'{tool} is missing', result['error'])
+        installed = self.scratch/'build/pdk/libs.tech/pex'
+        installed.mkdir(parents=True)
+        (installed/'rules.json').touch()
+        (installed/'complete-unavailable.txt').write_text('changed inputs: grid\n')
+        for tool, outputs in probes:
+            with self.subTest(tool=tool), patch('subprocess.check_output', side_effect=outputs):
+                code, result = self.live_check_result(self.scratch)
+            self.assertEqual((code, result['status']), (2, 'could not run'))
+            self.assertIn(f'{tool} is missing', result['error'])
 
     def test_live_check_without_a_built_kit_says_to_run_make_pdk(self):
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as folder, patch('subprocess.check_output', side_effect=['KLayout', b'']):
             code, result = self.live_check_result(Path(folder))
         self.assertEqual((code, result['status']), (2, 'could not run'))
         self.assertIn('kit has not been built. Run make pdk', result['error'])
 
     def test_live_check_with_stale_installed_record_names_the_changed_input(self):
-        from unittest.mock import patch
-        from checks.pex import complete_record as record
-        from generators.pex import generate
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+        with temporary_path() as root:
             source = root/record.RECORD.name
             name = 'generators/pex/complete_mesh.py'
             header, _ = self.write_complete_record(source, {name:'original'})
-            with patch.object(record, 'RECORD', source), \
-                    patch.object(record, 'expected_counts', return_value=header['counts']), \
-                    patch.object(record, 'identities', return_value=header['inputs']) as identities:
+            with patch_record('RECORD', source), \
+                    patch_record('expected_counts', return_value=header['counts']), \
+                    patch_record('identities', return_value=header['inputs']) as identities:
                 installed = generate.install(root/'build/pdk')
                 self.assertTrue((installed/source.name).is_file())
                 identities.return_value = {name:'changed'}
@@ -814,9 +716,6 @@ class CompleteSectionsTests(unittest.TestCase):
         self.assertIn(f'changed inputs: {name}', result['error'])
 
     def test_stage_failure_preserves_final_diagnostic(self):
-        import sys
-        from unittest.mock import patch
-        from checks.pex.complete_live import single_process_stage
         from subprocess import CompletedProcess
         def stopped(argv,stdout,**kwargs):
             stdout.write('stage output\nAssertionError: negative: undetected for n0/metal1\n')
@@ -826,10 +725,8 @@ class CompleteSectionsTests(unittest.TestCase):
                 single_process_stage('controls',Path(folder)/'e')
 
     def test_shorted_total_removes_both_internal_mutuals(self):
-        from checks.pex.complete_corpus import shorted_observation
         case = dict(name='bus',reference=dict(total=[5.,6.],substrate=[1.,2.],mutual=[[0,3.],[3.,0]]))
         entry = dict(short=[0,1],length_nm=1e9,path='GDS')
         row = shorted_observation(case,entry,dict(substrate_F=3.,total_F=5.))
         self.assertEqual((row['substrate_error'],row['total_error']),(0.,0.))
-        wrong = shorted_observation(case,entry,dict(substrate_F=3.,total_F=11.))
-        self.assertGreater(wrong['total_error'],.15)
+        self.assertGreater(shorted_observation(case,entry,dict(substrate_F=3.,total_F=11.))['total_error'],.15)

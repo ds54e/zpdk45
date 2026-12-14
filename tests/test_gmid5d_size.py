@@ -24,7 +24,6 @@ LIMITS = parse_json((BUNDLE / 'capabilities.json').read_bytes())['limits']
 
 THICK = dict(vth0=-.4, k1=.5, k2=0, u0=.03, u0_long=.04, toxe=3e-9, vsat=8e4)
 
-
 class Checks(unittest.TestCase):
     def synthetic(self, family='nfet_core', corner='tt', widths=(1e-6, 2e-5), lengths=(2e-7, 3e-7), id_w=2.4, old=0):
         """A smooth table from the real generator with a formula for ngspice; old: 0 where Id = 0, as before."""
@@ -50,7 +49,6 @@ class Checks(unittest.TestCase):
         (other := self.work / 'other.lib').write_bytes(lut.LIBRARY.read_bytes() + b'* changed\n')
         return other
 
-
 class ToolFree(Checks):
     """No simulator, so the fast plan runs these."""
     def setUp(self):
@@ -64,16 +62,14 @@ class ToolFree(Checks):
         self.assertEqual(table.query('id_w', 1e-6, 2e-7, .5125, .5)['status'], 'OK')
         self.assertRaises(ValueError, table.query, 'gain', *point)
         hvt = self.synthetic('nfet_hvt'); self.assertEqual(hvt.query('gm_id', *on)['status'], 'OK')
-        for limit, source, quantity, at in (
-            ('ANA-FLICKER-NOISE', table, 'flicker_noise', point), ('ANA-NOISE-NOT-TABULATED', table, 'noise', point),
-                *(('ANA-LUT-BOUNDS', table, 'gm_id', at) for at in (
-                    (5e-7, 2e-7, .5, .5), (1e-6, 2.5e-7, .5, .5), (1e-6, 2e-7, 1.05, .5), (*point, -.35),
-                    (*point, float('nan')))),
-                ('ANA-UNDEFINED-ZERO-ID', table, 'gm_id', (1e-6, 2e-7, .5, 0)), ('ANA-HVT-FT', hvt, 'ft', on),
-                ('ANA-HVT-NOISE', hvt, 'flicker_noise', on), ('ANA-BIAS-DOMAIN', hvt, 'gm_id', (1e-6, 2e-7, 1.05, .5)),
-                ('ANA-HVT-PVT', self.synthetic('nfet_hvt', 'ss'), 'gm_id', on),
-                ('ANA-THKOX-PVT', self.synthetic('pfet_thkox', 'ff'), 'gm_id', (1e-6, 1.8e-7, .9, .9)),
-                ('ANA-BIAS-DOMAIN', self.synthetic('nfet_thkox'), 'gm_id', (1e-6, 1.8e-7, 1.8, .9, -.4))):
+        for limit, source, quantity, at in (('ANA-FLICKER-NOISE', table, 'flicker_noise', point),
+            ('ANA-NOISE-NOT-TABULATED', table, 'noise', point), *(('ANA-LUT-BOUNDS', table, 'gm_id',
+                at) for at in ((5e-7, 2e-7, .5, .5), (1e-6, 2.5e-7, .5, .5), (1e-6, 2e-7, 1.05, .5), (*point,
+                -.35), (*point, float('nan')))), ('ANA-UNDEFINED-ZERO-ID', table, 'gm_id', (1e-6, 2e-7, .5, 0)),
+            ('ANA-HVT-FT', hvt, 'ft', on), ('ANA-HVT-NOISE', hvt, 'flicker_noise', on), ('ANA-BIAS-DOMAIN', hvt,
+                'gm_id', (1e-6, 2e-7, 1.05, .5)), ('ANA-HVT-PVT', self.synthetic('nfet_hvt', 'ss'), 'gm_id', on),
+            ('ANA-THKOX-PVT', self.synthetic('pfet_thkox', 'ff'), 'gm_id', (1e-6, 1.8e-7, .9, .9)),
+            ('ANA-BIAS-DOMAIN', self.synthetic('nfet_thkox'), 'gm_id', (1e-6, 1.8e-7, 1.8, .9, -.4))):
             with self.subTest(limit=limit, at=at): self.refused(source.query(quantity, *at), limit)
         old = self.synthetic(old=True)
         with np.load(self.work / 'nfet_core.tt.npz') as data: arrays = dict(data)
@@ -96,13 +92,12 @@ class ToolFree(Checks):
         self.assertTrue(4.1e-6 <= found <= 4.3e-6 and abs(found / 5e-9 - round(found / 5e-9)) < 1e-6, found)
 
     def test_sizing_refusals_and_validation(self):
-        for limit, changes in (
-                ('ANA-FLICKER-NOISE', dict(flicker_noise_max=1e-9)), ('ANA-THKOX-SIZING', dict(nfet='nfet_thkox')),
-                ('ANA-NOISE-NOT-TABULATED', dict(input_noise_max=1e-9)), ('ANA-LUT-BOUNDS', dict(vdd=1.2)),
-                *(('ANA-HVT-FT', {key: f'{key[0]}fet_hvt', 'ft_hz_min': 1e9}) for key in ('nfet', 'pfet')),
-                ('ANA-HVT-NOISE', dict(nfet='nfet_hvt', flicker_noise_max=1)),
-                *(('ANA-HVT-NOISE', {'pfet': 'pfet_hvt', key: 1}) for key in ('flicker_noise_max', 'input_noise_max')),
-                ('ANA-HVT-PVT', dict(corner='ss', pfet='pfet_hvt')), ('ANA-HVT-PVT', dict(pfet='pfet_hvt', vdd=1.05))):
+        for limit, changes in (('ANA-FLICKER-NOISE', dict(flicker_noise_max=1e-9)), ('ANA-THKOX-SIZING', dict(
+                nfet='nfet_thkox')), ('ANA-NOISE-NOT-TABULATED', dict(input_noise_max=1e-9)), ('ANA-LUT-BOUNDS',
+                dict(vdd=1.2)), *(('ANA-HVT-FT', {key: f'{key[0]}fet_hvt', 'ft_hz_min': 1e9}) for key in ('nfet',
+                'pfet')), ('ANA-HVT-NOISE', dict(nfet='nfet_hvt', flicker_noise_max=1)),
+            *(('ANA-HVT-NOISE', {'pfet': 'pfet_hvt', key: 1}) for key in ('flicker_noise_max', 'input_noise_max')),
+            ('ANA-HVT-PVT', dict(corner='ss', pfet='pfet_hvt')), ('ANA-HVT-PVT', dict(pfet='pfet_hvt', vdd=1.05))):
             with self.subTest(changes=changes): self.refused(self.size(**changes), limit)
         for family, length in (('nfet_core', 3e-7), ('pfet_core', 5e-8)):  # No tail, then no load length.
             short = self.synthetic(family, lengths=(length,))
@@ -160,7 +155,6 @@ class ToolFree(Checks):
         self.assertEqual((code, 'parent' in message), (1, True))
         self.assertEqual([sha256(path.read_bytes()).digest() for path in (table, receipt)], [sha256(b'verified earlier').digest()] * 2)
         self.assertEqual(len(list(out.iterdir())), 4)
-
 
 @unittest.skipIf(os.environ.get('ZPDK45_TEST_MODE') == 'fast', 'requires pinned ngspice 44.2')
 class DesignTables(Checks):

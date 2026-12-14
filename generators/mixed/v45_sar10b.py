@@ -22,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import math
 import os
+import re
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
@@ -43,6 +44,16 @@ BIN = 7
 RAMP = 4096
 GUARD = 32  # ramp samples beyond either end of the nominal span
 FRAME = 56  # ns: acquisition followed by ten four-ns trials
+TEN_EVAL_RELEASE = (5, 5)
+
+
+def selected_kit_version():
+    marker = ROOT / 'tech/kit.json'
+    metadata = strict_io.parse_strict_json(marker.read_bytes(), str(marker))
+    version = metadata.get('version') if isinstance(metadata, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+        raise ValueError(f'{marker}: expected a kit version in major.minor form')
+    return tuple(map(int, version.split('.')))
 
 
 def library_sections(corner):
@@ -56,7 +67,7 @@ def library_sections(corner):
     return '\n'.join(sections)
 
 
-def deck(corner, stimulus='sine', fault=None, start=0, count=TONE):
+def deck(corner, stimulus='sine', fault=None, start=0, count=TONE, *, kit_version=None):
     """One warm-up frame precedes each contiguous measurement block."""
     if corner not in CORNERS or fault not in (None, FAULT):
         raise ValueError('unknown corner or circuit fault')
@@ -84,6 +95,8 @@ def deck(corner, stimulus='sine', fault=None, start=0, count=TONE):
     # Give the transient solver breakpoints during regeneration, when a small
     # input difference sends the cross-coupled outputs to opposite rails.
     settling = ' '.join(f'{1+i*.012:.3f}n 1' for i in range(2, 22))
+    selected = selected_kit_version() if kit_version is None else kit_version
+    evaluate = f'{vdd}*v(clock)*v(convert)'
     lines = [
         'ZPDK45 10-bit bootstrapped SAR ADC', library_sections(corner),
         f'.temp {temp}', '.options method=gear reltol=0.0002',
@@ -106,7 +119,12 @@ def deck(corner, stimulus='sine', fault=None, start=0, count=TONE):
         'Xdummy fine 0 cap_mom bottom=1 top=2 fingers=32 L=10090',
         f'Vclock clock 0 PWL(0 0 1n 0 1.02n 1 {settling} 2.96n 1 2.98n 0 4n 0 r=0)',
         'Cq q 0 4f', 'Cqb qb 0 4f',
-        f'Beval eval 0 v={vdd}*v(clock)*v(convert)',
+    ]
+    if selected >= TEN_EVAL_RELEASE:
+        lines.append(pulse('eval_en', 11.5, 40.5))
+        evaluate += '*v(eval_en)'
+    lines.extend([
+        f'Beval eval 0 v={evaluate}',
         'Xtail tail eval 0 0 nfet_core_x w=2u l=50n',
         'Xin1 a held tail 0 nfet_core_x w=1u l=50n',
         'Xin2 b dac tail 0 nfet_core_x w=1u l=50n',
@@ -114,7 +132,7 @@ def deck(corner, stimulus='sine', fault=None, start=0, count=TONE):
         'Xreg2 qb q b 0 nfet_core_x w=.5u l=50n',
         'Xpull1 q qb dd dd pfet_core_x w=.75u l=50n',
         'Xpull2 qb q dd dd pfet_core_x w=.75u l=50n',
-    ]
+    ])
     for node in ('a', 'b', 'q', 'qb'):
         lines.append(f'Xpre{node} {node} eval dd dd pfet_core_x w=.5u l=50n')
     # A resolved pair stores 0 or 1. The middle level exposes an unresolved
@@ -217,14 +235,15 @@ def linearity(histogram):
     return float(np.max(np.abs(dnl.cumsum()))), float(np.max(np.abs(dnl)))
 
 
-def blocks(corner):
+def blocks(corner, *, kit_version=None):
+    selected = selected_kit_version() if kit_version is None else kit_version
     for stimulus, fault, first, last in (
         ('sine', None, 0, TONE), ('sine', FAULT, 0, TONE),
         ('ramp', None, -GUARD, 0), ('ramp', None, 0, RAMP), ('ramp', None, RAMP, RAMP + GUARD),
     ):
         for start in range(first, last, 64):
             count = min(64, last - start)
-            yield stimulus, fault, start, count, deck(corner, stimulus, fault, start, count)
+            yield stimulus, fault, start, count, deck(corner, stimulus, fault, start, count, kit_version=selected)
 
 
 def input_digest(decks):
@@ -294,8 +313,13 @@ def verify(report):
     if corner not in CORNERS:
         raise ValueError('invalid process corner')
     vdd, temp, _ = corner_conditions(corner)
+    selected = selected_kit_version()
+    digest = input_digest(blocks(corner, kit_version=selected))
+    if selected >= TEN_EVAL_RELEASE and payload.get('input_digest') != digest:
+        # Newer kits still install the sealed 4.5 measurements.
+        digest = input_digest(blocks(corner, kit_version=(4, 5)))
     expected = dict(corner=corner, vdd_v=vdd, temp_c=temp, ngspice_version='44.2', fault=FAULT,
-                    input_digest=input_digest(blocks(corner)))
+                    input_digest=digest)
     evidence = payload.get('evidence')
     fields = {'sine_codes', 'fault_codes', 'ramp_codes', 'ramp_histogram'}
     if not isinstance(evidence, dict) or set(evidence) != fields:

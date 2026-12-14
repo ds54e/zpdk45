@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from env.python_requirement import require_python
 require_python()
 
+from generators.io.catalog import LEGACY_CELLS
 from generators.io.cells import SPECS
-from generators.io.frame import CORE_SUPPLIES
+from generators.io.frame import CORE_SUPPLIES, SUPPLIES
+from generators.klayout import release
 from generators.klayout.netlist_ref import subcircuits
 from generators.pcells.tapvia import ROOT
 from generators.top.assemble import assemble
@@ -24,10 +26,24 @@ from tools import zpdk45_lvs
 def supply_pad_mismatches(placements, reference, cell):
     """Compare the placement with pad totals in the LVS-validated reference."""
     definitions, _ = subcircuits(reference)
-    yield from _supply_pad_mismatches(placements, definitions, cell)
+    kit = zpdk45_lvs.selected_kit() or ROOT/'build/pdk'
+    check_ring_pins = release.kit_version(kit/'tech') >= (5, 5)
+    if check_ring_pins:
+        _validate_ring_supply_pins(definitions)
+    yield from _supply_pad_mismatches(placements, definitions, cell, check_ring_pins=check_ring_pins)
 
 
-def _reference_pad_counts(definitions, cell, supplies):
+def _validate_ring_supply_pins(definitions):
+    for pad, spec in LEGACY_CELLS.items():
+        key = pad.lower()
+        if spec.plate in SUPPLIES and key in definitions:
+            ports = definitions[key][1]
+            pins = spec.pin_order
+            if tuple(port.upper() for port in ports) != pins:
+                raise ValueError(f'{pad}: expected reference pins {" ".join(pins)}, found {" ".join(ports)}')
+
+
+def _reference_pad_counts(definitions, cell, supplies, *, check_ring_pins):
     # Count each reachable subcircuit once, after its children.
     hierarchy = TopologicalSorter()
     instances = {}
@@ -67,38 +83,42 @@ def _reference_pad_counts(definitions, cell, supplies):
             plate = SPECS[pad][2]
             if plate in CORE_SUPPLIES and plate.lower() not in names:
                 raise ValueError(f'{pad}: missing plate terminal {plate} in reference')
-            # Ring pads have a fixed rail. Only core pads carry a net up the hierarchy.
-            totals[pad, (plate,) if plate in CORE_SUPPLIES else ()] = 1
+            pins = (plate,) if plate in CORE_SUPPLIES else ()
+            if check_ring_pins and plate in SUPPLIES:
+                pins = LEGACY_CELLS[pad].pin_order
+            totals[pad, tuple((pin,) for pin in pins)] = 1
         for words in instances[key]:
             target = words[-1].lower()
             if not counts[target]:
                 continue
             bindings = {formal.lower(): names.setdefault(node.lower(), node)
                         for formal, node in zip(definitions[target][1], words[1:-1], strict=True)}
-            for (pad, net), count in counts[target].items():
-                if len(net) == 1 and net[0].lower() in bindings:
-                    net = (bindings[net[0].lower()],)
-                elif net:
-                    # A child-local net stays private even if a parent port has the same name.
-                    net = (words[0], *net)
-                totals[pad, net] += count
+            for (pad, nets), count in counts[target].items():
+                # Each child-local net stays private even if a parent port has the same name.
+                resolved = tuple((bindings[net[0].lower()],)
+                                 if len(net) == 1 and net[0].lower() in bindings
+                                 else (words[0], *net) for net in nets)
+                totals[pad, resolved] += count
         counts[key] = totals
     return counts[cell.lower()]
 
 
-def _supply_pad_mismatches(placements, definitions, cell):
+def _supply_pad_mismatches(placements, definitions, cell, *, check_ring_pins):
     supplies = {pad.lower(): pad for pad, (_, kind, _) in SPECS.items() if kind == 'POWER'}
-    expected = _reference_pad_counts(definitions, cell, supplies)
+    expected = _reference_pad_counts(definitions, cell, supplies, check_ring_pins=check_ring_pins)
+    ring_rails = tuple((pin,) for pin in SUPPLIES) if check_ring_pins else ()
     placed = Counter()
     for entry in placements:
         pad = supplies.get(entry['cell'].lower())
         if pad:
-            net = (entry['port'],) if SPECS[pad][2] in CORE_SUPPLIES else ()
-            placed[pad, net] += 1
-    for pad, net in sorted(expected.keys() | placed.keys()):
-        reference_count, placement_count = expected[pad, net], placed[pad, net]
+            nets = ((entry['port'],),) if SPECS[pad][2] in CORE_SUPPLIES else ring_rails
+            placed[pad, nets] += 1
+    for pad, nets in sorted(expected.keys() | placed.keys()):
+        reference_count, placement_count = expected[pad, nets], placed[pad, nets]
         if reference_count != placement_count:
-            connection = ' on ' + '/'.join(net) if net else ''
+            connection = ''
+            if SPECS[pad][2] in CORE_SUPPLIES or nets != ring_rails:
+                connection = ' on ' + ', '.join('/'.join(net) for net in nets)
             yield (f'Supply pad count mismatch for {pad}{connection}: '
                    f'reference {reference_count}, placement {placement_count}')
 
@@ -118,6 +138,9 @@ def main(argv=None):
             raise ValueError(f'Missing reference netlist: {args.reference}')
 
         definitions, _ = subcircuits(args.reference.read_text())
+        check_ring_pins = release.kit_version(args.pdk/'tech') >= (5, 5)
+        if check_ring_pins:
+            _validate_ring_supply_pins(definitions)
 
         def check_reference_top(cell):
             if cell.lower() not in definitions:
@@ -135,7 +158,7 @@ def main(argv=None):
             return status
         record = json.loads((args.out/'placement.json').read_text())
         pads = record['pads'] if 'pads' in record else record['placements']
-        for mismatch in _supply_pad_mismatches(pads, definitions, cell):
+        for mismatch in _supply_pad_mismatches(pads, definitions, cell, check_ring_pins=check_ring_pins):
             print(mismatch, file=sys.stderr)
             status = 1
         return status

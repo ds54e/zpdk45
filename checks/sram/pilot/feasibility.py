@@ -20,6 +20,11 @@ from generators.sram.timing import sweep
 from generators.sram.timing.stimulus import READBACK_OPEN_PS, TIME_TOLERANCE_PS
 
 
+def _require(condition, message, error=ValueError):
+    if not condition:
+        raise error(message() if callable(message) else message)
+
+
 def clock_verdict(contract, plan, evidence):
     """Reconstruct the clock labels and verdict from the scheduled reads."""
     words, expected, output = {}, {}, None
@@ -64,8 +69,7 @@ def clock_verdict(contract, plan, evidence):
             observable_failure = True
         else:
             if actual != word:
-                if sentinel:
-                    raise ValueError(f'{context} has the wrong word')
+                _require(not sentinel, lambda: f'{context} has the wrong word')
                 failures.append(f'{label}: expected word {word}, observed {actual}')
                 observable_failure = True
     clipped = evidence.get('clipped_clock_edges', [])
@@ -74,8 +78,7 @@ def clock_verdict(contract, plan, evidence):
         raise ValueError('Clock clipped-edge labels differ from the stimulus')
     if clipped:
         failures.append('Stressed clock misses its 20–80% swing')
-    if evidence.get('failures') != failures:
-        raise ValueError('Clock failure labels differ from the observed readback')
+    _require(evidence.get('failures') == failures, 'Clock failure labels differ from the observed readback')
     return not failures, observable_failure
 
 
@@ -92,8 +95,7 @@ def verify_bracket(store, case, result):
     if case.kind not in ('setup', 'hold', 'clock'):
         return
     trace = result.get('trials')
-    if not trace:
-        raise ValueError('Unfinished search: empty trial history')
+    _require(trace, 'Unfinished search: empty trial history')
     if (not isinstance(trace, list) or any(not isinstance(key, str) for key in trace)
             or len(set(trace)) != len(trace) or any(key not in store.observations for key in trace)):
         raise ValueError('Search history has duplicate or missing observations')
@@ -103,8 +105,7 @@ def verify_bracket(store, case, result):
     offsets = [trial_offset(case, trial) for trial in trials]
     earliest_pass = min((offset for offset, trial in zip(offsets, trials) if trial['passed']), default=math.inf)
     latest_fail = max((offset for offset, trial in zip(offsets, trials) if not trial['passed']), default=-math.inf)
-    if earliest_pass <= latest_fail:
-        raise ValueError('Contradictory search history: observed pass at or below a failure')
+    _require(not earliest_pass <= latest_fail, 'Contradictory search history: observed pass at or below a failure')
     ordered = iter(zip(trace, offsets, trials))
     by_offset = {}
 
@@ -119,21 +120,18 @@ def verify_bracket(store, case, result):
         else:
             passed = sweep.probe_verdict(store.contract, plan, trial['evidence'])
             observable_failure = not passed
-        if passed is not trial['passed']:
-            raise ValueError('Search verdict differs from the observed readback')
+        _require(passed is trial['passed'], 'Search verdict differs from the observed readback')
         by_offset[offset] = (identity, observable_failure)
         return passed
 
     bounds = bisect_constraint(passes, *sweep.search_range(case))
-    if next(ordered, None) is not None:
-        raise ValueError('Search history contains trials after the final bracket')
+    _require(next(ordered, None) is None, 'Search history contains trials after the final bracket')
     if any(result.get(key) != value for key, value in bounds.items()):
         raise ValueError('Unfinished search or bracket bounds differ from the measured history')
     fail_piece, observable_failure = by_offset[bounds['fail_ps']]
     if result.get('fail_piece') != fail_piece or result.get('pass_piece') != by_offset[bounds['pass_ps']][0]:
         raise ValueError('Search endpoint labels differ from the measured history')
-    if not observable_failure:
-        raise ValueError('Clock bracket lacks an observable electrical failure')
+    _require(observable_failure, 'Clock bracket lacks an observable electrical failure')
 
 
 def timing_ngspice(directory, name, *, timeout):
@@ -154,9 +152,8 @@ class PilotStore(sweep.Store):
         if case.kind == 'clock':
             plan = sweep.plan_for(self.contract, case, offset)
             passed, _ = clock_verdict(self.contract, plan, piece['evidence'])
-            if (abs(trial_offset(case, piece) - offset) > TIME_TOLERANCE_PS
-                    or passed is not piece['passed']):
-                raise ValueError('Clock trial differs from the measured interval or readback')
+            _require(not abs(trial_offset(case, piece) - offset) > TIME_TOLERANCE_PS and passed is piece['passed'],
+                     'Clock trial differs from the measured interval or readback')
         return piece
 
 
@@ -280,12 +277,10 @@ def verify_cases(directory, contract, inputs, binary, name, cases, records, *, c
         passing = sweep.case_path(directory, case)
         refused = sweep.case_path(directory, case, refused=True)
         paths = [path for path in (passing, refused) if path.is_file()]
-        if len(paths) != 1:
-            raise ValueError(f'{case.label}: missing or conflicting case receipts')
+        _require(len(paths) == 1, lambda: f'{case.label}: missing or conflicting case receipts')
         path, = paths
         saved = read_receipt(path)
-        if not isinstance(saved, dict):
-            raise ValueError(f'{case.label}: invalid case receipt')
+        _require(isinstance(saved, dict), lambda: f'{case.label}: invalid case receipt')
         elapsed = saved.pop('elapsed_s', None)
         bindings = saved.pop('attempt_receipts', None)
         verified_receipts.add(path)
@@ -303,8 +298,7 @@ def verify_cases(directory, contract, inputs, binary, name, cases, records, *, c
         probes = [directory/folder/identity/'resources.json'
                   for folder, identities in (('pieces', store.verified_ids), ('refusals', store.verified_refusals))
                   for identity in identities - previous]
-        if len(probes) != 1:
-            raise ValueError(f'{case.label}: missing or unexpected verified read probe')
+        _require(len(probes) == 1, lambda: f'{case.label}: missing or unexpected verified read probe')
         fresh, metrics = verify_read_attempts(directory, case, bindings, probes[0], available, verified_resources)
         verified_resources.update(fresh)
         if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
@@ -339,8 +333,7 @@ def tt_slice(directory, contract, inputs, binary, name, cases, phase):
                    ngspice_binary_sha256=sweep.require_binary_sha256(binary))
     stopped_path, resumed_path = directory/'stopped.json', directory/'resumed.json'
     if phase == 'stop':
-        if directory.exists():
-            raise ValueError('The selected-master shard already has a stop checkpoint')
+        _require(not directory.exists(), 'The selected-master shard already has a stop checkpoint')
         staged = Path(mkdtemp(dir=directory.parent, prefix=f'.{name}-stop-'))
         store = PilotStore(staged, contract, inputs, limit=1, binary=binary)
         first = timed_case(store, cases[0])
@@ -358,8 +351,7 @@ def tt_slice(directory, contract, inputs, binary, name, cases, phase):
         staged.rename(directory)
         return stopped
 
-    if phase == 'resume' and resumed_path.exists():
-        raise ValueError('The selected-master shard has already resumed')
+    _require(not (phase == 'resume' and resumed_path.exists()), 'The selected-master shard has already resumed')
     stopped = verify_checkpoint(stopped_path, binding, {'launched', 'reused'})
     reuse = verify_cases(directory, contract, inputs, binary, name, cases[:1], stopped['cases'],
                          complete=phase == 'resume')
